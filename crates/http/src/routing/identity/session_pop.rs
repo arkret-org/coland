@@ -43,7 +43,6 @@ fn mixed_credentials(req: &Request) -> bool {
     let selectors = [
         req.headers().contains_key("authorization") || req.headers().contains_key("dpop"),
         req.headers().contains_key("source-service-id"),
-        req.headers().contains_key("arkret-realm-actor-control"),
         req.headers().contains_key("arkret-managed-device"),
     ];
     selectors.into_iter().filter(|v| *v).count() > 1
@@ -65,16 +64,6 @@ pub async fn verify_session_pop(
             .write(req, depot, res)
             .await;
         ctrl.skip_rest();
-        return;
-    }
-    if req.headers().contains_key("arkret-realm-actor-control") {
-        match super::realm_actor_control::verify(&state, req).await {
-            Ok(verified) => {
-                depot.insert_typed(verified);
-                ctrl.call_next(req, depot, res).await;
-            }
-            Err(error) => error.write(req, depot, res).await,
-        }
         return;
     }
     if req.headers().contains_key("arkret-managed-device") {
@@ -161,7 +150,7 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
     let jwk = session_signing_key_jwk(state, req).await?;
     if !req.headers().contains_key("signature-input") || !req.headers().contains_key("signature") {
         return Err(crate::app_error!(
-            HttpSignatureRequired,
+            Unauthenticated,
             "session signature pair required"
         ));
     }
@@ -175,7 +164,7 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
         .await
         .map_err(|error| {
             crate::app_error!(
-                JsonInvalid,
+                InvalidRequest,
                 format!("unable to read request body for PoP verification: {error}"),
             )
         })?
@@ -242,7 +231,7 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
     let key_id_bound = *key_id == thumbprint || explicit_kid.as_deref() == Some(key_id.as_str());
     if !key_id_bound {
         return Err(crate::app_error!(
-            HttpSignatureInvalid,
+            SignatureInvalid,
             "PoP signature keyid is not bound to the session signing key",
         ));
     }
@@ -489,7 +478,6 @@ mod tests {
             "dpop",
             "source-service-id",
             "arkret-managed-device",
-            "arkret-realm-actor-control",
         ];
         for (i, first) in names.iter().enumerate() {
             for second in &names[i + 1..] {

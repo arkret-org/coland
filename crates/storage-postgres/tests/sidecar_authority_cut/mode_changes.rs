@@ -98,7 +98,6 @@ pub(super) async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
                 event: key_event.clone(),
                 commit: key_commit.clone(),
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,
@@ -119,10 +118,7 @@ pub(super) async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         .unwrap()
         .unwrap();
     assert!(not_joined.desired_agents.is_empty());
-    assert_eq!(
-        not_joined.participant_authority_digest,
-        no_key.participant_authority_digest
-    );
+    assert_eq!(not_joined.desired_agents, no_key.desired_agents);
     let join = ordinary_realm::next_request(
         &project_strand.authority_commit,
         EventKind::MemberState,
@@ -151,26 +147,11 @@ pub(super) async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         vec![&agent]
     );
     assert_eq!(
-        joined.participant_authority_digest,
-        arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
-            &arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
-            home,
-            controller,
-            &parent.event.event_id,
-            &[
-                arkret_models_collaboration::sidecar::SidecarParticipantAuthorityAgent {
-                    agent_account_id: agent.clone(),
-                    agent_join_event_ref: join.authority_commit.event.event_id.clone(),
-                    admission_generation: 1,
-                }
-            ],
-        )
-        .unwrap()
+        joined.desired_agents[0].agent_join_event_ref,
+        join.authority_commit.event.event_id
     );
-    assert_ne!(
-        joined.participant_authority_digest,
-        not_joined.participant_authority_digest
-    );
+    assert_eq!(joined.desired_agents[0].admission_generation, 1);
+    assert_ne!(joined.desired_agents, not_joined.desired_agents);
 
     let guard = principal
         .admit_founding_device(&PgPersistenceStore::new(pool.clone()))
@@ -266,10 +247,7 @@ pub(super) async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         .unwrap()
         .unwrap();
     assert_eq!(joined.desired_agents, public_cut.desired_agents);
-    assert_eq!(
-        joined.participant_authority_digest,
-        public_cut.participant_authority_digest
-    );
+    assert_eq!(joined.desired_agents, public_cut.desired_agents);
     let mut stale = make_mode(&public.authority_commit, "private", None);
     source_candidate(&pool, &mut stale).await;
     let before_missing_revision = agent_mode_footprint(&pool, realm_id).await;
@@ -299,10 +277,7 @@ pub(super) async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         .unwrap()
         .unwrap();
     assert_eq!(joined.desired_agents, private_cut.desired_agents);
-    assert_eq!(
-        joined.participant_authority_digest,
-        private_cut.participant_authority_digest
-    );
+    assert_eq!(joined.desired_agents, private_cut.desired_agents);
     // This serving index copies only the accepted native provisioning identity.
     // The actual ownership/status cut is independently read by require_current.
     use coland_storage::{AgentParticipationStore, AgentStore};
@@ -498,8 +473,8 @@ pub(super) async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         before_stale_cut.desired_agents
     );
     assert_eq!(
-        after_stale_cut.participant_authority_digest,
-        before_stale_cut.participant_authority_digest
+        after_stale_cut.desired_agents,
+        before_stale_cut.desired_agents
     );
     assert_eq!(
         after_stale_cut.visible_stream_heads,
@@ -719,7 +694,10 @@ pub(super) async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_
         sidecar_agent::runtime_key_authorization(agent_did, controller, &key_commit.commit_id, now);
     authorization["agent_key_scope"] = key_event.payload["agent_key_scope"].clone();
     authorization["audience"] = key_event.payload["audience"].clone();
-    authorization["supersedes"] = serde_json::json!([{"key_id":key_event.payload["key_id"],"authorized_event_id":key_event.event_id}]);
+    assert_eq!(
+        authorization["expected_control_commit_id"],
+        serde_json::json!(key_commit.commit_id)
+    );
     let renewal = sidecar_agent::agent_control_event(
         &principal.history,
         agent,
@@ -742,7 +720,6 @@ pub(super) async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_
                 event: renewal.clone(),
                 commit: renewal_commit.clone(),
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,
@@ -887,13 +864,12 @@ pub(super) async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_
     let before = groups.current(&scope).await.unwrap().unwrap();
     let binding = |cut: &arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
                    base: &arkret_wire::MlsGroupValue| {
-        MlsGovernanceBindingPayload::sidecar(
+        MlsGovernanceBindingPayload::realm(
             sidecar.clone(),
             Some(base.current_mls_commit_event_ref.clone()),
             base.epoch,
             base.epoch + 1,
             base.current_key_access_revision,
-            cut.participant_authority_digest.clone(),
         )
         .unwrap()
     };
@@ -988,7 +964,6 @@ pub(super) async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_
             event: pause,
             commit: pause_commit.clone(),
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -1087,10 +1062,7 @@ pub(super) async fn sidecar_post_tree_preserves_historical_endpoint_and_rejects_
         .unwrap()
         .unwrap();
     assert!(paused_cut.desired_agents.is_empty());
-    assert_ne!(
-        paused_cut.participant_authority_digest,
-        renewed_cut.participant_authority_digest
-    );
+    assert_ne!(paused_cut.desired_agents, renewed_cut.desired_agents);
     let mut malicious = arkret_mls::ArkretMlsGroup::restore_from_state_record(&frozen).unwrap();
     let envelope = malicious
         .self_update_commit_with_governance_binding(&binding(&paused_cut, &before.value))

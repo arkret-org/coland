@@ -60,13 +60,7 @@ pub(crate) async fn tree_authorized_in_connection(
         arkret_mls::MlsPublicGroupTracker::restore(public_state, group.as_str(), current.epoch)
             .and_then(|tracker| tracker.leaves())
             .map_err(PersistenceError::database)?;
-    // Unfreezing a solo group requires every remaining controller leaf
-    // to be a live device, including devices other than the confirmer.
-    let solo = cut.desired_agents.is_empty()
-        && crate::sidecar_authority_cut::solo::current(conn, &cut.realm_id)
-            .await?
-            .is_some();
-    if solo && leaves.is_empty() {
+    if leaves.is_empty() {
         return Ok(false);
     }
     for leaf in leaves {
@@ -87,8 +81,7 @@ pub(crate) async fn tree_authorized_in_connection(
         else {
             return Ok(false);
         };
-        if solo && !endpoint_current_in_connection(conn, account, &endpoint, &authorization).await?
-        {
+        if !endpoint_current_in_connection(conn, account, &endpoint, &authorization).await? {
             return Ok(false);
         }
         if !matches!(
@@ -457,11 +450,7 @@ pub(crate) async fn controller_device_ready_in_connection(
         }
         _ => return Ok(false),
     };
-    if binding.effective_scope() != &scope
-        || binding.sidecar_binding().is_none_or(|binding| {
-            binding.participant_authority_digest != cut.participant_authority_digest
-        })
-    {
+    if binding.effective_scope() != &scope {
         return Ok(false);
     }
     let leaves = arkret_mls::MlsPublicGroupTracker::restore(

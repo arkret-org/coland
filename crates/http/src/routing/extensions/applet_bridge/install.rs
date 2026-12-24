@@ -42,7 +42,7 @@ pub(super) fn validate_formal_install_events(
     let basis = &commit.authoring_request_basis;
     if basis.target_station_id.as_str() != station_id {
         return Err(crate::app_error!(
-            AppletInstallPlanMismatch,
+            CasConflict,
             "wrong target Station"
         ));
     }
@@ -73,7 +73,7 @@ pub(super) fn validate_admin_install_events(
         || registration.producer_proof.is_none()
     {
         return Err(crate::app_error!(
-            AppletInstallPlanMismatch,
+            CasConflict,
             "registration_event must be a caller-signed Applet registration in the exact effective scope",
         ));
     }
@@ -96,7 +96,7 @@ pub(super) fn validate_admin_install_events(
     }
     if basis.capability_grant_events.is_empty() {
         return Err(crate::app_error!(
-            AppletInstallPlanMismatch,
+            CasConflict,
             "capability_grant_events must contain at least one caller-signed Event",
         ));
     }
@@ -133,7 +133,7 @@ pub(super) fn validate_admin_install_events(
             || !event_ids.insert(event.event_id.clone())
         {
             return Err(crate::app_error!(
-                AppletInstallPlanMismatch,
+                CasConflict,
                 "every capability_grant_event must be unique, caller-signed, and use its Realm scope",
             ));
         }
@@ -145,7 +145,7 @@ pub(super) fn validate_admin_install_events(
             })?)
             .map_err(|error| {
                 crate::app_error!(
-                    AppletInstallPlanMismatch,
+                    CasConflict,
                     format!("capability_grant_event payload is invalid: {error}")
                 )
             })?;
@@ -164,7 +164,7 @@ pub(super) fn validate_admin_install_events(
             || grant.resources[0] != expected_resource
         {
             return Err(crate::app_error!(
-                AppletInstallPlanMismatch,
+                CasConflict,
                 "capability grant issuer, subject authority pair, resource, or id does not match the install",
             ));
         }
@@ -183,7 +183,7 @@ pub(super) fn validate_admin_install_events(
             .count();
         if binding_count != 1 || grant.actions.is_empty() {
             return Err(crate::app_error!(
-                AppletInstallPlanMismatch,
+                CasConflict,
                 "capability grant must carry one exact applet_authority binding and at least one action",
             ));
         }
@@ -191,7 +191,7 @@ pub(super) fn validate_admin_install_events(
             approved_actions.insert(action.clone());
             if !requested.contains(action) {
                 return Err(crate::app_error!(
-                    AppletInstallPlanMismatch,
+                    CasConflict,
                     "capability grant actions must be requested by the Applet package",
                 ));
             }
@@ -827,7 +827,7 @@ pub(super) async fn build_install_plan(
         .map_err(|e| AppError::internal(e.to_string()))?
         .ok_or_else(|| {
             crate::app_error!(
-                AppletInstallPlanMismatch,
+                CasConflict,
                 "registration revision or authority changed"
             )
         })?;
@@ -849,7 +849,7 @@ pub(super) async fn build_install_plan(
             .map_err(|e| AppError::schema_violation(e.to_string()))?;
         if submitted != projected {
             return Err(crate::app_error!(
-                AppletInstallPlanMismatch,
+                CasConflict,
                 "signed grants differ from normalized plan"
             ));
         }

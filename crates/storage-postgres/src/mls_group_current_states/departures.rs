@@ -169,9 +169,6 @@ pub(super) async fn require_current_claim_generation(
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
     let generation = sql_query("SELECT jsonb_build_object(
-          'granted', EXISTS(SELECT 1 FROM mls_join_activations a
-              JOIN member_state_current_states m ON m.realm_id=a.realm_id AND m.current_commit_id=a.join_commit_id
-              WHERE m.realm_id=$3 AND m.member_id=$2 AND m.membership='join' AND a.winning_add IS NULL),
           'departed', EXISTS(SELECT 1 FROM mls_membership_departures WHERE scope_key=$1 AND member_id=$2),
           'current', (SELECT current_commit_id FROM member_state_current_states
                       WHERE realm_id=$3 AND member_id=$2 AND membership='join')) AS payload")
@@ -201,17 +198,6 @@ pub(super) async fn require_current_claim_generation(
         false
     };
     let claimed_join = proof.and_then(|p| p.target_membership_commit_id.as_ref());
-    if generation.payload["granted"] == true
-        && (!ordinary_device_add
-            || welcome
-                .claim_source
-                .as_ref()
-                .is_none_or(|s| s.leaf_allocation.is_some()))
-    {
-        return Err(failed_precondition(
-            "an outstanding first join cannot use another leaf allocation",
-        ));
-    }
     if claimed_join.is_none() && !ordinary_device_add && generation.payload["departed"] != true {
         return Ok(None);
     }
@@ -318,13 +304,13 @@ async fn require_first_add_winner(
         FirstAddPhase::Bind => {
             "UPDATE mls_join_activations SET winning_add=$3,claim_attestation=$4,claim_issuer_resolution=$5
              WHERE realm_id=$1 AND join_commit_id=$2 AND winning_add IS NULL
-               AND delegation IS NULL AND terminal_receipt IS NULL RETURNING 1::bigint AS pk"
+               RETURNING 1::bigint AS pk"
         }
         FirstAddPhase::Verify => {
             "SELECT 1::bigint AS pk FROM mls_join_activations
              WHERE realm_id=$1 AND join_commit_id=$2 AND winning_add=$3
                AND claim_attestation=$4 AND claim_issuer_resolution=$5
-               AND delegation IS NULL AND terminal_receipt IS NULL FOR UPDATE"
+               FOR UPDATE"
         }
     };
     sql_query(statement)
@@ -513,7 +499,7 @@ mod first_add_tests {
     use super::*;
 
     #[tokio::test]
-    async fn first_add_binds_once_and_verifies_only_the_same_nonterminal_winner() {
+    async fn first_add_binds_once_and_verifies_only_the_same_winner() {
         use FirstAddPhase::{Bind, Verify};
 
         let database = crate::test_database::TestDatabase::lease().await;
@@ -555,25 +541,5 @@ mod first_add_tests {
             .await;
             assert_eq!(result.is_ok(), accepted, "{result:?}");
         }
-        sql_query(
-            "UPDATE mls_join_activations SET terminal_receipt='{}', terminal_generation=1
-            WHERE realm_id='realm' AND join_commit_id='join'",
-        )
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-        assert!(
-            require_first_add_winner(
-                &mut conn,
-                Verify,
-                "realm",
-                "join",
-                serde_json::json!({"commit": 1}),
-                serde_json::json!({"claim": 1}),
-                serde_json::json!({"issuer": 1}),
-            )
-            .await
-            .is_err()
-        );
     }
 }

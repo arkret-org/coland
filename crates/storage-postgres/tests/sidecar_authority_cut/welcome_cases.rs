@@ -34,61 +34,33 @@ pub(super) async fn owned_welcome_footprint(
     arkret_canonical::canonical_sha256(&serde_json::json!([ordinary, control, deliveries])).unwrap()
 }
 
-pub(super) async fn confirm_welcome_audience(
+pub(super) async fn grant_welcome_permission(
     pool: &coland_storage_postgres::PgPool,
     head: &coland_storage::AuthorityCommitTransaction,
     cut: &coland_storage_postgres::sidecar_authority_cut::SidecarParticipantAuthorityCut,
     device: &arkret_wire::DeviceId,
     genesis: &arkret_wire::EventId,
 ) -> coland_storage::AuthorityCommitTransaction {
-    use arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload;
-    use arkret_models_collaboration::sidecar::{
-        SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN, SidecarAudienceUnsigned,
-        SidecarParticipantAuthorityPreimage,
-    };
-    use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
-    // The public projection also accounts for interruptions since the last
-    // confirmation that are invisible in the raw SQL revision.
-    let sign = |unsigned: SidecarAudienceUnsigned| {
-        unsigned
-            .into_authenticated_view(&cut.controller_account_id.station_id)
-            .map_err(coland_storage::PersistenceError::wire_validation)
-    };
-    let view = PgAuthorityCommitStore { pool: pool.clone() }
-        .sidecar_views_for_controller(
-            &cut.controller_account_id,
-            Some(&cut.source_realm_id),
-            device,
-            &sign,
-        )
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|view| view.participant_authority.realm_id == cut.realm_id)
-        .expect("current private audience");
-    let expected_audience_revision = view.audience_state.audience_revision;
-    let payload = SidecarAudienceConfirmPayload {
-        epoch: None,
-        expected_audience_revision,
-        participant_authority: SidecarParticipantAuthorityPreimage {
-            domain: SIDECAR_PARTICIPANT_AUTHORITY_DOMAIN.to_owned(),
-            realm_id: arkret_wire::RealmId::from_event_id(&cut.realm_id.event_id()),
-            mode: arkret_models_collaboration::sidecar::SidecarAudienceMode::Project,
-            solo_intent_event_ref: None,
-            source_realm_id: cut.source_realm_id.clone(),
-            controller_account_id: cut.controller_account_id.clone(),
-            controller_join_event_ref: Some(cut.controller_join_event_ref.clone()),
-            desired_agents: Some(cut.desired_agents.clone()),
-        },
-
-        encryption_mode: SidecarEncryptionMode::MlsRequired,
-        genesis_event_ref: Some(genesis.clone()),
+    let agent = cut.desired_agents.first().unwrap();
+    let view=PgAuthorityCommitStore {pool:pool.clone()}.sidecar_views_for_controller(
+        &cut.controller_account_id,Some(&cut.source_realm_id),device
+    ).await.unwrap().into_iter().find(|v|v.sidecar.id==cut.realm_id).unwrap();
+    assert_eq!(view.mls_context.genesis_event_ref,*genesis);
+    let expected_commit_id=view.current_permissions.unwrap().into_iter().find(|p|p.agent_account_id==agent.agent_account_id).unwrap().permission_commit_id;
+    let payload=arkret_models_collaboration::events_payloads::sidecar::SidecarPermissionSetPayload{
+        agent_account_id:agent.agent_account_id.clone(),
+        controller_join_event_id:cut.controller_join_event_ref.clone(),
+        agent_join_event_id:agent.agent_join_event_ref.clone(),
+        admission_generation:agent.admission_generation,
+        expected_commit_id,reply_allowed:true,call_initiate_allowed:false,
+        allowed_call_media:arkret_models_collaboration::call_invitation::CallInvitationMedia{audio:false,video:false,screen:false},
+        recording_allowed:false,transcription_allowed:false,
     };
     payload.validate().unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
         .max(head.commit.committed_at);
     let event = ordinary_realm::event_for_actor(
-        EventKind::SidecarAudienceConfirm,
+        EventKind::SidecarPermissionSet,
         arkret_wire::ScopeRef::Realm {
             realm_id: cut.realm_id.clone(),
         },
@@ -302,7 +274,6 @@ pub(super) async fn owned_welcome_held_delivery_scenario(
                     event: revoke,
                     commit: commit.clone(),
                     producer_signer_fact: None,
-                    content_backup_source: None,
                     mls_state: None,
                     welcomes: Vec::new(),
                     recipient_queue_capacity: 0,
@@ -521,7 +492,7 @@ pub(super) async fn owned_welcome_held_delivery_scenario(
         .unwrap()
         .unwrap();
     assert_eq!(generation(&resumed), generation(&prior) + 1);
-    Box::pin(confirm_welcome_audience(
+    Box::pin(grant_welcome_permission(
         pool,
         sidecar_head,
         &resumed,

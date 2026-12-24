@@ -121,33 +121,6 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
         crate::realm_actor_device_authority::current(&self.pool, account, device_id, now).await
     }
 
-    async fn native_backup_put_device_credential(
-        &self,
-        actor: &arkret_wire::ActorId,
-        device_id: &arkret_wire::DeviceId,
-        now: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<Option<coland_storage::AppletManagedDeviceAuthority>> {
-        crate::realm_actor_device_authority::backup_put_credential(
-            &self.pool, actor, device_id, now,
-        )
-        .await
-    }
-
-    async fn recheck_native_backup_put_device(
-        &self,
-        expected: &coland_storage::AppletManagedDeviceAuthority,
-        metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-        signature_expires_at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
-        crate::realm_actor_device_authority::recheck_backup_put(
-            &self.pool,
-            expected,
-            metadata,
-            signature_expires_at,
-        )
-        .await
-    }
-
     async fn pcr_device_generation(
         &self,
         account: &arkret_wire::AccountId,
@@ -179,7 +152,7 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
         device_id: &arkret_wire::DeviceId,
     ) -> PersistenceResult<Option<arkret_wire::DidKey>> {
         let mut conn = pg_conn(&self.pool).await?;
-        let cut = crate::pcr_device_revocation_proposals::confirmed_pcr_device_cut_in_connection(
+        let cut = crate::pcr_device_revocations::confirmed_pcr_device_cut_in_connection(
             &mut conn, account, device_id,
         )
         .await?;
@@ -555,7 +528,7 @@ pub(crate) async fn current_device_binding_in_transaction(
     let account = arkret_wire::AccountId::new(principal_id.clone(), station_id.clone());
     let device =
         arkret_wire::DeviceId::new(device_id.to_owned()).map_err(PersistenceError::database)?;
-    let Some(cut) = crate::pcr_device_revocation_proposals::confirmed_pcr_device_cut_in_connection(
+    let Some(cut) = crate::pcr_device_revocations::confirmed_pcr_device_cut_in_connection(
         conn, &account, &device,
     )
     .await?

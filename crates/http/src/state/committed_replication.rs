@@ -51,7 +51,7 @@ fn rejection_reason(error: ServiceError) -> ServiceResult<String> {
     match &error {
         ServiceError::SchemaViolation(_) => Ok(ErrorCode::SCHEMA_VIOLATION.to_owned()),
         ServiceError::MlsApprovalShortfall(_) => Err(error),
-        ServiceError::UnsupportedEventKind(_) => Ok(ErrorCode::UNSUPPORTED_EVENT_KIND.to_owned()),
+        ServiceError::UnsupportedEventKind(_) => Ok(arkret_wire::ReasonCode::UNSUPPORTED_EVENT_KIND.to_owned()),
         ServiceError::NotFound(_) => Ok(ConflictCode::DependencyMissing.as_str().to_owned()),
         ServiceError::Conflict(detail) => {
             if error.conflict_code() == Some(ConflictCode::TemporarilyUnavailable) {
@@ -564,46 +564,6 @@ fn needs_reaction_baseline(kind: &arkret_wire::EventKind, error: &ServiceError) 
     ) && error.conflict_code() == Some(ConflictCode::DependencyMissing)
 }
 
-pub(super) async fn receive_compensation(
-    state: &AppState,
-    peer: &AuthenticatedPeerContext,
-    request: arkret_models_kernel::authority_commit::MembershipCompensationFederationSubmission,
-    bundles: &[arkret_wire::EndpointAuthBundleEntry],
-) -> ServiceResult<arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome>
-{
-    use arkret_models_kernel::authority_commit::{
-        AggregateAcceptanceStatus, MembershipCompensationAcceptanceOutcome,
-    };
-    request
-        .validate()
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    let item = &request.committed_event;
-    arkret_wire::validate_endpoint_auth_dictionary(
-        bundles,
-        item.producer_signer_fact
-            .as_ref()
-            .and_then(|fact| fact.user_bundle_id()),
-    )
-    .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    let (outcome, _) = replicate_one(
-        state,
-        peer,
-        &mut BTreeMap::new(),
-        item,
-        bundles,
-        peer.replay_receipt.as_ref(),
-    )
-    .await?;
-    let status = match outcome {
-        CommittedReplicaOutcome::Stored => AggregateAcceptanceStatus::Committed,
-        CommittedReplicaOutcome::Duplicate => AggregateAcceptanceStatus::Duplicate,
-    };
-    Ok(MembershipCompensationAcceptanceOutcome {
-        unit_kind: request.unit_kind,
-        status,
-        commit: item.source_commit.clone(),
-    })
-}
 
 /// Judge every item of one `committed_replication` request in order.
 pub(super) async fn receive(

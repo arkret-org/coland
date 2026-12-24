@@ -1,23 +1,29 @@
 use super::*;
 
+fn realm_settings_fixture() -> serde_json::Value {
+    serde_json::json!({"join_rule":"invite","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}})
+}
+
 #[test]
-fn default_strand_expectation_distinguishes_omission_from_explicit_null() {
-    let states = [None, Some(None), Some(Some("A")), Some(Some("B"))];
-    let allowed = [
-        [true, true, false, false],
-        [false, true, false, false],
-        [false, false, true, false],
-        [false, false, false, true],
-    ];
-    for (i, current) in states.into_iter().enumerate() {
-        for (j, expected) in states.into_iter().enumerate() {
-            assert_eq!(
-                crate::reducer::matches_default_strand_expectation(current, expected),
-                allowed[i][j],
-                "current {current:?}, expected {expected:?}"
-            );
-        }
-    }
+fn settings_require_explicit_revision_and_default_strand_even_when_null() {
+    use arkret_models_collaboration::events_payloads::RealmSettingsUpdatePayload;
+    let settings = realm_settings_fixture();
+    let mut event = serde_json::json!({"settings":settings});
+    assert!(serde_json::from_value::<RealmSettingsUpdatePayload>(event.clone()).is_err());
+    event["expected_commit_id"] = serde_json::Value::Null;
+    let initial = serde_json::from_value::<RealmSettingsUpdatePayload>(event.clone()).unwrap();
+    assert!(initial.expected_commit_id.is_none());
+    assert!(initial.settings.default_strand_id.is_none());
+    event["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("default_strand_id");
+    assert!(serde_json::from_value::<RealmSettingsUpdatePayload>(event).is_err());
 }
 
 #[test]
@@ -58,7 +64,7 @@ fn accepted_topic_set_and_unset_preserve_narrative_and_allow_independent_descrip
             arkret_wire::EventKind::StrandUpdate,
             realm,
             serde_json::json!({"strand_id":strand,
-                "expected_state_digest":format!("sha256:{}", "1".repeat(64)),
+            "expected_commit_id":arkret_wire::StreamCommitId::from_digest([1;32]),
                 "patch":{"topic":topic},
             }),
         );
@@ -77,7 +83,7 @@ fn accepted_topic_set_and_unset_preserve_narrative_and_allow_independent_descrip
         arkret_wire::EventKind::StrandUpdate,
         realm,
         serde_json::json!({"strand_id":strand,
-            "expected_state_digest":format!("sha256:{}", "2".repeat(64)),
+        "expected_commit_id":arkret_wire::StreamCommitId::from_digest([2;32]),
             "patch":{"topic":{"$op":"set", "value":{
                     "space_id":"ak:space:ARkwFWDTPrObvpqVAL9kBsWkK8GrMr5FDO--3PcMFEwU", "rank":"b0"}},
                 "content":{"$op":"set", "value":content("Updated Description")}},
@@ -535,6 +541,27 @@ fn redaction_with_strand_target_ref_flips_to_redacted() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
+    let (created_realm, _) = super::cells_realm::apply_projected_create(
+        &mut state,
+        realm_id,
+        serde_json::json!({
+            "sender": "ak:did_core:web:reducer-test.example",
+            "object": {
+                "schema": "ak.schema.realm_genesis.v1",
+                "purpose": "collaboration",
+                "genesis_salt": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "trust_domain": "ak:trust_domain:example.net",
+                "digest_algorithm": "sha256",
+                "security_class": "standard",
+                "governance_station_id": FIXTURE_GOVERNANCE_STATION,
+                "initial_join_rule": "invite",
+                "initial_history_access": "since_join",
+                "initial_discoverability": "invite_only",
+            }
+        }),
+        &hlc,
+    );
+    let realm_id = created_realm.as_str();
     let strand_id = "ak:strand:AXyMATIk6ItFEFuxUFYiQILj_V_BJrSnUrD_z8WqOcYU";
 
     state.apply(
@@ -560,14 +587,14 @@ fn redaction_with_strand_target_ref_flips_to_redacted() {
     );
     assert_eq!(state.strands[strand_id].state, ObjectLifecycleState::Active);
 
-    let select = make_operation(
-        arkret_wire::EventKind::RealmDefaultStrandSet,
-        realm_id,
-        serde_json::json!({"realm_id":realm_id,"strand_id":strand_id}),
-    );
+    let select = make_operation(arkret_wire::EventKind::RealmSettingsUpdate, realm_id, {
+        let mut settings = realm_settings_fixture();
+        settings["default_strand_id"] = serde_json::json!(strand_id);
+        serde_json::json!({"expected_commit_id":null,"settings":settings})
+    });
     assert!(matches!(
         state.apply(&select, &hlc),
-        ProjectionEffect::RealmDefaultStrandSet { .. }
+        ProjectionEffect::RealmBootstrapFacetProjected { .. }
     ));
     assert_eq!(
         state.realm_states[realm_id].default_strand_id.as_deref(),

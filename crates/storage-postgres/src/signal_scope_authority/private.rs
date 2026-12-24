@@ -212,18 +212,6 @@ pub(super) async fn read(
     };
     if group.effective_scope != *query.scope
         || group.covered_key_access_revision != group.current_key_access_revision
-        || !crate::sidecar_current_states::confirmed_audience(conn, &cut, &group.genesis_event_ref)
-            .await?
-    {
-        return Ok(None);
-    }
-    if !crate::sidecar_current_states::confirmed_audience_at(
-        conn,
-        &cut,
-        &group.genesis_event_ref,
-        i64::try_from(declared.stream_position).map_err(unavailable)?,
-    )
-    .await?
     {
         return Ok(None);
     }

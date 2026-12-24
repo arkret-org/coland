@@ -157,6 +157,88 @@ pub(crate) async fn controller_in_connection(
     Ok(Some(controller))
 }
 
+/// Only a post-transition tree with no Agent leaves may use this cut.
+/// Its controller binding is retained locally with the last MLS original.
+pub(crate) async fn owner_only_cut(
+    conn: &mut AsyncPgConnection,
+    realm: &RealmId,
+    sidecar: &RealmId,
+    owner: &AccountId,
+) -> PersistenceResult<SidecarParticipantAuthorityCut> {
+    if controller_in_connection(conn, realm, sidecar)
+        .await?
+        .as_ref()
+        != Some(owner)
+        || !crate::sidecar_access::is_owning_station_in_connection(conn, owner).await?
+    {
+        return Err(invalid("private owner or Station differs"));
+    }
+    crate::pcr_private_authority::require_active_human_account(conn, owner).await?;
+    let row = sql_query(
+        "SELECT c.sidecar_membership_basis AS payload FROM stream_commits c
+        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
+        WHERE c.stream_ref=$1 AND e.kind IN ('ak.mls.genesis','ak.mls.commit')
+        AND c.sidecar_membership_basis IS NOT NULL ORDER BY c.stream_position DESC LIMIT 1",
+    )
+    .bind::<Jsonb, _>(serde_json::json!(StreamRef::Realm {
+        realm_id: sidecar.clone()
+    }))
+    .get_result::<crate::JsonPayloadRow>(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    let prior: MembershipBasis = serde_json::from_value(row.payload).map_err(invalid)?;
+    Ok(SidecarParticipantAuthorityCut {
+        realm_id: sidecar.clone(),
+        source_realm_id: realm.clone(),
+        controller_account_id: owner.clone(),
+        controller_join_event_ref: prior.controller_join_event_ref,
+        desired_agents: Vec::new(),
+        visible_stream_heads: Vec::new(),
+    })
+}
+
+/// Close delivery rights while the same private stream row is locked. The
+/// generation separates future Adds from every earlier readable floor.
+pub(crate) async fn close_removed_agents(
+    conn: &mut AsyncPgConnection,
+    scope: &ScopeRef,
+    old: &MlsGroupCurrentRecord,
+    next: &MlsStateInstallation,
+    owner: &AccountId,
+) -> PersistenceResult<()> {
+    use diesel::sql_types::Text;
+    let realm = scope.require_realm_id().map_err(invalid)?;
+    let prior = tree_actors(scope, old.value.epoch, &old.public_state)?;
+    for removed in prior.difference(&next.member_principals) {
+        let account = removed
+            .as_account_id()
+            .ok_or_else(|| invalid("private leaf must be an Account"))?;
+        if account == owner || account.station_id != owner.station_id {
+            return Err(invalid("private transition cannot drop its controller"));
+        }
+        sql_query("INSERT INTO sidecar_admission_generations(sidecar_id,agent_account_id,generation)
+            VALUES ($1,$2,2) ON CONFLICT (sidecar_id,agent_account_id)
+            DO UPDATE SET generation=sidecar_admission_generations.generation+1,confirmed_project_position=NULL,confirmed_at=NULL")
+            .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::json!(account))
+            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        sql_query("UPDATE mls_welcome_deliveries SET state='invalidated'
+            WHERE realm_id=$1 AND recipient=$2 AND recipient_endpoint_kind='agent_runtime' AND state IN ('queued','deferred')")
+            .bind::<Text,_>(realm.as_str()).bind::<Text,_>(account.principal_id.as_str())
+            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        sql_query(
+            "DELETE FROM call_leases l USING stream_commits c,canonical_events e
+            WHERE l.roster_join_commit_id=c.commit_id AND c.event_pk=e.pk AND c.realm_id=$1
+            AND (e.envelope->'actor_id'=$2 OR e.envelope#>'{payload,participant,actor_id}'=$2)",
+        )
+        .bind::<Text, _>(realm.as_str())
+        .bind::<Jsonb, _>(serde_json::json!(removed))
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+    }
+    Ok(())
+}
+
 async fn current_cut(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
@@ -233,10 +315,26 @@ pub(crate) async fn freeze_original(
         return Ok(());
     };
     let realm = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
-    let cut = current_cut(conn, &realm, sidecar_id)
-        .await?
-        .ok_or_else(|| invalid("current project joins are unavailable"))?;
     let actors = &installation.member_principals;
+    let cut = if actors.len() == 1
+        && actors.contains(&event.actor_id)
+        && event.kind == EventKind::MlsCommit
+    {
+        owner_only_cut(
+            conn,
+            &realm,
+            sidecar_id,
+            event
+                .actor_id
+                .as_account_id()
+                .ok_or_else(|| invalid("missing controller"))?,
+        )
+        .await?
+    } else {
+        current_cut(conn, &realm, sidecar_id)
+            .await?
+            .ok_or_else(|| invalid("current project joins are unavailable"))?
+    };
     if installation.effective_scope != event.scope_ref
         || (event.kind == EventKind::MlsGenesis && actors.len() != 1)
     {
@@ -337,26 +435,6 @@ pub(crate) async fn agent_floor_in_connection(
     else {
         return Ok(None);
     };
-    if crate::sidecar_current_states::plaintext_confirmed(conn, &cut).await? {
-        let endpoints =
-            crate::sidecar_effective_access::effective_endpoints_in_connection(conn, &cut, None)
-                .await?;
-        let Some(active) = endpoints
-            .into_iter()
-            .filter(|e| e.agent_account_id == agent.agent_account_id)
-            .max_by_key(|e| e.history_floor)
-        else {
-            return Ok(None);
-        };
-        return crate::sidecar_effective_access::plaintext_floor(
-            conn,
-            &cut,
-            agent,
-            &active.endpoint,
-            &active.authorization_event_ref,
-        )
-        .await;
-    }
     let scope = ScopeRef::Realm {
         realm_id: sidecar.clone(),
     };

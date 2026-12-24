@@ -231,13 +231,12 @@ fn pin_note_accepts_encrypted_projection_payload() {
 }
 
 #[test]
-fn pin_projection_leaves_producer_backup_policy_to_native_admission() {
+fn pin_projection_accepts_encrypted_note_without_backup_receipt() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_pin_target(&mut state, &hlc);
     let mut note = encrypted_payload();
     note["content_type"] = serde_json::json!("text/plain");
-    note["encryption_context"]["protection"]["backup_ids"] = serde_json::json!([]);
 
     let effect = state.apply(
         &committed_pin(

@@ -21,13 +21,13 @@ fn not_found() -> AppError {
 
 fn unavailable() -> AppError {
     crate::app_error!(
-        RevisionUnavailable,
+        TemporarilyUnavailable,
         "authorized MLS roster history is unavailable",
     )
 }
 
 fn invalid_cursor() -> AppError {
-    crate::app_error!(CursorInvalid, "invalid MLS roster cursor")
+    crate::app_error!(InvalidRequest, "invalid MLS roster cursor")
 }
 
 fn validate_cursor(cursor: Option<&str>) -> Result<(), AppError> {
@@ -129,7 +129,7 @@ fn read_page(outcome: Read) -> Result<MlsRosterAuthorityReadResponseBody, AppErr
     match outcome {
         Read::NotFound => Err(not_found()),
         Read::CursorInvalid => Err(crate::app_error!(
-            CursorIntegrityInvalid,
+            StreamResyncRequired,
             "MLS roster cursor does not bind the selected cut"
         )),
         Read::RevisionUnavailable | Read::ForwardRequired => Err(unavailable()),
@@ -593,9 +593,9 @@ fn governor_cursor_problem(status: u16, body: &[u8]) -> AppError {
         return unavailable();
     }
     match (status, ErrorCode::from_wire(problem.code())) {
-        (400, Some(code @ ErrorCode::CursorIntegrityInvalid))
-        | (400, Some(code @ ErrorCode::CursorInvalid))
-        | (410, Some(code @ ErrorCode::CursorExpired)) => AppError::from_rejection(
+        (400, Some(code @ ErrorCode::StreamResyncRequired))
+        | (400, Some(code @ ErrorCode::InvalidRequest))
+        | (410, Some(code @ ErrorCode::StreamResyncRequired)) => AppError::from_rejection(
             code,
             "governance Station refused the MLS roster continuation",
         ),
@@ -784,6 +784,6 @@ mod cursor_tests {
             .await
             .err()
             .unwrap();
-        assert_eq!(refusal.code, ErrorCode::CursorIntegrityInvalid);
+        assert_eq!(refusal.code, ErrorCode::StreamResyncRequired);
     }
 }

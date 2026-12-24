@@ -91,7 +91,6 @@ async fn pcr_profile_blob_dependency_is_atomic_and_cannot_be_purged_or_rebound()
         event: event.clone(),
         commit: commit.clone(),
         producer_signer_fact: fact,
-        content_backup_source: None,
         mls_state: None,
         welcomes: vec![],
         recipient_queue_capacity: 0,
@@ -241,10 +240,15 @@ async fn seed_retained_original(pool: &PgPool, fixture: &RootFixture, package: &
         .bind::<Text,_>(source.event_ref.as_str()).bind::<Text,_>(source.commit_id.as_str())
         .bind::<Text,_>(arkret_canonical::canonical_json_string(&fixture.pcr.history.events[0].scope_ref).unwrap())
         .bind::<Jsonb,_>(serde_json::to_value(coverage).unwrap()).execute(&mut *conn).await.unwrap();
-    diesel::sql_query("INSERT INTO content_original_roots(event_id,root_ref,root_context,backup_actor_id) VALUES($1,$2,$3,$4)")
-        .bind::<Text,_>(source.event_ref.as_str()).bind::<Text,_>(root.root_ref.as_ref().unwrap().as_str())
-        .bind::<Jsonb,_>(serde_json::to_value(root.root_context.as_ref().unwrap()).unwrap())
-        .bind::<Text,_>(package.actor_id.to_string()).execute(&mut *conn).await.unwrap();
+    diesel::sql_query(
+        "INSERT INTO content_original_roots(event_id,root_ref,root_context) VALUES($1,$2,$3)",
+    )
+    .bind::<Text, _>(source.event_ref.as_str())
+    .bind::<Text, _>(root.root_ref.as_ref().unwrap().as_str())
+    .bind::<Jsonb, _>(serde_json::to_value(root.root_context.as_ref().unwrap()).unwrap())
+    .execute(&mut *conn)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

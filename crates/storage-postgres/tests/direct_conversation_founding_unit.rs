@@ -277,7 +277,6 @@ fn normal_round(
             signature: Some(arkret_wire::test_support::structural_only_event_signature(
                 &id.event_digest(),
             )),
-            jws: None,
         });
         event
     };
@@ -306,7 +305,6 @@ fn normal_round(
         request_receipt.clone(),
         response_event_ref.clone(),
         producer_signer(responder),
-        fixture_hash('5'),
         at,
         responder.station_id.clone(),
         |bytes| Ok(source_signature(responder, bytes)),
@@ -327,7 +325,6 @@ fn normal_round(
         contact_round: contact_round.clone(),
         request_receipts: vec![request_receipt.clone()],
         normal_response_receipt: Some(normal.clone()),
-        glare_concurrency_attestations: None,
     };
     let proof = |account: &AccountId, peer: ContactPeer, head: &arkret_wire::EventId| {
         ContactCurrentProof::sign_with(
@@ -357,7 +354,6 @@ fn normal_round(
         contact_round,
         request_receipts: vec![request_receipt],
         normal_response_receipt: Some(normal),
-        glare_concurrency_attestations: None,
         current_proofs: vec![
             proof(requester, responder_peer, request_event_ref),
             proof(responder, requester_peer, response_event_ref),
@@ -740,7 +736,6 @@ async fn founding_unit(
             event,
             commit,
             producer_signer_fact: fact.map(Into::into),
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -1831,22 +1826,13 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
         .await
         .unwrap();
     assert_eq!(issued_refreshed, issued_original);
-    for expected in [&issued_original, &issued_refreshed] {
-        let retained = peer_store
-            .issued_realm_state_snapshot(
-                &realm_id,
-                &pair.peer,
-                &expected.snapshot_id,
-                &peer_station,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            retained.as_ref(),
-            Some(expected),
-            "every emitted original must retain its exact reference"
-        );
-    }
+    let current = peer_store
+        .issue_realm_state_snapshot_for_account(&realm_id, &pair.peer, &peer_station, &|_| {
+            panic!("verified member snapshot must not be signed locally")
+        })
+        .await
+        .unwrap();
+    assert_eq!(current, Some(issued_refreshed.clone()));
     let archived_before = count(
         &peer_pool,
         "SELECT COUNT(*) AS count FROM realm_state_snapshots WHERE realm_id=$1",
@@ -2320,7 +2306,6 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
             event,
             commit,
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -2651,7 +2636,10 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
     })
     .await;
     assert_eq!(
-        store.direct_conversation_admission(&add.authority_commit.event).await.unwrap(),
+        store
+            .direct_conversation_admission(&add.authority_commit.event)
+            .await
+            .unwrap(),
         coland_storage::DirectConversationAdmissionCut::Passed
     );
     // The same owned-Agent branch must admit encrypted Session Signals in a
@@ -2685,9 +2673,13 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         founder.clone(),
         ciphertext(&facts.main_strand_id, 1, &add_ref),
         Cites::Participant(&add_ref),
-    ).await;
+    )
+    .await;
     assert_eq!(
-        store.direct_conversation_admission(&message.authority_commit.event).await.unwrap(),
+        store
+            .direct_conversation_admission(&message.authority_commit.event)
+            .await
+            .unwrap(),
         coland_storage::DirectConversationAdmissionCut::Passed
     );
     let signal_scope = arkret_wire::ScopeRef::Realm {
@@ -2836,7 +2828,7 @@ async fn assert_direct_handoff_refused(
     )
     .unwrap();
     let heads = snapshot.visible_stream_heads.clone();
-    let management = arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest {
+    let management = arkret_models_kernel::authority_commit::PrivateHandoffManifest {
         realm_id: realm.clone(),
         governance_generation: 0,
         final_stream_heads_digest: Hash::new(arkret_canonical::canonical_sha256(&heads).unwrap())
@@ -3675,7 +3667,7 @@ async fn assert_direct_governance_fixed(
     genesis: &arkret_wire::EventId,
     activation: bool,
 ) {
-    use arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest;
+    use arkret_models_kernel::authority_commit::PrivateHandoffManifest;
     use arkret_wire::DetachedSignatureContext as Context;
     let store = pair.store();
     let realm = &head.event.require_realm_id().expect("Realm fixture");
@@ -3744,11 +3736,7 @@ async fn assert_direct_governance_fixed(
             "realm_actor_current_states",
             "realm_actor_private_signer_facts",
             "management_private_handoff_imports",
-            "realm_actor_recovery_intents",
-            "realm_actor_mls_cleanup",
             "realm_actor_operation_outcomes",
-            "realm_actor_device_revoke_results",
-            "realm_actor_device_revoke_cleanup",
             "realm_actor_blob_uploads",
             "applet_registration_instances",
             "applet_registration_current_states",
@@ -3785,7 +3773,7 @@ async fn assert_direct_governance_fixed(
             "format":"realm-management-postgres-v1","realm_id":realm,"tables":tables}))
         .unwrap();
         let heads = material.visible_stream_heads.clone();
-        let manifest = ManagementPrivateHandoffManifest {
+        let manifest = PrivateHandoffManifest {
             realm_id: realm.clone(),
             governance_generation: 0,
             final_stream_heads_digest: Hash::new(
@@ -4095,7 +4083,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
             count(
                 &pool,
                 "SELECT COUNT(*) AS count FROM realm_bootstrap_current_states \
-             WHERE realm_id=$1 AND state_family='realm_history_access' AND value='\"since_join\"'",
+             WHERE realm_id=$1 AND state_family='realm_settings' AND value->'history_access'='\"since_join\"'",
                 &realm_id,
             )
             .await,
@@ -5162,8 +5150,6 @@ async fn exercise_flat_topics(
                 serde_json::to_value(StrandCreatePayload {
                     initial_placement: None,
                     object: chat,
-                    participant_authority_digest: None,
-                    audience_revision: None,
                 })
                 .unwrap(),
                 Cites::Participant(binding),
@@ -5178,16 +5164,10 @@ async fn exercise_flat_topics(
         (head, first, second, chat_id, space)
     })
     .await;
-    let digest = |value: &serde_json::Value| {
-        arkret_wire::Hash::new(arkret_canonical::sha256_digest(
-            arkret_canonical::canonical_json_bytes(value).unwrap(),
-        ))
-        .unwrap()
-    };
     let mut head = boxed_source(|| async {
     let initial = current(pool, &chat_id).await;
     assert!(initial.get("topic").is_none());
-    let stale = digest(&initial);
+    let stale = head.commit.commit_id.clone();
     for (actor, topic, rank) in [(founder, first.clone(), "a0"), (peer, second.clone(), "a1")] {
         let payload = StrandPatchPayload::for_topic(
             chat_id.clone(),
@@ -5195,7 +5175,7 @@ async fn exercise_flat_topics(
                 space_id: topic.clone(),
                 rank: rank.into(),
             }),
-            digest(&current(pool, &chat_id).await),
+            head.commit.commit_id.clone(),
         )
         .unwrap();
         let request = boxed_source(|| {
@@ -5340,12 +5320,9 @@ async fn exercise_flat_topics(
             .unwrap();
         head = archive.authority_commit;
         assert_eq!(current(pool, &chat_id).await["state"], "active");
-        let unset = StrandPatchPayload::for_topic(
-            chat_id.clone(),
-            None,
-            digest(&current(pool, &chat_id).await),
-        )
-        .unwrap();
+        let unset =
+            StrandPatchPayload::for_topic(chat_id.clone(), None, head.commit.commit_id.clone())
+                .unwrap();
         let clear = boxed_source(|| {
             sourced_cited(
                 pair,
@@ -5678,6 +5655,9 @@ async fn claim_peer_package(
     use coland_storage::MlsKeyPackageStore;
     let guard = pair.peer_guard.as_ref();
     let (endpoint, auth_ref, device, agent_method) = match &package.endpoint {
+        MlsEndpointIdentity::RealmDevice { .. } => {
+            panic!("direct conversation fixture requires account actors")
+        }
         MlsEndpointIdentity::HumanDevice { device_id, .. } => {
             let guard = guard.expect("actual accepted Human peer selector");
             assert_eq!(device_id.as_str(), guard.device_id);
@@ -5848,7 +5828,7 @@ async fn claim_peer_package(
         claim_id: claim_id.to_string(),
         keypackage_ref: package.keypackage_ref.to_string(),
         actor_id: pair.peer_actor(),
-        principal_id: pair.peer.principal_id.clone(),
+        principal_id: Some(pair.peer.principal_id.clone()),
         device_id: device,
         agent_id: agent_method
             .as_ref()

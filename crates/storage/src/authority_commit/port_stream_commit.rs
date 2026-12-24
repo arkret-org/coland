@@ -52,47 +52,10 @@ pub trait StreamCommitPort: Send + Sync {
         event_id: &arkret_wire::EventId,
     ) -> PersistenceResult<Option<CommittedEventRecord>>;
 
-    async fn due_join_timeouts(
-        &self,
-        local: &arkret_wire::DidCoreId,
-        after: &str,
-    ) -> PersistenceResult<
-        Vec<(
-            arkret_wire::ActorId,
-            arkret_wire::RealmId,
-            arkret_wire::MlsJoinTimeoutCompensation,
-        )>,
-    >;
 
-    async fn resolve_join_finality(
-        &self,
-        request: &arkret_wire::MlsJoinFinalityRequestBody,
-        local: &arkret_wire::DidCoreId,
-        method: &arkret_wire::DidUrl,
-        sign: &(dyn for<'bytes> Fn(&'bytes [u8]) -> PersistenceResult<String> + Sync),
-    ) -> PersistenceResult<arkret_wire::MlsJoinFinalityResponseBody>;
 
-    async fn compensation_activation(
-        &self,
-        realm: &arkret_wire::RealmId,
-        join: &arkret_wire::StreamCommitId,
-    ) -> PersistenceResult<Option<MembershipCompensationActivation>>;
 
-    async fn accepted_compensation(
-        &self,
-        unit: &arkret_models_kernel::authority_commit::MembershipCompensationUnitSubmission,
-    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>>;
 
-    async fn commit_compensation(
-        &self,
-        unit: &arkret_models_kernel::authority_commit::MembershipCompensationUnitSubmission,
-        source: &MembershipCompensationExecutorSource,
-        local: &arkret_wire::DidCoreId,
-        signer: MembershipCompensationSigner<'_>,
-        operation: &arkret_wire::LocalOperationId,
-    ) -> PersistenceResult<
-        arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome,
-    >;
 
     async fn committed_event_by_commit_id(
         &self,

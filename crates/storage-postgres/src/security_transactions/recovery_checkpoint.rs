@@ -55,16 +55,18 @@ pub(crate) async fn verify_agent_archive(
         realm,
     )
     .await?;
+    let prior=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
+        WHERE c.realm_id=$1 AND c.stream_position<$2 AND c.stream_ref=$3 AND e.state='committed'
+        AND e.kind='ak.agent.key.authorize' AND e.envelope->'actor_id'=$4)) AS payload")
+        .bind::<Text,_>(realm.as_str()).bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(invalid)?)
+        .bind::<Jsonb,_>(serde_json::json!(commit.stream_ref)).bind::<Jsonb,_>(serde_json::json!(authorization.actor_id))
+        .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    if prior.payload.as_bool()!=Some(true){return Err(invalid("replacement lacks a prior authorization"));}
     if authorization
         .executed_by
         .as_ref()
         .and_then(arkret_wire::ActorId::as_account_id)
         != Some(owner)
-        || authorization
-            .as_agent_key_authorize()
-            .map_err(invalid)?
-            .supersedes
-            .is_empty()
         || commit.stream_position >= original.commit.stream_position
         || commit.committed_at > original.commit.committed_at
         || progress.pcr_cut.event_id != authorization.event_id
@@ -212,7 +214,6 @@ pub(crate) async fn accept(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use arkret_models_crypto::{
         ContentEndpoint, ContentRecoveryCheckpoint, HistoryRecoveryProgress,
     };
@@ -220,6 +221,8 @@ mod tests {
         AccountId, ActorId, BlobRef, CommittedEventRef, DidCoreId, DidUrl, EndpointId, EventId,
         RealmId, StreamCommitId, StreamRef,
     };
+
+    use super::*;
 
     #[test]
     fn agent_archive_requires_native_checkpoint_signature_and_exact_runtime() {

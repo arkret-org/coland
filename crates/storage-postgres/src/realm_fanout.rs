@@ -300,19 +300,18 @@ pub(crate) fn plaintext_message(event: &arkret_wire::Event) -> bool {
     ) && !event.payload.contains_key("encrypted_content")
 }
 
-/// The Stations a `realm_plaintext_visible_services` current value names as
+/// The Stations a `realm_settings` current value names as
 /// private plaintext services for message content at `commit_at`.
 pub(crate) fn plaintext_message_service_ids(
     value: &Value,
     commit_at: arkret_canonical::Timestamp,
 ) -> Vec<String> {
     let Ok(payload) = serde_json::from_value::<
-        arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
+        Vec<arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleService>,
     >(value.clone()) else {
         return Vec::new();
     };
     payload
-        .services
         .into_iter()
         .filter(|service| {
             service.visibility
@@ -334,9 +333,9 @@ async fn plaintext_message_services(
     commit_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Vec<String>> {
     let Some(row) = sql_query(
-        "SELECT b.value FROM realm_bootstrap_current_states b \
+        "SELECT b.value->'plaintext_visible_services' AS value FROM realm_bootstrap_current_states b \
          JOIN stream_commits c ON c.commit_id=b.current_commit_id \
-         WHERE b.realm_id=$1 AND b.state_family='realm_plaintext_visible_services' \
+         WHERE b.realm_id=$1 AND b.state_family='realm_settings' \
            AND c.realm_id=b.realm_id AND c.stream_position=b.current_stream_position \
            AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=b.realm_id",
     )
@@ -884,37 +883,7 @@ pub(crate) async fn plan_realm_fanout_in_connection(
         item.join_grant = winning
             .as_ref()
             .and_then(|(recipient, digest)| (recipient == &station).then(|| digest.clone()));
-        let request = if arkret_models_kernel::authority_commit::uses_compensation_delegation(event)
-        {
-            use arkret_models_collaboration::authority_commit::{
-                PeerRegisteredAtomicUnit, PeerRegisteredAtomicUnitRequestBody,
-            };
-            use arkret_models_kernel::authority_commit::{
-                MembershipCompensationFederationSubmission, MembershipCompensationUnitKind,
-                RegisteredAtomicUnitBranch,
-            };
-            PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(
-                PeerRegisteredAtomicUnitRequestBody {
-                    branch: RegisteredAtomicUnitBranch::RegisteredAtomicUnit,
-                    endpoint_auth_bundles: crate::endpoint_authority::stream_bundles(
-                        conn,
-                        &[arkret_wire::CommittedEventView::Full(
-                            arkret_wire::CommittedEventFullView {
-                                event: event.clone(),
-                                commit: commit.clone(),
-                            },
-                        )],
-                    )
-                    .await?,
-                    unit: PeerRegisteredAtomicUnit::MembershipCompensation(
-                        MembershipCompensationFederationSubmission {
-                            unit_kind: MembershipCompensationUnitKind::MembershipCompensation,
-                            committed_event: item,
-                        },
-                    ),
-                },
-            )
-        } else {
+        let request = {
             PeerAuthoritySubmitRequestBody::CommittedReplication(
                 PeerCommittedReplicationRequestBody {
                     endpoint_auth_bundles: crate::endpoint_authority::stream_bundles(

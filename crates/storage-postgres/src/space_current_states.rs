@@ -437,15 +437,14 @@ pub(crate) async fn commit_space_update_in_connection(
             "Space update target is not active",
         ));
     }
-    if let Some(expected) = &payload.expected_state_digest {
-        let actual = arkret_wire::CurrentSelector::Space {
-            space_id: payload.space_id.clone(),
-        }
-        .state_digest(&current.realm_id, &row.value)
-        .map_err(PersistenceError::database)?;
-        if expected != &actual {
-            return Err(reject("Space expected_state_digest differs from current"));
-        }
+    if payload
+        .expected_commit_id
+        .as_ref()
+        .is_some_and(|expected| expected.as_str() != row.current_commit_id)
+    {
+        return Err(PersistenceError::Conflict(
+            "cas_conflict: target revision changed".into(),
+        ));
     }
     let patch = &payload.patch;
     let mut post = patch

@@ -7,7 +7,7 @@ use arkret_models_kernel::account_status::{
     AccountStatusReceipt, AccountStatusRecord, UnsignedAccountStatusReceipt,
     UnsignedAccountStatusRecord,
 };
-use arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest;
+use arkret_models_kernel::authority_commit::PrivateHandoffManifest;
 use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::*;
 use arkret_models_kernel::objects::account_status::AccountStatus;
@@ -40,7 +40,7 @@ struct FrozenOrg {
     fixture: OrganizationFixture,
     holder: AccountId,
     receiver: DidCoreId,
-    manifest: ManagementPrivateHandoffManifest,
+    manifest: PrivateHandoffManifest,
     bytes: Vec<u8>,
 }
 

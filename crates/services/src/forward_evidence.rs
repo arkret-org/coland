@@ -22,7 +22,7 @@ pub fn verify_genesis_replay(
             ServiceError::SchemaViolation("Genesis requires inline public material".into())
         })?;
         material.decode_for_event(event).map_err(|error| match error.error_code() {
-            Some(ErrorCode::DigestMismatch) => ServiceError::Conflict("duplicate_conflict: Genesis public material differs from the accepted original".into()),
+            Some(ErrorCode::SchemaViolation) => ServiceError::Conflict("duplicate_conflict: Genesis public material differs from the accepted original".into()),
             _ => wire_refusal(error),
         })?;
     }

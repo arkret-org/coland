@@ -89,7 +89,7 @@ pub trait MembershipPort: Send + Sync {
         actor: &arkret_wire::ActorId,
     ) -> PersistenceResult<bool>;
 
-    /// The Realm's current `realm_plaintext_visible_services` declaration in
+    /// The Realm's current `realm_settings` declaration in
     /// this Station's accepted state, backed like
     /// [`Self::accepted_current_member_joined`]: by its held Realm-stream
     /// Commit, or on a member Station by the anchored bootstrap snapshot.
@@ -98,7 +98,7 @@ pub trait MembershipPort: Send + Sync {
         realm_id: &arkret_wire::RealmId,
     ) -> PersistenceResult<
         Option<
-            arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
+            Vec<arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleService>,
         >,
     >;
 

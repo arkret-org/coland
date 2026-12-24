@@ -9,20 +9,6 @@ use salvo::extract::QueryParam;
 
 use super::*;
 
-pub(crate) fn sign_audience(
-    state: &AppState,
-) -> impl Fn(
-    arkret_models_collaboration::sidecar::SidecarAudienceUnsigned,
-) -> coland_storage::PersistenceResult<
-    arkret_models_collaboration::sidecar::SidecarAudienceState,
-> + '_ {
-    move |unsigned| {
-        unsigned
-            .into_authenticated_view(&state.service_core_id())
-            .map_err(coland_storage::PersistenceError::wire_validation)
-    }
-}
-
 fn sidecar_create_denied() -> AppError {
     AppError::capability_denied("Sidecar creation denied")
         .with_reason_code(arkret_wire::ReasonCode::SIDECAR_CREATE_DENIED)
@@ -132,7 +118,7 @@ pub(super) async fn ensure_sidecar(
     let sidecar_view = Box::new(
         state
             .authority_commits()
-            .sidecar_views_for_controller(&owner, source.as_ref(), &device, &sign_audience(state))
+            .sidecar_views_for_controller(&owner, source.as_ref(), &device)
             .await
             .map_err(ensure_error)?
             .into_iter()
@@ -146,21 +132,8 @@ pub(super) async fn ensure_sidecar(
     let mut claimed_agent_keypackages = Vec::new();
     for claim in body.body.confirmed_agent_claim_requests.iter().flatten() {
         if sidecar_view.sidecar.id != target
-            || sidecar_view.audience_state.confirmation_pending
-            || sidecar_view
-                .mls_context
-                .as_ref()
-                .is_none_or(|ctx| ctx.mls_group_id != claim.mls_group_id)
+            || sidecar_view.mls_context.mls_group_id != claim.mls_group_id
             || claim.service_binding.destination_id.as_str() != state.service_id()
-            || !sidecar_view
-                .participant_authority
-                .agents()
-                .iter()
-                .any(|agent| {
-                    agent.agent_account_id.station_id == owner.station_id
-                        && Some(&agent.agent_account_id.principal_id)
-                            == claim.target_agent_id.as_ref()
-                })
         {
             return Err(sidecar_create_denied());
         }
@@ -223,7 +196,7 @@ pub(super) async fn get_sidecar(
     let device = controller_device(&session)?;
     let view = state
         .authority_commits()
-        .sidecar_views_for_controller(&owner, None, &device, &sign_audience(state))
+        .sidecar_views_for_controller(&owner, None, &device)
         .await
         .map_err(ensure_error)?
         .into_iter()
@@ -269,7 +242,6 @@ pub(super) async fn list_sidecars(
                     &controller_account_id,
                     source_realm_id.as_ref(),
                     &device,
-                    &sign_audience(state),
                 )
                 .await
                 .map_err(|error| AppError::internal(error.to_string()))
@@ -288,12 +260,7 @@ pub(super) async fn list_sidecars(
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
     let current = state
         .authority_commits()
-        .sidecar_views_for_controller(
-            &controller_account_id,
-            source_realm_id.as_ref(),
-            &device,
-            &sign_audience(state),
-        )
+        .sidecar_views_for_controller(&controller_account_id, source_realm_id.as_ref(), &device)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
     if page

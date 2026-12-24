@@ -41,6 +41,10 @@ async fn archive_and_freeze_are_reversible_without_reopening_a_terminal_realm() 
         .await
         .unwrap();
     let actor = creator_account(&unit);
+    let actions = [
+        arkret_wire::CapabilityActionId::RealmArchive.as_str(),
+        arkret_wire::CapabilityActionId::RealmFreeze.as_str(),
+    ];
     let mut head = lifecycle_future(|| {
         invite_grant_request(
             &pool,
@@ -48,28 +52,22 @@ async fn archive_and_freeze_are_reversible_without_reopening_a_terminal_realm() 
             &unit,
             unit.transactions[0].event.event_id.as_str(),
             &actor,
-            &["ak.realm.archive", "ak.realm.freeze"],
+            &actions,
         )
     })
     .await;
     lifecycle_future(|| uow.commit_event(head.clone()))
         .await
         .unwrap();
-    for (close, reopen, selector, field) in [
-        (
-            arkret_wire::EventKind::RealmFreeze,
-            arkret_wire::EventKind::RealmUnfreeze,
-            arkret_wire::CurrentSelector::RealmFreeze,
-            "frozen",
-        ),
-        (
-            arkret_wire::EventKind::RealmArchive,
-            arkret_wire::EventKind::RealmRestore,
-            arkret_wire::CurrentSelector::RealmArchive,
-            "archived",
-        ),
-    ] {
-        head = realm_event_request_as(&head, &actor, close, serde_json::json!({}));
+    let mut lifecycle_basis: Option<arkret_wire::StreamCommitId> = None;
+    for field in ["frozen", "archived"] {
+        let selector = arkret_wire::CurrentSelector::RealmLifecycle;
+        head = realm_event_request_as(
+            &head,
+            &actor,
+            arkret_wire::EventKind::RealmLifecycleSet,
+            serde_json::json!({"expected_commit_id":lifecycle_basis,"frozen":field=="frozen","archived":field=="archived"}),
+        );
         head = lifecycle_future(|| source_if_human(&pool, head)).await;
         lifecycle_future(|| uow.commit_event(head.clone()))
             .await
@@ -91,7 +89,13 @@ async fn archive_and_freeze_are_reversible_without_reopening_a_terminal_realm() 
             event_row_count(&pool, blocked.authority_commit.event.event_id.as_str()).await,
             0
         );
-        head = realm_event_request_as(&head, &actor, reopen, serde_json::json!({}));
+        head = realm_event_request_as(
+            &head,
+            &actor,
+            arkret_wire::EventKind::RealmLifecycleSet,
+            serde_json::json!({"expected_commit_id":head.authority_commit.commit.commit_id,"frozen":false,"archived":false}),
+        );
+        lifecycle_basis = Some(head.authority_commit.commit.commit_id.clone());
         head = lifecycle_future(|| source_if_human(&pool, head)).await;
         lifecycle_future(|| uow.commit_event(head.clone()))
             .await
@@ -155,6 +159,10 @@ async fn terminal_child_consumer_case() {
         .await
         .unwrap();
     let actor = creator_account(&unit);
+    let actions = [
+        arkret_wire::CapabilityActionId::RealmArchive.as_str(),
+        arkret_wire::CapabilityActionId::RealmFreeze.as_str(),
+    ];
     let grant = lifecycle_future(|| {
         invite_grant_request(
             &pool,
@@ -162,7 +170,7 @@ async fn terminal_child_consumer_case() {
             &unit,
             unit.transactions[0].event.event_id.as_str(),
             &actor,
-            &["ak.realm.archive", "ak.realm.freeze"],
+            &actions,
         )
     })
     .await;
@@ -190,23 +198,29 @@ async fn terminal_child_consumer_case() {
         .into_iter()
         .find_map(|row| match row {
             arkret_wire::CurrentState::Value {
-                selector: arkret_wire::CurrentSelector::RealmPlaintextVisibleServices,
+                selector: arkret_wire::CurrentSelector::RealmSettings,
                 value,
                 ..
-            } => Some(value),
+            } => Some(value["plaintext_visible_services"].clone()),
             _ => None,
         })
         .unwrap();
     let mut restored_policy = initial_policy;
-    for service in restored_policy["services"].as_array_mut().unwrap() {
+    for service in restored_policy.as_array_mut().unwrap() {
         service["purposes"] = serde_json::json!(["restored signed policy"]);
     }
-    for policy in [serde_json::json!({"services":[]}), restored_policy] {
+    for policy in [serde_json::json!([]), restored_policy] {
         let change = realm_event_request_as(
             &strand,
             &actor,
-            arkret_wire::EventKind::RealmPlaintextVisibleServices,
-            policy.clone(),
+            arkret_wire::EventKind::RealmSettingsUpdate,
+            coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
+                &pool,
+                &strand.authority_commit,
+                "plaintext_visible_services",
+                policy.clone(),
+            )
+            .await,
         );
         let change = lifecycle_future(|| source_if_human(&pool, change)).await;
         lifecycle_future(|| uow.commit_event(change.clone()))
@@ -218,8 +232,8 @@ async fn terminal_child_consumer_case() {
             .unwrap()
             .unwrap();
         assert!(material.current_state_entries.iter().any(|row| matches!(row,
-            arkret_wire::CurrentState::Value { selector:arkret_wire::CurrentSelector::RealmPlaintextVisibleServices, revision, value, .. }
-                if value == &policy && revision.commit_id == change.authority_commit.commit.commit_id)));
+arkret_wire::CurrentState::Value {selector:arkret_wire::CurrentSelector::RealmSettings,revision,value,..}
+if value["plaintext_visible_services"]==policy && revision.commit_id==change.authority_commit.commit.commit_id)));
         strand = change;
     }
     let mut spaces = Vec::new();
@@ -430,18 +444,32 @@ async fn terminal_child_consumer_case() {
             arkret_wire::EventKind::RealmTombstone,
             serde_json::json!({"reason":"again", "successor_realm_id":"ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb"}),
         ),
-        (arkret_wire::EventKind::RealmRestore, serde_json::json!({})),
-        (arkret_wire::EventKind::RealmUnfreeze, serde_json::json!({})),
         (
-            arkret_wire::EventKind::RealmPolicyBundle,
-            serde_json::json!({"policy_revision":2,"federation_policy":"open"}),
+            arkret_wire::EventKind::RealmLifecycleSet,
+            serde_json::json!({"expected_commit_id":null,"archived":false,"frozen":false}),
+        ),
+        (
+            arkret_wire::EventKind::RealmSettingsUpdate,
+            coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
+                &pool,
+                &strand.authority_commit,
+                "policy_components",
+                serde_json::json!({"policy_revision":2,"federation_policy":"open"}),
+            )
+            .await,
         ),
         (arkret_wire::EventKind::CapabilityGrant, grant_payload),
         (
-            arkret_wire::EventKind::RealmPlaintextVisibleServices,
-            serde_json::json!({"services":[{
+            arkret_wire::EventKind::RealmSettingsUpdate,
+            coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
+                &pool,
+                &strand.authority_commit,
+                "plaintext_visible_services",
+                serde_json::json!([{
             "service_id":actor.station_id,"service_kind":"station","purposes":["post terminal"],
-            "data_classes":["message_content"],"visibility":"private_plaintext"}]}),
+"data_classes":["message_content"],"visibility":"private_plaintext"}]),
+            )
+            .await,
         ),
         (
             arkret_wire::EventKind::CapabilityRevoke,

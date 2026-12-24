@@ -4,7 +4,7 @@ use arkret_canonical::Timestamp;
 use arkret_identifiers::{BackupId, EventId};
 use arkret_models_crypto::{
     AccountKeyBackupUnlockProof, BackupKind, KeyBackup, KeyBackupKdfName, KeyBackupRecipientMethod,
-    KeysBackupsDeleteRequestBody, KeysBackupsUnlockRequestBody, RecoveryPolicy,
+    KeysBackupsEraseRequestBody, KeysBackupsUnlockRequestBody, RecoveryPolicy,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -23,7 +23,60 @@ use crate::wire::{KeyBackupPutStatus, KeysBackupsPage, KeysBackupsReplaceRespons
 mod delete;
 mod handlers;
 mod listing;
-mod native;
+fn storage_error(error: coland_storage::PersistenceError) -> AppError {
+    use coland_storage::ConflictCode;
+    if let coland_storage::PersistenceError::SchemaViolation(detail) = &error {
+        return crate::app_error!(SchemaViolation, detail.clone());
+    }
+    match error.conflict_code() {
+        Some(ConflictCode::RecipientQueueAtCapacity) => {
+            crate::app_error!(QuotaExceeded, error.to_string())
+        }
+        Some(ConflictCode::CapabilityDenied) => {
+            crate::app_error!(CapabilityDenied, error.to_string())
+        }
+        Some(ConflictCode::RealmFrozen) => crate::app_error!(FailedPrecondition, error.to_string()),
+        Some(ConflictCode::EpochUpdateRequired) => {
+            crate::app_error!(FailedPrecondition, error.to_string())
+                .with_reason_code(arkret_wire::ReasonCode::EPOCH_UPDATE_REQUIRED)
+        }
+        Some(ConflictCode::SeriesChainBroken) => {
+            crate::app_error!(FailedPrecondition, error.to_string())
+                .with_reason_code(arkret_wire::ReasonCode::SERIES_CHAIN_BROKEN)
+        }
+        Some(ConflictCode::SeriesSeqNotMonotonic) => {
+            crate::app_error!(FailedPrecondition, error.to_string())
+                .with_reason_code(arkret_wire::ReasonCode::SERIES_SEQ_NOT_MONOTONIC)
+        }
+        Some(ConflictCode::SeriesPredecessorNotFound) => {
+            crate::app_error!(FailedPrecondition, error.to_string())
+                .with_reason_code(arkret_wire::ReasonCode::SERIES_PREDECESSOR_NOT_FOUND)
+        }
+        Some(ConflictCode::DuplicateConflict) => {
+            crate::app_error!(DuplicateConflict, error.to_string())
+        }
+        Some(ConflictCode::SchemaViolation) => {
+            crate::app_error!(SchemaViolation, error.to_string())
+        }
+        Some(ConflictCode::SignatureInvalid) => {
+            crate::app_error!(SignatureInvalid, error.to_string())
+        }
+        Some(ConflictCode::DeviceUnauthorized) => {
+            crate::app_error!(EndpointRevokedOrFenced, error.to_string())
+        }
+        Some(ConflictCode::DeviceGenerationFenced) => {
+            crate::app_error!(EndpointRevokedOrFenced, error.to_string())
+        }
+        Some(ConflictCode::DeviceRevoked) => {
+            crate::app_error!(EndpointRevokedOrFenced, error.to_string())
+        }
+        Some(ConflictCode::FailedPrecondition) => {
+            crate::app_error!(FailedPrecondition, error.to_string())
+        }
+        Some(ConflictCode::TemporarilyUnavailable) => crate::app_error!(TemporarilyUnavailable, error.to_string()),
+        _ => AppError::internal(error.to_string()),
+    }
+}
 mod sidecar;
 mod unlock;
 mod validation;
@@ -37,7 +90,7 @@ use validation::*;
 pub(super) fn protocol_router() -> Router {
     Router::new()
         .push(Router::with_path("keys/backups/{backup_id}").put(put_key_backup))
-        .push(Router::with_path("keys/backups/{backup_id}/erase").post(delete_key_backup))
+        .push(Router::with_path("keys/backups/erase").post(delete_key_backup))
         .push(
             // key-management.md §7.8.1 step 1: the server mints every freshness
             // value for a high-risk delete. Without this endpoint the deletion command
@@ -67,27 +120,6 @@ fn local_backup_actor(
         })?,
         state.service_core_id(),
     )))
-}
-
-/// Serving-layer checks of one planned SecurityRotation replacement envelope:
-/// the closed body, encryption, KDF, domain separation and ciphertext digest,
-/// the recovery-policy reference and a recovery-public-key recipient, as the
-/// self PUT applies them. Identity, signer, current authorization, signature
-/// and series chain are rechecked by the upload storage unit at the locked
-/// PCR cut.
-pub(in crate::routing) async fn validate_rotation_replacement_backup(
-    state: &AppState,
-    value: &Value,
-) -> Result<(), AppError> {
-    let backup: KeyBackup = serde_json::from_value(value.clone())
-        .map_err(|error| schema_error(format!("invalid replacement backup envelope: {error}")))?;
-    validate_key_backup_body_typed(&backup.backup_id, &backup.actor_id, &backup)?;
-    enforce_recovery_policy_ref_typed(state, "", &backup).await?;
-    if backup.encryption.recipient_method == KeyBackupRecipientMethod::RecoveryPublicKey {
-        validate_current_recovery_recipient(state, &backup, arkret_canonical::Timestamp::now())
-            .await?;
-    }
-    Ok(())
 }
 
 fn backup_actor_matches(backup: &Value, actor_id: &arkret_wire::ActorId) -> bool {
@@ -368,7 +400,7 @@ mod tests {
 
         body["encryption"]["hpke_suite"] = json!("ak.hpke_p256_aead_aes256gcm.v1");
         let err = validate_key_backup_body(BACKUP_ID, ACTOR, &body).unwrap_err();
-        assert_eq!(err.code, ErrorCode::UnsupportedHpkeSuite);
+        assert_eq!(err.code, ErrorCode::Unsupported);
     }
 
     #[test]
@@ -745,7 +777,7 @@ mod tests {
         );
         let err = validate_series_genesis_shape_typed(&backup)
             .expect_err("genesis envelope carrying `supersedes_id` must be series_chain_broken");
-        assert_eq!(err.code, ErrorCode::Conflict);
+        assert_eq!(err.code, ErrorCode::FailedPrecondition);
         assert_eq!(err.http_status(), StatusCode::CONFLICT);
         assert_eq!(
             err.reason_code.as_deref(),
@@ -774,7 +806,7 @@ mod tests {
         let err = validate_series_genesis_shape_typed(&backup).expect_err(
             "genesis envelope carrying `supersedes_digest` must be series_chain_broken",
         );
-        assert_eq!(err.code, ErrorCode::Conflict);
+        assert_eq!(err.code, ErrorCode::FailedPrecondition);
         assert_eq!(err.http_status(), StatusCode::CONFLICT);
         assert_eq!(
             err.reason_code.as_deref(),

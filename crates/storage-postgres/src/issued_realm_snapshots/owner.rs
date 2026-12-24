@@ -1,7 +1,6 @@
 //! Native H issuance for the controller's private Sidecar stream.
 use arkret_wire::{
-    CommitStreamHead, DidCoreId, RealmId, RealmSnapshotId, RealmSnapshotPurpose,
-    RealmStateSnapshot, StreamRef,
+    CommitStreamHead, DidCoreId, RealmId, RealmSnapshotId, RealmStateSnapshot, StreamRef,
 };
 use coland_storage::{
     AccountContentDeliveryGuard as _, OwnerSidecarHistoryReader, RealmStateSnapshotMaterial,
@@ -171,69 +170,6 @@ async fn agent_cut(
     Ok(effective.then_some((cut, at)))
 }
 
-pub(crate) async fn audience(
-    pool: &PgPool,
-    reader: &OwnerSidecarHistoryReader,
-    stream: &StreamRef,
-    issuer: &DidCoreId,
-) -> PersistenceResult<Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>> {
-    let mut conn = pg_conn(pool).await?;
-    conn.transaction::<_, PgTransactionError, _>(async |conn| {
-        sql_query(preparation_isolation(Some(reader)))
-            .execute(&mut *conn)
-            .await?;
-        let pcr =
-            crate::human_account_identity::human_realm_in_connection(conn, reader.controller())
-                .await?;
-        qualify(conn, reader, &pcr, issuer).await?;
-        Ok(audience_in_connection(conn, reader, stream).await?)
-    })
-    .await
-    .map_err(PgTransactionError::into_persistence)
-}
-
-/// Caller has qualified the owner/Agent on this transaction's native PCR cut.
-pub(super) async fn audience_in_connection(
-    conn: &mut AsyncPgConnection,
-    reader: &OwnerSidecarHistoryReader,
-    stream: &StreamRef,
-) -> PersistenceResult<Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>> {
-    let rejected = || undisclosable("private audience is not available");
-    let StreamRef::Realm { realm_id } = stream else {
-        return Err(rejected());
-    };
-    let (cut, at) = if reader.agent_credentials().is_some() {
-        agent_cut(conn, reader, stream)
-            .await?
-            .ok_or_else(rejected)?
-    } else {
-        if crate::sidecar_authority_cut::private_id(conn, &stream.scope_ref())
-            .await?
-            .as_ref()
-            != Some(realm_id)
-        {
-            return Err(rejected());
-        }
-        let project = crate::sidecar_authority_cut::source_project(conn, realm_id).await?;
-        match crate::sidecar_authority_cut::locked_cut_with_time(
-            conn,
-            &project,
-            realm_id,
-            reader.controller(),
-        )
-        .await
-        {
-            Ok((Some(cut), at)) => (cut, at),
-            // Historical access survives the loss of current project authority.
-            Ok((None, _)) | Err(PersistenceError::Conflict(_)) => return Ok(None),
-            Err(error) => return Err(error),
-        }
-    };
-    crate::sidecar_authority_cut::locked_audience(conn, cut, at)
-        .await
-        .map(Some)
-}
-
 pub(super) fn verify_signed(
     reader: &OwnerSidecarHistoryReader,
     snapshot: &RealmStateSnapshot,
@@ -258,7 +194,7 @@ pub(super) fn verify_signed(
         arkret_wire::DetachedSignatureContext::RealmSnapshot,
     )?;
     snapshot
-        .validate_purpose()
+        .validate_coverage()
         .map_err(|_| undisclosable("invalid historical source or signing proof"))
 }
 
@@ -531,8 +467,7 @@ pub(crate) async fn stream_listing(
     )))
 }
 
-/// Hold one delivery cut for exact private evidence. The PCR creation requires
-/// a live reservation. Sidecar-stream selectors require a currently readable Full row.
+/// Verify private evidence and current disclosure together at delivery.
 pub(crate) async fn originals(
     pool: &PgPool,
     reader: &OwnerSidecarHistoryReader,
@@ -556,17 +491,22 @@ pub(crate) async fn originals(
         if !agent_effective(held.connection(), reader, &stream).await? {
             continue;
         }
-        let reservations=sql_query("SELECT s.snapshot_json,r.expires_at_ms FROM realm_state_snapshot_window_reservations r
-            JOIN realm_state_snapshots s USING(snapshot_id) JOIN realm_state_snapshot_issuances i ON i.snapshot_id=s.snapshot_id AND i.account_id=r.account_id
-            WHERE s.realm_id=$1 AND r.account_id=$2 AND r.stream_key=$3 AND r.expires_at_ms>$4 AND s.snapshot_json->>'snapshot_kind'='stream_history'
-              AND s.snapshot_json#>'{history_basis,stream_ref}'=$5
-            ORDER BY r.expires_at_ms DESC,s.snapshot_id FOR SHARE OF r,i,s")
-            .bind::<Text,_>(private_realm.as_str()).bind::<Text,_>(&account).bind::<Text,_>(crate::authority_commit::stream_key(&stream)?)
-            .bind::<crate::BigInt,_>(arkret_canonical::Timestamp::now().as_millisecond())
-            .bind::<Jsonb,_>(serde_json::json!(stream))
-            .load::<ReservedSnapshotRow>(held.connection()).await.map_err(PersistenceError::database)?;
+        let issued = sql_query(
+            "SELECT s.snapshot_json FROM realm_state_snapshots s
+            JOIN realm_state_snapshot_issuances i USING(snapshot_id)
+            WHERE s.realm_id=$1 AND i.account_id=$2
+            ORDER BY i.issued_at DESC,s.snapshot_id LIMIT $3 FOR SHARE OF i,s",
+        )
+        .bind::<Text, _>(private_realm.as_str())
+        .bind::<Text, _>(&account)
+        .bind::<crate::BigInt, _>(
+            coland_storage::MAX_ISSUED_SNAPSHOTS_PER_ACCOUNT_COVERAGE,
+        )
+        .load::<SnapshotJsonRow>(held.connection())
+        .await
+        .map_err(PersistenceError::database)?;
         let mut checked = std::collections::BTreeSet::new();
-        for row in reservations {
+        for row in issued {
             let Ok(signed) =
                 crate::issued_realm_snapshots::load_pages(held.connection(), row.snapshot_json)
                     .await
@@ -583,10 +523,6 @@ pub(crate) async fn originals(
             }
             let create = verify_creation(held.connection(), reader, &signed).await?;
             if let Some(key) = creation_signer(held.connection(), &create).await? {
-                let deadline = arkret_canonical::Timestamp::from_millisecond(row.expires_at_ms)
-                    .ok()
-                    .ok_or_else(|| undisclosable("invalid reservation deadline"))?;
-                expiry = expiry.min(deadline);
                 originals.push((create, key));
                 break;
             }
@@ -816,8 +752,6 @@ pub(super) async fn window_material(
         let mut preview = RealmStateSnapshotMaterial {
             realm_id: request.realm_id.clone(),
             governance_generation: 0,
-            purpose: RealmSnapshotPurpose::StreamHistory,
-            history_basis: None,
             current_state_entries: Vec::new(),
             visible_stream_heads: Vec::new(),
             retention_and_history_floor: arkret_wire::RetentionAndHistoryFloor {
@@ -937,13 +871,9 @@ pub(super) async fn retained(
     issuer: &DidCoreId,
 ) -> PersistenceResult<()> {
     verify_signed(reader, snapshot)?;
-    let basis = snapshot
-        .history_basis
-        .as_ref()
-        .ok_or_else(|| undisclosable("missing private history basis"))?;
-    if &basis.account_id != reader.account() {
-        return Err(undisclosable("owner history belongs to another Account"));
-    }
+    let [basis] = snapshot.visible_stream_heads.as_slice() else {
+        return Err(undisclosable("missing unique private stream head"));
+    };
     let checked = crate::boxed_future(|| {
         crate::snapshot_disclosure_gate::owner_history_material(
             conn,
@@ -978,13 +908,11 @@ pub(crate) async fn by_ref(
     let found = sql_query(
         "SELECT s.snapshot_json FROM realm_state_snapshots s
         JOIN realm_state_snapshot_issuances i USING(snapshot_id)
-        WHERE s.snapshot_id=$1 AND i.account_id=$2 AND s.snapshot_json->>'snapshot_kind'='stream_history'
-        AND s.realm_id=$3 AND s.snapshot_json#>'{history_basis,stream_ref}'=$4",
+        WHERE s.snapshot_id=$1 AND i.account_id=$2 AND s.realm_id=$3",
     )
     .bind::<Text, _>(id.as_str())
     .bind::<Text, _>(account_key(reader.account())?)
     .bind::<Text, _>(private_realm.as_str())
-    .bind::<Jsonb, _>(serde_json::json!(stream))
     .get_result::<SnapshotJsonRow>(held.connection())
     .await
     .optional()
@@ -1001,28 +929,10 @@ pub(crate) async fn by_ref(
         return Err(undisclosable("stored history coordinates differ"));
     }
 
-    if reader.agent_credentials().is_some() {
-        let basis = snapshot
-            .history_basis
-            .as_ref()
-            .ok_or_else(|| undisclosable("missing recipient history basis"))?;
-        #[derive(QueryableByName)]
-        struct Deadline {
-            #[diesel(sql_type = crate::BigInt)]
-            expires_at_ms: i64,
-        }
-        let active=sql_query("SELECT expires_at_ms FROM realm_state_snapshot_window_reservations WHERE snapshot_id=$1 AND account_id=$2 AND stream_key=$3 AND expires_at_ms>$4 ORDER BY expires_at_ms DESC LIMIT 1 FOR SHARE")
-            .bind::<Text,_>(id.as_str()).bind::<Text,_>(account_key(reader.account())?).bind::<Text,_>(crate::authority_commit::stream_key(&basis.stream_ref)?).bind::<crate::BigInt,_>(arkret_canonical::Timestamp::now().as_millisecond())
-            .get_result::<Deadline>(held.connection()).await.optional().map_err(PersistenceError::database)?;
-        let Some(active) = active else {
-            held.finish().await?;
-            return Ok(None);
-        };
-        expiry = expiry.min(
-            arkret_canonical::Timestamp::from_millisecond(active.expires_at_ms)
-                .ok()
-                .ok_or_else(|| undisclosable("invalid reservation deadline"))?,
-        );
+    if !matches!(snapshot.visible_stream_heads.as_slice(), [head] if &head.stream_ref == stream) {
+        return Err(undisclosable(
+            "private snapshot does not cover the requested stream",
+        ));
     }
     retained(held.connection(), reader, &snapshot, issuer).await?;
     held.probe().await?;
@@ -1032,35 +942,12 @@ pub(crate) async fn by_ref(
     )))
 }
 
-pub(super) async fn candidate(
-    conn: &mut AsyncPgConnection,
-    reader: &OwnerSidecarHistoryReader,
-    snapshot: &RealmStateSnapshot,
-    stream: &StreamRef,
-    anchor: &CommitStreamHead,
-    issuer: &DidCoreId,
-) -> PersistenceResult<Option<RealmStateSnapshot>> {
-    if snapshot.purpose != RealmSnapshotPurpose::StreamHistory
-        || !snapshot.history_basis.as_ref().is_some_and(|b| {
-            &b.stream_ref == stream
-                && b.anchor_commit_ref == anchor.commit_id
-                && b.anchor_position == anchor.stream_position
-        })
-    {
-        return Ok(None);
-    }
-    match retained(conn, reader, snapshot, issuer).await {
-        Ok(()) => Ok(Some(snapshot.clone())),
-        Err(PersistenceError::SchemaViolation(_)) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
 /// The DB locks fence writers, but a deadline can pass between frame
 /// validation and the transport's final synchronous handoff.
-async fn audience_deadline(
+async fn agent_delivery_deadline(
     conn: &mut AsyncPgConnection,
-    current: &arkret_models_collaboration::sidecar::SidecarAudienceUnsigned,
+    current: &arkret_models_collaboration::sidecar::SidecarParticipantAuthorityCut,
+    checked_at: arkret_canonical::Timestamp,
     reader: &OwnerSidecarHistoryReader,
     expires_at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<arkret_canonical::Timestamp> {
@@ -1079,9 +966,9 @@ async fn audience_deadline(
           WHERE a.realm_id=$4 AND a.service_id<>$5)) AS until")
         .bind::<diesel::sql_types::Timestamptz,_>(expires_at)
         .bind::<Text,_>(current.realm_id.as_str())
-        .bind::<diesel::sql_types::Timestamptz,_>(current.issued_at)
+        .bind::<diesel::sql_types::Timestamptz,_>(checked_at)
         .bind::<Text,_>(project.as_str())
-        .bind::<Text,_>(current.governance_station_id.as_str())
+        .bind::<Text,_>(current.controller_account_id.station_id.as_str())
         .bind::<diesel::sql_types::Uuid,_>(crate::project_head::clock_basis())
         .bind::<diesel::sql_types::BigInt,_>(crate::project_head::ticks())
         .bind::<diesel::sql_types::Timestamptz,_>(arkret_canonical::Timestamp::now())
@@ -1093,7 +980,7 @@ async fn audience_deadline(
         .into_iter()
         .flat_map(|p| [p.not_before, p.expires_at])
         .flatten()
-        .filter(|boundary| *boundary > current.issued_at)
+        .filter(|boundary| *boundary > checked_at)
         .fold(row.until, std::cmp::min))
 }
 
@@ -1133,26 +1020,18 @@ pub(crate) async fn guard_frame(
     {
         return Err(rejected());
     }
-    let mut current = match windows.as_slice() {
-        [window] => {
-            crate::boxed_future(|| {
-                audience_in_connection(held.connection(), reader, &window.stream_ref)
+    let mut expiry = expiry;
+    if reader.agent_credentials().is_some() {
+        for window in windows {
+            let (cut, checked_at) =
+                crate::boxed_future(|| agent_cut(held.connection(), reader, &window.stream_ref))
+                    .await?
+                    .ok_or_else(rejected)?;
+            expiry = crate::boxed_future(|| {
+                agent_delivery_deadline(held.connection(), &cut, checked_at, reader, expiry)
             })
-            .await?
+            .await?;
         }
-        _ => None,
-    };
-    let expiry = if let Some(cut) = &current {
-        crate::boxed_future(|| audience_deadline(held.connection(), cut, reader, expiry)).await?
-    } else {
-        expiry
-    };
-    // The signature timestamp is frozen at preparation, not a change to access.
-    if let (Some(current), Some(frozen)) = (&mut current, &publication.audience_state) {
-        current.issued_at = frozen.issued_at;
-    }
-    if current != publication.audience_state {
-        return Err(rejected());
     }
     let mut heads = Vec::new();
     let mut entries = Vec::new();
@@ -1207,11 +1086,10 @@ pub(crate) async fn guard_frame(
                 return Err(rejected());
             }
         } else {
-            let rows=sql_query("SELECT s.snapshot_json FROM realm_state_snapshots s JOIN realm_state_snapshot_issuances i USING(snapshot_id) WHERE s.realm_id=$1 AND i.account_id=$2 AND s.snapshot_json->>'snapshot_kind'='stream_history' AND s.snapshot_json->'history_basis'->'stream_ref'=$3 AND s.snapshot_json->'visible_stream_heads' @> $4 ORDER BY i.issued_at DESC LIMIT $5")
+            let rows=sql_query("SELECT s.snapshot_json FROM realm_state_snapshots s JOIN realm_state_snapshot_issuances i USING(snapshot_id) WHERE s.realm_id=$1 AND i.account_id=$2 AND s.snapshot_json->'visible_stream_heads' @> $3 ORDER BY i.issued_at DESC LIMIT $4")
             .bind::<Text,_>(private_realm.as_str()).bind::<Text,_>(account_key(reader.account())?)
-            .bind::<Jsonb,_>(serde_json::to_value(&window.stream_ref).map_err(PersistenceError::database)?)
             .bind::<Jsonb,_>(serde_json::to_value([&head]).map_err(PersistenceError::database)?)
-            .bind::<crate::BigInt,_>(coland_storage::MAX_UNRESERVED_ISSUED_SNAPSHOTS_PER_ACCOUNT_COVERAGE)
+            .bind::<crate::BigInt,_>(coland_storage::MAX_ISSUED_SNAPSHOTS_PER_ACCOUNT_COVERAGE)
             .load::<SnapshotJsonRow>(held.connection()).await.map_err(PersistenceError::database)?;
             let mut found = false;
             for row in rows {
@@ -1257,31 +1135,6 @@ pub(crate) async fn guard_frame(
                         entries.push(r);
                     }
                 }
-            }
-        }
-        if let Some(basis) = &window.window_start_basis {
-            let cursor = detail
-                .window_snapshot_cursor
-                .as_ref()
-                .ok_or_else(rejected)?;
-            let row=sql_query("SELECT s.snapshot_json FROM realm_state_snapshot_window_reservations r JOIN realm_state_snapshots s USING(snapshot_id) WHERE r.window_cursor=$1 AND r.account_id=$2 AND r.stream_key=$3 AND r.snapshot_id=$4 AND r.expires_at_ms>$5 AND s.realm_id=$6")
-               .bind::<Text,_>(cursor).bind::<Text,_>(account_key(reader.account())?).bind::<Text,_>(crate::authority_commit::stream_key(&window.stream_ref)?)
-               .bind::<Text,_>(basis.snapshot_ref.as_str()).bind::<crate::BigInt,_>(arkret_canonical::Timestamp::now().as_millisecond()).bind::<Text,_>(private_realm.as_str())
-               .get_result::<SnapshotJsonRow>(held.connection()).await.optional().map_err(PersistenceError::database)?.ok_or_else(rejected)?;
-            let old: RealmStateSnapshot =
-                crate::issued_realm_snapshots::load_pages(held.connection(), row.snapshot_json)
-                    .await
-                    .map_err(|_| undisclosable("invalid retained snapshot"))?;
-            retained(held.connection(), reader, &old, issuer).await?;
-            let signed = old.history_basis.as_ref().ok_or_else(rejected)?;
-            if signed.stream_ref != window.stream_ref
-                || signed.anchor_position != basis.anchor_position
-                || signed.anchor_commit_ref != basis.anchor_commit_ref
-                || basis.governance_generation != old.governance_generation
-                || basis.accepted_dependency_refs.as_deref()
-                    != Some(signed.accepted_dependency_refs.as_slice())
-            {
-                return Err(rejected());
             }
         }
     }

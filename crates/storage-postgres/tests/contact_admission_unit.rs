@@ -10,8 +10,7 @@
 
 use arkret_canonical::Timestamp;
 use arkret_models_collaboration::contact_operations::{
-    ContactPeer, ContactProducerSigner, ContactRound, GlareConcurrencyAttestation,
-    OutgoingRequestState, OutgoingSlotAbsenceTranscript, RequestAcceptanceReceipt,
+    ContactPeer, ContactProducerSigner, ContactRound, RequestAcceptanceReceipt,
 };
 use arkret_models_collaboration::governance::peer_contact::{
     ContactIntroductionEvidence, PeerContactAddress,
@@ -331,10 +330,9 @@ fn confirmed_request_receipt(
 }
 
 /// Bob's normal response to `requested`, planned against its current row.
-/// `edit` rewrites the frozen absence observation before the unit is built.
 async fn response(
     requested: &Requested,
-    edit: impl FnOnce(&mut OutgoingSlotAbsenceTranscript),
+    edit: impl FnOnce(&mut ContactRequestSlotState),
 ) -> EventCommitRequest {
     let request_event = &requested.request.authority_commit.event;
     let accepted_at = requested.row.updated_at + SignedDuration::from_secs(1);
@@ -355,18 +353,6 @@ async fn response(
         arkret_canonical::domain_prefixed_canonical_sha256("ak.contact.round.v1", &round).unwrap(),
     )
     .unwrap();
-    let mut absence = OutgoingSlotAbsenceTranscript {
-        trust_domain_id: arkret_wire::TrustDomainId::new("ak:trust_domain:contact.test").unwrap(),
-        request_event_ref: request_event.event_id.clone(),
-        sorted_pair_member_ids: pair,
-        request_slot_owner: bob().contact_actor_id(),
-        contact_round_id: contact_round_id.clone(),
-        predecessor_event_ref: None,
-        revision: 1,
-        observed_at: arkret_canonical::normalize_timestamp_canonical(accepted_at),
-        outgoing_request_state: OutgoingRequestState::Absent,
-    };
-    edit(&mut absence);
     let mut unit = contact_request(
         &requested.pool,
         &requested.responder_guard,
@@ -392,9 +378,8 @@ async fn response(
         &alice(),
         ContactCompletionAction::Response {
             request_receipt: Box::new(receipt),
-            absence: Box::new(absence.clone()),
         },
-        absence.observed_at,
+        arkret_canonical::normalize_timestamp_canonical(accepted_at),
     );
     let mut row = requested.row.clone();
     row.status = "accepted".to_owned();
@@ -412,6 +397,7 @@ async fn response(
             request_event_ref: request_event.event_id.clone(),
         }),
     });
+    edit(row.request_slot_states.last_mut().unwrap());
     unit.contact_projection = Some(ContactProjectionCommit {
         completion_intent: Some(response_intent),
         record: Box::new(row),
@@ -688,24 +674,24 @@ async fn wrong_revision_foreign_slot_and_lost_row_cas_refuse_with_zero_writes() 
 
     // A revision naming anything but the slot prefix plus the consumed request.
     let stale = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [3_u8; 32]);
-    let wrong_revision = response(&requested, |absence| {
-        absence.request_event_ref = stale.clone();
+    let wrong_revision = response(&requested, |slot| {
+        slot.head_event_ref = stale.clone();
     })
     .await;
     assert!(uow.commit_event(wrong_revision.clone()).await.is_err());
     assert_zero_writes(&requested, &wrong_revision).await;
 
     // The requester's slot is not the responder's CAS observation.
-    let foreign_slot = response(&requested, |absence| {
-        absence.request_slot_owner = alice().contact_actor_id();
+    let foreign_slot = response(&requested, |slot| {
+        slot.owner_id = alice().contact_actor_id();
     })
     .await;
     assert!(uow.commit_event(foreign_slot.clone()).await.is_err());
     assert_zero_writes(&requested, &foreign_slot).await;
 
     // A predecessor or sequence the slot never accepted.
-    let skipped = response(&requested, |absence| {
-        absence.revision = 2;
+    let skipped = response(&requested, |slot| {
+        slot.version = 2;
     })
     .await;
     assert!(uow.commit_event(skipped.clone()).await.is_err());
@@ -792,22 +778,24 @@ async fn moved_contact_row_retries_the_frozen_event_but_consumed_slot_still_conf
 }
 
 #[tokio::test]
-async fn glare_choice_refuses_stale_rejection_without_advancing_the_slot() {
-    use coland_domain::identity::ContactRequestChoice;
-    for select_glare in [false, true] {
+async fn opposing_requests_require_the_exact_current_incoming_candidate() {
+    for stale in [false, true] {
         let database = TestDatabase::lease().await;
         let mut requested = Box::pin(requested(&database)).await;
-        let reverse = Box::pin(reverse_request(&mut requested)).await;
+        Box::pin(reverse_request(&mut requested)).await;
         let incoming = confirmed_request_receipt(
             &requested.request_intent,
             requested.request_intent.accepted_at().unwrap(),
         );
-        let outgoing = confirmed_request_receipt(&reverse, reverse.accepted_at().unwrap());
         let contacts = PgContactStore {
             pool: requested.pool.clone(),
         };
         let prior = requested.row.updated_at;
-        requested.row.request_receipts = vec![incoming.clone(), outgoing.clone()];
+        requested.row.request_receipts = if stale {
+            vec![]
+        } else {
+            vec![incoming.clone()]
+        };
         requested.row.updated_at += SignedDuration::from_micros(1);
         assert!(
             contacts
@@ -816,10 +804,8 @@ async fn glare_choice_refuses_stale_rejection_without_advancing_the_slot() {
                 .unwrap()
         );
         let mut planned = Box::pin(rejection(&requested, &incoming)).await;
-        let original =
-            arkret_canonical::canonical_json_bytes(&planned.authority_commit.event).unwrap();
         let uow = PgEventCommitUnitOfWork::new(requested.pool.clone());
-        if !select_glare {
+        if !stale {
             assert!(
                 uow.commit_event(planned)
                     .await
@@ -828,93 +814,7 @@ async fn glare_choice_refuses_stale_rejection_without_advancing_the_slot() {
             );
             continue;
         }
-
-        let receipts = [incoming.clone(), outgoing.clone()];
-        let round = ContactRound::glare_from_request_receipts(&receipts).unwrap();
-        let ContactRound::Glare { requests, .. } = &round else {
-            unreachable!()
-        };
-        let observed_at = planned
-            .contact_projection
-            .as_ref()
-            .unwrap()
-            .completion_intent
-            .as_ref()
-            .unwrap()
-            .accepted_at()
-            .unwrap();
-        let attestation = GlareConcurrencyAttestation::sign_with(
-            outgoing.core.trust_domain_id.clone(),
-            outgoing.core.initial_contact_round_id.clone(),
-            round.compute_id().unwrap(),
-            outgoing.core.revision,
-            outgoing.core.request_event_ref.clone(),
-            bob().contact_actor_id(),
-            outgoing.core.issuer_id.clone(),
-            alice().contact_actor_id(),
-            requests
-                .each_ref()
-                .map(|request| request.request_acceptance_receipt_digest.clone()),
-            observed_at,
-            |bytes| sign_contact_fixture(bytes, observed_at),
-        )
-        .unwrap();
-        let prior = requested.row.updated_at;
-        let own = requested
-            .row
-            .request_slot_states
-            .iter_mut()
-            .find(|state| state.owner_id == bob().contact_actor_id())
-            .unwrap();
-        assert_eq!(own.version, outgoing.core.revision);
-        assert_eq!(own.head_event_ref, outgoing.core.request_event_ref);
-        assert!(
-            matches!(&own.request_choice, Some(ContactRequestChoice::Open {request_event_ref}) if request_event_ref == &outgoing.core.request_event_ref)
-        );
-        own.request_choice = Some(ContactRequestChoice::Glare {
-            request_event_ref: outgoing.core.request_event_ref.clone(),
-            counterpart_event_ref: incoming.core.request_event_ref.clone(),
-        });
-        requested
-            .row
-            .current_state
-            .local_glare_attestations
-            .push(attestation);
-        requested.row.updated_at = observed_at;
-        assert!(
-            contacts
-                .put_if_updated_at(prior, &requested.row)
-                .await
-                .unwrap()
-        );
-
-        let error = uow.commit_event(planned.clone()).await.unwrap_err();
-        assert!(
-            error.to_string().contains("contact_lineage_conflict"),
-            "durable glare must be permanent, not a private-source retry: {error}"
-        );
-        assert!(
-            !error.to_string().contains("temporarily_unavailable"),
-            "{error}"
-        );
-        assert_zero_writes(&requested, &planned).await;
-        // Even a refreshed private timestamp cannot reopen the consumed choice.
-        let projection = planned.contact_projection.as_mut().unwrap();
-        projection.expected_updated_at = Some(requested.row.updated_at);
-        projection.record.updated_at = requested.row.updated_at + SignedDuration::from_micros(1);
-        assert_eq!(
-            arkret_canonical::canonical_json_bytes(&planned.authority_commit.event).unwrap(),
-            original
-        );
-        let error = uow.commit_event(planned.clone()).await.unwrap_err();
-        assert!(
-            error.to_string().contains("contact_lineage_conflict"),
-            "{error}"
-        );
-        assert!(
-            error.to_string().contains("glare choice is durable"),
-            "{error}"
-        );
+        assert!(uow.commit_event(planned.clone()).await.is_err());
         assert_zero_writes(&requested, &planned).await;
     }
 }

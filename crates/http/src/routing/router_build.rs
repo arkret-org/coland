@@ -806,11 +806,11 @@ mod tests {
         assert!(!response.status_code.unwrap().is_success());
         assert_ne!(
             problem["type"],
-            "https://arkret.org/problems/unrecognized_endpoint"
+            "https://arkret.org/problems/not_found"
         );
         assert_ne!(
             problem["type"],
-            "https://arkret.org/problems/unsupported_operation_version"
+            "https://arkret.org/problems/unsupported"
         );
     }
 

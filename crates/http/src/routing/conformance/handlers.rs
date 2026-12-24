@@ -258,7 +258,7 @@ struct ProjectionEventDiagnostic {
 fn encode_reject_for_vector(vector: &str) -> Option<(ErrorCode, &'static str)> {
     if vector.contains("reject_malformed_json") {
         Some((
-            ErrorCode::JsonInvalid,
+            ErrorCode::InvalidRequest,
             "vector requests malformed-JSON reject",
         ))
     } else if vector.contains("reject_noncanonical_numbers") {
@@ -618,7 +618,7 @@ pub async fn query(
     };
     if offset > rows.len() {
         return Err(crate::app_error!(
-            CursorInvalid,
+            InvalidRequest,
             "query cursor offset is beyond the result set"
         ));
     }
@@ -950,12 +950,12 @@ const CONFORMANCE_QUERY_CURSOR_TTL_MS: i64 = 60 * 60 * 1000;
 
 fn conformance_cursor_error(error: CursorAuthorityError) -> AppError {
     match error {
-        CursorAuthorityError::ParamInvalid(message) => crate::app_error!(CursorInvalid, message),
+        CursorAuthorityError::ParamInvalid(message) => crate::app_error!(InvalidRequest, message),
         CursorAuthorityError::Expired => {
-            crate::app_error!(CursorExpired, "cursor has expired")
+            crate::app_error!(StreamResyncRequired, "cursor has expired")
         }
         CursorAuthorityError::IntegrityInvalid => {
-            crate::app_error!(CursorIntegrityInvalid, "cursor integrity check failed",)
+            crate::app_error!(StreamResyncRequired, "cursor integrity check failed",)
         }
     }
 }

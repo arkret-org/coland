@@ -13,11 +13,9 @@ fn operation(kind: impl AsRef<str>, payload: Value) -> Operation {
     )
 }
 
-fn root_digest(state: &ProjectionState) -> String {
-    arkret_canonical::canonical_sha256(state.realm_authority_root(REALM).unwrap()).unwrap()
-}
+const ROOT_COMMIT: &str = "ak:stream_commit:AaE8e4n3nA8AyIlk8Sh9_DhbS-5fInpC8DrDoA81pxI-";
 
-fn transfer_operation(expected_state_digest: String) -> Operation {
+fn transfer_operation() -> Operation {
     use arkret_models_crypto::realm_owner_transfer::{
         RealmOwnerTransferAcceptanceIntent, RealmOwnerTransferPatch,
         RealmOwnerTransferUnsignedPayload,
@@ -34,7 +32,7 @@ fn transfer_operation(expected_state_digest: String) -> Operation {
         },
         actor_id: account_actor(OWNER),
         payload_without_successor_acceptance: RealmOwnerTransferUnsignedPayload {
-            expected_state_digest: arkret_wire::Hash::new(expected_state_digest).unwrap(),
+            expected_commit_id: Some(ROOT_COMMIT.parse().unwrap()),
             patch: RealmOwnerTransferPatch {
                 controller_actor_id: account_actor(SUCCESSOR),
             },
@@ -63,7 +61,7 @@ fn transfer_operation(expected_state_digest: String) -> Operation {
     .expect("fixture acceptance must verify before testing domain state");
     let unsigned = intent.payload_without_successor_acceptance;
     let payload = RealmOwnerTransferPayload {
-        expected_state_digest: unsigned.expected_state_digest,
+        expected_commit_id: unsigned.expected_commit_id,
         patch: unsigned.patch,
         successor_acceptance: acceptance,
     };
@@ -141,7 +139,7 @@ fn transfer_changes_only_controller_and_epoch() {
     let before_epoch = controller_epoch(&state);
     let before_generation = authority_generation(&state);
     let before_anchor = state.realm_authority_root(REALM).unwrap()["authority_event_id"].clone();
-    let transfer = transfer_operation(root_digest(&state));
+    let transfer = transfer_operation();
     let effect = state
         .apply_realm_authority_transition(&transfer, arkret_wire::EventKind::RealmOwnerTransfer);
     assert!(matches!(effect, ProjectionEffect::RealmLifecycle { .. }));
@@ -158,9 +156,9 @@ fn transfer_changes_only_controller_and_epoch() {
 }
 
 #[test]
-fn transfer_rejects_nonmember_and_stale_expected_state() {
+fn transfer_rejects_nonmember_and_replaced_controller() {
     let mut state = state_with_successor();
-    let transfer = transfer_operation(root_digest(&state));
+    let transfer = transfer_operation();
     let mut control = state_with_successor();
     assert!(matches!(
         control.apply_realm_authority_transition(
@@ -185,14 +183,14 @@ fn transfer_rejects_nonmember_and_stale_expected_state() {
 
     let mut state = state_with_successor();
     let mut advanced = state.realm_authority_root(REALM).unwrap().clone();
-    advanced["authority_generation"] = serde_json::json!("1");
+    advanced["controller_actor_id"] = serde_json::json!(account_actor(SUCCESSOR));
     state.set_realm_facet(REALM, facet::REALM_AUTHORITY_ROOT, advanced.clone());
     let stale = state
         .apply_realm_authority_transition(&transfer, arkret_wire::EventKind::RealmOwnerTransfer);
     assert!(matches!(
-        stale,
-        ProjectionEffect::Rejected { reason } if reason == "realm_authority_root_conflict"
-    ));
+            stale,
+    ProjectionEffect::Rejected { reason } if reason == "realm_authority_controller_mismatch"
+        ));
     assert_eq!(state.realm_authority_root(REALM), Some(&advanced));
 }
 
@@ -204,7 +202,7 @@ fn reset_replaces_the_anchor_and_generation_preserving_controller() {
     let reset_event = operation(
         arkret_wire::EventKind::RealmAuthorityReset,
         serde_json::json!({
-            "expected_state_digest": root_digest(&state),
+            "expected_commit_id":ROOT_COMMIT,
             "sender": OWNER
         }),
     );
@@ -283,7 +281,7 @@ fn successor_counter_overflow_fails_closed_without_mutation() {
         &operation(
             arkret_wire::EventKind::RealmAuthorityReset,
             serde_json::json!({
-                "expected_state_digest": root_digest(&state),
+                "expected_commit_id":ROOT_COMMIT,
                 "sender": OWNER
             }),
         ),
@@ -313,7 +311,7 @@ fn numeric_authority_generation_is_refused_without_mutation() {
         &operation(
             arkret_wire::EventKind::RealmAuthorityReset,
             serde_json::json!({
-                "expected_state_digest": arkret_canonical::canonical_sha256(&root).unwrap(),
+            "expected_commit_id": ROOT_COMMIT,
                 "sender": OWNER,
             }),
         ),

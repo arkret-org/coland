@@ -255,7 +255,7 @@ fn stage(
 ) -> EventCommitRequest {
     let mut payload = json!({"strand_id":strand,"stage":value});
     if let Some(expected) = expected {
-        payload["expected_stage"] = json!(expected);
+        payload["expected_commit_id"] = json!(expected);
     }
     next_request(
         previous,
@@ -315,7 +315,7 @@ async fn case_stage_initial_cas_concurrent_winner_and_noop_revision_are_durable(
             &discussion.head.authority_commit,
             &discussion.strand_id,
             "planned",
-            None,
+            Some(&initial.current_commit_id),
             1,
         ),
     ))
@@ -332,7 +332,10 @@ async fn case_stage_initial_cas_concurrent_winner_and_noop_revision_are_durable(
         planned.current_commit_id,
         first.authority_commit.commit.commit_id.as_str()
     );
-    for expected in [None, Some("draft")] {
+    for expected in [
+        Some(initial.current_commit_id.as_str()),
+        Some(discussion.head.authority_commit.commit.commit_id.as_str()),
+    ] {
         assert_refused(
             &pool,
             &discussion.strand_id,
@@ -347,7 +350,7 @@ async fn case_stage_initial_cas_concurrent_winner_and_noop_revision_are_durable(
                 ),
             ))
             .await,
-            "expected_stage",
+            "cas_conflict",
         )
         .await;
     }
@@ -357,7 +360,7 @@ async fn case_stage_initial_cas_concurrent_winner_and_noop_revision_are_durable(
             &first.authority_commit,
             &discussion.strand_id,
             "in_progress",
-            Some("planned"),
+            Some(&planned.current_commit_id),
             3,
         ),
     ))
@@ -368,7 +371,7 @@ async fn case_stage_initial_cas_concurrent_winner_and_noop_revision_are_durable(
             &first.authority_commit,
             &discussion.strand_id,
             "blocked",
-            Some("planned"),
+            Some(&planned.current_commit_id),
             3,
         ),
     ))
@@ -407,16 +410,22 @@ async fn case_stage_initial_cas_concurrent_winner_and_noop_revision_are_durable(
             &winner.authority_commit,
             &discussion.strand_id,
             value,
-            Some(value),
+            Some(&won.current_commit_id),
             4,
         ),
     ))
     .await;
     uow.commit_event(noop.clone()).await.unwrap();
     let settled = current(&pool, &discussion.strand_id).await;
+    let mut expected = won.value.clone();
+    let tx = &noop.authority_commit;
+    expected["updated_at"] = json!(arkret_canonical::format_timestamp_canonical(
+        tx.event.created_at.max(tx.commit.committed_at)
+    ));
+    expected["updated_by"] = json!(tx.event.actor_id);
     assert_eq!(
-        settled.value, won.value,
-        "same stage preserves all semantic and audit timestamps"
+        settled.value, expected,
+        "same stage preserves stage_changed_at while advancing audit metadata"
     );
     assert_eq!(
         settled.current_stream_position,
@@ -553,7 +562,7 @@ async fn case_archive_restore_fsm_and_accepting_time_replay_do_not_diverge() {
                 &archive.authority_commit,
                 &discussion.strand_id,
                 "done",
-                None,
+                Some(archive.authority_commit.commit.commit_id.as_str()),
                 1,
             ),
         ))
@@ -625,7 +634,7 @@ async fn case_transition_actor_realm_and_scope_refusals_leave_no_durable_footpri
             previous,
             EventKind::StrandStageSet,
             actor,
-            json!({"strand_id":discussion.strand_id,"stage":"done"}),
+            json!({"strand_id":discussion.strand_id,"stage":"done","expected_commit_id":previous.commit.commit_id}),
             previous.commit.committed_at + jiff::SignedDuration::from_secs(1),
         );
         let request = Box::pin(ordinary_realm::source_request(&pool, request)).await;
@@ -648,7 +657,13 @@ async fn case_transition_actor_realm_and_scope_refusals_leave_no_durable_footpri
         &discussion.strand_id,
         Box::pin(ordinary_realm::source_request(
             &pool,
-            stage(previous, &other.strand_id, "done", None, 2),
+            stage(
+                previous,
+                &other.strand_id,
+                "done",
+                Some(previous.commit.commit_id.as_str()),
+                2,
+            ),
         ))
         .await,
         "target",
@@ -657,11 +672,11 @@ async fn case_transition_actor_realm_and_scope_refusals_leave_no_durable_footpri
     let event = ordinary_realm::event(
         EventKind::StrandStageSet,
         arkret_wire::ScopeRef::Realm {
-            realm_id: arkret_wire::RealmId::from_event_id(&previous.event.event_id),
+            realm_id: discussion.realm_id(),
         },
         previous.event.actor_id.signing_principal_id().unwrap(),
         &ordinary_realm::station(),
-        json!({"strand_id":discussion.strand_id,"stage":"done"}),
+        json!({"strand_id":discussion.strand_id,"stage":"done","expected_commit_id":previous.commit.commit_id}),
         previous.commit.committed_at + jiff::SignedDuration::from_secs(3),
     );
     let request = ordinary_realm::request_for_event(
@@ -669,7 +684,10 @@ async fn case_transition_actor_realm_and_scope_refusals_leave_no_durable_footpri
         event,
         previous.commit.committed_at + jiff::SignedDuration::from_secs(3),
     );
-    let request = Box::pin(ordinary_realm::source_request(&pool, request)).await;
+    let mut request = Box::pin(ordinary_realm::source_request(&pool, request)).await;
+    request.authority_commit.commit.stream_ref =
+        other.head.authority_commit.commit.stream_ref.clone();
+    ordinary_realm::seal_final_commit(&mut request.authority_commit.commit);
     // The malformed request's Event scope does not match its Realm Commit;
     // either transaction validation or the writer must reject it before writes.
     Box::pin(assert_independent_scope_schema_refused(&pool, request)).await;
@@ -713,7 +731,7 @@ async fn foreign_station_stage_request(
         previous,
         EventKind::StrandStageSet,
         ActorId::account(account.clone()),
-        json!({"strand_id":strand,"stage":"done"}),
+        json!({"strand_id":strand,"stage":"done","expected_commit_id":previous.commit.commit_id}),
         previous.commit.committed_at + jiff::SignedDuration::from_secs(1),
     );
     let mut request = Box::pin(ordinary_realm::source_request(&origin_pool, request)).await;
@@ -773,7 +791,17 @@ async fn case_transition_update_fault_rolls_back_event_commit_and_current_togeth
         let request = if kind == EventKind::StrandStageSet {
             Box::pin(ordinary_realm::source_request(
                 &pool,
-                stage(&previous, &discussion.strand_id, "done", None, 1),
+                stage(
+                    &previous,
+                    &discussion.strand_id,
+                    "done",
+                    Some(
+                        &current(&pool, &discussion.strand_id)
+                            .await
+                            .current_commit_id,
+                    ),
+                    1,
+                ),
             ))
             .await
         } else {

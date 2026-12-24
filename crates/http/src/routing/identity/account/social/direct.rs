@@ -205,7 +205,6 @@ pub(crate) fn direct_founding_authority_from_contact(
         ContactRound::Normal {
             request_event_ref, ..
         } => request_event_ref,
-        ContactRound::Glare { requests, .. } => &requests[0].request_event_ref,
     };
     let author = initial
         .round
@@ -217,9 +216,6 @@ pub(crate) fn direct_founding_authority_from_contact(
     Ok(match &initial.round.contact_round {
         ContactRound::Normal { .. } => Authority::Normal {
             request_author_actor_id: author,
-        },
-        ContactRound::Glare { .. } => Authority::Glare {
-            first_request_author_actor_id: author,
         },
     })
 }

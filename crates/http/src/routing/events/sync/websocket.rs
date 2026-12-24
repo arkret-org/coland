@@ -743,24 +743,7 @@ async fn current_delivery(
                     .next_position
                     .checked_sub(entry.committed_events.len() as u64)
                     .ok_or(ErrorCode::SchemaViolation)?;
-                let audience_state = state
-                    .authority_commits()
-                    .owner_sidecar_audience(&reader, &window.stream_ref, &state.service_core_id())
-                    .await
-                    .map_err(|_| ErrorCode::CapabilityDenied)?;
-                if pos.sidecar_audience
-                    != audience_state
-                        .as_ref()
-                        .map(coland_storage::SidecarAudienceCut::from)
-                    || audience_state.as_ref().is_some_and(|a| {
-                        &a.realm_id != sidecar_id
-                            || a.governance_station_id != state.service_core_id()
-                    })
-                {
-                    return Err(ErrorCode::CapabilityDenied);
-                }
                 let publication = coland_storage::OwnerSidecarWindowPublication {
-                    audience_state,
                     account: account.clone(),
                     realm,
                     cursor: pos.window_cursor.as_str().to_owned(),
@@ -995,7 +978,7 @@ fn problem_code(response: &Response) -> ErrorCode {
         401 => ErrorCode::Unauthenticated,
         403 => ErrorCode::CapabilityDenied,
         429 => ErrorCode::RateLimited,
-        400 => ErrorCode::ParamInvalid,
+        400 => ErrorCode::InvalidRequest,
         409 => ErrorCode::StreamResyncRequired,
         _ => ErrorCode::TemporarilyUnavailable,
     }
@@ -1489,7 +1472,7 @@ async fn connection_inner(
                     WebSocketClientIngress::SelectorRefused {channel_id,error}=>{
                         if credential.is_none()||challenge.is_some(){return WebSocketCloseCode::ProtocolError;}
                         if used.len()>=MAX_USED_CHANNEL_IDS {return WebSocketCloseCode::PolicyViolation;}
-                        let frame=if used.insert(channel_id.clone()){WebSocketServerFrame::ChannelError {channel_id:channel_id.clone(),error}}else{channel_error(&channel_id,ErrorCode::Conflict)};
+                        let frame=if used.insert(channel_id.clone()){WebSocketServerFrame::ChannelError {channel_id:channel_id.clone(),error}}else{channel_error(&channel_id,ErrorCode::FailedPrecondition)};
                         channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);
                         if let Err(code)=send(socket,&mut outgoing,&frame).await{return code;}
                         if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}
@@ -1516,7 +1499,7 @@ async fn connection_inner(
                         let Some(current)=credential.as_ref() else{return WebSocketCloseCode::ProtocolError;};
                         if challenge.is_some(){return WebSocketCloseCode::ProtocolError;}
                         if used.len()>=MAX_USED_CHANNEL_IDS {return WebSocketCloseCode::PolicyViolation;}
-                        let error=if !used.insert(channel_id.clone()){Some(ErrorCode::Conflict)}
+                        let error=if !used.insert(channel_id.clone()){Some(ErrorCode::FailedPrecondition)}
                             else if drain_deadline.is_some(){Some(ErrorCode::TemporarilyUnavailable)}
                             else if channels.len()>=MAX_CHANNELS as usize || (operation_id!=WebSocketOperationId::CommittedEventStreamSubscribe && channels.values().any(|channel|channel.operation==operation_id)){Some(ErrorCode::RateLimited)}
                             else if crate::routing::events::require_agent_session_scope(&current.session,operation_id.as_str()).is_err(){Some(ErrorCode::CapabilityDenied)}else{None};
@@ -1796,15 +1779,15 @@ mod tests {
     fn invalid_cursor_channel_failure_keeps_its_structured_code() {
         assert_eq!(
             cursor_channel_error_code(super::super::cursor::SyncCursorError::Invalid("bad cursor")),
-            ErrorCode::CursorInvalid
+            ErrorCode::InvalidRequest
         );
         assert_eq!(
-            channel_problem_code(ErrorCode::ParamInvalid, None),
-            ErrorCode::ParamInvalid
+            channel_problem_code(ErrorCode::InvalidRequest, None),
+            ErrorCode::InvalidRequest
         );
         assert_eq!(
-            channel_problem_code(ErrorCode::CursorExpired, None),
-            ErrorCode::CursorExpired
+            channel_problem_code(ErrorCode::StreamResyncRequired, None),
+            ErrorCode::StreamResyncRequired
         );
     }
 

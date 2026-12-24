@@ -15,24 +15,6 @@ impl ForwardPort for PgAuthorityCommitStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
-    async fn prepare_content_backup_source(
-        &self,
-        event: &arkret_wire::Event,
-        issuer: &arkret_wire::DidCoreId,
-        destination: &arkret_wire::DidCoreId,
-        verification_method: &arkret_wire::DidUrl,
-        public_evidence: Option<&coland_storage::ContentBackupSourcePublicEvidence>,
-    ) -> PersistenceResult<arkret_models_crypto::ContentBackupSourceDraft> {
-        crate::content_backup_source::prepare(
-            &self.pool,
-            event,
-            issuer,
-            destination,
-            verification_method,
-            public_evidence,
-        )
-        .await
-    }
 
     async fn retain_forwarded_submission(
         &self,

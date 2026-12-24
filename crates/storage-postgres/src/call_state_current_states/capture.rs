@@ -1169,7 +1169,7 @@ async fn require_ready_producer(
                  JOIN stream_commits c ON c.realm_id=m.realm_id AND c.commit_id=m.current_commit_id
                     AND c.stream_position=m.current_stream_position AND c.stream_ref=m.source_stream_ref
                  JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
-                 WHERE m.realm_id=$1 AND e.kind='ak.realm.media_service'")
+                 WHERE m.realm_id=$1 AND e.kind='ak.realm.settings.update' AND e.envelope->'payload'->'settings'->'media_service'=m.value")
                 .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).get_result::<Source>(&mut *conn)
                 .await.optional().map_err(PersistenceError::database)?
                 .ok_or_else(|| conflict("Current capture media assignment cannot be resolved"))?;

@@ -44,7 +44,6 @@ pub(crate) async fn admit_forwarded(
         || event.executed_by.is_some()
         || request.event_submission.approval_signatures.is_some()
         || request.mls_group_state_material.is_some()
-        || request.content_backup_sources.is_some()
     {
         return Err(ServiceError::SchemaViolation(
             "native PCR forward does not bind the independently accepted holder inception".into(),
@@ -172,6 +171,7 @@ pub(crate) async fn submit_self(
             | EventKind::RealmGovernanceStationChange
             | EventKind::IdentityResolutionUpdate
             | EventKind::DeviceAuthorize
+            | EventKind::DeviceRevoke
     ) {
         return Ok(None);
     }
@@ -223,6 +223,62 @@ pub(crate) async fn submit_self(
         return Err(ServiceError::SchemaViolation(
             "native Event differs from the authenticated holder Device".into(),
         ));
+    }
+    if event.kind == EventKind::DeviceRevoke {
+        request
+            .validate()
+            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+        let approval = request.device_revoke_approval.as_deref().ok_or_else(|| {
+            ServiceError::SchemaViolation("missing device revocation approval".into())
+        })?;
+        if !arkret_wire::GenesisGovernance::from_genesis(&origin.genesis_event)
+            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?
+            .is_human()
+            || approval.account_id != origin.account_id
+            || approval.authorizing_device_id != producer.device_id
+        {
+            return Err(ServiceError::protocol(
+                arkret_wire::ErrorCode::CapabilityDenied,
+                "incorrect revocation authority",
+            ));
+        }
+        crate::routing::identity::recovery::verify_device_revoke_approval(state, approval)
+            .await
+            .map_err(|e| {
+                ServiceError::protocol(arkret_wire::ErrorCode::CapabilityDenied, e.message)
+            })?;
+        let now = arkret_canonical::Timestamp::now();
+        let method = state
+            .service_verification_method("station-signing")
+            .map_err(unavailable)?;
+        let prepared = state
+            .authority_commits()
+            .prepare_self_event_transaction(
+                event,
+                &state.service_core_id(),
+                method,
+                state.station_signing_key().as_ref(),
+                now,
+            )
+            .await?;
+        let candidate = prepared.commit.commit_id.clone();
+        let commit = state
+            .security_transactions()
+            .commit_device_revoke(coland_services::identity::DeviceRevokeWrite {
+                approval: approval.clone(),
+                commit: prepared,
+                queued_at: now,
+            })
+            .await?;
+        let status = if commit.commit_id == candidate {
+            AuthorityCommitStatus::Committed
+        } else {
+            AuthorityCommitStatus::Duplicate
+        };
+        return Ok(Some(AuthoritySubmitResponseBody::Accepted {
+            status,
+            commit,
+        }));
     }
     if event.kind == EventKind::DeviceAuthorize {
         use coland_services::authority_commit::AuthorityEventAdmissionOutcome;
@@ -316,7 +372,7 @@ async fn submit_account_profile(
                 || create.object.accountable_principal_ids.is_some()
             {
                 return Err(ServiceError::protocol(
-                    ErrorCode::UnsupportedProfilePatchPath,
+                    ErrorCode::SchemaViolation,
                     "Profile creation includes a reserved account field",
                 ));
             }
@@ -327,9 +383,7 @@ async fn submit_account_profile(
                 .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
             update
                 .validate_for_account_self_service()
-                .map_err(|error| {
-                    ServiceError::protocol(ErrorCode::UnsupportedProfilePatchPath, error)
-                })?;
+                .map_err(|error| ServiceError::protocol(ErrorCode::SchemaViolation, error))?;
             update
                 .patch
                 .iter()
@@ -340,7 +394,7 @@ async fn submit_account_profile(
                 })
                 .map(|value| serde_json::from_value::<arkret_wire::BlobRef>(value.clone()))
                 .transpose()
-                .map_err(|error| ServiceError::protocol(ErrorCode::AvatarBlobRefInvalid, error))?
+                .map_err(|error| ServiceError::protocol(ErrorCode::SchemaViolation, error))?
         }
         _ => unreachable!("Profile dispatcher only admits create and update"),
     };
@@ -364,7 +418,7 @@ async fn submit_account_profile(
             })
     {
         return Err(ServiceError::protocol(
-            ErrorCode::AvatarBlobRefInvalid,
+            ErrorCode::SchemaViolation,
             "Profile avatar must reference an existing public unencrypted image",
         ));
     }
@@ -449,20 +503,8 @@ pub(crate) async fn submit_from_host(
         .await?;
     let mut resolutions = Vec::new();
     let forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
-        PeerAuthorityForwardEventRequestBody::new(
-            request.clone(),
-            None,
-            super::authority_forward::content_backup_sources(
-                state,
-                &service,
-                &[event],
-                &mut resolutions,
-            )
-            .await?,
-            None,
-            resolutions,
-        )
-        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?,
+        PeerAuthorityForwardEventRequestBody::new(request.clone(), None, None, resolutions)
+            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?,
     );
     let bytes = arkret_canonical::canonical_json_bytes(&forward)
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;

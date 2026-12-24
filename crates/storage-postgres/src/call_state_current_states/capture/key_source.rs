@@ -12,7 +12,7 @@ use crate::AsyncPgConnection;
 fn unavailable(detail: &str) -> PersistenceError {
     PersistenceError::Conflict(format!(
         "{}: recording key source {detail}",
-        arkret_wire::ErrorCode::RevisionUnavailable.as_str()
+        arkret_wire::ErrorCode::TemporarilyUnavailable.as_str()
     ))
 }
 

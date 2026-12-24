@@ -71,7 +71,7 @@ pub(super) async fn run_webvh_resolution_checks(
     validate_rotation_authorization_for_log(&log)?;
     let head = log.last().ok_or_else(|| {
         crate::app_error!(
-            CurrentDidAuthorityUnavailable,
+            TemporarilyUnavailable,
             "verified did:webvh history has no current head",
         )
     })?;
@@ -79,7 +79,7 @@ pub(super) async fn run_webvh_resolution_checks(
         head.version_id()
             .ok_or_else(|| {
                 crate::app_error!(
-                    CurrentDidAuthorityUnavailable,
+                    TemporarilyUnavailable,
                     "verified did:webvh head has no versionId",
                 )
             })?
@@ -87,7 +87,7 @@ pub(super) async fn run_webvh_resolution_checks(
     )
     .map_err(|error| {
         crate::app_error!(
-            CurrentDidAuthorityUnavailable,
+            TemporarilyUnavailable,
             format!("verified did:webvh head has invalid versionId: {error}"),
         )
     })?;
@@ -98,19 +98,19 @@ pub(super) async fn run_webvh_resolution_checks(
     .map_err(|error| AppError::internal(format!("invalid WebVH head digest: {error}")))?;
     let persisted_head = events.last().ok_or_else(|| {
         crate::app_error!(
-            CurrentDidAuthorityUnavailable,
+            TemporarilyUnavailable,
             "verified did:webvh history has no durable head",
         )
     })?;
     if persisted_head.event_digest != log_head_digest.as_str() {
         return Err(crate::app_error!(
-            CurrentDidAuthorityUnavailable,
+            TemporarilyUnavailable,
             "durable did:webvh head digest does not match the verified log entry",
         ));
     }
     let did = Did::new(did.to_owned()).map_err(|error| {
         crate::app_error!(
-            CurrentDidAuthorityUnavailable,
+            TemporarilyUnavailable,
             format!("verified did:webvh subject is invalid: {error}"),
         )
     })?;
@@ -123,7 +123,7 @@ pub(super) async fn run_webvh_resolution_checks(
         .await
         .map_err(|error| {
             crate::app_error!(
-                CurrentDidAuthorityUnavailable,
+                TemporarilyUnavailable,
                 format!("current did:webvh control state is unavailable: {error}"),
             )
         })?;
@@ -135,13 +135,13 @@ pub(super) async fn run_webvh_resolution_checks(
         || document.did_document != current.document
     {
         return Err(crate::app_error!(
-            CurrentDidAuthorityUnavailable,
+            TemporarilyUnavailable,
             "did:webvh control state is not the same active verified head",
         ));
     }
     let update_key = current.update_keys.first().ok_or_else(|| {
         crate::app_error!(
-            CurrentDidAuthorityUnavailable,
+            TemporarilyUnavailable,
             "verified did:webvh control state has no active updateKeys[0]",
         )
     })?;
@@ -149,7 +149,7 @@ pub(super) async fn run_webvh_resolution_checks(
     let control_key_bytes =
         arkret_canonical::decode_ed25519_multibase(update_key).map_err(|error| {
             crate::app_error!(
-                CurrentDidAuthorityUnavailable,
+                TemporarilyUnavailable,
                 format!("verified did:webvh active update key is invalid: {error}"),
             )
         })?;

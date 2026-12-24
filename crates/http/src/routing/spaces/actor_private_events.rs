@@ -44,13 +44,13 @@ pub(super) async fn submit_actor_private_event(
     let body = req
         .payload()
         .await
-        .map_err(|error| crate::app_error!(JsonInvalid, "unable to read request body: {error}"))?;
+        .map_err(|error| crate::app_error!(InvalidRequest, "unable to read request body: {error}"))?;
     let request: ActorPrivateEventSubmitRequestBody =
         serde_json::from_slice(body).map_err(|error| {
             if error.is_data() {
                 AppError::schema_violation(format!("invalid request body: {error}"))
             } else {
-                crate::app_error!(JsonInvalid, "invalid request body: {error}")
+                crate::app_error!(InvalidRequest, "invalid request body: {error}")
             }
         })?;
     request

@@ -64,15 +64,6 @@ pub(super) async fn acquire(
         return Err(denied());
     }
     let actor = ActorId::account(account.clone());
-    for hint in &input.sidecar_admissions {
-        if crate::sidecar_access::admission(held.connection(), account, &hint.realm_id, true)
-            .await?
-            .as_ref()
-            != Some(hint)
-        {
-            return Err(denied());
-        }
-    }
     let mut targets = lock_membership_targets(
         held.connection(),
         &endpoint.pcr_realm_id,
@@ -81,7 +72,7 @@ pub(super) async fn acquire(
         items,
     )
     .await?;
-    if targets.is_empty() || !input.sidecar_admissions.is_empty() {
+    if targets.is_empty() {
         targets.push(
             serde_json::from_value(serde_json::json!({"kind":"actor","actor_id":actor}))
                 .map_err(PersistenceError::database)?,

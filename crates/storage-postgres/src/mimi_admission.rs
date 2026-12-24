@@ -243,9 +243,8 @@ pub(crate) async fn admit_mapping(
         audience: None,
         proof_purpose: None,
         signature: Some(signature.signature),
-        jws: None,
     };
-    arkret_signatures::verify_ed25519_detached_jws_payload_proof(
+    arkret_signatures::verify_ed25519_payload_proof(
         &proof,
         &bytes,
         &arkret_signatures::PublicKeyMaterial::Ed25519Multibase {

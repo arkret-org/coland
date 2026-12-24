@@ -234,7 +234,7 @@ pub(crate) async fn require_author_current(
             at,
         )
         .map_err(|error| match error.error_code() {
-            Some(arkret_wire::ErrorCode::DeviceUnauthorized) => {
+            Some(arkret_wire::ErrorCode::EndpointRevokedOrFenced) => {
                 unavailable("root controller forward observation does not cover the final acceptance cut")
             }
             _ => denied(error),
@@ -431,7 +431,7 @@ pub(crate) async fn require_source(
             at,
         )
         .map_err(|error| match error.error_code() {
-            Some(arkret_wire::ErrorCode::DeviceUnauthorized) => {
+            Some(arkret_wire::ErrorCode::EndpointRevokedOrFenced) => {
                 unavailable("successor observation does not cover the final acceptance cut")
             }
             _ => denied(error),

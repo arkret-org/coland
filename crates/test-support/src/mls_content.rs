@@ -1,5 +1,4 @@
-//! Crypto-only fixtures and explicit retained-backup inputs. None of these
-//! helpers manufactures a native backup PUT acknowledgement or authorization.
+//! MLS content fixtures derive material from the local group and accepted epoch context.
 
 use anyhow::{Context as _, Result, ensure};
 use arkret_mls::ArkretMlsGroup;
@@ -22,38 +21,6 @@ pub fn envelope_shape(epoch: u64, reference: &EventId) -> EncryptedEnvelope {
     *stored = epoch;
     *group_state_ref = reference.clone();
     envelope
-}
-
-pub fn original_material(
-    group: &ArkretMlsGroup,
-    event: &Event,
-    envelope: &EncryptedEnvelope,
-    backups: &[KeyBackup],
-) -> Result<EventContentMaterial> {
-    let EncryptedEnvelopeEncryptionContext::EpochContent {
-        root_ref,
-        group_state_ref,
-        ..
-    } = &envelope.encryption_context;
-    let context = backups
-        .iter()
-        .filter(|b| b.actor_id == event.actor_id)
-        .flat_map(|b| &b.contents)
-        .find(|item| {
-            item.root_ref.as_ref().map(|reference| reference.as_str()) == Some(root_ref.as_str())
-        })
-        .and_then(|i| i.root_context.clone())
-        .context("original content waits for its retained root context")?;
-    ensure!(
-        context.group_state_ref == *group_state_ref,
-        "original root reference changed"
-    );
-    Ok(EventContentMaterial::from_original(
-        event,
-        envelope,
-        context,
-        group.original_content_endpoint(event)?,
-    )?)
 }
 
 pub fn pending_public_refs(
@@ -84,69 +51,10 @@ pub fn commit_payload(
     )?)
 }
 
-pub fn retained_material(
-    group: &ArkretMlsGroup,
-    event: &Event,
-    reference: &EventId,
-    backups: &[KeyBackup],
-) -> Result<EventContentMaterial> {
-    let mut matches = Vec::new();
-    for backup in backups {
-        backup.validate()?;
-        if backup.actor_id != event.actor_id {
-            continue;
-        }
-        for item in &backup.contents {
-            let (Some(context), Some(root_ref)) = (&item.root_context, &item.root_ref) else {
-                continue;
-            };
-            if context.effective_scope != *group.scope()
-                || context.epoch != group.epoch()
-                || context.group_state_ref != *reference
-            {
-                continue;
-            }
-            let root = group.export_content_root(context)?;
-            ensure!(
-                arkret_crypto::content_history::content_root_ref(&root, context)? == *root_ref,
-                "retained backup index differs from actual epoch root"
-            );
-            matches.push((
-                context.clone(),
-                arkret_wire::Hash::from(root_ref.clone()),
-                backup.backup_id.clone(),
-            ));
-        }
-    }
-    let (context, root_ref, _) = matches
-        .first()
-        .context("content waits for its native retained root backup")?;
-    ensure!(
-        matches
-            .iter()
-            .all(|(ctx, r, _)| ctx == context && r == root_ref),
-        "conflicting retained root contexts"
-    );
-    let mut refs: Vec<_> = matches.iter().map(|(_, _, id)| id.clone()).collect();
-    refs.sort();
-    refs.dedup();
-    material(
-        group,
-        event,
-        context.clone(),
-        ContentProtection {
-            root_refs: vec![root_ref.clone()],
-            blob_refs: vec![],
-            backup_refs: refs,
-        },
-    )
-}
-
 pub fn material(
     group: &ArkretMlsGroup,
     event: &Event,
     context: ContentRootContext,
-    protection: ContentProtection,
 ) -> Result<EventContentMaterial> {
     ensure!(
         event.scope_ref == *group.scope() && event.actual_signer() == group.local_actor_id(),
@@ -154,10 +62,6 @@ pub fn material(
     );
     let root = group.export_content_root(&context)?;
     let root_ref = arkret_crypto::content_history::content_root_ref(&root, &context)?;
-    ensure!(
-        protection.root_refs.contains(&root_ref) && !protection.backup_refs.is_empty(),
-        "content fixture lacks its explicit backup dependency"
-    );
     let content_context = ContentKdfContext {
         root_ref,
         purpose: ContentPurpose::EventBody,
@@ -175,7 +79,6 @@ pub fn material(
         )?,
         content_context,
         outer_event: EventContentMaterial::outer_event_for(event)?,
-        protection,
     })
 }
 
@@ -196,8 +99,6 @@ pub fn local_material(
         encryption_backup_strategy: arkret_wire::EncryptionBackupStrategy::EpochContentRoots,
         backup_strategy_ref,
     };
-    let root = group.export_content_root(&context)?;
-    let root_ref = arkret_crypto::content_history::content_root_ref(&root, &context)?;
     let event = arkret_wire::test_support::raw_event_for_actor_at(
         kind,
         group.scope().clone(),
@@ -205,18 +106,7 @@ pub fn local_material(
         serde_json::json!({}),
         "2026-11-09T00:00:00.000Z".parse()?,
     )?;
-    material(
-        group,
-        &event,
-        context,
-        ContentProtection {
-            root_refs: vec![root_ref],
-            blob_refs: vec![],
-            backup_refs: vec![arkret_wire::BackupId::new(
-                arkret_wire::new_prefixed_uuid7("ak:backup:"),
-            )?],
-        },
-    )
+    material(group, &event, context)
 }
 
 pub fn resign(event: &mut Event, seed: [u8; 32]) -> Result<()> {

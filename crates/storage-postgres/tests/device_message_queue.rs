@@ -948,7 +948,6 @@ impl CommittedAgent {
             audience: vec![station.to_string()],
             issued_at: at,
             expires_at: Some(expires_at),
-            supersedes: Default::default(),
             revocation_check_ref: None,
             runtime_attestation: None,
             expected_control_commit_id: accepted_genesis.commit.commit_id,
@@ -1476,9 +1475,15 @@ async fn controller_agent_discussion(
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = ordinary_realm::next_human_request_for_actor(
         &strand.authority_commit,
-        arkret_wire::EventKind::RealmDefaultStrandSet,
+        arkret_wire::EventKind::RealmSettingsUpdate,
         creator,
-        serde_json::json!({"realm_id":realm_id,"strand_id":strand_id,"expected_default_strand_id":null}),
+        coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
+            &pool,
+            &strand.authority_commit,
+            "default_strand_id",
+            serde_json::json!(strand_id),
+        )
+        .await,
         at,
     );
     let default = ordinary_realm::source_request(pool, default).await;

@@ -426,9 +426,9 @@ pub(super) async fn install_test_policy(conn: &mut AsyncPgConnection, i: &Captur
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(i.stop.as_str()).bind::<Jsonb,_>(json!(bundle))
         .execute(&mut *conn).await.unwrap();
     sql_query("INSERT INTO realm_bootstrap_current_states(realm_id,state_family,current_commit_id,current_stream_position,value,updated_at)
-        VALUES($1,'realm_plaintext_visible_services',$2,2,$3,now()) ON CONFLICT DO NOTHING")
+        VALUES($1,'realm_settings',$2,2,$3,now()) ON CONFLICT DO NOTHING")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(i.stop.as_str())
-        .bind::<Jsonb,_>(json!({"services":[{"service_id":i.source,"service_kind":"media","purposes":["recording"],
+        .bind::<Jsonb,_>(json!({"plaintext_visible_services":[{"service_id":i.source,"service_kind":"media","purposes":["recording"],
             "data_classes":[arkret_wire::PlaintextDataClassKind::MediaPlaintext],"visibility":"private_plaintext"}]}))
         .execute(conn).await.unwrap();
 }
@@ -644,7 +644,7 @@ async fn capture_budget_serializes_changed_keys_and_replays_exact_bytes() {
             .unwrap(),
         bytes
     );
-    sql_query("DELETE FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_plaintext_visible_services'")
+    sql_query("DELETE FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings'")
         .bind::<Text,_>(coordinates(winner).1.require_realm_id().unwrap().as_str()).execute(&mut *other).await.unwrap();
     assert!(
         reserve(&mut conn, winner, &cut)
@@ -703,8 +703,8 @@ async fn service_removed_between_reservation_and_finish_cannot_commit_or_retry()
         panic!()
     };
     let realm = coordinates(&i).1.require_realm_id().unwrap();
-    let n = sql_query("UPDATE realm_bootstrap_current_states SET value=$2 WHERE realm_id=$1 AND state_family='realm_plaintext_visible_services'")
-        .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!({"services":[]})).execute(&mut *other).await.unwrap();
+    let n = sql_query("UPDATE realm_bootstrap_current_states SET value=jsonb_set(value,'{plaintext_visible_services}',$2) WHERE realm_id=$1 AND state_family='realm_settings'")
+        .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!([])).execute(&mut *other).await.unwrap();
     assert_eq!(n, 1);
     let err = conn
         .transaction::<_, PgTransactionError, _>(async |c| {

@@ -281,43 +281,6 @@ async fn agent_controlled_by(
         && (!require_active || record.state == AgentLifecycleState::Active)
 }
 
-/// COT-06-004 — capability gate for `ak.realm.default_strand.set`. Mirrors the
-/// ban / moderation gates: the actor MUST hold `ak.realm.default_strand.set`
-/// (or the broader `ak.realm.admin`) on it.
-/// fail-closed `missing_capability` otherwise.
-pub(super) async fn validate_set_default_strand_policy(
-    state: &AppState,
-    operation: &Operation,
-) -> Result<(), &'static str> {
-    if kinds::canonical_kind_for_operation(operation)
-        != Some(arkret_wire::EventKind::RealmDefaultStrandSet)
-    {
-        return Ok(());
-    }
-    let actor = &operation.context.sender;
-    let operation_realm_id = operation.require_realm_id().map_err(|_| "realm_required")?;
-    let realm_id = operation_realm_id.as_str();
-    // A grant of either the precise action or the broad realm-admin action
-    // authorizes the write. `ak.realm.admin` aggregates Realm governance, so
-    // an admin holder need not also hold the narrow set_default_strand action.
-    if crate::authz::actor_may(
-        state,
-        realm_id,
-        actor,
-        &[
-            arkret_wire::CapabilityActionId::REALM_DEFAULT_STRAND_SET,
-            arkret_wire::CapabilityActionId::REALM_ADMIN,
-        ],
-        realm_id,
-        operation.created_at,
-    )
-    .await?
-    {
-        return Ok(());
-    }
-    Err("missing_capability")
-}
-
 /// SOL-ORG-07 (model C) — verify the organization-side proof signature against
 /// the organization's OWN DID document.
 ///
@@ -602,8 +565,9 @@ pub(super) async fn active_direct_conversation_binding_for_realm(
     let Some(current) = facts.binding.as_ref() else {
         return Ok(None);
     };
-    let binding = crate::routing::identity::account::durable_binding_record(&facts.founding_slot, current)
-        .map_err(|_| "agent_context_authorization_ref_binding")?;
+    let binding =
+        crate::routing::identity::account::durable_binding_record(&facts.founding_slot, current)
+            .map_err(|_| "agent_context_authorization_ref_binding")?;
     Ok(
         crate::routing::identity::account::direct_binding_matches_projection(state, &binding)
             .then_some(binding),

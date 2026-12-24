@@ -120,10 +120,7 @@ impl ContactCompletionIntent {
                 operation_id == expected_operation && receipt.core == self.request_receipt_core()?
             }
             (
-                ContactCompletionAction::Response {
-                    request_receipt,
-                    absence,
-                },
+                ContactCompletionAction::Response { request_receipt },
                 ContactCompletionEvidence::Response {
                     operation_id,
                     normal_response_acceptance_receipt: receipt,
@@ -151,8 +148,6 @@ impl ContactCompletionIntent {
                     && receipt.accepted_at == accepted_at
                     && &receipt.issuer_id == issuer
                     && receipt.contact_round_id == payload.contact_round_id
-                    && absence.observed_at == accepted_at
-                    && receipt.outgoing_slot_absence_digest == absence.digest().map_err(invalid)?
             }
             (
                 ContactCompletionAction::Reject { request_receipt },
@@ -313,45 +308,21 @@ impl ContactCompletionIntent {
                 "Contact operation changes the opposite holder cursor",
             ));
         }
-        if let ContactCompletionAction::Reject { request_receipt } = &self.plan.action
-            && before.is_some_and(|slot| {
-                matches!(
-                    &slot.request_choice,
-                    Some(coland_domain::identity::ContactRequestChoice::Glare {
-                        request_event_ref,
-                        counterpart_event_ref,
-                    }) if request_event_ref == &request_receipt.core.request_event_ref
-                        || counterpart_event_ref == &request_receipt.core.request_event_ref
-                )
-            })
+        if let ContactCompletionAction::Response { request_receipt }
+        | ContactCompletionAction::Reject { request_receipt } = &self.plan.action
         {
-            return Err(crate::PersistenceError::Conflict(
-                "contact_lineage_conflict: glare choice is durable".into(),
-            ));
-        }
-        if let ContactCompletionAction::Response {
-            request_receipt,
-            absence,
-        } = &self.plan.action
-        {
-            if absence.request_slot_owner != owner
-                || absence.revision != version
-                || absence.predecessor_event_ref != predecessor
-                || absence.request_event_ref != request_receipt.core.request_event_ref
-                || absence.observed_at != self.accepted_at()?
-            {
-                return Err(invalid(
-                    "Contact normal absence differs from exact locked operation",
-                ));
-            }
-            if pre_state.is_some_and(|record| {
-                record.conflicting_contact_request_choice(
-                    &owner,
-                    &request_receipt.core.request_event_ref,
-                )
+            if pre_state.is_none_or(|record| {
+                record.status != "pending"
+                    || record.request_event_ref.as_ref()
+                        != Some(&request_receipt.core.request_event_ref)
+                    || record.request_receipts.as_slice() != [request_receipt.as_ref().clone()]
+                    || record.conflicting_contact_request_choice(
+                        &owner,
+                        &request_receipt.core.request_event_ref,
+                    )
             }) {
                 return Err(invalid(
-                    "Contact normal accept cannot consume an outgoing or glare-selected request",
+                    "Contact response requires the exact current request",
                 ));
             }
         }

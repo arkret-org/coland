@@ -34,7 +34,7 @@ fn requires_mimi_provider_signature(method: &str, path: &str) -> bool {
 fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
     if !req.headers().contains_key("signature") || !req.headers().contains_key("signature-input") {
         return Err(crate::app_error!(
-            HttpSignatureRequired,
+            Unauthenticated,
             "MIMI requires provider Signature and Signature-Input"
         ));
     }
@@ -64,7 +64,7 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
             .is_some_and(|value| !value.trim().is_empty());
         if !valid || values.next().is_some() {
             return Err(crate::app_error!(
-                HttpSignatureInvalid,
+                SignatureInvalid,
                 format!("MIMI requires one nonempty {name} header")
             ));
         }
@@ -80,7 +80,7 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
         conditional.push("idempotency-key");
     }
     if crate::routing::federation::FederationTrustHeaders::from_salvo_request(req)
-        .map_err(|error| crate::app_error!(HttpSignatureInvalid, error.message()))?
+        .map_err(|error| crate::app_error!(SignatureInvalid, error.message()))?
         .is_some()
     {
         conditional.extend(["source-trust-domain", "destination-trust-domain"]);
@@ -89,7 +89,7 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
         HttpSignatureScenario::ServiceToServiceV1,
         &conditional,
     )
-    .map_err(|e| crate::app_error!(HttpSignatureInvalid, e.to_string()))?;
+    .map_err(|e| crate::app_error!(SignatureInvalid, e.to_string()))?;
     crate::http_signature::preflight(req, body, &policy, true).map(|_| ())
 }
 
@@ -245,7 +245,7 @@ impl Handler for CanonicalJsonBodyLimitMiddleware {
                     || !req.headers().contains_key("signature-input"))
             {
                 let error =
-                    crate::app_error!(HttpSignatureRequired, "peer signature pair required");
+                    crate::app_error!(Unauthenticated, "peer signature pair required");
                 error.write(req, depot, res).await;
                 ctrl.skip_rest();
                 return;
@@ -272,7 +272,7 @@ impl Handler for CanonicalJsonBodyLimitMiddleware {
                 }
                 Err(error) if mimi_provider => {
                     let error = crate::app_error!(
-                        HttpSignatureInvalid,
+                        SignatureInvalid,
                         format!("MIMI signed content is not canonical JSON: {error}")
                     );
                     error.write(req, depot, res).await;
@@ -422,8 +422,9 @@ mod tests {
             let problem: serde_json::Value = response.take_json().await.unwrap();
             assert_eq!(
                 problem["type"],
-                "https://arkret.org/problems/unsupported_content_encoding"
+                "https://arkret.org/problems/invalid_request"
             );
+        assert_eq!(problem["reason_code"],"unsupported_content_encoding");
             assert!(
                 matches!(request.body(), salvo::http::ReqBody::Once(bytes) if bytes.as_ref() == b"{}")
             );

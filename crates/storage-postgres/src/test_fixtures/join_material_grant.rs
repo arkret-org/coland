@@ -24,8 +24,6 @@ pub fn signed_submission(
         issued_at: now,
         expires_at: now + jiff::SignedDuration::from_mins(4),
         post_join_claim_max_count: 1,
-        timeout_authorization:
-            arkret_wire::MlsTimeoutAuthorization::LeaveIfNoAdmittedAddAndNoActiveLeaf,
         signature: arkret_wire::KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(target.verification_method.as_str()).unwrap(),
             signature_algorithm: None,

@@ -46,7 +46,7 @@ async fn open_service_resolution(
     })?;
     if body.len() > MAX_AUTHENTICATED_RESOLUTION_BYTES {
         return Err(crate::app_error!(
-            LimitExceeded,
+            PayloadTooLarge,
             "authenticated service resolution exceeds 1 MiB",
         ));
     }
@@ -60,14 +60,14 @@ pub(crate) async fn current_authenticated_service_resolution(
     let stored = state
         .stored_service_identity()
         .await
-        .map_err(|e| crate::app_error!(ServiceIdentityProviderUnavailable, e))?;
+        .map_err(|e| crate::app_error!(TemporarilyUnavailable, e))?;
     let normalized_document: W3cDidDocument =
         serde_json::from_value(serde_json::to_value(&stored.did_document).map_err(|error| {
             AppError::internal(format!("service DID document encoding failed: {error}"))
         })?)
         .map_err(|error| {
             crate::app_error!(
-                ServiceIdentityProviderUnavailable,
+                TemporarilyUnavailable,
                 format!("service DID document normalization failed: {error}"),
             )
         })?;
@@ -77,7 +77,7 @@ pub(crate) async fn current_authenticated_service_resolution(
         .await
         .map_err(|error| {
             crate::app_error!(
-                ServiceIdentityProviderUnavailable,
+                TemporarilyUnavailable,
                 format!("durable service WebVH history unavailable: {error}"),
             )
         })?;
@@ -97,7 +97,7 @@ pub(crate) async fn current_authenticated_service_resolution(
         })
         .ok_or_else(|| {
             crate::app_error!(
-                ServiceIdentityProviderUnavailable,
+                TemporarilyUnavailable,
                 "durable service WebVH history does not contain the current DID head",
             )
         })?;
@@ -122,9 +122,9 @@ pub(crate) async fn current_authenticated_service_resolution(
     .map_err(|error| {
         let detail = error.to_string();
         if detail.contains("exceeds 1 MiB") {
-            crate::app_error!(LimitExceeded, detail)
+            crate::app_error!(PayloadTooLarge, detail)
         } else {
-            crate::app_error!(ServiceIdentityProviderUnavailable, detail)
+            crate::app_error!(TemporarilyUnavailable, detail)
         }
     })
 }

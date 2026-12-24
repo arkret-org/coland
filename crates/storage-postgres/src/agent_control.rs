@@ -38,7 +38,6 @@ const WHAT: &str = "Agent control Event";
 /// Profile under the controller and Agent authority locks.
 pub(crate) struct ProfileRootCustody {
     pub endpoint: arkret_models_crypto::ContentEndpoint,
-    pub provision_ref: arkret_wire::EventId,
 }
 
 #[derive(QueryableByName)]
@@ -333,19 +332,6 @@ async fn validate_agent_key_authorize_in_connection(
                 .ok_or_else(|| corrupt("Agent authorization dot has no original Event id"))?;
             active_authorizations.push((prior, reference));
         }
-    }
-
-    if active_authorizations.len() != payload.supersedes.len()
-        || !active_authorizations.iter().all(|(prior, reference)| {
-            payload.supersedes.iter().any(|basis| {
-                basis.key_id == prior.key_id && basis.authorized_event_ref.as_str() == reference
-            })
-        })
-    {
-        return Err(rejected(
-            ConflictCode::CasConflict,
-            "Agent key supersedes must name the complete active authorization set",
-        ));
     }
 
     let is_same_key_renewal = active_authorizations.iter().any(|(prior, _)| {
@@ -862,7 +848,6 @@ async fn admit_agent_control_in_connection(
         .await?;
         Some(ProfileRootCustody {
             endpoint,
-            provision_ref: source.event_id,
         })
     } else {
         None

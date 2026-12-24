@@ -537,15 +537,14 @@ fn realm_freeze_requires_explicit_unfreeze_and_preserves_archive() {
 
     assert!(state.realm_genesis_value(realm_id).is_some());
     assert!(!state.realm_ordinary_writes_blocked(realm_id));
-    for kind in [
-        arkret_wire::EventKind::RealmArchive,
-        arkret_wire::EventKind::RealmFreeze,
-    ] {
-        state.apply(
-            &make_operation(kind, realm_id, serde_json::json!({"reason":"hold"})),
-            &hlc,
-        );
-    }
+    state.apply(
+        &make_operation(
+            arkret_wire::EventKind::RealmLifecycleSet,
+            realm_id,
+            serde_json::json!({"expected_commit_id":null,"archived":true,"frozen":true}),
+        ),
+        &hlc,
+    );
     assert!(state.realm_is_frozen(realm_id));
     assert_eq!(
         state.realm_facet_value(realm_id, facet::REALM_FREEZE),
@@ -553,9 +552,9 @@ fn realm_freeze_requires_explicit_unfreeze_and_preserves_archive() {
     );
     state.apply(
         &make_operation(
-            arkret_wire::EventKind::RealmUnfreeze,
+            arkret_wire::EventKind::RealmLifecycleSet,
             realm_id,
-            serde_json::json!({}),
+            serde_json::json!({"expected_commit_id":SETTINGS_BASIS,"archived":true,"frozen":false}),
         ),
         &hlc,
     );
@@ -563,9 +562,9 @@ fn realm_freeze_requires_explicit_unfreeze_and_preserves_archive() {
     assert!(state.realm_is_archived(realm_id));
     state.apply(
         &make_operation(
-            arkret_wire::EventKind::RealmRestore,
+            arkret_wire::EventKind::RealmLifecycleSet,
             realm_id,
-            serde_json::json!({}),
+serde_json::json!({"expected_commit_id":SETTINGS_BASIS,"archived":false,"frozen":false}),
         ),
         &hlc,
     );
@@ -1143,6 +1142,24 @@ fn a_subject_keyed_facet_keeps_its_values_isolated_by_realm() {
     assert_eq!(state.facet_revision(second_realm, &target), 1);
 }
 
+const SETTINGS_BASIS: &str = "ak:stream_commit:AaE8e4n3nA8AyIlk8Sh9_DhbS-5fInpC8DrDoA81pxI-";
+fn settings_payload(field: &str, value: Value) -> Value {
+    let mut settings = serde_json::json!({"join_rule":"invite","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}});
+    assert!(settings.get(field).is_some());
+    settings[field] = value;
+    serde_json::json!({"expected_commit_id":null,"settings":settings})
+}
+fn settings_body(
+    field: &str,
+    value: Value,
+) -> arkret_models_collaboration::events_payloads::RealmSettingsUpdatePayload {
+    serde_json::from_value(settings_payload(field, value)).unwrap()
+}
 fn base_search_policy() -> Value {
     serde_json::json!({
         "enabled_profile_refs": ["ak.profile.search.client_index.v1"],
@@ -1158,9 +1175,9 @@ fn apply_search_policy_payload(payload: Value) -> ProjectionEffect {
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     state.apply(
         &make_operation(
-            arkret_wire::EventKind::RealmSearchPolicy,
+            arkret_wire::EventKind::RealmSettingsUpdate,
             "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
-            payload,
+            settings_payload("search_policy", payload),
         ),
         &hlc,
     )
@@ -1180,15 +1197,15 @@ fn realm_search_policy_accepts_wrapped_valid_policy_and_projects_inner_value() {
     let policy = base_search_policy();
     let effect = state.apply(
         &make_operation(
-            arkret_wire::EventKind::RealmSearchPolicy,
+            arkret_wire::EventKind::RealmSettingsUpdate,
             "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
-            serde_json::json!({ "value": policy.clone() }),
+            settings_payload("search_policy", policy.clone()),
         ),
         &hlc,
     );
     assert!(matches!(
         effect,
-        ProjectionEffect::RealmSearchPolicyProjected { .. }
+        ProjectionEffect::RealmBootstrapFacetProjected { .. }
     ));
     let cell = state
         .realm_search_policy_value("ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb")
@@ -1214,13 +1231,13 @@ fn realm_search_policy_rejects_retired_server_queries() {
     ] {
         let mut policy = base_search_policy();
         policy[field] = value;
-        assert_search_policy_rejected(policy, "search_policy_invalid");
+        assert_search_policy_rejected(policy, "schema_violation");
     }
 }
 
 // ── 2026-08-01 policy bundle component set ──
 
-fn apply_projected_create(
+pub(super) fn apply_projected_create(
     state: &mut ProjectionState,
     placeholder_realm_id: &str,
     payload: Value,
@@ -1346,58 +1363,36 @@ fn agent_genesis_activates_the_agent_status_facet_once() {
 }
 
 fn apply_bundle(state: &mut ProjectionState, realm_id: &str, payload: Value) -> ProjectionEffect {
-    let operation = make_operation(arkret_wire::EventKind::RealmPolicyBundle, realm_id, payload);
-    state.apply_realm_policy_bundle(&operation)
+    let operation = make_operation(
+        arkret_wire::EventKind::RealmSettingsUpdate,
+        realm_id,
+        settings_payload("policy_components", payload),
+    );
+    state.apply_realm_settings(&operation)
 }
 
 #[test]
 fn policy_bundle_revision_starts_at_one_and_advances_without_gaps() {
-    let realm_id = "ak:realm:AcCjaDaAwSr00p03dwj9Gz2Aeq-1E2F2dAXTHFzPSdbQ";
-    let mut state = ProjectionState::new();
-
-    assert!(matches!(
-        apply_bundle(
-            &mut state,
-            realm_id,
-            serde_json::json!({"policy_revision": 2, "media_service_decryption_allowed": true}),
-        ),
-        ProjectionEffect::Rejected { reason }
-            if reason == arkret_wire::ReasonCode::POLICY_REVISION_GAP
-    ));
-    assert!(matches!(
-        apply_bundle(
-            &mut state,
-            realm_id,
-            serde_json::json!({"policy_revision": 1, "media_service_decryption_allowed": true}),
-        ),
-        ProjectionEffect::RealmPolicyBundleProjected { .. }
-    ));
-    assert!(matches!(
-        apply_bundle(
-            &mut state,
-            realm_id,
-            serde_json::json!({"policy_revision": 1, "media_service_decryption_allowed": false}),
-        ),
-        ProjectionEffect::Rejected { reason }
-            if reason == arkret_wire::ErrorCode::POLICY_REVISION_ROLLBACK
-    ));
-    assert!(matches!(
-        apply_bundle(
-            &mut state,
-            realm_id,
-            serde_json::json!({"policy_revision": 3, "media_service_decryption_allowed": false}),
-        ),
-        ProjectionEffect::Rejected { reason }
-            if reason == arkret_wire::ReasonCode::POLICY_REVISION_GAP
-    ));
-    assert!(matches!(
-        apply_bundle(
-            &mut state,
-            realm_id,
-            serde_json::json!({"policy_revision": 2, "media_service_decryption_allowed": false}),
-        ),
-        ProjectionEffect::RealmPolicyBundleProjected { .. }
-    ));
+    let id: arkret_wire::StreamCommitId = SETTINGS_BASIS.parse().unwrap();
+    let bundle = |n, allow| {
+        settings_body(
+            "policy_components",
+            serde_json::json!({"policy_revision":n,"media_service_decryption_allowed":allow}),
+        )
+    };
+    let first = bundle(1, true);
+    first.validate_transition(None, false, |_| true).unwrap();
+    assert!(
+        bundle(2, true)
+            .validate_transition(None, false, |_| true)
+            .is_err()
+    );
+    for n in [1, 2, 3] {
+        let mut update = bundle(n, false);
+        update.expected_commit_id = Some(id.clone());
+        let result = update.validate_transition(Some((&id, &first.settings)), false, |_| true);
+        assert_eq!(result.is_ok(), n == 2, "{result:?}");
+    }
 }
 
 #[test]
@@ -1408,11 +1403,15 @@ fn bootstrap_policy_bundle_uses_registered_value_without_projection_metadata() {
         "policy_revision": 1,
         "federation_policy": "restricted"
     });
-    let operation = make_operation(arkret_wire::EventKind::RealmPolicyBundle, realm_id, payload);
+    let operation = make_operation(
+        arkret_wire::EventKind::RealmSettingsUpdate,
+        realm_id,
+        settings_payload("policy_components", payload),
+    );
 
     assert!(matches!(
-        state.apply_realm_bootstrap_facet(&operation),
-        ProjectionEffect::RealmPolicyBundleProjected { .. }
+        state.apply_realm_settings(&operation),
+        ProjectionEffect::RealmBootstrapFacetProjected { .. }
     ));
     // The bootstrap path stores the accepted payload verbatim: no projection
     // metadata is wrapped around it.
@@ -1441,16 +1440,8 @@ fn every_bootstrap_facet_kind_is_reachable_through_the_dispatch_registry() {
             serde_json::json!({ "alias": "#room:example.org" }),
         ),
         (
-            arkret_wire::EventKind::RealmJoinRule,
-            serde_json::json!({ "value": "invite" }),
-        ),
-        (
-            arkret_wire::EventKind::RealmDiscovery,
-            serde_json::json!({ "value": "private" }),
-        ),
-        (
-            arkret_wire::EventKind::RealmPlaintextVisibleServices,
-            serde_json::json!({ "services": [] }),
+            arkret_wire::EventKind::RealmSettingsUpdate,
+            settings_payload("join_rule", serde_json::json!("invite")),
         ),
     ];
     let realm_id = "ak:realm:AZ5nQ0y2uZ3d1tVvJ7mK8sXbR4fPcHlWgEoNiTaUdY6B";
@@ -1468,7 +1459,9 @@ fn every_bootstrap_facet_kind_is_reachable_through_the_dispatch_registry() {
             ),
             "{kind:?} must project a bootstrap facet, got {effect:?}"
         );
-        // Write-once: the bootstrap sequence declares the opening policy and a
+        if kind == arkret_wire::EventKind::RealmSettingsUpdate {
+            continue;
+        }
         // second accepted Event of the same kind would silently redefine it.
         assert!(
             matches!(
@@ -1481,12 +1474,6 @@ fn every_bootstrap_facet_kind_is_reachable_through_the_dispatch_registry() {
     }
 }
 
-/// `ak.scope.read_receipt_policy` must reach its reducer through the dispatch
-/// registry, not only through a direct call.
-///
-/// `discovery/read-receipts.md` section 2.5 names this kind the sole carrier of
-/// the `scope_read_receipt_policy` current result, and the registry projects
-/// the whole payload as the settled value for exactly the signed scope.
 #[test]
 fn read_receipt_policy_reaches_the_reducer_and_replaces_the_previous_value() {
     let realm_id = "ak:realm:AZ5nQ0y2uZ3d1tVvJ7mK8sXbR4fPcHlWgEoNiTaUdY6B";
@@ -1502,7 +1489,7 @@ fn read_receipt_policy_reaches_the_reducer_and_replaces_the_previous_value() {
     assert!(
         matches!(
             effect,
-            ProjectionEffect::ScopeReadReceiptPolicyProjected { .. }
+            ProjectionEffect::RealmBootstrapFacetProjected { .. }
         ),
         "read receipt policy must project its own effect, got {effect:?}"
     );
@@ -1520,7 +1507,7 @@ fn read_receipt_policy_reaches_the_reducer_and_replaces_the_previous_value() {
     assert!(
         matches!(
             effect,
-            ProjectionEffect::ScopeReadReceiptPolicyProjected { .. }
+            ProjectionEffect::RealmBootstrapFacetProjected { .. }
         ),
         "a second policy Event must be accepted, got {effect:?}"
     );
@@ -1561,80 +1548,28 @@ fn read_receipt_policy_rejects_the_empty_object_and_unknown_fields() {
 // history_access is a two-state, narrowing-only transition.
 
 #[test]
-fn realm_history_access_initializes_an_absent_cell_once() {
-    let realm_id = "ak:realm:ARKEyrg59dN-i97Pleo3vwwRkZomIcqPiuK9PtjzGLdh";
-    let initialize = make_operation(
-        arkret_wire::EventKind::RealmHistoryAccess,
-        realm_id,
-        serde_json::json!({
-            "from": null,
-            "to": "since_join"
-        }),
+fn history_access_requires_current_revision_and_can_only_tighten() {
+    let id: arkret_wire::StreamCommitId = SETTINGS_BASIS.parse().unwrap();
+    let mut open = settings_body(
+        "history_access",
+        serde_json::json!("all_history_for_current_members"),
     );
-    let mut state = ProjectionState::new();
-    assert!(!matches!(
-        state.apply(
-            &initialize,
-            &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap()
-        ),
-        ProjectionEffect::Rejected { .. }
-    ));
-    assert!(matches!(
-        state.apply(&initialize, &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap()),
-        ProjectionEffect::Rejected { ref reason }
-            if reason == arkret_wire::ErrorCode::CAS_CONFLICT
-    ));
-}
-
-#[test]
-fn realm_history_access_can_only_tighten() {
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-    let initialize = make_operation(
-        arkret_wire::EventKind::RealmHistoryAccess,
-        realm_id,
-        serde_json::json!({
-            "from": null,
-            "to": "all_history_for_current_members"
-        }),
+    let mut tight = settings_body("history_access", serde_json::json!("since_join"));
+    open.validate_transition(None, false, |_| true).unwrap();
+    assert!(
+        tight
+            .validate_transition(Some((&id, &open.settings)), false, |_| true)
+            .is_err()
     );
-    let mut state = ProjectionState::new();
-    assert!(!matches!(
-        state.apply(
-            &initialize,
-            &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap()
-        ),
-        ProjectionEffect::Rejected { .. }
-    ));
-
-    let tighten = make_operation(
-        arkret_wire::EventKind::RealmHistoryAccess,
-        realm_id,
-        serde_json::json!({
-            "from": "all_history_for_current_members",
-            "to": "since_join"
-        }),
+    tight.expected_commit_id = Some(id.clone());
+    tight
+        .validate_transition(Some((&id, &open.settings)), false, |_| true)
+        .unwrap();
+    open.expected_commit_id = Some(id.clone());
+    assert!(
+        open.validate_transition(Some((&id, &tight.settings)), false, |_| true)
+            .is_err()
     );
-    assert!(!matches!(
-        state.apply(
-            &tighten,
-            &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap()
-        ),
-        ProjectionEffect::Rejected { .. }
-    ));
-
-    let widen = make_operation(
-        arkret_wire::EventKind::RealmHistoryAccess,
-        realm_id,
-        serde_json::json!({
-            "from": "since_join",
-            "to": "all_history_for_current_members"
-        }),
-    );
-    assert!(matches!(
-        state.apply(&widen, &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap()),
-        ProjectionEffect::Rejected { ref reason }
-            if reason == "history_access_widening_forbidden"
-    ));
 }
 #[test]
 fn the_bundle_projects_every_registered_component() {
@@ -1670,7 +1605,10 @@ fn the_bundle_projects_every_registered_component() {
     .expect("fixture must use the canonical SDK policy-bundle shape");
     let effect = apply_bundle(&mut state, realm_id, payload);
     assert!(
-        matches!(&effect, ProjectionEffect::RealmPolicyBundleProjected { .. }),
+        matches!(
+            &effect,
+            ProjectionEffect::RealmBootstrapFacetProjected { .. }
+        ),
         "{effect:?}"
     );
 
@@ -1702,9 +1640,9 @@ fn the_bundle_projects_every_registered_component() {
 
 fn receipt_policy_operation(realm: &str, payload: Value) -> Operation {
     let mut operation = make_operation(
-        arkret_wire::EventKind::ScopeReadReceiptPolicy,
+        arkret_wire::EventKind::RealmSettingsUpdate,
         realm,
-        payload,
+        settings_payload("read_receipt_policy", payload),
     );
     operation.context.accepted_scope_ref = arkret_wire::ScopeRef::Realm {
         realm_id: realm.parse().unwrap(),
@@ -1745,7 +1683,7 @@ fn read_receipt_policy_is_independent_per_realm() {
                 &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32])
                     .unwrap()
             ),
-            ProjectionEffect::ScopeReadReceiptPolicyProjected { .. }
+            ProjectionEffect::RealmBootstrapFacetProjected { .. }
         ));
     }
     for (scope, value) in scopes.iter().zip(values.iter()) {
@@ -1765,19 +1703,19 @@ fn asset_privacy_projection_preserves_sparse_value_and_default_absence() {
     let realm = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
     for value in [
         serde_json::json!({"direct_download_allowed":true}),
-        serde_json::json!({}),
+        serde_json::json!({"download_mode":"provider_proxy"}),
     ] {
         let effect = state.apply_projected(
             &make_operation(
-                arkret_wire::EventKind::RealmAssetPrivacyPolicy,
+                arkret_wire::EventKind::RealmSettingsUpdate,
                 realm,
-                serde_json::json!({"value":value}),
+                settings_payload("asset_privacy_policy", value.clone()),
             ),
             &hlc,
         );
         assert!(matches!(
             effect,
-            ProjectionEffect::RealmAssetPrivacyPolicyProjected { .. }
+            ProjectionEffect::RealmBootstrapFacetProjected { .. }
         ));
         assert_eq!(
             state.facet_value(
@@ -1785,6 +1723,21 @@ fn asset_privacy_projection_preserves_sparse_value_and_default_absence() {
                 &FacetRef::singleton(facet::REALM_ASSET_PRIVACY_POLICY)
             ),
             Some(&value)
+        );
+    }
+    for invalid in [serde_json::json!({}), serde_json::json!({"direct_download_allowed":true,"routing_unlinkability_required":true})] {
+        let rejected = state.apply_projected(
+            &make_operation(
+                arkret_wire::EventKind::RealmSettingsUpdate,
+                realm,
+                settings_payload("asset_privacy_policy", invalid),
+            ),
+            &hlc,
+        );
+        assert!(matches!(rejected, ProjectionEffect::Rejected { .. }));
+        assert_eq!(
+            state.facet_value(realm, &FacetRef::singleton(facet::REALM_ASSET_PRIVACY_POLICY)),
+            Some(&serde_json::json!({"download_mode":"provider_proxy"}))
         );
     }
 }

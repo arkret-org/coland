@@ -65,17 +65,7 @@ pub(super) async fn case_sidecar_cut_requires_exact_controller_and_survives_sour
         cut.visible_stream_heads[0].commit_id,
         project_strand.authority_commit.commit.commit_id
     );
-    assert_eq!(
-        cut.participant_authority_digest,
-        arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
-            &arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
-            realm_id,
-            &controller,
-            &join.authority_commit.event.event_id,
-            &[]
-        )
-        .unwrap()
-    );
+    assert_eq!(cut.controller_join_event_ref,join.authority_commit.event.event_id);
     let (device_cut, effective, group, ready) = store
         .sidecar_access_cut(
             realm_id,
@@ -91,8 +81,8 @@ pub(super) async fn case_sidecar_cut_requires_exact_controller_and_survives_sour
     assert_eq!(device_cut.source_realm_id, *realm_id);
     assert_eq!(device_cut.controller_account_id, controller);
     assert!(effective.is_empty());
-    assert!(group.is_none());
-    assert!(!ready);
+    assert!(group.is_some());
+    assert!(ready);
     let project_snapshot = store
         .realm_state_snapshot_material_for_account(realm_id, &controller)
         .await
@@ -252,7 +242,6 @@ pub(super) async fn case_sidecar_eligibility_tracks_project_membership_generatio
                 event: key_event.clone(),
                 commit: key_commit.clone(),
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,
@@ -307,8 +296,8 @@ pub(super) async fn case_sidecar_eligibility_tracks_project_membership_generatio
         .unwrap();
     assert!(not_joined.desired_agents.is_empty());
     assert_eq!(
-        not_joined.participant_authority_digest,
-        no_key.participant_authority_digest
+        not_joined.desired_agents,
+        no_key.desired_agents
     );
     let join = ordinary_realm::next_request(
         &project_strand.authority_commit,
@@ -334,26 +323,11 @@ pub(super) async fn case_sidecar_eligibility_tracks_project_membership_generatio
             .collect::<Vec<_>>(),
         vec![&agent]
     );
-    assert_eq!(
-        joined.participant_authority_digest,
-        arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
-            &arkret_wire::RealmId::from_event_id(&sidecar.event_id()),
-            realm_id,
-            controller,
-            &parent.event.event_id,
-            &[
-                arkret_models_collaboration::sidecar::SidecarParticipantAuthorityAgent {
-                    agent_account_id: agent.clone(),
-                    agent_join_event_ref: join.authority_commit.event.event_id.clone(),
-                    admission_generation: 1,
-                }
-            ],
-        )
-        .unwrap()
-    );
+    assert_eq!(joined.desired_agents[0].agent_join_event_ref,join.authority_commit.event.event_id);
+    assert_eq!(joined.desired_agents[0].admission_generation,1);
     assert_ne!(
-        joined.participant_authority_digest,
-        not_joined.participant_authority_digest
+        joined.desired_agents,
+        not_joined.desired_agents
     );
     // The member read below samples the live clock at delivery.
     if let Ok(delay) = std::time::Duration::try_from(
@@ -506,8 +480,8 @@ pub(super) async fn case_sidecar_eligibility_tracks_project_membership_generatio
         .unwrap();
     assert!(after_rejoin.desired_agents.is_empty());
     assert_ne!(
-        after_rejoin.participant_authority_digest,
-        joined.participant_authority_digest
+        after_rejoin.desired_agents,
+        joined.desired_agents
     );
     let leave = ordinary_realm::next_request_for_actor(
         &controller_rejoin.authority_commit,
@@ -527,8 +501,8 @@ pub(super) async fn case_sidecar_eligibility_tracks_project_membership_generatio
         .unwrap();
     assert!(left.desired_agents.is_empty());
     assert_eq!(
-        left.participant_authority_digest,
-        after_rejoin.participant_authority_digest
+        left.desired_agents,
+        after_rejoin.desired_agents
     );
     let fresh_join = ordinary_realm::next_request(
         &controller_rejoin.authority_commit,
@@ -558,8 +532,8 @@ pub(super) async fn case_sidecar_eligibility_tracks_project_membership_generatio
         .unwrap();
     assert!(fresh.desired_agents.is_empty());
     assert_eq!(
-        fresh.participant_authority_digest,
-        after_rejoin.participant_authority_digest
+        fresh.desired_agents,
+        after_rejoin.desired_agents
     );
 }
 

@@ -224,7 +224,7 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
         assert!(store.authority_commits().accepted_realm_links(&realm, &alien, &session.state.service_core_id(), RealmLinkDirection::Both, None).await.unwrap().is_none());
         let link = Box::pin(next(&session, &fixture, unit.transactions.last().unwrap(), EventKind::RealmLink, json!({"target_realm_id":hidden,"link_kind":"governed_by","status":"active","label":"explicit source reference"}))).await;
         let inbound = Box::pin(next(&session, &other, hidden_unit.transactions.last().unwrap(), EventKind::RealmLink, json!({"target_realm_id":realm,"link_kind":"governed_by","status":"active","label":"private inbound source"}))).await;
-        let frozen = Box::pin(next(&session, &fixture, &link.authority_commit, EventKind::RealmFreeze, json!({}))).await;
+        let frozen = Box::pin(next(&session, &fixture, &link.authority_commit, EventKind::RealmLifecycleSet, json!({"expected_commit_id":null,"frozen":true,"archived":false}))).await;
         Box::pin(publish_fixture_status(&session,&fixture)).await;
         let cold_state = Box::pin(coland_test_support::app_state_with_persistence(session.state.config().clone(), store.clone())).await;
         let session = GrantSession { state:cold_state, token:session.token, holder_key:session.holder_key };
@@ -258,10 +258,10 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
         let input = coland_storage::AccountContentDeliveryInput { realms:vec![realm.clone()], realm_link_reads:vec![(outbound.clone(),None)], credential_expires_at:Some(arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_secs(30)), account_status_observations:vec![observation.clone()], ..Default::default() };
         let guard = Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account, &session.state.service_core_id(), &input)).await.unwrap().expect("ordinary reads retain an actual delivery transaction");
         assert!(guard.permits_handoff());
-        let blocked = tokio::time::timeout(std::time::Duration::from_millis(100), Box::pin(next(&session,&fixture,&frozen.authority_commit,EventKind::RealmUnfreeze,json!({})))).await;
+        let blocked = tokio::time::timeout(std::time::Duration::from_millis(100), Box::pin(next(&session,&fixture,&frozen.authority_commit,EventKind::RealmLifecycleSet,json!({"expected_commit_id":frozen.authority_commit.commit.commit_id,"frozen":false,"archived":false})))).await;
         assert!(blocked.is_err(), "lifecycle writer must wait for the response cut");
         guard.finish().await.unwrap();
-        let reopened = Box::pin(next(&session,&fixture,&frozen.authority_commit,EventKind::RealmUnfreeze,json!({}))).await;
+        let reopened = Box::pin(next(&session,&fixture,&frozen.authority_commit,EventKind::RealmLifecycleSet,json!({"expected_commit_id":frozen.authority_commit.commit.commit_id,"frozen":false,"archived":false}))).await;
         let changed = Box::pin(next(&session,&fixture,&reopened.authority_commit,EventKind::RealmLink,json!({"target_realm_id":hidden,"link_kind":"governed_by","status":"rejected","label":"withdrawn secret edge"}))).await;
         assert!(Box::pin(store.authority_commits().acquire_committed_content_delivery(&fixture.history.account, &session.state.service_core_id(), &input)).await.is_err(), "stale link must not be delivered");
         let current = client.realm_links_list(&realm, RealmLinkDirection::Outbound, None).await.unwrap();
@@ -321,7 +321,7 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
         assert_eq!(assembled.links, [first.links, second.links].concat());
         query.limit = Some(2);
         let mismatch = client.realm_links_page(&realm, &query).await.unwrap_err();
-        assert!(matches!(mismatch, arkret_http_client::Error::Api { error, .. } if error.code() == "cursor_integrity_invalid"));
+        assert!(matches!(mismatch, arkret_http_client::Error::Api { error, .. } if error.diagnostic_code() == "cursor_integrity_invalid"));
         query.limit = Some(1);
         // Insert a new key between the two frozen keys. Only a new read can see it.
         let middle = Box::pin(next(
@@ -357,7 +357,7 @@ async fn sdk_realm_links_enforce_visibility_and_durable_delivery_guards() {
         assert!(end.links.is_empty() && !end.has_more && end.next_cursor.is_none());
         query.direction = RealmLinkDirection::Both;
         let mismatch = client.realm_links_page(&realm, &query).await.unwrap_err();
-        assert!(matches!(mismatch, arkret_http_client::Error::Api { error, .. } if error.code() == "cursor_integrity_invalid"));
+        assert!(matches!(mismatch, arkret_http_client::Error::Api { error, .. } if error.diagnostic_code() == "cursor_integrity_invalid"));
         server.abort(); let _ = server.await;
     }).await;
 }

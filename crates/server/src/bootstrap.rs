@@ -2379,7 +2379,6 @@ fn sign_registration_receipt(
             audience: None,
             proof_purpose: None,
             signature: Some("A".repeat(86)),
-            jws: None,
         },
     };
     receipt.registration_receipt_id = receipt.expected_registration_receipt_id()?;

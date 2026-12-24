@@ -137,7 +137,7 @@ async fn inconsistent_continuation_head_returns_503_without_issuing_or_resetting
         #[diesel(sql_type = Jsonb)]
         value: Value,
     }
-    const EFFECTS: &str = "SELECT jsonb_build_object('cursors',(SELECT count(*) FROM sync_cursor_handles),'snapshots',(SELECT count(*) FROM realm_state_snapshot_issuances),'windows',(SELECT count(*) FROM realm_state_snapshot_window_reservations),'device_acks',(SELECT count(*) FROM device_message_ack_tokens),'agent_acks',(SELECT count(*) FROM agent_recipient_delivery_ack_tokens)) AS value";
+    const EFFECTS: &str = "SELECT jsonb_build_object('cursors',(SELECT count(*) FROM sync_cursor_handles),'snapshots',(SELECT count(*) FROM realm_state_snapshot_issuances),'device_acks',(SELECT count(*) FROM device_message_ack_tokens),'agent_acks',(SELECT count(*) FROM agent_recipient_delivery_ack_tokens)) AS value";
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let mut config = test_config();
@@ -389,7 +389,7 @@ async fn global_storage_failure_returns_503_without_reset_or_new_delivery_materi
         #[diesel(sql_type = Jsonb)]
         value: Value,
     }
-    const EFFECTS: &str = "SELECT jsonb_build_object('cursors',(SELECT count(*) FROM sync_cursor_handles),'snapshots',(SELECT count(*) FROM realm_state_snapshot_issuances),'windows',(SELECT count(*) FROM realm_state_snapshot_window_reservations),'device_acks',(SELECT count(*) FROM device_message_ack_tokens),'agent_acks',(SELECT count(*) FROM agent_recipient_delivery_ack_tokens)) AS value";
+    const EFFECTS: &str = "SELECT jsonb_build_object('cursors',(SELECT count(*) FROM sync_cursor_handles),'snapshots',(SELECT count(*) FROM realm_state_snapshot_issuances),'device_acks',(SELECT count(*) FROM device_message_ack_tokens),'agent_acks',(SELECT count(*) FROM agent_recipient_delivery_ack_tokens)) AS value";
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let mut config = test_config();
@@ -531,11 +531,11 @@ async fn global_storage_failure_returns_503_without_reset_or_new_delivery_materi
         .expect_err("a changed stored deadline cannot authorize a baseline reset");
     assert_eq!(
         refused.error_code(),
-        Some(arkret_wire::ErrorCode::CursorIntegrityInvalid)
+        Some(arkret_wire::ErrorCode::StreamResyncRequired)
     );
     assert_eq!(
         refused.status,
-        arkret_wire::ErrorCode::CursorIntegrityInvalid.http_status()
+        arkret_wire::ErrorCode::StreamResyncRequired.http_status()
     );
     let mut response = Response::new();
     super::subscribe::account_response(
@@ -552,11 +552,11 @@ async fn global_storage_failure_returns_503_without_reset_or_new_delivery_materi
     let problem: arkret_wire::Problem = response.take_json().await.unwrap();
     assert_eq!(
         problem.error_code(),
-        Some(arkret_wire::ErrorCode::CursorIntegrityInvalid)
+        Some(arkret_wire::ErrorCode::StreamResyncRequired)
     );
     assert_eq!(
         problem.status,
-        arkret_wire::ErrorCode::CursorIntegrityInvalid.http_status()
+        arkret_wire::ErrorCode::StreamResyncRequired.http_status()
     );
     assert_eq!(
         diesel::sql_query(EFFECTS)
@@ -672,7 +672,6 @@ fn signal_envelope(
 
             domain: None,
             audience: None,
-            jws: None,
         },
     };
     envelope
@@ -1183,7 +1182,6 @@ impl CommittedRealm {
             commit,
             event,
             producer_signer_fact: fact,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -1236,20 +1234,13 @@ impl CommittedRealm {
                 json!({"schema":"ak.schema.realm_profile.v1","title":"Device lists"}),
             ),
             (
-                arkret_wire::EventKind::RealmPolicyBundle,
-                json!({"policy_revision":1,"federation_policy":"closed"}),
-            ),
-            (
-                arkret_wire::EventKind::RealmJoinRule,
-                json!({"value":"public"}),
-            ),
-            (
-                arkret_wire::EventKind::RealmHistoryAccess,
-                json!({"from":null,"to":"since_join"}),
-            ),
-            (
-                arkret_wire::EventKind::RealmDiscovery,
-                json!({"value":{"discoverability":"invite_only"}}),
+                arkret_wire::EventKind::RealmSettingsUpdate,
+                json!({"expected_commit_id":null,"settings":{"join_rule":"public","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}}}),
             ),
             (
                 arkret_wire::EventKind::MemberState,
@@ -1383,33 +1374,15 @@ impl CommittedRealm {
     }
 }
 
-/// Admit a signed PCR revoke proposal and its accepted SecurityRotation result.
+/// Admit an atomic PCR revoke.
 async fn admit_sync_revoke_terminal(
     state: &AppState,
     store: &dyn coland_storage::PersistenceStore,
     fixture: &mut coland_test_support::pcr_genesis::PcrGenesisFixture,
     target_device_id: &str,
 ) {
-    use arkret_models_crypto::{
-        AcceptedSecurityTransactionStep, BackupObjectRef, BackupRotationBinding,
-        BackupRotationKind, BackupRotationPlan, PreparedEventUnit,
-        SecurityRotationRevokeCommandDecision, SecurityRotationRevokeCommandOutcome,
-        SecurityRotationRevokeProposal, SecurityRotationTransactionCreateRequestBody,
-        SecurityTransaction, SecurityTransactionAcceptor, SecurityTransactionCreateRequestBody,
-        SecurityTransactionStep,
-    };
-    use arkret_models_kernel::events_payloads::key_backup::{
-        ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
-    };
-    use arkret_wire::{
-        BackupId, BackupSeriesId, Base64UrlString, DeviceId, EventKind, Hash, TransactionId,
-    };
-    use coland_storage::{
-        AuthorityCommitTransaction, RevokeCommandTerminalWrite, RevokeProposalCommitWrite,
-        SecurityTransactionRecord, SecurityTransactionStepOutcomeRecord,
-    };
-    use ed25519_dalek::{Signer, SigningKey};
-
+    use arkret_wire::{DeviceId, EventKind};
+    use coland_storage::AuthorityCommitTransaction;
     let account = fixture.history.account.clone();
     let authorizer = fixture.history.founding_device_id.clone();
     let target = DeviceId::new(target_device_id.to_owned()).unwrap();
@@ -1420,139 +1393,20 @@ async fn admit_sync_revoke_terminal(
             "device_id": target,
             "revoked_by": authorizer,
             "revoked_at": at.utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
-            "reason": "security_rotation"
+            "reason": "device_lost"
         }),
     );
     fixture.history.append(vec![revoke.clone()]);
     let covering = fixture.history.commits.last().unwrap().clone();
-    let old_series =
-        BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
-    let new_series =
-        BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
-    let backup_id = BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7())).unwrap();
-    let old_backup = BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7())).unwrap();
-    let mut backup: arkret_models_crypto::KeyBackup = serde_json::from_value(json!({
-        "backup_id": backup_id, "actor_id": arkret_wire::ActorId::account(account.clone()),
-        "backup_version": "kb_1",
-        "created_at": "2026-09-09T00:00:00.000Z", "series_id": new_series, "series_sequence": 0,
-        "encryption": {"recipient_kind":"secret_storage_key","recipient_key_ref":"backup-key","aead":{"name":"xchacha20_poly1305","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-        "contents":[{"item_kind":"recovery_key_share","secret_id":"share"}],
-        "ciphertext":"AAAA",
-        "signature_proof": {"device_id": authorizer, "verification_method": fixture.history.device_verification_method,
-            "signature_algorithm":"Ed25519", "signature":"AAAA", "device_authorize_event_id":fixture.history.events[1].event_id}
-    })).unwrap();
-    let signer = SigningKey::from_bytes(&fixture.history.founding_device_signing_seed);
-    backup.signature_proof.signature =
-        Base64UrlString::new(arkret_canonical::base64url::base64url_encode(
-            signer
-                .sign(&backup.signing_payload_bytes().unwrap())
-                .to_bytes(),
-        ))
-        .unwrap();
-    let unsigned = UnsignedKeyBackupActiveSeries::new(
-        arkret_wire::ActorId::account(account.clone()),
-        arkret_models_crypto::BackupKind::SecretStorage,
-        new_series.clone(),
-        2,
-        vec![old_series.clone()],
-        covering.commit_id.clone(),
-        at,
-        fixture.history.device_verification_method.clone(),
-        ControllerBackupTrustAnchor {
-            authorize_event_id: fixture.history.events[1].event_id.clone(),
-            generation_ref: 1,
-        },
-    )
-    .unwrap();
-    let pointer_signature = signer
-        .sign(&unsigned.signing_payload_bytes().unwrap())
-        .to_bytes();
-    let pointer = unsigned
-        .attach_signature(
-            Base64UrlString::new(arkret_canonical::base64url::base64url_encode(
-                pointer_signature,
-            ))
-            .unwrap(),
-        )
-        .unwrap();
-    let pointer_event = fixture.history.event(
-        EventKind::KeyBackupActiveSeries,
-        serde_json::to_value(pointer).unwrap(),
-    );
-    // The signed history is deterministic, but admission checks the approval
-    // and transaction window against the live Station clock.
-    let created_at =
-        arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let request = SecurityRotationTransactionCreateRequestBody::from_prepared_rotations(
-        TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
-        account.clone(),
-        authorizer.clone(),
-        created_at + jiff::SignedDuration::from_hours(1),
-        PreparedEventUnit::new(
-            arkret_canonical::DigestSuite::Sha256,
-            arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
-        )
-        .unwrap(),
-        Hash::new(arkret_canonical::sha256_digest(b"sync-revoke-secret")).unwrap(),
-        vec![BackupRotationPlan {
-            binding: BackupRotationBinding {
-                backup_kind: BackupRotationKind::SecretStorage,
-                previous_series_id: old_series,
-                new_series_id: new_series,
-                new_backups: vec![BackupObjectRef {
-                    backup_id: backup.backup_id.clone(),
-                    ciphertext_digest: backup.ciphertext_digest.clone(),
-                }],
-                active_series_event_id: pointer_event.event_id.clone(),
-                old_backups: vec![BackupObjectRef {
-                    backup_id: old_backup,
-                    ciphertext_digest: Hash::new(arkret_canonical::sha256_digest(b"old-backup"))
-                        .unwrap(),
-                }],
-            },
-            new_backup_envelopes: vec![backup],
-            active_series_unit: PreparedEventUnit::new(
-                arkret_canonical::DigestSuite::Sha256,
-                arkret_wire::EventAdmissionSubmission::new(pointer_event),
-            )
-            .unwrap(),
-        }],
-    )
-    .unwrap();
-    let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
-        coland_test_support::approve_test_rotation(request),
-    )
-    .into_rotation_resource(created_at)
-    .unwrap();
-    let transaction_id = initial.transaction_id().clone();
-    let transactions = store.security_transactions();
-    transactions
-        .create(SecurityTransactionRecord {
-            resource: initial.clone(),
-            canonical_request: canonical_request.clone(),
-        })
-        .await
-        .unwrap();
-    let mut proposed = initial;
-    let SecurityTransaction::SecurityRotation(rotation) = &mut proposed else {
-        panic!("Rotation create returned a Recovery completion")
-    };
-    rotation.revoke_proposal = Some(SecurityRotationRevokeProposal {
-        proposal_event_id: revoke.event_id.clone(),
-        covering_commit_id: covering.commit_id.clone(),
-    });
-    transactions
-        .commit_revoke_proposal(RevokeProposalCommitWrite {
-            transaction: SecurityTransactionRecord {
-                resource: proposed,
-                canonical_request,
-            },
+    store
+        .security_transactions()
+        .commit_device_revoke(coland_storage::DeviceRevokeWrite {
+            approval: coland_test_support::approve_device_revoke(&account, &authorizer, &revoke),
             commit: AuthorityCommitTransaction {
                 expected_authority: fixture.unit.transactions[1].expected_authority.clone(),
                 event: revoke.clone(),
                 commit: covering.clone(),
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,
@@ -1561,45 +1415,8 @@ async fn admit_sync_revoke_terminal(
         })
         .await
         .unwrap();
-    let mut accepted = transactions
-        .get(transaction_id.as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    let decided_at = at + jiff::SignedDuration::from_secs(1);
-    accepted
-        .rotation_mut()
-        .unwrap()
-        .accepted_steps
-        .push(AcceptedSecurityTransactionStep {
-            acceptor: SecurityTransactionAcceptor::Principal {
-                principal_id: state.service_core_id(),
-            },
-            accepted_at: decided_at,
-        });
-    accepted.rotation_mut().unwrap().revoke_command_outcome =
-        Some(SecurityRotationRevokeCommandOutcome {
-            proposal_event_id: revoke.event_id,
-            covering_commit_id: covering.commit_id,
-            outcome: SecurityRotationRevokeCommandDecision::Accepted,
-            decided_at,
-        });
-    transactions
-        .commit_revoke_command_terminal(RevokeCommandTerminalWrite {
-            step_outcome: Some(SecurityTransactionStepOutcomeRecord {
-                transaction_id: accepted.resource.transaction_id().to_string(),
-                step: SecurityTransactionStep::Revoke,
-                canonical_request: b"sync-revoke-terminal".to_vec(),
-                response: serde_json::to_value(&accepted.resource).unwrap(),
-                participant_outcome: None,
-            }),
-            transaction: accepted,
-        })
-        .await
-        .unwrap();
 }
 
-/// The PCR terminal updates the joined peer's device-list interest before leave.
 #[tokio::test]
 async fn sync_snapshot_emits_device_list_baseline_changes_and_left_principals() {
     use coland_test_support::pcr_genesis::PcrGenesisFixture;
@@ -2423,7 +2240,7 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
         #[diesel(sql_type = Jsonb)]
         value: Value,
     }
-    const EFFECTS: &str = "SELECT jsonb_build_object('cursors',(SELECT count(*) FROM sync_cursor_handles),'snapshots',(SELECT count(*) FROM realm_state_snapshot_issuances),'windows',(SELECT count(*) FROM realm_state_snapshot_window_reservations),'device_acks',(SELECT count(*) FROM device_message_ack_tokens),'agent_acks',(SELECT count(*) FROM agent_recipient_delivery_ack_tokens)) AS value";
+    const EFFECTS: &str = "SELECT jsonb_build_object('cursors',(SELECT count(*) FROM sync_cursor_handles),'snapshots',(SELECT count(*) FROM realm_state_snapshot_issuances),'device_acks',(SELECT count(*) FROM device_message_ack_tokens),'agent_acks',(SELECT count(*) FROM agent_recipient_delivery_ack_tokens)) AS value";
     let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
     let pool = database.pool();
     let mut config = test_config();
@@ -2534,11 +2351,11 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
     let problem: arkret_wire::Problem = response.take_json().await.unwrap();
     assert_eq!(
         problem.error_code(),
-        Some(arkret_wire::ErrorCode::CursorExpired)
+        Some(arkret_wire::ErrorCode::StreamResyncRequired)
     );
     assert_eq!(
         problem.status,
-        arkret_wire::ErrorCode::CursorExpired.http_status()
+        arkret_wire::ErrorCode::StreamResyncRequired.http_status()
     );
     assert_eq!(
         diesel::sql_query(EFFECTS)

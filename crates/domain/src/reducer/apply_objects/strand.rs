@@ -454,16 +454,6 @@ impl ProjectionState {
                 reason: "strand_not_active".to_owned(),
             };
         }
-        if payload
-            .expected_stage
-            .as_deref()
-            .map(object_stage_from_wire_value)
-            != strand.stage.as_ref().map(|s| Some(s.clone()))
-        {
-            return ProjectionEffect::Rejected {
-                reason: "failed_precondition".to_owned(),
-            };
-        }
         if strand.stage.as_ref() != Some(&stage) {
             strand.stage = Some(stage);
             // Any actor-supplied `stage_changed_at` is ignored; the triggering

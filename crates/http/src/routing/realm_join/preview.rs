@@ -49,7 +49,7 @@ fn preview_not_found() -> AppError {
 /// the closed outcome. The caller may retry; no other source is substituted.
 fn governance_unavailable(error: impl std::fmt::Display) -> AppError {
     crate::app_error!(
-        ServiceUnavailable,
+        TemporarilyUnavailable,
         "Realm governance Station preview unavailable: {error}",
     )
 }
@@ -247,8 +247,9 @@ pub(super) async fn governance_preview(
     }
     let Some(policy) = singleton_value(
         &material.current_state_entries,
-        &CurrentSelector::RealmPreviewPolicy,
+        &CurrentSelector::RealmSettings,
     )
+    .and_then(|value| value.get("preview_policy"))
     .and_then(|value| serde_json::from_value::<PreviewPolicyPayloadValue>(value.clone()).ok()) else {
         return Err(preview_not_found());
     };
@@ -338,9 +339,11 @@ fn disclose(
     if policy.preview_kind == "none" || !audience.admitted_by(&policy.audiences) {
         return None;
     }
-    let join_rule = singleton_value(entries, &CurrentSelector::RealmJoinRule)
+    let join_rule = singleton_value(entries, &CurrentSelector::RealmSettings)
+        .and_then(|value| value.get("join_rule"))
         .and_then(|value| serde_json::from_value::<JoinRule>(value.clone()).ok())?;
-    let history_access = singleton_value(entries, &CurrentSelector::RealmHistoryAccess)
+    let history_access = singleton_value(entries, &CurrentSelector::RealmSettings)
+        .and_then(|value| value.get("history_access"))
         .and_then(|value| serde_json::from_value::<HistoryAccess>(value.clone()).ok())?;
     let display_name = policy
         .fields

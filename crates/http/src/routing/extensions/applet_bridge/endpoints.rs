@@ -218,7 +218,7 @@ async fn install_preview_endpoint(
         || basis.install_actor_id != session_actor
     {
         return Err(crate::app_error!(
-            AppletInstallPlanMismatch,
+            CasConflict,
             "installation actor or Station mismatch"
         ));
     }
@@ -261,7 +261,7 @@ async fn install_endpoint(
         || basis.target_station_id.as_str() != state.service_id()
     {
         return Err(crate::app_error!(
-            AppletInstallPlanMismatch,
+            CasConflict,
             "installation actor or Station mismatch"
         ));
     }
@@ -1752,7 +1752,7 @@ mod revoke_saga_tests {
             &reason,
         )
         .unwrap_err();
-        assert_eq!(error.code, arkret_wire::ErrorCode::Conflict);
+        assert_eq!(error.code, arkret_wire::ErrorCode::FailedPrecondition);
         assert_eq!(
             error.reason_detail.as_deref(),
             Some("applet_install_projection_incomplete")

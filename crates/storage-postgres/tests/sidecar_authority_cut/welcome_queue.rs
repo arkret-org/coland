@@ -440,13 +440,12 @@ pub(super) async fn owned_consumer_queue_later_welcome(
     package.claim_id = Some(claim_id.to_string());
     let groups = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() };
     let base = groups.current(scope).await.unwrap().unwrap().value;
-    let binding = MlsGovernanceBindingPayload::sidecar(
+    let binding = MlsGovernanceBindingPayload::realm(
         sidecar.clone(),
         Some(base.current_mls_commit_event_ref.clone()),
         base.epoch,
         base.epoch + 1,
         base.current_key_access_revision,
-        cut.participant_authority_digest.clone(),
     )
     .unwrap();
     assert_eq!(group.export_state_record().unwrap().epoch, base.epoch);

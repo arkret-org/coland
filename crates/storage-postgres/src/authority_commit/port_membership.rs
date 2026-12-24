@@ -127,7 +127,7 @@ impl MembershipPort for PgAuthorityCommitStore {
         realm_id: &arkret_wire::RealmId,
     ) -> PersistenceResult<
         Option<
-            arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
+            Vec<arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleService>,
         >,
     > {
         #[derive(QueryableByName)]
@@ -137,8 +137,8 @@ impl MembershipPort for PgAuthorityCommitStore {
         }
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
-            "SELECT b.value FROM realm_bootstrap_current_states b \
-             WHERE b.realm_id = $1 AND b.state_family = 'realm_plaintext_visible_services' \
+            "SELECT b.value->'plaintext_visible_services' AS value FROM realm_bootstrap_current_states b \
+             WHERE b.realm_id = $1 AND b.state_family = 'realm_settings' \
                AND (EXISTS (SELECT 1 FROM stream_commits c \
                             WHERE c.commit_id = b.current_commit_id \
                               AND c.realm_id = b.realm_id \

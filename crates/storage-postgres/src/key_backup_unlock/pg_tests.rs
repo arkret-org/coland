@@ -91,7 +91,6 @@ impl Fixture {
             serde_json::from_value(proof_payload.clone()).unwrap();
         let device = wire::DeviceId::new("ak:device:01904100-0000-7000-8000-000000000023").unwrap();
         let mut backup = crypto::KeyBackup {
-            authorization_binding: None,
             backup_id: wire::BackupId::new(BACKUP).unwrap(),
             actor_id: wire::ActorId::account(typed_policy.account_id.clone()),
             device_id: Some(device.clone()),

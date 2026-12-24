@@ -196,6 +196,22 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
+    let revision = if matches!(
+        event.kind,
+        arkret_wire::EventKind::RealmOwnerTransfer | arkret_wire::EventKind::RealmAuthorityReset
+    ) {
+        #[derive(diesel::QueryableByName)]
+        struct RootRevision {
+            #[diesel(sql_type = Text)]
+            current_commit_id: String,
+        }
+        Some(sql_query("SELECT current_commit_id FROM realm_authority_root_current_states WHERE realm_id=$1 FOR UPDATE")
+            .bind::<Text,_>(event_realm_id.as_str())
+            .get_result::<RootRevision>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+            .ok_or_else(|| conflict("realm_authority_root_missing"))?.current_commit_id)
+    } else {
+        None
+    };
     let current = match event.kind {
         arkret_wire::EventKind::RealmCreate => {
             if event
@@ -233,10 +249,8 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
             let mut current = locked_authority_root(conn, &event_realm_id)
                 .await?
                 .ok_or_else(|| conflict("realm_authority_root_missing"))?;
-            let digest = arkret_canonical::canonical_sha256(&current.value())
-                .map_err(PersistenceError::database)?;
-            if digest.as_str() != payload.expected_state_digest.as_str() {
-                return Err(conflict("realm_authority_root_conflict"));
+            if revision.as_deref() != payload.expected_commit_id.as_ref().map(|id| id.as_str()) {
+                return Err(conflict("cas_conflict: authority root revision changed"));
             }
             current.controller_actor_id = payload.patch.controller_actor_id;
             current.controller_epoch = arkret_models_kernel::events_payloads::realm::RealmOwnerTransferPayload::successor_controller_epoch(current.controller_epoch)
@@ -255,10 +269,8 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
             let mut current = locked_authority_root(conn, &event_realm_id)
                 .await?
                 .ok_or_else(|| conflict("realm_authority_root_missing"))?;
-            let digest = arkret_canonical::canonical_sha256(&current.value())
-                .map_err(PersistenceError::database)?;
-            if digest.as_str() != payload.expected_state_digest.as_str() {
-                return Err(conflict("realm_authority_root_conflict"));
+            if revision.as_deref() != payload.expected_commit_id.as_ref().map(|id| id.as_str()) {
+                return Err(conflict("cas_conflict: authority root revision changed"));
             }
             current.authority_generation = arkret_models_kernel::events_payloads::realm::RealmAuthorityResetPayload::successor_authority_generation(current.authority_generation)
                 .map_err(|_| conflict("realm_authority_root_conflict"))?;
@@ -716,10 +728,10 @@ pub(crate) async fn managed_subject_role(
     let (manager, _) = crate::realm_actor_control::current_source(
         conn,
         subject,
-        serde_json::json!({"kind":"realm_actor_manager","actor_id":subject}),
+        serde_json::json!({"kind":"realm_actor_state","actor_id":subject}),
     )
     .await?;
-    let manager: arkret_models_applet::RealmActorManagerValue =
+    let manager: arkret_models_applet::RealmActorStateValue =
         serde_json::from_value(manager).map_err(PersistenceError::database)?;
     if issuer != &ActorId::service(manager.service_id)
         || event.applet_id.as_ref() != Some(&provision.applet_id)

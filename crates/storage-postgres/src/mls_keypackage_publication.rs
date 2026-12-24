@@ -1,4 +1,4 @@
-//! Scope-bound native KeyPackages use the real Account/PCR and business cut.
+//! Scope-bound native KeyPackages use the endorsed Realm Device and business authorization.
 use arkret_models_kernel::governance::operation_wire::{
     AppletPolicyOperation, PolicyResourceKind, PolicyResourceSelector,
 };
@@ -31,11 +31,7 @@ async fn require_current(
     if record.effective_scope.as_ref() != Some(&guard.effective_scope)
         || record.owner_actor_id != guard.authority.actor_id
         || record.actor_id
-            != guard
-                .authority
-                .actor_id
-                .require_signing_principal_id()?
-                .as_str()
+            != crate::mls::actor_index(&guard.authority.actor_id)?
         || record.device_id.as_deref() != Some(guard.authority.device_id.as_str())
         || record.device_authorize_event_id.as_deref()
             != Some(guard.authority.authorization_ref.event_id.as_str())
@@ -44,7 +40,7 @@ async fn require_current(
         || !matches!(guard.effective_scope, ScopeRef::Realm { .. })
     {
         return Err(denied(
-            "KeyPackage differs from its original Account Device and exact scope",
+            "KeyPackage differs from its endorsed Realm Device and exact scope",
         ));
     }
     let mut realms = vec![

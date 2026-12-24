@@ -1,11 +1,11 @@
 //! Freeze the private cleanup preimage from native results in inventory order.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::{
     ContentCleanupInventory, ContentRecoveryInventory, ContentScopeCleanup,
 };
-use arkret_wire::{ActorId, BackupId, BlobRef, EventId, Hash, ScopeRef};
+use arkret_wire::{ActorId, BlobRef, EventId, Hash, ScopeRef};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Binary, Text};
@@ -120,64 +120,44 @@ pub(super) async fn publish(
     Ok(Some((cleanup, reference, digest)))
 }
 
+/// Resolve current packages privately from the winning epoch. The cleanup
+/// inventory binds only the signed root references, so package replacement
+/// cannot invalidate an already published inventory.
 async fn roots(
     conn: &mut AsyncPgConnection,
     actor: &ActorId,
     scope: &ScopeRef,
-    wanted: BTreeSet<&Hash>,
-    ids: &[BackupId],
-    winner: Option<&EventId>,
+    wanted: &[Hash],
+    winner: &EventId,
 ) -> PersistenceResult<()> {
-    let required = crate::key_backup_history::required_recipients(conn, actor).await?;
     crate::key_backup::lock_backup_series_in_connection(conn, actor).await?;
-    let mut found = BTreeSet::new();
-    let mut coverage = std::collections::BTreeMap::new();
-    let is_sidecar = crate::sidecar_authority_cut::private_id(conn, scope)
-        .await?
-        .is_some();
-    for id in ids {
-        let index = crate::content_root_packages::original_index_in_connection(conn, id).await?;
-        if !index.covers_personal_scope(actor, scope, is_sidecar) {
-            return Err(invalid("backup belongs to another subject"));
+    for root in wanted {
+        let selector = serde_json::json!([{"item_kind":"content_epoch_root","root_ref":root,
+            "root_context":{"effective_scope":scope,"group_state_event_id":winner}}]);
+        let row = sql_query(
+            "SELECT DISTINCT item->'root_context' AS payload FROM key_backup_identities i
+            CROSS JOIN LATERAL jsonb_array_elements(i.content_index) item
+            WHERE i.actor_id=$1 AND i.deleted_at IS NULL AND i.content_index @> $2
+              AND item @> ($2->0) LIMIT 2",
+        )
+        .bind::<Text, _>(actor.to_string())
+        .bind::<diesel::sql_types::Jsonb, _>(&selector)
+        .get_results::<JsonPayloadRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        let [entry] = row.as_slice() else {
+            return Err(invalid("missing or ambiguous root context"));
+        };
+        let context: arkret_models_crypto::ContentRootContext =
+            serde_json::from_value(entry.payload.clone()).map_err(invalid)?;
+        if crate::content_root_packages::covering_deposits(conn, actor, root, &context, None)
+            .await?
+            .is_none()
+        {
+            return Err(PersistenceError::Conflict(
+                "failed_precondition: missing required recovery recipient".into(),
+            ));
         }
-        let mut used = false;
-        for (root, context) in &index.roots {
-            if !wanted.contains(root)
-                || &context.effective_scope != scope
-                || winner.is_some_and(|id| id != &context.group_state_ref)
-            {
-                continue;
-            }
-            let (_, until, keys) = crate::content_root_packages::current_root_in_connection(
-                conn,
-                id,
-                &index.actor,
-                root,
-                context,
-            )
-            .await
-            .map_err(crate::PgTransactionError::into_persistence)?;
-            if until <= arkret_canonical::Timestamp::now() {
-                return Err(invalid("last sufficient root expired"));
-            }
-            used = true;
-            coverage
-                .entry(root.clone())
-                .or_insert_with(BTreeSet::new)
-                .extend(keys);
-            found.insert(root.clone());
-        }
-        if !used {
-            return Err(invalid("unrelated cleanup backup reference"));
-        }
-    }
-    if coverage.values().any(|keys| !required.is_subset(keys)) {
-        return Err(PersistenceError::Conflict(
-            "failed_precondition: cleanup lacks required recovery recipient".into(),
-        ));
-    }
-    if found.iter().collect::<BTreeSet<_>>() != wanted {
-        return Err(invalid("missing sufficient root package"));
     }
     Ok(())
 }
@@ -206,7 +186,6 @@ pub(super) async fn confirm(
                 effective_scope,
                 winning_commit,
                 root_refs,
-                backup_refs,
                 ..
             } => {
                 let (event, commit) = super::content_recovery_source::original_in_scope(
@@ -232,9 +211,8 @@ pub(super) async fn confirm(
                     conn,
                     &inv.actor_id,
                     effective_scope,
-                    root_refs.iter().collect(),
-                    backup_refs,
-                    Some(&event.event_id),
+                    root_refs,
+                    &event.event_id,
                 )
                 .await?;
             }

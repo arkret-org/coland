@@ -21,7 +21,7 @@ async fn private_result<T>(
 
 fn unavailable() -> AppError {
     crate::app_error!(
-        RevisionUnavailable,
+        TemporarilyUnavailable,
         "current first-leaf evidence unavailable"
     )
 }

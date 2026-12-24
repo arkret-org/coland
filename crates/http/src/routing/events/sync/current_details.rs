@@ -1,16 +1,6 @@
 //! Realm detail delivery: caller-proved stream windows at one frozen cut.
 //!
-//! A window is frozen by `freeze_account_realm_window` at a single durable cut
-//! that proves the Account's complete disclosure, delivers the live delta
-//! after the head this cursor already delivered (or, without one, the last
-//! `max_window_event_count` Commits of the Realm stream), and names a
-//! `window_start_basis` only when an exact snapshot already issued to the
-//! Account sits at the anchor and is reserved for the window's consumable
-//! period; otherwise a limited window is `preview_only`. The window deadline,
-//! the basis reservation and the Account cursor that carries the window's
-//! progress share one `expires_at_ms`.
-//!
-//! Each selected visible stream has its own window and basis. The current
+//! Freeze each visible stream from its last delivered head or bounded tail. The current
 //! result retains every stream head disclosed at the same signed cut.
 
 use arkret_models_collaboration::sync_frames::account_subscribe::{
@@ -26,10 +16,8 @@ use coland_storage::{AccountDetailProgress, AccountRealmWindowRequest};
 
 use super::*;
 
-/// Consumable period of a frozen window and of its basis reservation. It is
-/// the longest a reservation may claim, which is also the Account cursor's
-/// own maximum lifetime.
-const WINDOW_TTL_MS: i64 = coland_storage::MAX_ACCOUNT_WINDOW_RESERVATION_MS;
+/// A window expires with the Account cursor that carries its progress.
+const WINDOW_TTL_MS: i64 = coland_storage::MAX_ACCOUNT_WINDOW_TTL_MS;
 /// A delivered window is refrozen once less than this remains, so the cursor
 /// lineage that carries it is not forced to expire with the old window.
 const WINDOW_RENEW_BEFORE_MS: i64 = WINDOW_TTL_MS / 2;
@@ -318,16 +306,6 @@ fn prioritize_private_refresh(
     });
 }
 
-fn audience_changed(
-    previous: Option<&coland_storage::SidecarAudienceCut>,
-    current: Option<&arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>,
-) -> bool {
-    previous
-        != current
-            .map(coland_storage::SidecarAudienceCut::from)
-            .as_ref()
-}
-
 fn needs_new_window(
     progress: Option<&AccountDetailProgress>,
     generation: u64,
@@ -360,7 +338,6 @@ fn unavailable(error_code: RealmDetailErrorCode) -> RealmSyncEntry {
 
 /// The window, its rows, and the typed current of the same proved cut. The
 /// current is the Station's result at the window head: it never depends on
-/// the window start, so a `preview_only` window still carries it and the
 /// client decides what it may install.
 fn window_entry(
     realm: &RealmId,
@@ -525,7 +502,6 @@ async fn freeze(
                 })
                 .collect();
             let progress = AccountDetailProgress {
-                sidecar_audience: None,
                 sidecar_refresh_pending: false,
                 window_cursor: window_cursor.clone(),
                 expires_at_ms,
@@ -651,19 +627,7 @@ pub(super) async fn frame(
                 .cloned()
                 .collect::<Vec<_>>();
             if !needs_new_window(prior, 0, &heads, false, now_ms) {
-                // The business head can stay fixed through a protection change,
-                // loss of eligibility, or a new admission generation.
-                let current = state
-                    .authority_commits()
-                    .owner_sidecar_audience(&reader, &stream, &state.service_core_id())
-                    .await
-                    .map_err(|_| Box::new(continuation_unavailable()))?;
-                if !audience_changed(
-                    prior.and_then(|p| p.sidecar_audience.as_ref()),
-                    current.as_ref(),
-                ) {
-                    continue;
-                }
+                continue;
             }
 
             let delivered = prior.map_or_else(Vec::new, |p| p.stream_heads.clone());
@@ -684,22 +648,7 @@ pub(super) async fn frame(
             if windows.len() != 1 || windows[0].stream_ref != stream {
                 return Err(Box::new(continuation_unavailable()));
             }
-            let audience = publication.audience_state.as_ref();
-            if audience.is_some_and(|cut| {
-                &cut.realm_id != sidecar_id || cut.governance_station_id != state.service_core_id()
-            }) {
-                return Err(Box::new(continuation_unavailable()));
-            }
-            progress.sidecar_audience = audience.map(coland_storage::SidecarAudienceCut::from);
-            let audience_state = audience
-                .cloned()
-                .map(crate::routing::identity::agents::sidecar::sign_audience(
-                    state,
-                ))
-                .transpose()
-                .map_err(|_| Box::new(continuation_unavailable()))?;
             let entry = SidecarSyncEntry {
-                audience_state,
                 window: windows.remove(0),
                 committed_events: detail.committed_events.take().unwrap_or_default(),
             };
@@ -912,7 +861,6 @@ pub(super) async fn frame(
     };
     let frame = AccountSubscribeFrame {
         sidecar_windows: None,
-        sidecar_admissions: None,
         kind: AccountSubscribeFrameKind::Delta,
         cursor: Some(cursor),
         realms_page: Some(AccountSubscribeRealms { entries }),
@@ -1015,7 +963,6 @@ mod tests {
         let now = 1_000_000_000;
         let heads = vec![head(&a, 8, 3)];
         let progress = AccountDetailProgress {
-            sidecar_audience: None,
             sidecar_refresh_pending: false,
             window_cursor: arkret_wire::Cursor::new("ak:cursor:window".to_owned()).unwrap(),
             expires_at_ms: now + WINDOW_TTL_MS,
@@ -1100,7 +1047,6 @@ mod tests {
             positions.insert(
                 id.to_string(),
                 AccountDetailProgress {
-                    sidecar_audience: None,
                     sidecar_refresh_pending: true,
                     window_cursor: arkret_wire::Cursor::new("ak:cursor:window".to_owned()).unwrap(),
                     expires_at_ms: 1_000_000_000,
@@ -1143,61 +1089,9 @@ mod tests {
     }
 
     #[test]
-    fn fixed_business_head_tracks_authority_changes_but_ignores_resigning() {
-        use arkret_models_collaboration::sidecar::SidecarAudienceUnsigned;
-        use arkret_models_kernel::sidecar_types::SidecarEncryptionMode;
-        let hash = |seed| arkret_wire::Hash::new(arkret_canonical::sha256_digest(&[seed])).unwrap();
-        let mut current = SidecarAudienceUnsigned {
-            realm_id: realm(1),
-            participant_authority_digest: hash(1),
-            audience_revision: 7,
-            encryption_mode: SidecarEncryptionMode::PlaintextAllowed,
-            confirmation_pending: false,
-            governance_station_id: arkret_wire::DidCoreId::new(
-                "ak:did_core:web:station.example".to_owned(),
-            )
-            .unwrap(),
-            issued_at: arkret_canonical::Timestamp::now(),
-        };
-        let cut = coland_storage::SidecarAudienceCut::from(&current);
-        assert!(audience_changed(None, Some(&current)));
-        assert!(audience_changed(Some(&cut), None));
-        assert!(!audience_changed(None, None));
-        current.issued_at += jiff::SignedDuration::from_secs(1);
-        assert!(!audience_changed(Some(&cut), Some(&current)));
-        for changed in [
-            SidecarAudienceUnsigned {
-                audience_revision: 8,
-                ..current.clone()
-            },
-            SidecarAudienceUnsigned {
-                participant_authority_digest: hash(2),
-                ..current.clone()
-            },
-            SidecarAudienceUnsigned {
-                confirmation_pending: true,
-                ..current.clone()
-            },
-            SidecarAudienceUnsigned {
-                encryption_mode: SidecarEncryptionMode::MlsRequired,
-                ..current
-            },
-        ] {
-            assert!(audience_changed(Some(&cut), Some(&changed)));
-        }
-        let value = serde_json::to_value(&cut).unwrap();
-        assert_eq!(value["audience_revision"], "7");
-        assert_eq!(
-            serde_json::from_value::<coland_storage::SidecarAudienceCut>(value).unwrap(),
-            cut
-        );
-    }
-
-    #[test]
     fn detail_progress_is_closed_and_carries_the_retention_floor() {
         let a = realm(1);
         let progress = AccountDetailProgress {
-            sidecar_audience: None,
             sidecar_refresh_pending: false,
             window_cursor: arkret_wire::Cursor::new("ak:cursor:window".to_owned()).unwrap(),
             expires_at_ms: 7,

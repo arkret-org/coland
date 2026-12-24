@@ -106,7 +106,7 @@ pub(crate) async fn current_public_principal_resolution(
     })?;
     if response_bytes.len() > 1_048_576 {
         return Err(crate::app_error!(
-            LimitExceeded,
+            PayloadTooLarge,
             "principal resolution evidence exceeds 1 MiB",
         ));
     }

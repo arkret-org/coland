@@ -687,7 +687,7 @@ fn turn_rest_credential(state: &AppState, username: &str) -> Result<String, AppE
 //     `foci_preferred[]` signal.
 //   - Token TTL ≤ `MEDIA_TOKEN_TTL_MAX_SECS` (600s); default `MEDIA_TOKEN_TTL_SHOULD_SECS` (300s)
 //     (MEDIA-1).
-//   - `participant_binding.issuer_kid` resolves to the current `ak.realm.media_service.service_id`
+//   - `participant_binding.issuer_kid` resolves to the current `settings.media_service.service_id`
 //     epoch → `token_issuer_unauthorised` (MEDIA-1).
 
 /// The `foci[].focus_kind` values this deployment can actually issue a token for.
@@ -708,7 +708,7 @@ impl MediaProviderKind {
             "arkret_native" => Ok(Self::ArkretNative),
             "livekit" => Ok(Self::LiveKit),
             _ => Err(crate::app_error!(
-                ParamInvalid,
+                InvalidRequest,
                 format!("media focus provider `{value}` has no normative v1 binding"),
             )
             .with_reason_code(arkret_wire::ReasonCode::UNKNOWN_FOCUS_TYPE)),
@@ -1003,7 +1003,7 @@ async fn handle_rtc_token_with_original(
     .allowed();
     if desired_media.2 && !allow_screen_share {
         return Err(crate::app_error!(
-            MediaPermissionDenied,
+            CapabilityDenied,
             "screen publish requires its current capability",
         ));
     }
@@ -1156,13 +1156,13 @@ async fn validate_token_join_context(
             }
             if context.invitation.expires_at <= arkret_canonical::Timestamp::now() {
                 return Err(crate::app_error!(
-                    CallExpired,
+                    NotFound,
                     "matching invitation has expired"
                 ));
             }
             if !media.is_subset_of(&context.invitation.media) {
                 return Err(crate::app_error!(
-                    MediaPermissionDenied,
+                    CapabilityDenied,
                     "requested media exceeds the invitation"
                 ));
             }
@@ -1368,7 +1368,7 @@ fn session_focus_for_call(
         return Ok(requested.to_owned());
     }
     Err(crate::app_error!(
-        SfuNotAllowed,
+        CapabilityDenied,
         "requested focus is outside the accepted Realm media service binding",
     ))
 }
@@ -1400,7 +1400,7 @@ impl CallMediaCells {
             .await
             .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?
             .ok_or_else(|| {
-                crate::app_error!(CallNotFound, "Call has no visible accepted source")
+                crate::app_error!(NotFound, "Call has no visible accepted source")
             })?;
         if matches!(
             accepted.lifecycle,
@@ -1478,7 +1478,7 @@ pub(crate) async fn media_service_epoch_for_realm(
         .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?
         .ok_or_else(|| {
             token_issuer_unauthorised(format!(
-                "realm `{realm_id}` has no projected ak.realm.media_service epoch"
+                "realm `{realm_id}` has no projected settings.media_service epoch"
             ))
         })?;
     media_service_epoch_from_descriptor(descriptor)

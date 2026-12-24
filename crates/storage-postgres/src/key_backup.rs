@@ -76,7 +76,7 @@ fn map_key_backup_put_error(error: horme::Error) -> PersistenceError {
 }
 
 /// Every backup writer takes this lock before locking any envelope row.
-/// Rotation uses the same ordering even for its reserved replacement series.
+/// Series erasure takes the same lock before checking the winning pointer.
 pub(crate) async fn lock_backup_series_in_connection(
     conn: &mut crate::AsyncPgConnection,
     actor: &arkret_wire::ActorId,
@@ -313,6 +313,25 @@ pub(crate) async fn put_key_backup_in_connection(
     let deposit = typed.backup_kind == arkret_models_crypto::BackupKind::ContentEpochRootDeposit;
     if !deposit {
         lock_backup_series_in_connection(conn, &typed.actor_id).await?;
+        if let Some(account) = typed.actor_id.as_account_id() {
+            let retired = sql_query(
+                "SELECT to_jsonb(EXISTS(SELECT 1 FROM superseded_secret_storage s
+                JOIN principal_resolutions p ON p.pcr_realm_id=s.realm_id
+                WHERE p.principal_id=$1 AND p.station_id=$2 AND s.series_id=$3)) AS payload",
+            )
+            .bind::<Text, _>(account.principal_id.as_str())
+            .bind::<Text, _>(account.station_id.as_str())
+            .bind::<Text, _>(typed.series_id.as_str())
+            .get_result::<JsonPayloadRow>(&mut *conn)
+            .await
+            .map_err(PersistenceError::database)?;
+            if retired.payload == true {
+                return Err(PersistenceError::Conflict(
+                    "failed_precondition: series has been superseded".into(),
+                )
+                .into());
+            }
+        }
     }
     let identity = sql_query(format!(
         "SELECT {IDENTITY_COLUMNS} FROM key_backup_identities WHERE id=$1 FOR SHARE"
@@ -530,9 +549,9 @@ impl KeyBackupStore for PgKeyBackupStore {
     async fn prepare_sidecar_capture(
         &self,
         input: &coland_storage::AccountContentDeliveryInput,
-        query: &arkret_models_crypto::realm_actor_content_backup::SidecarCapturePrepareQuery,
+        query: &arkret_models_crypto::account_content_backup::SidecarCapturePrepareQuery,
     ) -> PersistenceResult<(
-        arkret_models_crypto::realm_actor_content_backup::SidecarCaptureSeriesContextResponseBody,
+        arkret_models_crypto::account_content_backup::SidecarCaptureSeriesContextResponseBody,
         Box<dyn coland_storage::AccountContentDeliveryGuard>,
     )> {
         crate::agent_root_backup::prepare_capture(&self.pool, input, query).await
@@ -551,91 +570,6 @@ impl KeyBackupStore for PgKeyBackupStore {
         }
     }
 
-    async fn issue_native_unlock(
-        &self,
-        reader: &coland_storage::RealmActorBackupReader,
-        id: &arkret_wire::BackupId,
-        request: &arkret_models_crypto::RealmActorBackupIssueUnlockChallengeRequestBody,
-        audience: &str,
-        service_id: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_models_crypto::RealmActorBackupUnlockChallenge> {
-        crate::realm_actor_content_backup::issue_native_unlock(
-            &self.pool, reader, id, request, audience, service_id,
-        )
-        .await
-    }
-    async fn consume_native_unlock(
-        &self,
-        reader: &coland_storage::RealmActorBackupReader,
-        proof: &arkret_models_crypto::KeyBackupUnlockProof,
-    ) -> PersistenceResult<(
-        arkret_models_applet::KeysBackupsUnlockResponseBody,
-        Box<dyn coland_storage::AccountContentDeliveryGuard>,
-    )> {
-        crate::realm_actor_content_backup::consume_native_unlock(&self.pool, reader, proof).await
-    }
-    async fn native_head(
-        &self,
-        context: &coland_storage::RealmActorBackupPutContext,
-    ) -> PersistenceResult<(
-        arkret_models_crypto::RealmActorBackupSeriesHeadResponseBody,
-        Box<dyn coland_storage::AccountContentDeliveryGuard>,
-    )> {
-        crate::realm_actor_content_backup::native_head(&self.pool, context).await
-    }
-    async fn native_inventory_commits(
-        &self,
-        reader: &coland_storage::RealmActorBackupManagerReader,
-    ) -> PersistenceResult<Vec<arkret_wire::StreamCommit>> {
-        crate::realm_actor_content_backup::native_inventory_commits(&self.pool, reader).await
-    }
-    async fn native_inventory(
-        &self,
-        reader: &coland_storage::RealmActorBackupManagerReader,
-    ) -> PersistenceResult<arkret_models_applet::RealmActorArchiveInventoryManifest> {
-        crate::realm_actor_content_backup::native_inventory(&self.pool, reader).await
-    }
-    async fn native_inventory_delivery(
-        &self,
-        reader: &coland_storage::RealmActorBackupManagerReader,
-        manifest: &arkret_models_applet::RealmActorArchiveInventoryManifest,
-    ) -> PersistenceResult<Box<dyn coland_storage::AccountContentDeliveryGuard>> {
-        crate::realm_actor_content_backup::native_inventory_delivery(&self.pool, reader, manifest)
-            .await
-    }
-    async fn put_native(
-        &self,
-        backup: &arkret_models_crypto::KeyBackup,
-        context: &coland_storage::RealmActorBackupPutContext,
-        sign: coland_storage::RealmActorBackupAdmissionSigner<'_>,
-    ) -> PersistenceResult<arkret_models_crypto::RealmActorBackupPutResponseBody> {
-        crate::realm_actor_content_backup::put_native(&self.pool, backup, context, sign).await
-    }
-    async fn commit_native_active_series_pointer(
-        &self,
-        write: coland_storage::KeyBackupActiveSeriesCommitWrite,
-        producer: &coland_storage::AppletEventProducerGuard,
-    ) -> PersistenceResult<coland_storage::KeyBackupActiveSeriesCommitOutcome> {
-        crate::realm_actor_content_backup::admit_series(&self.pool, &write, producer).await
-    }
-    async fn recover_native_put(
-        &self,
-        backup: &arkret_models_crypto::KeyBackup,
-        credential: &coland_storage::AppletManagedDeviceAuthority,
-        effective_scope: &arkret_wire::ScopeRef,
-        credential_expires_at: arkret_canonical::Timestamp,
-        idempotency_key: &str,
-    ) -> PersistenceResult<Option<arkret_models_crypto::RealmActorBackupPutResponseBody>> {
-        crate::realm_actor_content_backup::recover_put(
-            &self.pool,
-            backup,
-            credential,
-            effective_scope,
-            credential_expires_at,
-            idempotency_key,
-        )
-        .await
-    }
     async fn recovery_list_page(
         &self,
         account_id: &arkret_wire::AccountId,
@@ -785,14 +719,6 @@ impl KeyBackupStore for PgKeyBackupStore {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<coland_storage::KeyBackupActiveSeriesCommitOutcome, crate::PgTransactionError, _>(
             async |conn| {
-                // An active-series Event a SecurityRotation reserved moves the
-                // pointer only through that rotation's switch step, after its
-                // replacement material is accepted (security-transactions §3).
-                crate::security_transactions::refuse_rotation_reserved_pointer_in_connection(
-                    conn,
-                    &write.commit.event.event_id,
-                )
-                .await?;
                 crate::key_backup_current_states::commit_key_backup_pointer_unit_in_connection(
                     conn, &write,
                 )
@@ -902,7 +828,6 @@ impl KeyBackupStore for PgKeyBackupStore {
                     || record.signature_proof.device_authorize_event_id!=backup.signature_proof.device_authorize_event_id {
                     return Err(PersistenceError::SchemaViolation("initial series does not match backup writer and checkpoint".into()).into());
                 }
-                crate::security_transactions::refuse_rotation_reserved_pointer_in_connection(conn,&event.event_id).await?;
             }
             if backup.backup_kind == arkret_models_crypto::BackupKind::ContentEpochRootDeposit {
                 lock_backup_series_in_connection(conn, &backup.actor_id).await?;
@@ -1375,7 +1300,7 @@ impl KeyBackupStore for PgKeyBackupStore {
             let arkret_models_crypto::BackupActiveSeriesPointer::Active {
                 active_series_id,
                 series_pointer_revision,
-                series_tail_mutation_revision,
+                series_tail_mutation_revision,..
             } = &gate.basis.secret_storage
             else {
                 return Err(stale("no active key backup series is selected").into());

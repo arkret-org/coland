@@ -290,7 +290,6 @@ pub fn sign_event(mut event: Event, method: DidUrl, seed: [u8; 32]) -> Event {
         audience: None,
         proof_purpose: None,
         signature: None,
-        jws: None,
     };
     proof.signature = Some(arkret_canonical::base64url_encode(
         SigningKey::from_bytes(&seed)

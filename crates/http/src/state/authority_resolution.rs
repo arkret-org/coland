@@ -42,7 +42,7 @@ pub(super) async fn commit(
         .await
         .map_err(|e| {
             ServiceError::protocol(
-                arkret_wire::ErrorCode::DidMethodSuccessorInvalid,
+                arkret_wire::ErrorCode::FailedPrecondition,
                 e.to_string(),
             )
         })?;
@@ -53,7 +53,7 @@ pub(super) async fn commit(
     } = evidence
     else {
         return Err(ServiceError::protocol(
-            arkret_wire::ErrorCode::DidMethodSuccessorInvalid,
+            arkret_wire::ErrorCode::FailedPrecondition,
             "resolution successor requires native WebVH history",
         ));
     };

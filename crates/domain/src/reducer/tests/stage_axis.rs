@@ -22,19 +22,13 @@ fn strand_create(strand_id: &str) -> Operation {
     )
 }
 
-fn guarded_stage_set(strand_id: &str, stage: &str, expected: &str) -> Operation {
-    make_operation(
-        arkret_wire::EventKind::StrandStageSet,
-        REALM,
-        serde_json::json!({"strand_id":strand_id,"stage":stage,"expected_stage":expected}),
-    )
-}
-
+// Only accepted Events enter projection. The current writer checks the exact
+// Strand revision before admission, including same-value transitions.
 fn strand_stage_set(strand_id: &str, stage: &str) -> Operation {
     make_operation(
         arkret_wire::EventKind::StrandStageSet,
         REALM,
-        serde_json::json!({ "strand_id": strand_id, "stage": stage }),
+        serde_json::json!({ "strand_id": strand_id, "stage": stage, "expected_commit_id":arkret_wire::StreamCommitId::from_digest([1;32]) }),
     )
 }
 
@@ -56,7 +50,7 @@ fn strand_stage_set_writes_stage_and_reducer_derived_timestamp() {
         Some(initial.created_at)
     );
 
-    let advance = guarded_stage_set(strand_id, "done", "planned");
+    let advance = strand_stage_set(strand_id, "done");
     let event_created_at = advance.created_at;
     let effect = state.apply(&advance, &hlc);
     assert!(matches!(
@@ -104,7 +98,6 @@ fn strand_stage_set_imposes_no_direction_rule() {
     state.apply(&strand_create(strand_id), &hlc);
     let initial = strand_stage_set(strand_id, "planned");
     state.apply(&initial, &hlc);
-    let mut prior = "planned";
     for (stage, expected) in [
         // Skips `in_progress` entirely.
         ("done", arkret_wire::ObjectStage::Done),
@@ -118,8 +111,7 @@ fn strand_stage_set_imposes_no_direction_rule() {
         ("proposed", arkret_wire::ObjectStage::Proposed),
         ("draft", arkret_wire::ObjectStage::Draft),
     ] {
-        let effect = state.apply(&guarded_stage_set(strand_id, stage, prior), &hlc);
-        prior = stage;
+        let effect = state.apply(&strand_stage_set(strand_id, stage), &hlc);
         assert!(
             matches!(effect, ProjectionEffect::StrandLifecycle { .. }),
             "core reducer must accept {stage} from any predecessor"
@@ -140,16 +132,18 @@ fn strand_stage_set_same_value_leaves_stage_changed_at_untouched() {
     state.apply(&strand_create(strand_id), &hlc);
     let initial = strand_stage_set(strand_id, "draft");
     state.apply(&initial, &hlc);
-    state.apply(&guarded_stage_set(strand_id, "in_progress", "draft"), &hlc);
+    state.apply(&strand_stage_set(strand_id, "in_progress"), &hlc);
     let changed_at = state.strands[strand_id].stage_changed_at;
     let first_updated_at = state.strands[strand_id].updated_at;
     assert!(changed_at.is_some());
 
+    let mut missing = strand_stage_set(strand_id, "in_progress");
+    missing.payload.as_object_mut().unwrap().remove("expected_commit_id");
     assert!(matches!(
-        state.apply(&strand_stage_set(strand_id, "in_progress"), &hlc),
+        state.apply(&missing, &hlc),
         ProjectionEffect::Rejected { .. }
     ));
-    let mut same_op = guarded_stage_set(strand_id, "in_progress", "in_progress");
+    let mut same_op = strand_stage_set(strand_id, "in_progress");
     same_op.created_at += jiff::SignedDuration::from_secs(5);
     same_op.context.sender = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         arkret_wire::DidCoreId::new("ak:did_core:web:bob.example").unwrap(),

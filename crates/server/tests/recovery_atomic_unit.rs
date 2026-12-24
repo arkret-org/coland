@@ -516,7 +516,6 @@ async fn pending_episode_fences_new_pairing_by_the_actual_replacement_device() {
         event,
         commit,
         producer_signer_fact: None,
-        content_backup_source: None,
         mls_state: None,
         welcomes: vec![],
         recipient_queue_capacity: 0,
@@ -1120,8 +1119,8 @@ async fn footprint(fixture: &Fixture) -> Value {
         "account_global_clock",
         "account_global_channel_clocks",
         "security_transactions",
-        "security_transaction_step_attempts",
-        "security_transaction_step_outcomes",
+        "device_revoke_approvals",
+        "secret_storage_rotation_needed",
         "recovery_sessions",
         "device_messages",
     ] {
@@ -1243,9 +1242,7 @@ async fn recovery_terminal_unit_fences_old_device_and_replays_after_response_los
     let mut changed = fixture.write.clone();
     // Different canonical input cannot reuse the first outcome, even when
     // its outer request remains structurally well formed.
-    let SecurityTransaction::Recovery(completed) = &mut changed.transaction.resource else {
-        unreachable!()
-    };
+    let SecurityTransaction::Recovery(completed) = &mut changed.transaction.resource;
     completed.recovery_receipt.signature_proof.signature =
         Base64UrlString::new(arkret_canonical::base64url_encode([1; 64])).unwrap();
     changed.transaction.canonical_request =
@@ -1862,9 +1859,7 @@ async fn recovery_terminal_metadata_must_bind_the_exact_receipt_and_response() {
     let before = footprint(&fixture).await;
     for case in 0..10 {
         let mut write = fixture.write.clone();
-        let SecurityTransaction::Recovery(completed) = &mut write.transaction.resource else {
-            unreachable!()
-        };
+        let SecurityTransaction::Recovery(completed) = &mut write.transaction.resource;
         match case {
             0 => {
                 completed.recovery_receipt.new_device_id =
@@ -2002,7 +1997,6 @@ async fn policy_revocation_write(fixture: &mut Fixture) -> RecoveryPolicyPublica
             event,
             commit: commit.clone(),
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,

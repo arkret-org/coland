@@ -505,23 +505,12 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         coland_http::routing::spawn_livekit_control_worker(state.clone()),
     );
     workers.register(
-        "reserved_join_timeout",
-        coland_http::state::spawn_join_timeout_worker(state.clone()),
-    );
-    workers.register(
         "call_lifecycle_deadline",
         coland_http::state::spawn_call_deadline_worker(state.clone()),
     );
     workers.register(
         "account_erasure",
         coland_http::account_erasure_worker::spawn(state.clone()),
-    );
-    // security-transactions.md §3 — the Station, not a client, advances the
-    // coordinator-owned SecurityRotation `revoke` step and resumes it after a
-    // restart from the durable proposal/terminal units.
-    workers.register(
-        "security_rotation",
-        coland_http::security_rotation_worker::spawn(state.clone()),
     );
     tracing::info!(
         worker = "account_erasure",

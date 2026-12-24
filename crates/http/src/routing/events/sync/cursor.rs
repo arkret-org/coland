@@ -887,7 +887,7 @@ fn decode_sync_cursor(
     now_ms: i64,
 ) -> Result<arkret_server::cursor::Cursor, SyncCursorError> {
     arkret_server::cursor::Cursor::decode_at(token, now_ms).map_err(|error| {
-        if error.error_code() == Some(arkret_wire::ErrorCode::CursorExpired) {
+        if error.error_code() == Some(arkret_wire::ErrorCode::StreamResyncRequired) {
             SyncCursorError::Expired
         } else {
             SyncCursorError::Invalid("cursor must use the canonical SDK wire profile")
@@ -901,7 +901,7 @@ fn decode_sync_cursor_for(
     purpose: &arkret_server::cursor::CursorPurpose,
 ) -> Result<arkret_server::cursor::Cursor, SyncCursorError> {
     arkret_server::cursor::Cursor::decode_for_purpose_at(token, now_ms, purpose).map_err(|error| {
-        if error.error_code() == Some(arkret_wire::ErrorCode::CursorExpired) {
+        if error.error_code() == Some(arkret_wire::ErrorCode::StreamResyncRequired) {
             SyncCursorError::Expired
         } else {
             SyncCursorError::Invalid("invalid canonical cursor or context purpose")
@@ -1061,14 +1061,14 @@ pub(super) fn issuance_problem(error: SyncCursorError) -> Box<arkret_wire::Probl
 
 pub(crate) fn cursor_revoke_error(error: SyncCursorError) -> coland_http::error::AppError {
     match error {
-        SyncCursorError::Expired => crate::app_error!(CursorExpired, "cursor has expired"),
+        SyncCursorError::Expired => crate::app_error!(StreamResyncRequired, "cursor has expired"),
         SyncCursorError::Unavailable(message) => crate::app_error!(TemporarilyUnavailable, message),
         SyncCursorError::Revoked => {
-            crate::app_error!(CursorExpired, "cursor has expired")
+            crate::app_error!(StreamResyncRequired, "cursor has expired")
         }
-        SyncCursorError::Invalid(message) => crate::app_error!(CursorInvalid, message),
+        SyncCursorError::Invalid(message) => crate::app_error!(InvalidRequest, message),
         _ => crate::app_error!(
-            CursorIntegrityInvalid,
+            StreamResyncRequired,
             "invalid cursor issuance or ownership"
         ),
     }

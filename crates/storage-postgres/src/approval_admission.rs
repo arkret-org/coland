@@ -215,6 +215,7 @@ fn validate_candidate_with_operation_digest<'a>(
                     .validate_approved_at(commit.committed_at)
                     .map_err(|e| error(crypt_code, e))?;
                 let original = arkret_wire::EventAdmissionSubmission {
+ device_revoke_approval:None,
                     request_attestation: None,
                     recovery_policy_approval: None,
                     mls_group_state_material: None,

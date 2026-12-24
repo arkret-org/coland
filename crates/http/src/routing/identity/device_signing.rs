@@ -89,7 +89,6 @@ pub(crate) async fn current_device_authorization(
         arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::AcceptedDevice => "accepted_device",
         arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::Reconfirmation => "reconfirmation",
         arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::PcrRecovery => "pcr_recovery",
-        arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationBindingKind::RealmManagedDelegation => "realm_managed_delegation",
     };
     let (verification_state, verification_source) =
         coland_services::identity::fold_device_verification_checkpoint(

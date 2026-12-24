@@ -108,10 +108,10 @@ pub(crate) async fn handshake_event_in_connection(
     };
     Ok(desired_participant(&cut, actor)
         && binding.effective_scope() == &event.scope_ref
-        && binding.sidecar_binding().is_some_and(|binding| {
-            binding.realm_id == cut.realm_id
-                && binding.participant_authority_digest == cut.participant_authority_digest
-        }))
+        && binding.effective_scope()
+            == &arkret_wire::ScopeRef::Realm {
+                realm_id: cut.realm_id.clone(),
+            })
 }
 
 /// Use only inside the caller's read/admission transaction. Realm membership,
@@ -270,19 +270,16 @@ pub(crate) async fn has_context(
     Ok(row.present)
 }
 
-use arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission;
-
-/// The generation table stores transitions only: a first admission need not
-/// have a row. Candidates originate from the owner's latest accepted audience.
+/// Discover potential routes from the most recent committed tree membership.
 pub(crate) async fn candidates(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
 ) -> PersistenceResult<Vec<RealmId>> {
     let rows=sql_query("SELECT to_jsonb(s.sidecar_id) AS payload FROM sidecar_current_states s
         WHERE s.value->>'state'='active' AND (s.controller_account_id=$1 OR
-          (SELECT e.envelope->'payload'->'participant_authority'->'desired_agents'
+          (SELECT c.sidecar_membership_basis->'agents'
            FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
-           WHERE c.stream_ref=s.source_stream_ref AND e.kind='ak.sidecar.audience.confirm' AND e.state='committed'
+           WHERE c.stream_ref=s.source_stream_ref AND e.kind IN ('ak.mls.genesis','ak.mls.commit') AND e.state='committed'
            ORDER BY c.stream_position DESC LIMIT 1)
            @> jsonb_build_array(jsonb_build_object('agent_account_id',$1::jsonb)))
         ORDER BY s.sidecar_id")
@@ -290,123 +287,6 @@ pub(crate) async fn candidates(
     rows.into_iter()
         .map(|r| serde_json::from_value(r.payload).map_err(PersistenceError::database))
         .collect()
-}
-
-/// Only the target Agent sees this hint. Authorization for history or MLS
-/// material is independent and is never returned here.
-pub(crate) async fn admission(
-    conn: &mut AsyncPgConnection,
-    account: &AccountId,
-    id: &RealmId,
-    locked: bool,
-) -> PersistenceResult<Option<SidecarAdmission>> {
-    let project = crate::sidecar_authority_cut::source_project(conn, id).await?;
-    let Some(owner) = controller_account_in_connection(conn, &project, id).await? else {
-        return Ok(None);
-    };
-    if owner.station_id != account.station_id || owner == *account {
-        return Ok(None);
-    }
-    let cut = if locked {
-        crate::sidecar_authority_cut::locked_in_connection(conn, &project, id, &owner).await?
-    } else {
-        crate::sidecar_authority_cut::in_connection(conn, &project, id, &owner).await?
-    };
-    let Some(cut) = cut else { return Ok(None) };
-    let Some(agent) = cut
-        .desired_agents
-        .iter()
-        .find(|a| a.agent_account_id == *account)
-    else {
-        return Ok(None);
-    };
-    let stream = arkret_wire::StreamRef::Realm {
-        realm_id: arkret_wire::RealmId::from_event_id(&id.event_id()),
-    };
-    #[derive(QueryableByName)]
-    struct AudienceConfirmRow {
-        #[diesel(sql_type = Text)]
-        event_id: String,
-        #[diesel(sql_type = Jsonb)]
-        payload: serde_json::Value,
-    }
-    let row = sql_query(
-        "SELECT e.envelope->>'event_id' AS event_id, e.envelope->'payload' AS payload \
-         FROM stream_commits c \
-         JOIN canonical_events e ON e.pk=c.event_pk WHERE c.stream_ref=$1 \
-         AND e.kind='ak.sidecar.audience.confirm' AND e.state='committed' AND e.envelope->'actor_id'=$2 \
-         ORDER BY c.stream_position DESC LIMIT 1",
-    )
-    .bind::<Jsonb, _>(serde_json::json!(stream))
-    .bind::<Jsonb, _>(serde_json::json!(ActorId::account(owner)))
-    .get_result::<AudienceConfirmRow>(conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?;
-    let Some(row) = row else { return Ok(None) };
-    let audience_event_ref =
-        arkret_wire::EventId::new(row.event_id).map_err(PersistenceError::database)?;
-    let confirmed: arkret_models_collaboration::events_payloads::sidecar::SidecarAudienceConfirmPayload =
-        serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
-    let installed=sql_query("SELECT value->'genesis_event_id' AS payload FROM mls_group_current_states WHERE value->'effective_scope'=$1")
-        .bind::<Jsonb,_>(serde_json::json!(stream))
-        .get_result::<crate::JsonPayloadRow>(conn).await.optional().map_err(PersistenceError::database)?;
-    if let Some(row) = installed {
-        if confirmed
-            .genesis_event_ref
-            .as_ref()
-            .map(|id| serde_json::json!(id))
-            != Some(row.payload)
-        {
-            return Ok(None);
-        }
-    } else if !crate::sidecar_current_states::plaintext_confirmed(conn, &cut).await? {
-        return Ok(None);
-    }
-    let prior = &confirmed.participant_authority;
-    Ok(
-        (prior.realm_id == arkret_wire::RealmId::from_event_id(&id.event_id())
-            && prior.source_realm_id == project
-            && prior.controller_account_id == cut.controller_account_id
-            && prior.controller_join_event_ref.as_ref() == Some(&cut.controller_join_event_ref)
-            && cut
-                .desired_agents
-                .iter()
-                .all(|a| prior.agents().contains(a)))
-        .then(|| SidecarAdmission {
-            realm_id: id.clone(),
-            source_realm_id: project,
-            admission_generation: agent.admission_generation,
-            audience_event_ref,
-        }),
-    )
-}
-
-pub(crate) async fn admissions(
-    conn: &mut AsyncPgConnection,
-    account: &AccountId,
-    known: &std::collections::BTreeMap<String, u64>,
-) -> PersistenceResult<Vec<SidecarAdmission>> {
-    let mut rows = Vec::new();
-    for id in candidates(conn, account).await? {
-        match admission(conn, account, &id, false).await {
-            Ok(Some(entry)) if known.get(id.as_str()) != Some(&entry.admission_generation) => {
-                rows.push(entry)
-            }
-            Ok(_) => {}
-            Err(error)
-                if error.conflict_code()
-                    == Some(coland_storage::ConflictCode::TemporarilyUnavailable) =>
-            {
-                continue;
-            }
-            Err(error) => return Err(error),
-        }
-        if rows.len() == 64 {
-            break;
-        }
-    }
-    Ok(rows)
 }
 
 /// The controller PCR locates H's ownership binding. The content ceiling

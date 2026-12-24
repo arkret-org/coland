@@ -29,7 +29,7 @@ impl NavigationPage {
         let limit = limit.map(usize::from).unwrap_or(MAX_LIMIT);
         if !(1..=MAX_LIMIT).contains(&limit) {
             return Err(crate::app_error!(
-                QueryInvalid,
+                InvalidRequest,
                 "limit must be an integer in 1..=500"
             ));
         }

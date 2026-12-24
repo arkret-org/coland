@@ -99,7 +99,7 @@ pub async fn active_device_revocation_gate_selector(
     let target_device_authorize_event_id = authorization.event_id().clone();
     let authorized_device_generation = authorization.authorized_device_generation();
     // The confirmed history names the authorization instance; whether that
-    // device is still usable (not pending, revoked or fenced) is
+    // device is still usable (not revoked or fenced) is
     // the same-cut PCR device status, and nothing else.
     let admission = state
         .device_credentials()

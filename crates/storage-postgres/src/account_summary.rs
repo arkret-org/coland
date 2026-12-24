@@ -63,7 +63,7 @@ pub(crate) fn changes_account_summary_inputs(kind: &arkret_wire::EventKind) -> b
             | arkret_wire::EventKind::InviteAccept
             | arkret_wire::EventKind::RealmInviteLinkAccept
             | arkret_wire::EventKind::RealmProfile
-            | arkret_wire::EventKind::RealmDefaultStrandSet
+            | arkret_wire::EventKind::RealmSettingsUpdate
             | arkret_wire::EventKind::Redaction
     )
 }
@@ -123,7 +123,7 @@ async fn realm_default_strand_id(
     realm_id: &arkret_wire::RealmId,
 ) -> PersistenceResult<Option<String>> {
     let row = diesel::sql_query(
-        "SELECT value FROM realm_set_default_strand_current_states WHERE realm_id=$1",
+        "SELECT value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings'",
     )
     .bind::<Text, _>(realm_id.as_str())
     .get_result::<ValueRow>(&mut *conn)
@@ -136,10 +136,10 @@ async fn realm_default_strand_id(
             let value = row
                 .value
                 .get("default_strand_id")
-                .ok_or_else(|| malformed("realm_set_default_strand"))?;
+                .ok_or_else(|| malformed("realm_settings.default_strand_id"))?;
             serde_json::from_value::<Option<arkret_wire::StrandId>>(value.clone())
                 .map(|pointer| pointer.map(|id| id.to_string()))
-                .map_err(|_| malformed("realm_set_default_strand"))
+                .map_err(|_| malformed("realm_settings.default_strand_id"))
         }
     }
 }

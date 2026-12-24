@@ -15,12 +15,6 @@ pub(crate) fn state_payload_value(payload: &Value) -> &Value {
     payload.get("value").unwrap_or(payload)
 }
 
-pub(crate) fn validate_realm_search_policy_payload(policy: &Value) -> Result<(), &'static str> {
-    let policy: arkret_models_collaboration::objects::productivity::SearchPolicy =
-        serde_json::from_value(policy.clone()).map_err(|_| "search_policy_invalid")?;
-    policy.validate().map_err(|_| "search_policy_invalid")
-}
-
 /// The closed v1 gate set. `event-payload.schema.json#/$defs/join_policy_gate`
 /// is a five-arm `oneOf` and join-policy.md 1 states that v1 defines no
 /// application or review workflow, so an application_form / manual_review gate
@@ -355,7 +349,14 @@ pub fn principal_admission_gate_allows(
         return false;
     };
     let Some(member_id) = actor_id.signing_principal_id() else {
-        return false;
+        // A Realm Bot has only its exact actor identity, never an implicit DID.
+        let value = serde_json::to_value(&actor_id).ok();
+        return matches!(subject_class, PrincipalAdmissionSubjectClass::RealmManaged)
+            && actor_id.as_realm_actor_id().is_some()
+            && !["allowed_did_methods", "allowed_principal_ids", "denied_principal_ids"]
+                .iter().any(|key| gate.contains_key(*key))
+            && json_list_contains(gate, "allowed_actor_ids", value.as_ref())
+            && !json_list_contains(gate, "denied_actor_ids", value.as_ref());
     };
     if did_list_contains(gate, "denied_principal_ids", member_id.as_str()) {
         return false;
@@ -633,10 +634,7 @@ mod policy_bundle_component_tests {
         let managed = arkret_wire::ActorId::realm(
             arkret_wire::RealmActorId::new(
                 realm,
-                arkret_wire::DidCoreId::new(
-                    "ak:did_core:webvh:QmYepDTUYgxGZKUhGA3vq68E2zgymy8AwkbADakLwXT8tV",
-                )
-                .unwrap(),
+                arkret_wire::BotId::new(format!("ak:bot:{VALID_DIGEST}")).unwrap(),
             )
             .unwrap(),
         );

@@ -155,7 +155,7 @@ pub fn agent_key_authorization(
     controller: &DidCoreId,
     fragment: &str,
     runtime_seed: [u8; 32],
-    supersedes: Vec<(String, arkret_wire::EventId)>,
+    expected_control:&arkret_wire::StreamCommitId,
     at: arkret_canonical::Timestamp,
 ) -> serde_json::Value {
     let method = format!("{agent_did}#{fragment}");
@@ -166,7 +166,7 @@ pub fn agent_key_authorization(
         .iter()
         .map(|operation| serde_json::json!({"kind": "operation", "operation": operation}))
         .collect();
-    let mut value = serde_json::json!({
+    let value = serde_json::json!({
         "agent_id": arkret_wire::project_did_to_core_id(agent_did).unwrap(),
         "key_id": method,
         "verification_method": method,
@@ -185,18 +185,8 @@ pub fn agent_key_authorization(
         },
         "audience": ["ak:did_core:web:pcr-contract.example"],
         "issued_at": arkret_canonical::format_timestamp_canonical(at),
-        "expected_control_commit_id": arkret_wire::StreamCommitId::from_digest([42; 32])
+        "expected_control_commit_id":expected_control
     });
-    if !supersedes.is_empty() {
-        value["supersedes"] = serde_json::Value::Array(
-            supersedes
-                .into_iter()
-                .map(|(key_id, event_id)| {
-                    serde_json::json!({"key_id": key_id, "authorized_event_id": event_id})
-                })
-                .collect(),
-        );
-    }
     value
 }
 
@@ -295,7 +285,6 @@ pub fn origin_tx(
         event,
         commit,
         producer_signer_fact: None,
-        content_backup_source: None,
         mls_state: None,
         welcomes: Vec::new(),
         recipient_queue_capacity: 0,
@@ -772,11 +761,10 @@ impl OriginFixture {
             &self.controller.history.account.principal_id,
             "runtime",
             [0x61; 32],
-            Vec::new(),
+            &self.genesis.commit.commit_id,
             at,
         );
         payload["audience"] = serde_json::json!([self.station]);
-        payload["expected_control_commit_id"] = serde_json::json!(self.genesis.commit.commit_id);
         let event = agent_control_event(
             &self.controller.history,
             &self.agent,

@@ -484,8 +484,8 @@ pub(crate) async fn member_event_visible_in_connection(
                 serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
             )
             .map_err(PersistenceError::database)?;
-        // Ordinary scans carry no accepted watch-audit read pairing. A public
-        // new value does not publish a private CAS preimage in canonical bytes.
+        // A revision identifies no prior value. Disclose only this public watch.
+
         use arkret_wire::StrandWatchLevel;
         let public = |level, level_public| {
             matches!(
@@ -494,12 +494,7 @@ pub(crate) async fn member_event_visible_in_connection(
             ) && level_public == Some(true)
         };
         return Ok(&event.actor_id == caller
-            || (public(watch.level, watch.level_public)
-                && watch.expected_value.as_ref().is_none_or(|previous| {
-                    previous
-                        .as_option()
-                        .is_some_and(|value| public(Some(value.level), value.level_public))
-                })));
+            || public(watch.level, watch.level_public));
     }
     Ok(&event.actor_id == caller
         || crate::snapshot_disclosure_gate::member_shared_event_kind(&event.kind))

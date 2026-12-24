@@ -536,13 +536,12 @@ pub fn describe(
         max_visibility: Some(arkret_models_discovery::service_description::PlaintextMaxVisibility::PrivatePlaintext),
         event_kinds: vec![
             arkret_wire::event_kind_str::MESSAGE_CREATE.to_owned(),
-            arkret_wire::event_kind_str::REALM_POLICY_BUNDLE.to_owned(),
-            arkret_wire::event_kind_str::REALM_PLAINTEXT_VISIBLE_SERVICES.to_owned(),
+            arkret_wire::event_kind_str::REALM_SETTINGS_UPDATE.to_owned(),
         ].into(),
         payload_paths: vec![
             "payload.content".to_owned(),
             "payload.body".to_owned(),
-            "payload.media_service_decryption_allowed".to_owned(),
+            "payload.settings.policy_components.media_service_decryption_allowed".to_owned(),
         ].into(),
         blob_purposes: vec![
             "download".to_owned(),
@@ -1131,7 +1130,6 @@ mod tests {
             );
         }
         for operation in [
-            arkret_wire::ServiceOperationId::SelfSecurityTransactionCommandContinueV1,
             arkret_wire::ServiceOperationId::SelfSecurityTransactionCommandCreateV1,
             arkret_wire::ServiceOperationId::SelfSecurityTransactionResourceGetV1,
         ] {

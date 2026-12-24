@@ -971,8 +971,8 @@ async fn require_visible(
     }
     if crate::realm_fanout::plaintext_message(event) {
         let services = sql_query(
-            "SELECT value FROM realm_bootstrap_current_states \
-             WHERE realm_id=$1 AND state_family='realm_plaintext_visible_services'",
+            "SELECT value->'plaintext_visible_services' AS value FROM realm_bootstrap_current_states \
+             WHERE realm_id=$1 AND state_family='realm_settings'",
         )
         .bind::<Text, _>(
             event
@@ -1948,7 +1948,7 @@ pub(super) async fn install_replica_anchor_in_connection(
 ) -> Result<(), PgTransactionError> {
     install
         .verified_snapshot
-        .require_full_recovery()
+        .validate_coverage()
         .map_err(invalid)?;
     crate::sync_cursor::retention::lock(conn, false).await?;
     let realm_stream = install.snapshot_head.stream_ref.clone();
@@ -2079,8 +2079,6 @@ pub(super) async fn install_replica_anchor_in_connection(
         conn,
         member_account_id,
         &coland_storage::RealmStateSnapshotMaterial {
-            purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
-            history_basis: None,
             realm_id: snapshot.realm_id.clone(),
             governance_generation: snapshot.governance_generation,
             visible_stream_heads: snapshot.visible_stream_heads.clone(),

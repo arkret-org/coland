@@ -78,7 +78,7 @@ impl AppState {
         })?;
         if initial.did.method() != "key" {
             return Err(ServiceError::protocol(
-                arkret_wire::ErrorCode::UnsupportedDidMethod,
+                arkret_wire::ErrorCode::Unsupported,
                 "owned Agent PCR genesis requires did:key birth anchor",
             ));
         }

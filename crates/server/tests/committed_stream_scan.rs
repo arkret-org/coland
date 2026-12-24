@@ -246,12 +246,12 @@ async fn canonical_scan_withholds_redacted_message_without_skipping_commit() {
         &state,
         &pool,
         &strand.authority_commit,
-        EventKind::RealmDefaultStrandSet,
-        json!({
-            "realm_id": realm_id,
-            "strand_id": strand_id,
-            "expected_default_strand_id": null,
-        }),
+        EventKind::RealmSettingsUpdate,
+        coland_storage_postgres::test_fixtures::ordinary_realm::settings_update(
+            &unit.transactions[2],
+            "default_strand_id",
+            json!(strand_id),
+        ),
         &human,
         &state.service_did(),
     )

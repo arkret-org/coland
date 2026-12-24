@@ -532,11 +532,11 @@ pub(crate) async fn source(
             conn,
             actor,
             serde_json::json!({
-                "kind": "realm_actor_manager", "actor_id": actor,
+                "kind": "realm_actor_state", "actor_id": actor,
             }),
         )
         .await?;
-        let manager: arkret_models_applet::RealmActorManagerValue =
+        let manager: arkret_models_applet::RealmActorStateValue =
             serde_json::from_value(manager).map_err(invalid)?;
         if manager.service_id != intent.service_id
             || manager.registration_ref != intent.registration_ref.event_id

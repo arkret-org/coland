@@ -297,9 +297,6 @@ async fn commit_object_current_states_inner(
         ),
     )
     .await?;
-    Box::pin(crate::realm_default_strand_current_states::commit_realm_default_strand_current_state_in_connection(
-        conn, event, commit,
-    )).await?;
     Ok(())
 }
 
@@ -490,33 +487,22 @@ async fn commit_scope_current_states_inner(
     ))
     .await?;
 
-    Box::pin(crate::realm_bootstrap_current_states::commit_realm_join_rule_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
-
-    Box::pin(crate::realm_bootstrap_current_states::commit_realm_history_access_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
-    Box::pin(crate::realm_bootstrap_current_states::commit_plaintext_services_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
-
+    if event.kind == arkret_wire::EventKind::RealmSettingsUpdate {
+        crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
+            conn, event, commit, prepared,
+        )
+        .await?;
+        crate::realm_bootstrap_current_states::commit_settings(conn, event, commit).await?;
+    }
     Box::pin(crate::realm_bootstrap_current_states::commit_realm_profile_authority_current_state_in_connection(
         conn, event, commit,
      prepared)).await?;
-    Box::pin(crate::realm_bootstrap_current_states::commit_realm_discovery_authority_current_state_in_connection(
-        conn, event, commit, prepared,
-    )).await?;
     Box::pin(crate::realm_bootstrap_current_states::commit_realm_alias_authority_current_state_in_connection(
-        conn, event, commit, prepared,
-    )).await?;
-    Box::pin(crate::realm_metadata_current_states::commit_realm_schema_authority_current_state_in_connection(
-        conn, event, commit, prepared,
-    )).await?;
-    Box::pin(crate::realm_metadata_current_states::commit_realm_search_policy_authority_current_state_in_connection(
         conn, event, commit, prepared,
     )).await?;
     Box::pin(crate::realm_metadata_current_states::commit_profile_realm_override_authority_current_state_in_connection(
         conn, event, commit,
     )).await?;
-
-    Box::pin(crate::scope_read_receipt_policy_current_states::commit_read_receipt_policy_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
-    Box::pin(crate::realm_bootstrap_current_states::commit_preview_policy_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
-    Box::pin(crate::realm_bootstrap_current_states::commit_asset_privacy_policy_authority_current_state_in_connection(conn, event, commit, prepared)).await?;
 
     Box::pin(
         crate::organization_moderation_gate::commit_realm_organization_current_state_in_connection(
@@ -581,13 +567,5 @@ async fn commit_scope_current_states_inner(
         ),
     )
     .await?;
-    if event.kind == arkret_wire::EventKind::RealmPolicyBundle {
-        Box::pin(
-            crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
-                conn, event, commit, prepared,
-            ),
-        )
-        .await?;
-    }
     Ok(())
 }

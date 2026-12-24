@@ -105,10 +105,6 @@ pub async fn verify_committed_event_receipt_with_source(
         receiver,
         digest_suite,
     )?;
-    if arkret_models_kernel::authority_commit::uses_compensation_delegation(event)
-        && !matches!(fact, Some(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_))) {
-        return Err(ServiceError::protocol(ErrorCode::SignatureInvalid, "membership compensation needs the original Commit-bound executor fact"));
-    }
     match (commit.producer_signer_fact_digest.as_ref(), fact) {
         (Some(_), Some(fact)) => {
             arkret_identity::account_device_signer_evidence::verify_historical_producer_committed_event(
@@ -200,7 +196,7 @@ fn verify_continuity(commit: &StreamCommit, continuity: CommitContinuity<'_>) ->
         CommitContinuity::StreamStart => {
             if commit.stream_position != 0 || commit.previous_commit_ref.is_some() {
                 return Err(ServiceError::protocol(
-                    ErrorCode::DependencyMissing,
+                    ErrorCode::StreamResyncRequired,
                     "StreamCommit predecessors on its stream are not held",
                 ));
             }
@@ -214,7 +210,7 @@ fn verify_continuity(commit: &StreamCommit, continuity: CommitContinuity<'_>) ->
             }
             if commit.stream_position > head.stream_position.saturating_add(1) {
                 return Err(ServiceError::protocol(
-                    ErrorCode::DependencyMissing,
+                    ErrorCode::StreamResyncRequired,
                     "StreamCommit predecessors between the held head and it are not held",
                 ));
             }

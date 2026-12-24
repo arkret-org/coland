@@ -51,7 +51,6 @@ fn rejected(code: ConflictCode, reason: &str) -> PgTransactionError {
 fn approver_status_code(lifecycle: PcrDeviceLifecycle) -> ConflictCode {
     match lifecycle {
         PcrDeviceLifecycle::Revoked => ConflictCode::DeviceRevoked,
-        PcrDeviceLifecycle::RevocationPending => ConflictCode::DeviceRevocationPending,
         PcrDeviceLifecycle::GenerationFenced => ConflictCode::DeviceGenerationFenced,
         PcrDeviceLifecycle::Active
         | PcrDeviceLifecycle::Expired
@@ -271,14 +270,6 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
             "approving device has no authorization",
         )
     })?;
-    if approver_authorization.payload.authorization_binding_kind
-        == DeviceAuthorizationBindingKind::RealmManagedDelegation
-    {
-        return Err(rejected(
-            ConflictCode::DeviceUnauthorized,
-            "a managed delegated Device cannot authorize another Device",
-        ));
-    }
     // §5.5.2: the accepted_device generation equals the PCR's current
     // generation at admission; never corrected to the current value.
     if status.authority.current_generation != Some(payload.authorized_device_generation) {
@@ -287,7 +278,7 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
             "authorized_device_generation is not the current device generation",
         ));
     }
-    let target = crate::pcr_device_revocation_proposals::confirmed_pcr_device_cut_in_connection(
+    let target = crate::pcr_device_revocations::confirmed_pcr_device_cut_in_connection(
         conn,
         account,
         &payload.device_id,
@@ -306,7 +297,7 @@ pub(crate) async fn admit_accepted_device_unit_in_connection(
         ));
     }
     let renewal = target.authorization.is_some();
-    if !target.proposals.is_empty()
+    if !target.revocations.is_empty()
         || target.authorization.as_ref().is_some_and(|previous| {
             previous.payload.device_public_key_did != payload.device_public_key_did
                 || previous.payload.hpke_key != payload.hpke_key

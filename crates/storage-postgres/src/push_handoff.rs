@@ -2327,7 +2327,6 @@ mod tests {
                     .unwrap()
                     .into_string(),
                 ),
-                jws: None,
             },
         };
         receipt.proof.payload_digest = Some(receipt.expected_payload_digest().unwrap());

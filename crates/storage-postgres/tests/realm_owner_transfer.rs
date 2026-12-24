@@ -70,7 +70,7 @@ async fn reset_refuses_the_numeric_preimage_of_the_actual_canonical_root() {
             &predecessor,
             arkret_wire::EventKind::RealmAuthorityReset,
             arkret_wire::ActorId::account(fixture.author.clone()),
-            serde_json::json!({"realm_id":fixture.realm,"expected_state_digest":wrong_digest}),
+            serde_json::json!({"expected_commit_id":arkret_wire::StreamCommitId::from_digest([0;32])}),
             native_owner::now(),
         );
         let reset = ordinary_realm::case_future(|| ordinary_realm::source_request(&pool, reset)).await;

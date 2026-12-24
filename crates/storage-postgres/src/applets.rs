@@ -68,7 +68,7 @@ pub(crate) async fn require_revoke_member_current_in_connection(
         let (manager, _) = crate::realm_actor_control::current_source(
             conn,
             &target,
-            serde_json::json!({"kind":"realm_actor_manager","actor_id":target}),
+            serde_json::json!({"kind":"realm_actor_state","actor_id":target}),
         )
         .await?;
         if manager.get("service_id") != Some(&serde_json::json!(request.service_id)) {

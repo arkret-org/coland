@@ -1,6 +1,6 @@
 //! Account Device governance commands on the private Realm control stream.
 use arkret_models_applet::*;
-use arkret_wire::{ActorId, CommittedEventRef, Event, EventKind, ScopeRef, StreamCommit};
+use arkret_wire::{ActorId, Event, EventKind, ScopeRef, StreamCommit};
 use coland_storage::{EventApprovalCommit, PersistenceError};
 use serde_json::{Value, json};
 
@@ -17,11 +17,20 @@ pub(crate) fn is_command(event: &Event) -> bool {
     matches!(
         event.kind,
         EventKind::RealmActorStatusSet
-            | EventKind::RealmActorRecoverySet
             | EventKind::RealmGhostStatusSet
             | EventKind::RealmGhostProfileUpdate
     ) && event.actor_id.as_account_id().is_some()
 }
+/// On an Account governance command the Applet is a target, never an executor.
+/// The accepting cut still verifies the Account Device and target-specific grant.
+pub(crate) fn targets_applet(event: &Event) -> bool {
+    event.kind == EventKind::RealmActorStatusSet
+        && event.actor_id.as_account_id().is_some()
+        && event.executed_by.is_none()
+        && matches!(event.scope_ref, ScopeRef::RealmControl { .. })
+        && event.payload.get("gate").and_then(Value::as_str) == Some("governance")
+}
+
 /// Called only after the ordinary unit verified the local or forwarded real Device.
 #[inline(never)]
 pub(crate) fn commit<'a>(
@@ -86,86 +95,26 @@ async fn commit_inner(
         arkret_wire::WireResourceSelector::realm_actor(actor.clone()).map_err(invalid)?,
     )
     .await?;
-    let recovery_selector = json!({"kind":"realm_actor_recovery","actor_id":actor});
-    let (recovery, recovery_ref) = current_source(conn, &actor, recovery_selector.clone()).await?;
-    let mut recovery: RealmActorRecoveryValue = decode(recovery)?;
-    let owner_selector = json!({"kind":"realm_actor_status","actor_id":actor,"gate":"owner"});
-    let (owner, _) = current_source(conn, &actor, owner_selector).await?;
-    let governance_selector =
-        json!({"kind":"realm_actor_status","actor_id":actor,"gate":"governance"});
-    let (governance, governance_ref) =
-        current_source(conn, &actor, governance_selector.clone()).await?;
-    let accepted = CommittedEventRef {
-        event_id: event.event_id.clone(),
-        commit_id: commit.commit_id.clone(),
-        stream_ref: commit.stream_ref.clone(),
-        stream_position: commit.stream_position,
-    };
-    let cancel;
-    match event.kind {
-        EventKind::RealmActorStatusSet => {
-            let payload: RealmActorStatusSetPayload = decode(json!(event.payload))?;
-            if payload.gate != RealmActorStatusSetPayloadGate::Governance
-                || payload.expected_commit_id != governance_ref.commit_id
-                || governance == "retired"
-                || (owner == "retired" && payload.state != RealmActorStatusSetPayloadState::Retired)
-            {
-                return Err(invalid("governance gate, CAS or terminal state differs"));
-            }
-            if payload.state != RealmActorStatusSetPayloadState::Active {
-                crate::realm_actor_recovery::inventory_status_fence(conn, &actor, &accepted)
-                    .await?;
-            }
-            cancel = payload.state == RealmActorStatusSetPayloadState::Retired;
-            write_current(
-                conn,
-                &actor,
-                governance_selector,
-                json!(payload.state),
-                commit,
-            )
-            .await?;
-        }
-        EventKind::RealmActorRecoverySet => {
-            let payload: RealmActorRecoverySetPayload = decode(json!(event.payload))?;
-            let (_, manager_ref) = current_source(
-                conn,
-                &actor,
-                json!({"kind":"realm_actor_manager","actor_id":actor}),
-            )
-            .await?;
-            if payload.expected_recovery_commit_id != recovery_ref.commit_id
-                || payload.expected_manager_commit_id != manager_ref.commit_id
-                || payload.enabled == recovery.enabled
-                || ((owner == "retired" || governance == "retired") && payload.enabled)
-            {
-                return Err(invalid(
-                    "recovery permission CAS, value or terminal state differs",
-                ));
-            }
-            recovery.enabled = payload.enabled;
-            cancel = true;
-        }
-        _ => unreachable!("closed governance command"),
+    let selector = json!({"kind":"realm_actor_state","actor_id":actor});
+    let (state, source) = current_source(conn, &actor, selector.clone()).await?;
+    let mut state: RealmActorStateValue = decode(state)?;
+    let payload: RealmActorStatusSetPayload = decode(json!(event.payload))?;
+    if event.applet_id.as_ref() != Some(&state.applet_id)
+        || payload.gate != RealmActorStatusSetPayloadGate::Governance
+        || payload.expected_commit_id != source.commit_id
+        || state.governance_status == RealmActorStatusSetPayloadState::Retired
+        || (state.owner_status == RealmActorStatusSetPayloadState::Retired
+            && payload.state != RealmActorStatusSetPayloadState::Retired)
+    {
+        return Err(invalid("governance gate, CAS or terminal state differs"));
     }
-    if cancel {
-        if let Some(pending) = &recovery.pending {
-            crate::realm_actor_recovery::terminal(
-                conn,
-                &actor,
-                &pending.begin_ref,
-                RealmActorRecoveryState::Cancelled,
-                &accepted,
-            )
-            .await?;
-            recovery.pending = None;
-        }
-        write_current(conn, &actor, recovery_selector, json!(recovery), commit).await?;
-    }
+    state.governance_status = payload.state;
+    write_current(conn, &actor, selector, json!(state), commit).await?;
     // Preparation preserves the original signature list order; reconstruct the exact
     // registered self submission, never a normalized Event-only digest.
     let request = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
         arkret_wire::EventAdmissionSubmission {
+            device_revoke_approval: None,
             request_attestation: None,
             recovery_policy_approval: None,
             mls_group_state_material: None,

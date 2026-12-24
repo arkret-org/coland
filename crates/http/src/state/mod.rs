@@ -19,8 +19,6 @@ mod test_station_routes;
 mod authority_bootstrap_validation;
 mod authority_call_deadline;
 pub use authority_call_deadline::spawn_call_deadline_worker;
-pub use authority_compensation::spawn_join_timeout_worker;
-mod authority_compensation;
 pub(crate) mod authority_consent;
 mod authority_contact;
 mod authority_direct_conversation;
@@ -63,7 +61,7 @@ pub use applet_completion::{
 pub(crate) use authority_contact::{commit_contact_event_unit, verify_contact_producer};
 #[cfg(feature = "test-support")]
 pub(crate) use authority_forward::{
-    admit_forwarded_event, content_backup_sources, forward_self_event, fresh_device_request,
+    admit_forwarded_event, forward_self_event, fresh_device_request,
     fresh_producer_agent_evidence,
 };
 pub(crate) use authority_producer_validation::{

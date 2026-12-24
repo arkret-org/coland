@@ -28,7 +28,7 @@ fn invalid(error: impl std::fmt::Display) -> ServiceError {
     ServiceError::SchemaViolation(error.to_string())
 }
 fn missing(reason: impl std::fmt::Display) -> ServiceError {
-    ServiceError::protocol(ErrorCode::DependencyMissing, reason.to_string())
+    ServiceError::protocol(ErrorCode::StreamResyncRequired, reason.to_string())
 }
 fn digest<T: serde::Serialize>(value: &T) -> ServiceResult<Hash> {
     Hash::new(arkret_canonical::canonical_sha256(value).map_err(invalid)?).map_err(invalid)

@@ -4,15 +4,6 @@ use super::*;
 pub trait ForwardPort: Send + Sync {
     async fn queue_event(&self, event: &Event, queued_at: Timestamp) -> PersistenceResult<()>;
 
-    /// Native same-cut root custody and original retention before Service signing.
-    async fn prepare_content_backup_source(
-        &self,
-        event: &Event,
-        issuer: &arkret_wire::DidCoreId,
-        destination: &arkret_wire::DidCoreId,
-        verification_method: &arkret_wire::DidUrl,
-        public_evidence: Option<&ContentBackupSourcePublicEvidence>,
-    ) -> PersistenceResult<arkret_models_crypto::ContentBackupSourceDraft>;
 
     /// Freeze the complete original Event or MLS submission without admitting it.
     async fn retain_forwarded_submission(

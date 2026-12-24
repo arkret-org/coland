@@ -798,7 +798,7 @@ pub(crate) async fn proxy_peer_keys_query(
     {
         if bytes.len().saturating_add(chunk.len()) > 512 * 1024 {
             return Err(AppError::from_rejection(
-                arkret_wire::ErrorCode::LimitExceeded,
+                arkret_wire::ErrorCode::PayloadTooLarge,
                 "peer device directory response exceeds budget",
             ));
         }

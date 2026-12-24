@@ -18,7 +18,7 @@ fn not_found() -> AppError {
 
 fn unavailable() -> AppError {
     crate::app_error!(
-        RevisionUnavailable,
+        TemporarilyUnavailable,
         "authorized MLS removal targets are unavailable",
     )
 }

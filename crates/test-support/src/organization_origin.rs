@@ -187,7 +187,7 @@ impl OrganizationFixture {
             endpoint_auth_bundles:Vec::new(),
             service_resolutions:Vec::new(),branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission:EventAdmissionSubmission::new(event),mls_group_state_material:None,
-                content_backup_sources:None,producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
+producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
             },source_service_id:station,organization_log_entries:entries,organization_witness_records:vec![],
             producer_service_resolution:Some(service_resolution),queued_at:at+SignedDuration::from_secs(4),
         },organization_did,control_seeds,producer,
@@ -520,6 +520,7 @@ impl OrganizationFixture {
             None
         };
         let mut submission = EventAdmissionSubmission {
+ device_revoke_approval:None,
             request_attestation: None,
             recovery_policy_approval: None,
             mls_group_state_material: None,
@@ -626,7 +627,6 @@ fn signed_transaction(
         event: event.clone(),
         commit,
         producer_signer_fact: None,
-        content_backup_source: None,
         mls_state: None,
         welcomes: vec![],
         recipient_queue_capacity: 0,

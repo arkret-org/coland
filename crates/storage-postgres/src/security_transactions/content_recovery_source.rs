@@ -159,7 +159,7 @@ pub(super) async fn archived_completion(
     account: &arkret_wire::AccountId,
     device: &arkret_wire::DeviceId,
     realm: &RealmId,
-    authorization: &crate::pcr_device_revocation_proposals::DeviceAuthorizationAtCut,
+    authorization: &crate::pcr_device_revocations::DeviceAuthorizationAtCut,
 ) -> PersistenceResult<(u64, RecoveryCompletionAttestation)> {
     if authorization.payload.authorization_binding_kind
         != DeviceAuthorizationBindingKind::PcrRecovery
@@ -221,11 +221,7 @@ pub(super) async fn archived_completion(
             "first signed R request bytes are not canonical",
         ));
     }
-    let SecurityTransactionCreateRequestBody::Recovery(request) = request else {
-        return Err(unavailable(
-            "accepted request is another transaction branch",
-        ));
-    };
+    let SecurityTransactionCreateRequestBody::Recovery(request) = request;
     completed
         .validate_for_request(&request)
         .map_err(unavailable)?;

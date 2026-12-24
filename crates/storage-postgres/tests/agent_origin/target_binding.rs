@@ -98,7 +98,7 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
         let ordinary = ordinary_realm::next_human_request_for_actor(
             &fixture.head, EventKind::RealmAuthorityReset,
             ActorId::account(origin.controller.history.account.clone()),
-            json!({"realm_id":realm,"expected_state_digest":arkret_canonical::canonical_sha256(&root).unwrap()}),
+            json!({"expected_commit_id":ordinary_realm::root_revision(&pool,realm).await}),
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         );
         let ordinary = ordinary_realm::case_future(|| ordinary_realm::source_request(&pool, ordinary)).await;

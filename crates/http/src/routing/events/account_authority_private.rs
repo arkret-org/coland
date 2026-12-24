@@ -152,7 +152,7 @@ pub(super) async fn admit_event(
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
     if submission.event.kind != arkret_wire::EventKind::DeviceAuthorize {
         return Err(crate::app_error!(
-            UnsupportedEventKind,
+            Unsupported,
             "the Account Authority private admission accepts only ak.device.authorize",
         ));
     }
@@ -237,7 +237,6 @@ fn accepted_device_outcome(
             ServiceErrorKind::Conflict => match error.conflict_code() {
                 Some(
                     code @ (ConflictCode::DeviceRevoked
-                    | ConflictCode::DeviceRevocationPending
                     | ConflictCode::DeviceGenerationFenced
                     | ConflictCode::DeviceUnauthorized
                     | ConflictCode::SignatureInvalid
@@ -280,7 +279,6 @@ mod tests {
     fn accepted_device_refusals_are_terminal_and_races_are_retryable() {
         for code in [
             ConflictCode::DeviceRevoked,
-            ConflictCode::DeviceRevocationPending,
             ConflictCode::DeviceGenerationFenced,
             ConflictCode::SignatureInvalid,
             ConflictCode::DuplicateConflict,
@@ -478,7 +476,7 @@ mod tests {
             );
             let body: serde_json::Value = response.take_json().await.unwrap();
             assert_eq!(
-                body["type"], "https://arkret.org/problems/unsupported_event_kind",
+                body["type"], "https://arkret.org/problems/unsupported",
                 "{kind:?}: {body}"
             );
             assert!(

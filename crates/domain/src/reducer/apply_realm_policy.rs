@@ -7,71 +7,89 @@ use arkret_models_collaboration::events_payloads::call::{
 use super::*;
 
 impl ProjectionState {
-    /// Cache an already accepted preview policy without using it for admission.
-    pub(crate) fn apply_realm_preview_policy(&mut self, operation: &Operation) -> ProjectionEffect {
-        let Ok(operation_realm) = operation.require_realm_id() else {
+    /// Read-only caches derived together from the single accepted settings row.
+    /// Admission checks the locked revision before this projection runs.
+    pub(crate) fn apply_realm_settings(&mut self, operation: &Operation) -> ProjectionEffect {
+        let Ok(realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
-                reason: "realm_scope_required".to_owned(),
+                reason: "realm_scope_required".into(),
             };
         };
-
-        let policy = match serde_json::from_value::<
-            arkret_models_collaboration::events_payloads::preview::PreviewPolicyPayload,
-        >(operation.payload.clone())
+        let realm_id = realm.to_string();
+        let settings = &operation.payload["settings"];
+        let components = &settings["policy_components"];
+        if self.realm_security_class(&realm_id).as_deref() == Some("high_assurance")
+            && !matches!(
+                components.get("federation_policy").and_then(Value::as_str),
+                Some("closed" | "restricted" | "quarantine")
+            )
         {
-            Ok(policy) => policy,
-            Err(_) => {
-                return ProjectionEffect::Rejected {
-                    reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-                };
-            }
-        };
-        let realm_id = operation_realm.to_string();
-        self.set_realm_facet(
-            &realm_id,
-            facet::REALM_PREVIEW_POLICY,
-            serde_json::to_value(policy.value).expect("serializable preview policy"),
-        );
-        ProjectionEffect::RealmPreviewPolicyProjected { realm_id }
-    }
-
-    /// Cache an already accepted asset privacy policy without using it for admission.
-    pub(crate) fn apply_realm_asset_privacy_policy(
-        &mut self,
-        operation: &Operation,
-    ) -> ProjectionEffect {
-        let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
-                reason: "realm_scope_required".to_owned(),
+                reason: "high_assurance_federation_policy_invalid".into(),
+            };
+        }
+        if let Some(policy) = components.get("join_policy")
+            && let Err(reason) = validate_join_policy_payload(policy)
+        {
+            return ProjectionEffect::Rejected {
+                reason: reason.into(),
+            };
+        }
+        if settings["join_rule"]
+            .as_str()
+            .is_some_and(join_rule_requires_an_automatic_gate)
+            && !join_policy_declares_an_automatic_gate(components.get("join_policy"))
+        {
+            return ProjectionEffect::Rejected {
+                reason: arkret_wire::ReasonCode::JOIN_RULE_POLICY_MISMATCH.into(),
+            };
+        }
+        let Ok(body) = operation.typed_payload::<arkret_wire::event_spec::RealmSettingsUpdate>()
+        else {
+            return ProjectionEffect::Rejected {
+                reason: "schema_violation".into(),
             };
         };
-
-        let policy = match serde_json::from_value::<
-            arkret_models_kernel::governance::realm_lifecycle::RealmAssetPrivacyPolicyPayload,
-        >(operation.payload.clone())
-        {
-            Ok(policy) => policy,
-            Err(_) => {
-                return ProjectionEffect::Rejected {
-                    reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-                };
-            }
-        };
-        let realm_id = operation_realm.to_string();
+        if body.validate().is_err() {
+            return ProjectionEffect::Rejected {
+                reason: "schema_violation".into(),
+            };
+        }
+        self.realm_join_rules.insert(
+            realm_id.clone(),
+            settings["join_rule"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        );
+        for (name, key) in [
+            (facet::REALM_POLICY_BUNDLE, "policy_components"),
+            (facet::REALM_JOIN_RULE, "join_rule"),
+            (facet::REALM_DISCOVERY, "discoverability"),
+            (facet::REALM_HISTORY_ACCESS, "history_access"),
+            (facet::REALM_PREVIEW_POLICY, "preview_policy"),
+            (facet::REALM_ASSET_PRIVACY_POLICY, "asset_privacy_policy"),
+            (facet::REALM_SEARCH_POLICY, "search_policy"),
+            (facet::REALM_MEDIA_SERVICE, "media_service"),
+            (facet::SCOPE_READ_RECEIPT_POLICY, "read_receipt_policy"),
+        ] {
+            self.set_realm_facet(&realm_id, name, settings[key].clone());
+        }
         self.set_realm_facet(
             &realm_id,
-            facet::REALM_ASSET_PRIVACY_POLICY,
-            serde_json::to_value(policy.value).expect("serializable asset privacy policy"),
+            facet::REALM_PLAINTEXT_VISIBLE_SERVICES,
+            serde_json::json!({"services":settings["plaintext_visible_services"]}),
         );
-        ProjectionEffect::RealmAssetPrivacyPolicyProjected { realm_id }
+        if let Some(state) = self.realm_states.get_mut(&realm_id) {
+            state.default_strand_written = true;
+            state.default_strand_id = body.settings.default_strand_id.map(|id| id.to_string());
+            state.updated_at = operation.created_at;
+        }
+        ProjectionEffect::RealmBootstrapFacetProjected {
+            realm_id,
+            kind: operation.event_kind.as_str().to_owned(),
+        }
     }
-
-    /// Apply one closed Realm-bootstrap facet.
-    ///
-    /// Each of these kinds writes exactly one Realm-singleton facet whose
-    /// value is the whole accepted payload, and each is write-once: the
-    /// bootstrap sequence declares the Realm's opening policy and a second
-    /// accepted Event of the same kind would be a silent redefinition.
     pub fn apply_realm_bootstrap_facet(&mut self, operation: &Operation) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
             return ProjectionEffect::Rejected {
@@ -80,16 +98,8 @@ impl ProjectionState {
         };
 
         let kind = operation.event_kind.clone();
-        if kind == arkret_wire::EventKind::RealmPolicyBundle {
-            return self.apply_realm_policy_bundle(operation);
-        }
         let name = match &kind {
             arkret_wire::EventKind::RealmAlias => facet::REALM_ALIAS,
-            arkret_wire::EventKind::RealmJoinRule => facet::REALM_JOIN_RULE,
-            arkret_wire::EventKind::RealmDiscovery => facet::REALM_DISCOVERY,
-            arkret_wire::EventKind::RealmPlaintextVisibleServices => {
-                facet::REALM_PLAINTEXT_VISIBLE_SERVICES
-            }
             _ => {
                 return ProjectionEffect::Rejected {
                     reason: "out_of_order_bootstrap".to_owned(),
@@ -104,196 +114,11 @@ impl ProjectionState {
             };
         }
         let value = operation.payload.clone();
-        if kind == arkret_wire::EventKind::RealmJoinRule {
-            // `realm_join_rule_payload` is `{"value": <enum>}`, so the scalar
-            // rule lives one level down.
-            let Some(join_rule) = value.get("value").and_then(Value::as_str) else {
-                return ProjectionEffect::Rejected {
-                    reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-                };
-            };
-            // An accepted policy bundle is the other half of the pair; a Realm
-            // that has not written one yet is checked when it does.
-            if join_rule_requires_an_automatic_gate(join_rule)
-                && self.realm_policy_bundle_value(&realm_id).is_some()
-                && !join_policy_declares_an_automatic_gate(self.realm_join_policy_value(&realm_id))
-            {
-                return ProjectionEffect::Rejected {
-                    reason: arkret_wire::ReasonCode::JOIN_RULE_POLICY_MISMATCH.to_owned(),
-                };
-            }
-            self.realm_join_rules
-                .insert(realm_id.clone(), join_rule.to_owned());
-        }
         self.set_facet(&realm_id, target, value);
         ProjectionEffect::RealmBootstrapFacetProjected {
             realm_id,
             kind: kind.as_str().to_owned(),
         }
-    }
-
-    /// Project `ak.realm.policy_bundle` into the Realm policy facet. The
-    /// Event Envelope wire shape is the flat closed `realm_policy_bundle_payload`
-    /// object, NOT a `{"value": ...}` state payload wrapper —
-    /// `additionalProperties:false` on that def makes the wrapper
-    /// unrepresentable on the wire.
-    pub(crate) fn apply_realm_policy_bundle(&mut self, operation: &Operation) -> ProjectionEffect {
-        let Ok(operation_realm) = operation.require_realm_id() else {
-            return ProjectionEffect::Rejected {
-                reason: "realm_scope_required".to_owned(),
-            };
-        };
-
-        let realm_id = operation_realm.to_string();
-        let value = operation.payload.clone();
-        let Ok(bundle) = operation.typed_payload::<arkret_wire::event_spec::RealmPolicyBundle>()
-        else {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-            };
-        };
-        if bundle.validate().is_err() {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-            };
-        }
-        let Some(incoming_revision) = value.get("policy_revision").and_then(Value::as_u64) else {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-            };
-        };
-        let previous_revision = self
-            .realm_policy_bundle_value(&realm_id)
-            .and_then(|current| current.get("policy_revision"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let expected_revision = previous_revision.saturating_add(1);
-        if incoming_revision < expected_revision {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ErrorCode::POLICY_REVISION_ROLLBACK.to_owned(),
-            };
-        }
-        if incoming_revision > expected_revision {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ReasonCode::POLICY_REVISION_GAP.to_owned(),
-            };
-        }
-        if self.realm_security_class(&realm_id).as_deref() == Some("high_assurance")
-            && !matches!(
-                value.get("federation_policy").and_then(Value::as_str),
-                Some("closed" | "restricted" | "quarantine")
-            )
-        {
-            return ProjectionEffect::Rejected {
-                reason: "high_assurance_federation_policy_invalid".to_owned(),
-            };
-        }
-        if let Some(join_policy) = value.get("join_policy")
-            && let Err(reason) = validate_join_policy_payload(join_policy)
-        {
-            return ProjectionEffect::Rejected {
-                reason: reason.to_owned(),
-            };
-        }
-        if join_rule_requires_an_automatic_gate(self.realm_default_join_rule(&realm_id))
-            && !join_policy_declares_an_automatic_gate(value.get("join_policy"))
-        {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ReasonCode::JOIN_RULE_POLICY_MISMATCH.to_owned(),
-            };
-        }
-        self.set_realm_facet(&realm_id, facet::REALM_POLICY_BUNDLE, value);
-        ProjectionEffect::RealmPolicyBundleProjected { realm_id }
-    }
-
-    pub(crate) fn apply_realm_search_policy(&mut self, operation: &Operation) -> ProjectionEffect {
-        let Ok(operation_realm) = operation.require_realm_id() else {
-            return ProjectionEffect::Rejected {
-                reason: "realm_scope_required".to_owned(),
-            };
-        };
-
-        let realm_id = operation_realm.to_string();
-        let value = state_payload_value(&operation.payload).clone();
-        if let Err(reason) = validate_realm_search_policy_payload(&value) {
-            return ProjectionEffect::Rejected {
-                reason: reason.to_owned(),
-            };
-        }
-        self.set_realm_facet(&realm_id, facet::REALM_SEARCH_POLICY, value);
-        ProjectionEffect::RealmSearchPolicyProjected { realm_id }
-    }
-
-    /// Replace this exact scope's whole receipt policy, preserving omissions.
-    pub(crate) fn apply_scope_read_receipt_policy(
-        &mut self,
-        operation: &Operation,
-    ) -> ProjectionEffect {
-        let Ok(operation_realm) = operation.require_realm_id() else {
-            return ProjectionEffect::Rejected {
-                reason: "realm_scope_required".to_owned(),
-            };
-        };
-
-        let scope = &operation.context.accepted_scope_ref;
-        if !matches!(scope, arkret_wire::ScopeRef::Realm { .. })
-            || scope.realm_id() != Some(&operation_realm)
-            || serde_json::from_value::<
-                arkret_models_collaboration::events_payloads::ReadReceiptPolicyPayload,
-            >(operation.payload.clone())
-            .and_then(|value| value.validate().map_err(serde::de::Error::custom))
-            .is_err()
-        {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-            };
-        }
-
-        self.set_facet(
-            operation_realm.as_ref(),
-            FacetRef::singleton(facet::SCOPE_READ_RECEIPT_POLICY),
-            operation.payload.clone(),
-        );
-        ProjectionEffect::ScopeReadReceiptPolicyProjected {
-            scope_ref: scope.clone(),
-        }
-    }
-
-    /// Project `ak.realm.media_service` into the Realm media-service facet
-    /// consumed by the media token exchange (`routing::interop::webrtc`). The
-    /// SDK's exact payload type validates the closed descriptor before its
-    /// `value` is projected.
-    pub(crate) fn apply_realm_media_service(&mut self, operation: &Operation) -> ProjectionEffect {
-        let Ok(operation_realm) = operation.require_realm_id() else {
-            return ProjectionEffect::Rejected {
-                reason: "realm_scope_required".to_owned(),
-            };
-        };
-
-        let realm_id = operation_realm.to_string();
-        let payload = match serde_json::from_value::<
-            arkret_models_kernel::events_payloads::realm::RealmMediaServicePayload,
-        >(operation.payload.clone())
-        {
-            Ok(payload) => payload,
-            Err(_) => {
-                return ProjectionEffect::Rejected {
-                    reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-                };
-            }
-        };
-        if payload.value.foci.is_empty() {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ReasonCode::MEDIA_SERVICE_FOCI_REQUIRED.to_owned(),
-            };
-        }
-        let Ok(value) = serde_json::to_value(&payload.value) else {
-            return ProjectionEffect::Rejected {
-                reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
-            };
-        };
-        self.set_realm_facet(&realm_id, facet::REALM_MEDIA_SERVICE, value);
-        ProjectionEffect::RealmMediaServiceProjected { realm_id }
     }
 
     /// Project a validated `ak.call.create` Event. The CallId is the accepted

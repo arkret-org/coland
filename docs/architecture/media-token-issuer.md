@@ -64,7 +64,7 @@ For example, `fra-1` and `livekit_eu-west-1` are valid local handles. A
 token carrier by shortening or rewriting it.
 
 coland refuses to issue a token for a `focus_id` that is not currently in
-the realm's `ak.realm.media_service.foci[]` set, returning `focus_mismatch`.
+the realm's `settings.media_service.foci[]` set, returning `focus_mismatch`.
 
 ## `participant_binding` canonical bytes
 
@@ -164,7 +164,7 @@ Procedure:
 
 | Error | Owner | First check |
 |---|---|---|
-| `focus_mismatch` | Realm config | `ak.realm.media_service.foci[]` shape |
+| `focus_mismatch` | Realm config | `settings.media_service.foci[]` shape |
 | `unknown_focus_type` | Realm config / client profile | client's profile set; realm's advertised backend |
 | `token_issuer_unauthorised` | Deployment | `issuer_kid` ↔ realm binding |
 | `participant_binding_invalid` | Issuer or transport | round-trip canonical bytes against issuer log |

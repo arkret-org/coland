@@ -114,12 +114,14 @@ async fn sidecar_genesis_reserves_exact_controller_and_current_in_one_commit() {
 
     let create = private_create(&pool, &project_strand.authority_commit, &controller).await;
     let create = ordinary_realm::source_pcr_request(&pool, create).await;
-    let main = Box::pin(ordinary_realm::ensure_private(
+    let unit = Box::pin(ordinary_realm::ensure_private_unit(
         &pool,
         &create,
         &source_strand,
     ))
     .await;
+    let main=unit.main;
+    assert_eq!(unit.genesis.authority_commit.commit.stream_position,2);
     let stored = rows(&pool).await;
     assert_eq!(stored.len(), 1);
     let row = &stored[0];
@@ -199,13 +201,13 @@ async fn sidecar_genesis_reserves_exact_controller_and_current_in_one_commit() {
     let existing = heap_future(|| ordinary_realm::submit_ensure(&pool, &create, &main))
         .await
         .unwrap();
-    assert!(existing.is_none());
+    assert!(existing.0.is_none());
     assert_eq!(rows(&pool).await.len(), 1);
     assert!(contexts(&pool).await.is_empty());
 }
 
 #[tokio::test]
-async fn sidecar_founding_pair_precedes_independent_context_attachment() {
+async fn sidecar_founding_unit_precedes_independent_context_attachment() {
     heap_future(sidecar_create_and_context_attach_case).await;
 }
 

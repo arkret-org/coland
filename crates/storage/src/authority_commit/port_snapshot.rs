@@ -130,16 +130,6 @@ pub trait SnapshotPort: Send + Sync {
         sign: RealmStateSnapshotSigner<'_>,
     ) -> PersistenceResult<Option<RealmStateSnapshot>>;
 
-    /// Issue one independent history original at the source's accepted cut.
-    async fn issue_stream_history_snapshot_for_account(
-        &self,
-        realm_id: &arkret_wire::RealmId,
-        account: &arkret_wire::AccountId,
-        issuer: &arkret_wire::DidCoreId,
-        stream: &arkret_wire::StreamRef,
-        expected_membership: Option<&arkret_wire::StreamCommitId>,
-        sign: RealmStateSnapshotSigner<'_>,
-    ) -> PersistenceResult<Option<RealmStateSnapshot>>;
 
     async fn issued_snapshot_stream(
         &self,
@@ -221,9 +211,7 @@ pub trait SnapshotPort: Send + Sync {
     /// Freeze one Account window over the Realm stream at a single durable
     /// cut that share-locks the governing tenure of `issuer` and re-proves the
     /// Account's complete disclosure. A limited window carries a
-    /// `window_start_basis` only when an exact snapshot issued to the Account
     /// matches its anchor and can be reserved for the window's consumable
-    /// period; otherwise the stream is `preview_only`. The frozen head is
     /// issued to the Account in the same cut, signed by `sign`, so the next
     /// live delta after it names that exact snapshot as its basis. `None`
     /// means the Realm has no governed material.
@@ -233,20 +221,6 @@ pub trait SnapshotPort: Send + Sync {
         sign: RealmStateSnapshotSigner<'_>,
     ) -> PersistenceResult<Option<AccountRealmWindow>>;
 
-    /// Re-read a frozen window's reserved basis. `None` means the guarantee
-    /// is lost (never reserved, expired, reclaimed, or no longer disclosable)
-    /// and any re-emission of that stream window must be `preview_only`.
-    async fn account_window_basis(
-        &self,
-        realm_id: &arkret_wire::RealmId,
-        account: &arkret_wire::AccountId,
-        window_cursor: &str,
-        stream_ref: &StreamRef,
-        issuer: &arkret_wire::DidCoreId,
-        now_ms: i64,
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::sync_frames::account_sync::StreamWindowStartBasis>,
-    >;
 
     /// Latest handoff-installed snapshot. Account-issued `/head` objects are
     /// caller-scoped disclosures and never serve as this Realm-wide anchor.

@@ -240,7 +240,7 @@ async fn prove_position(
     let caller = ActorId::account(advance.owner.clone());
     let floor = match &stream {
         StreamRef::Realm { realm_id } => {
-            sql_query("SELECT 1 FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_history_access' FOR SHARE")
+            sql_query("SELECT 1 FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings' FOR SHARE")
                 .bind::<Text, _>(realm_id.as_str()).execute(&mut *conn).await?;
             if is_governing_station {
                 crate::account_stream_scan::caller_realm_floor_in_connection(

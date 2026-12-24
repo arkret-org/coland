@@ -269,10 +269,12 @@ async fn request(
         },
         actor_id: ActorId::account(author.clone()),
         payload_without_successor_acceptance: RealmOwnerTransferUnsignedPayload {
-            expected_state_digest: Hash::new(
-                arkret_canonical::canonical_sha256(&root_value(&pool, &realm).await).unwrap(),
-            )
-            .unwrap(),
+            expected_commit_id: Some(
+                coland_storage_postgres::test_fixtures::ordinary_realm::root_revision(
+                    &pool, &realm,
+                )
+                .await,
+            ),
             patch: RealmOwnerTransferPatch {
                 controller_actor_id: ActorId::account(successor.clone()),
             },

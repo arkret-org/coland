@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use arkret_canonical::Timestamp;
-use arkret_models_applet::{AppletRegistrationPayload, RealmActorDeviceAuthorizationValue};
+use arkret_models_applet::{AppletRegistrationPayload, RealmActorStateValue};
 use arkret_models_kernel::governance::grant_constraint::{
     CapabilityGrant, CapabilitySubject, GrantConstraintEffect, GrantConstraintKind,
     GrantConstraintSubkind,
@@ -188,61 +188,28 @@ pub(super) async fn require_unique_device(
     scope: &ScopeRef,
     at: Timestamp,
 ) -> PersistenceResult<()> {
-    #[derive(diesel::QueryableByName)]
-    struct DeviceRow {
-        #[diesel(sql_type = Jsonb)]
-        selector: serde_json::Value,
-        #[diesel(sql_type = Jsonb)]
-        value: serde_json::Value,
-    }
-    let rows = sql_query(
-        "SELECT a.selector, a.value
-         FROM realm_actor_current_states a
-         WHERE a.realm_id=$1 AND a.actor_id=$2
-           AND a.selector->>'kind'='realm_actor_device_authorization'
-           AND NOT EXISTS (
-                SELECT 1 FROM realm_actor_device_revoke_results r
-                JOIN stream_commits c ON c.commit_id=r.proposal_commit_id
-                JOIN canonical_events e ON e.pk=c.event_pk
-                WHERE r.realm_id=a.realm_id AND r.actor_id=a.actor_id
-                  AND r.command_result='accepted' AND e.state='committed'
-                  AND e.kind='ak.device.revoke' AND e.envelope->'actor_id'=a.actor_id
-                  AND e.envelope#>>'{payload,device_id}'=a.selector->>'device_id'
-           ) FOR SHARE OF a",
+    let (state, source) = crate::realm_actor_control::current_source(
+        conn,
+        &authority.actor_id,
+        json!({
+            "kind":"realm_actor_state","actor_id":authority.actor_id
+        }),
     )
-    .bind::<Text, _>(authority.realm_id.as_str())
-    .bind::<Jsonb, _>(json!(authority.actor_id))
-    .load::<DeviceRow>(&mut *conn)
-    .await
-    .map_err(PersistenceError::database)?;
-    let mut bound = false;
-    for row in rows {
-        let grant: RealmActorDeviceAuthorizationValue =
-            serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-        if grant.authorized_device_generation != authority.current_device_generation
-            || at < grant.not_before
-            || at >= grant.expires_at
-            || !grant.scopes.contains_scope(scope)
-        {
-            continue;
-        }
-        if bound
-            || grant.device_authorize_event_id != authority.authorization_ref.event_id
-            || row.selector
-                != json!(
-                    arkret_wire::CurrentSelector::RealmActorDeviceAuthorization {
-                        actor_id: authority.actor_id.clone(),
-                        device_id: authority.device_id.clone(),
-                    }
-                )
-            || grant.applet_id != authority.applet_id
-        {
-            return Err(denied("Ambiguous gateway Device for this scope"));
-        }
-        bound = true;
-    }
-    if !bound {
-        return Err(denied("No current gateway Device for this scope"));
+    .await?;
+    let state: RealmActorStateValue =
+        serde_json::from_value(state).map_err(PersistenceError::database)?;
+    if state.active_endpoint_keys.len() != 1
+        || state.active_endpoint_keys[0].device_id != authority.device_id
+        || source != authority.authorization_ref
+        || state.control_generation != authority.current_device_generation
+        || state.applet_id != authority.applet_id
+        || !authority.scopes.contains_scope(scope)
+        || at < authority.not_before
+        || at >= authority.expires_at
+    {
+        return Err(denied(
+            "gateway requires exactly one active endpoint at the current cut",
+        ));
     }
     Ok(())
 }

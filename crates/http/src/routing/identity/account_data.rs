@@ -349,7 +349,7 @@ fn validate_account_data_holder(
 ) -> Result<(), AppError> {
     if event.actor_id != *authenticated_actor {
         return Err(crate::app_error!(
-            PolicyViolation,
+            CapabilityDenied,
             "set_event.actor_id must be the authenticated Account Actor",
         ));
     }

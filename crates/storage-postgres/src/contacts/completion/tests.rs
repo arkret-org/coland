@@ -85,7 +85,6 @@ fn request_event(holder: &ContactPeer, peer: &ContactPeer, realm_id: &RealmId) -
         signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &digest,
         )),
-        jws: None,
     });
     event
 }

@@ -13,9 +13,6 @@ pub(crate) fn router() -> Router {
 async fn read(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if !req.headers().contains_key("source-service-id")
         && depot
-            .get_typed::<super::realm_actor_control::VerifiedRealmActorControl>()
-            .is_err()
-        && depot
             .get_typed::<super::applet_managed_device::VerifiedAppletManagedDevice>()
             .is_err()
     {
@@ -49,17 +46,7 @@ async fn read_material(
     {
         return Err(AppError::not_found("Realm actor material not found"));
     }
-    let caller = if let Ok(control) =
-        depot.get_typed::<super::realm_actor_control::VerifiedRealmActorControl>()
-    {
-        if control.operation != operation {
-            return Err(AppError::not_found("Realm actor material not found"));
-        }
-        coland_storage::RealmActorMaterialCaller::Control {
-            authority: control.carrier.clone(),
-            expires_at: control.expires_at,
-        }
-    } else if let Ok(device) =
+    let caller = if let Ok(device) =
         depot.get_typed::<super::applet_managed_device::VerifiedAppletManagedDevice>()
     {
         if device.operation != operation {

@@ -258,8 +258,6 @@ async fn historical_human_frozen_fact_survives_current_device_gate_revocation() 
         .await
         .unwrap()
         .unwrap();
-    // This test exercises the real durable terminal gate, rather than claiming
-    // to execute the separate complete SecurityRotation ceremony.
     PgDeviceRevocationStore { pool: pool.clone() }
         .commit_revocation(&coland_storage::DeviceRevocationTransition {
             selector: fixture.guard.clone(),

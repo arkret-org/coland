@@ -52,7 +52,6 @@ const EXPECTED_CORE_WORKERS: &[&str] = &[
     "federation_peer_discovery",
     "consent_effect_publication",
     "account_erasure",
-    "security_rotation",
     "deactivation_push_fanout",
     "public_push_revoke_retry",
     "sync_cursor_ttl_sweep",
@@ -687,7 +686,6 @@ fn committed_replication_payload(suffix: &str) -> String {
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: None,
         signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &event_digest,
         )),

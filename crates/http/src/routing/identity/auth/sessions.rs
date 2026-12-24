@@ -296,7 +296,7 @@ async fn enforce_recovery_session_grant_operation(
     if state.local_account_lifecycle_state(&session.actor) == "erasure_pending" {
         return Err((
             StatusCode::UNAUTHORIZED,
-            arkret_wire::ErrorCode::AccountErased.as_str(),
+            arkret_wire::ErrorCode::AccountStateBlocked.as_str(),
             "account erasure is terminal for recovery candidates",
         ));
     }
@@ -1461,10 +1461,6 @@ mod tests {
 
         for (method, path) in [
             ("GET", "/_arkret/root/identity/logs"),
-            (
-                "POST",
-                "/_arkret/self/security-transactions/ak:security_transaction:1/continue",
-            ),
             ("POST", "/_arkret/self/events"),
             // No registered operation binds QUERY on the Event submit path;
             // the recovery read of committed history is the stream scan.

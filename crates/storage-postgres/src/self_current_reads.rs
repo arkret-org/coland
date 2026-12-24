@@ -273,14 +273,14 @@ pub(crate) async fn realm_stream_subscription_cut(
         if let AccountRealmStreamList::Listed(streams) = &listing {
             let realm_policy = {
 sql_query(
-                "SELECT jsonb_build_array(h.value,h.current_commit_id,h.current_stream_position,m.current_commit_id,m.current_stream_position,a.generation,a.service_id) AS value \
+                "SELECT jsonb_build_array(h.value->'history_access',h.current_commit_id,h.current_stream_position,m.current_commit_id,m.current_stream_position,a.generation,a.service_id) AS value \
                  FROM realm_bootstrap_current_states h \
                  LEFT JOIN stream_commits hc ON hc.realm_id=h.realm_id AND hc.commit_id=h.current_commit_id AND hc.stream_position=h.current_stream_position AND hc.stream_ref=jsonb_build_object('kind','realm','realm_id',h.realm_id) \
                  JOIN member_state_current_states m ON m.realm_id=h.realm_id AND m.member_id=$2 AND m.membership='join' AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id) \
                  LEFT JOIN stream_commits mc ON mc.realm_id=m.realm_id AND mc.commit_id=m.current_commit_id AND mc.stream_position=m.current_stream_position AND mc.stream_ref=jsonb_build_object('kind','realm','realm_id',m.realm_id) \
                  JOIN realm_authorities a ON a.realm_id=h.realm_id \
-                 WHERE h.realm_id=$1 AND h.state_family='realm_history_access' \
-                 AND (hc.commit_id IS NOT NULL OR EXISTS(SELECT 1 FROM replica_authorization_rows r WHERE r.realm_id=h.realm_id AND r.selector=jsonb_build_object('kind','realm_history_access') AND r.source_stream_ref=jsonb_build_object('kind','realm','realm_id',h.realm_id) AND r.current_commit_id=h.current_commit_id AND r.current_stream_position=h.current_stream_position AND r.value=h.value)) \
+                 WHERE h.realm_id=$1 AND h.state_family='realm_settings' \
+                 AND (hc.commit_id IS NOT NULL OR EXISTS(SELECT 1 FROM replica_authorization_rows r WHERE r.realm_id=h.realm_id AND r.selector=jsonb_build_object('kind','realm_settings') AND r.source_stream_ref=jsonb_build_object('kind','realm','realm_id',h.realm_id) AND r.current_commit_id=h.current_commit_id AND r.current_stream_position=h.current_stream_position AND r.value=h.value)) \
                  AND (mc.commit_id IS NOT NULL OR EXISTS(SELECT 1 FROM replica_authorization_rows r WHERE r.realm_id=m.realm_id AND r.selector=jsonb_build_object('kind','member_state','actor_id',$3::jsonb) AND r.source_stream_ref=jsonb_build_object('kind','realm','realm_id',m.realm_id) AND r.current_commit_id=m.current_commit_id AND r.current_stream_position=m.current_stream_position AND r.value=m.value))",
             ).bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(caller.to_string())
                 .bind::<Jsonb,_>(serde_json::to_value(&caller).map_err(PersistenceError::database)?)
@@ -1661,7 +1661,7 @@ pub(crate) async fn media_service_anchor_for_account(
                 let stream = StreamRef::Realm { realm_id: realm_id.clone() };
                 let selectors = [
                     arkret_wire::CurrentSelector::MemberState { actor_id: caller.clone() },
-                    arkret_wire::CurrentSelector::RealmMediaService,
+                    arkret_wire::CurrentSelector::RealmSettings,
                 ];
                 let (head, rows) = crate::replica_authorization::exact_current_evidence(conn, &stream, &selectors)
                     .await?.ok_or_else(unavailable)?;
@@ -1671,8 +1671,9 @@ pub(crate) async fn media_service_anchor_for_account(
                 if membership.active_realm_member_revision(realm_id, &caller).is_none() {
                     return Ok(MediaServiceAnchorRead::NotFound);
                 }
+                if value["media_service"].is_null() { return Ok(MediaServiceAnchorRead::NotFound); }
                 let value: arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue =
-                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
+                    serde_json::from_value(value["media_service"].clone()).map_err(PersistenceError::database)?;
                 value.validate().map_err(PersistenceError::database)?;
                 return Ok(MediaServiceAnchorRead::Anchored {
                     value, revision: revision.clone(), generation, realm_head: Box::new(head),
@@ -1682,7 +1683,7 @@ pub(crate) async fn media_service_anchor_for_account(
         };
         let anchored = sql_query(MEDIA_ANCHOR_SQL)
             .bind::<Text, _>(realm_id.as_str())
-            .bind::<Text, _>(arkret_wire::EventKind::RealmMediaService.as_str())
+            .bind::<Text, _>(arkret_wire::EventKind::RealmSettingsUpdate.as_str())
             .get_result::<ExistsRow>(&mut *conn)
             .await?
             .present;

@@ -79,12 +79,10 @@ mod organization_hosting;
 mod organization_pcr_genesis;
 mod organization_pcr_governance_change;
 mod producer_signer_keys;
-mod realm_actor_control_transport;
 mod realm_actor_material;
 mod realm_ghost;
 pub use consent_current::PgConsentCurrentStore;
 mod contacts;
-mod content_backup_source;
 mod content_dependencies;
 mod content_endpoint_bindings;
 mod content_endpoint_history;
@@ -121,7 +119,6 @@ pub use invite_current_states::PgInviteCurrentStateStore;
 mod applet_content_delivery;
 mod applet_device_admission;
 mod applet_e2ee;
-mod applet_scope_profiles;
 mod call_participant_issuer_sources;
 mod call_state_current_states;
 mod endpoint_authority;
@@ -153,7 +150,6 @@ mod mls_claim_closure;
 mod mls_claim_finality;
 mod mls_group_current_states;
 mod mls_group_state_material_read;
-mod mls_join_finality;
 mod mls_keypackage_claim_admission;
 mod mls_keypackage_claim_budget;
 mod mls_keypackage_claim_endpoints;
@@ -173,7 +169,7 @@ mod organization_moderation_gate;
 mod organization_registration;
 mod pcr_accepted_device_unit;
 mod pcr_device_current_states;
-mod pcr_device_revocation_proposals;
+mod pcr_device_revocations;
 mod pcr_device_status_fold;
 mod pcr_device_status_reader;
 #[cfg(test)]
@@ -197,10 +193,7 @@ pub use push_secrets::install_push_storage_key;
 #[cfg(test)]
 mod read_capacity_tests;
 mod read_cursors;
-mod realm_actor_content_backup;
 mod realm_actor_device_authority;
-mod realm_actor_device_control;
-mod realm_actor_device_revoke;
 mod realm_authorization_cut;
 mod realm_bootstrap_current_states;
 mod realm_claim_history;
@@ -223,7 +216,7 @@ mod replica_direct_mls;
 mod replica_stream_listing;
 mod rsvp_current_states;
 mod scope_access;
-mod scope_read_receipt_policy_current_states;
+
 mod security_transactions;
 mod self_current_reads;
 mod service_identity;
@@ -461,9 +454,5 @@ where
 }
 
 mod realm_actor_control;
-mod realm_actor_control_source;
 mod realm_actor_creation;
 mod realm_actor_governance;
-mod realm_actor_manager;
-mod realm_actor_owner_control;
-mod realm_actor_recovery;

@@ -43,9 +43,9 @@ pub(crate) async fn require_replica_live_in_connection(
         "SELECT EXISTS(SELECT 1 FROM realm_bootstrap_current_states \
          WHERE realm_id=$1 AND state_family='realm_tombstone') AS terminal, \
          EXISTS(SELECT 1 FROM realm_bootstrap_current_states \
-         WHERE realm_id=$1 AND state_family='realm_archive' AND value->>'archived'='true') AS archived, \
+         WHERE realm_id=$1 AND state_family='realm_lifecycle' AND value->>'archived'='true') AS archived, \
          EXISTS(SELECT 1 FROM realm_bootstrap_current_states \
-         WHERE realm_id=$1 AND state_family='realm_freeze' AND value->>'frozen'='true') AS frozen",
+         WHERE realm_id=$1 AND state_family='realm_lifecycle' AND value->>'frozen'='true') AS frozen",
     )
     .bind::<Text, _>(event_realm_id.as_str())
     .get_result::<ReplicaLifecycle>(conn)
@@ -96,10 +96,29 @@ pub(crate) async fn commit_in_connection(
             "realm_tombstone",
             serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
         ),
-        EventKind::RealmArchive => ("realm_archive", serde_json::json!({"archived": true})),
-        EventKind::RealmRestore => ("realm_archive", serde_json::json!({"archived": false})),
-        EventKind::RealmFreeze => ("realm_freeze", serde_json::json!({"frozen": true})),
-        EventKind::RealmUnfreeze => ("realm_freeze", serde_json::json!({"frozen": false})),
+        EventKind::RealmLifecycleSet => {
+            use arkret_event_draft::EventPayloadExt as _;
+            let body = event
+                .as_realm_lifecycle_set()
+                .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+            let prior = crate::realm_bootstrap_current_states::locked_configuration(
+                conn,
+                event,
+                "realm_lifecycle",
+            )
+            .await?;
+            if prior.as_ref().map(|row| row.current_commit_id.as_str())
+                != body.expected_commit_id.as_ref().map(|id| id.as_str())
+            {
+                return Err(PersistenceError::Conflict(
+                    "cas_conflict: lifecycle revision changed".into(),
+                ));
+            }
+            (
+                "realm_lifecycle",
+                serde_json::json!({"archived":body.archived,"frozen":body.frozen}),
+            )
+        }
         _ => return Ok(()),
     };
     let position = i64::try_from(commit.stream_position)
@@ -164,7 +183,7 @@ mod tests {
             .bind::<Text, _>(arkret_wire::StreamCommitId::from_digest([73; 32]).as_str())
             .bind::<Jsonb, _>(&terminal).bind::<Timestamptz, _>(at)
             .execute(&mut *conn).await.unwrap();
-        for kind in ["ak.space.update", "ak.realm.restore", "ak.realm.tombstone"] {
+        for kind in ["ak.space.update", "ak.realm.lifecycle.set", "ak.realm.tombstone"] {
             let error = require_replica_live_in_connection(&mut conn, &event(kind))
                 .await
                 .unwrap_err();

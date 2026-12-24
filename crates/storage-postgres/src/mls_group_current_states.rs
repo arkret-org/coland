@@ -153,7 +153,7 @@ pub(crate) async fn install_sidecar_genesis(
     let key = scope_key(&event.scope_ref)?;
     let scope = &payload.governance_binding;
     scope
-        .validate_for_scope(&event.scope_ref, true)
+        .validate_for_scope(&event.scope_ref)
         .map_err(binding_mismatch)?;
     if installation.base.is_some()
         || installation.epoch != 0
@@ -257,20 +257,21 @@ pub(crate) async fn install_sidecar_commit(
     let payload = event.as_mls_commit().map_err(binding_mismatch)?;
     let binding = payload.governance_binding();
     binding
-        .validate_for_scope(&event.scope_ref, true)
+        .validate_for_scope(&event.scope_ref)
         .map_err(binding_mismatch)?;
-    let cut = crate::sidecar_authority_cut::validate_mls_binding_in_connection(
-        conn,
-        binding,
-        &sidecar.controller_account_id,
-    )
-    .await?;
+    let cut = if position.welcomes.is_empty() && installation.member_principals.len()==1
+        && installation.member_principals.contains(&event.actor_id)
+        && payload.recovery_binding().is_none() {
+        crate::sidecar_membership_provenance::owner_only_cut(conn,&sidecar.source_realm_id,&sidecar.id,&sidecar.controller_account_id).await?
+    } else {
+        crate::sidecar_authority_cut::validate_mls_binding_in_connection(conn,binding,&sidecar.controller_account_id).await?
+    };
     let key = scope_key(&event.scope_ref)?;
     let old = locked_group(conn, &key).await?.ok_or_else(fail)?;
     if payload.recovery_binding().is_none() {
         capacity::reserve(event, installation, Some(&old), 0)?;
     }
-    let prior = old.value;
+    let prior = old.value.clone();
     if event.actor_id.as_account_id() != Some(&sidecar.controller_account_id)
         || installation.recovery_source.is_some() != payload.recovery_binding().is_some()
         || installation.effective_scope != event.scope_ref
@@ -329,14 +330,7 @@ pub(crate) async fn install_sidecar_commit(
         installation,
     )
     .await?;
-    if (!authorized && !recovering)
-        || (!position.welcomes.is_empty()
-            && !crate::sidecar_current_states::confirmed_audience(
-                conn,
-                &cut,
-                &prior.genesis_event_ref,
-            )
-            .await?)
+    if !authorized && !recovering
     {
         return Err(fail());
     }
@@ -376,6 +370,7 @@ pub(crate) async fn install_sidecar_commit(
     {
         return Err(fail());
     }
+    crate::sidecar_membership_provenance::close_removed_agents(conn,&event.scope_ref,&old,installation,&sidecar.controller_account_id).await?;
     let event_pk = sql_query("SELECT pk FROM canonical_events WHERE id=$1 AND state='committed'")
         .bind::<diesel::sql_types::Binary, _>(event.event_id.token_bytes().to_vec())
         .get_result::<EventPkRow>(conn)
@@ -641,7 +636,7 @@ async fn install_authorized_mls_group(
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             let binding = &payload.governance_binding;
             binding
-                .validate_for_scope(&event.scope_ref, false)
+                .validate_for_scope(&event.scope_ref)
                 .map_err(binding_mismatch)?;
             MlsGroupValue {
                 effective_scope: event.scope_ref.clone(),
@@ -661,7 +656,7 @@ async fn install_authorized_mls_group(
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             let binding = payload.governance_binding();
             binding
-                .validate_for_scope(&event.scope_ref, false)
+                .validate_for_scope(&event.scope_ref)
                 .map_err(binding_mismatch)?;
             let base = installation.base.as_ref().ok_or_else(|| {
                 PersistenceError::SchemaViolation(
@@ -753,12 +748,16 @@ async fn install_authorized_mls_group(
                     .governance_binding()
                     .clone()
             };
-            let cut = crate::sidecar_authority_cut::validate_mls_binding_in_connection(
-                conn,
-                &binding,
-                &controller,
-            )
-            .await?;
+            let cut=if event.kind==EventKind::MlsCommit && transaction.welcomes.is_empty()
+                && installation.member_principals.len()==1
+                && installation.member_principals.contains(&arkret_wire::ActorId::account(controller.clone()))
+                && event.actor_id.as_account_id()==Some(&controller)
+                && installation.recovery_source.is_none(){
+                binding.validate_for_scope(&event.scope_ref).map_err(binding_mismatch)?;
+                crate::sidecar_membership_provenance::owner_only_cut(conn,&source_realm,sidecar_id,&controller).await?
+            }else{
+                crate::sidecar_authority_cut::validate_mls_binding_in_connection(conn,&binding,&controller).await?
+            };
             if !crate::sidecar_mls_readiness::tree_authorized_in_connection(
                 conn,
                 &cut,
@@ -839,9 +838,6 @@ async fn install_authorized_mls_group(
     store_public_blobs(conn, event, &installation.public_blobs, commit).await?;
     crate::content_endpoint_bindings::install_in_connection(conn, transaction).await?;
     if event.kind == EventKind::MlsCommit {
-        crate::realm_actor_recovery::complete_mls_cleanup(conn, transaction, installation)
-            .await
-            .map_err(crate::PgTransactionError::into_persistence)?;
         crate::security_transactions::rekey_exclusions::record_isolation(conn, &key).await?;
     }
     crate::direct_conversation_admission::record_group_state_in_connection(
@@ -1582,7 +1578,7 @@ async fn store_public_blobs(
         )
         .bind::<Text, _>(blob.blob_ref.as_str())
         .bind::<Text, _>(arkret_canonical::sha256_hex(&blob.bytes))
-        .bind::<Text, _>(event.actor_id.require_signing_principal_id()?.as_str())
+        .bind::<Text, _>(crate::mls::actor_index(&event.actor_id)?)
         .bind::<diesel::sql_types::Nullable<Text>,_>(event.scope_ref.realm_id().map(|id|id.as_str()))
         .bind::<BigInt, _>(blob.bytes.len() as i64)
         .bind::<Text, _>(coland_storage::MLS_PUBLIC_STORAGE_BACKEND)
@@ -1617,7 +1613,7 @@ async fn require_registered_history_access(
         return Ok(());
     }
     let history = match scope {
-        ScopeRef::Realm { realm_id } => sql_query("SELECT value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_history_access' FOR SHARE")
+        ScopeRef::Realm { realm_id } => sql_query("SELECT value->'history_access' AS value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings' FOR SHARE")
             .bind::<Text, _>(realm_id.as_str()).get_result::<HistoryAccessRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?,
         _ => None,
     };
@@ -2133,11 +2129,8 @@ pub(crate) async fn require_mls_send_gate_in_connection(
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
                 .encrypted_payload
                 .map(|envelope| vec![envelope]),
-            EventKind::SidecarExchangeControl =>
-                event
-                    .as_sidecar_exchange_control()
-                    .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
-                    .encrypted_payload.map(|v|vec![v]),
+            EventKind::SidecarExchangeControl=>Some(vec![event.as_sidecar_exchange_control()
+                .map_err(|error|PersistenceError::SchemaViolation(error.to_string()))?.encrypted_payload]),
             _ if !registered.is_empty() => Some(registered),
             _ => return Ok(()),
         }
@@ -2435,7 +2428,7 @@ mod tests {
             .unwrap();
         assert_eq!(store.current(&scope).await.unwrap().unwrap(), seeded);
 
-        let policy = event(EventKind::ScopeReadReceiptPolicy);
+        let policy = event(EventKind::RealmSettingsUpdate);
         advance_key_access_revision_in_connection(&mut conn, &policy, &commit(&policy, 6))
             .await
             .unwrap();

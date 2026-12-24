@@ -950,6 +950,7 @@ pub(crate) async fn require_approved_in_connection(
         )
     })?;
     let requester_actor_id = if event.applet_id.is_some()
+        && !crate::realm_actor_governance::targets_applet(event)
         && !matches!(
             event.kind,
             EventKind::RealmActorCreate | EventKind::RealmGhostCreate
@@ -998,7 +999,7 @@ pub(crate) async fn require_approved_in_connection(
             *issued_at != event.created_at,
             |creation| {
                 creation.expires_at != *expires_at
-                    || creation.control_signature.created_at != *issued_at
+                    || event.created_at != *issued_at
             },
         )
     {
@@ -1173,13 +1174,8 @@ pub(crate) async fn prepare_admission_in_connection(
         {
             let (registration, _) =
                 crate::applet_device_admission::installation(conn, event, guard, at).await?;
-            if crate::applet_scope_profiles::is_profile(event)
-                && !crate::boxed_future(|| {
-                    crate::applet_scope_profiles::prepare(conn, event, guard, at)
-                })
-                .await?
-                .is_public()
-            {
+            if event.actor_id.as_realm_actor_id().is_some()
+        && matches!(event.kind, arkret_wire::EventKind::ActorProfileCreate | arkret_wire::EventKind::ActorProfileUpdate) {
                 return Ok(None);
             }
             let (_, decision, _) =

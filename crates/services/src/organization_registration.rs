@@ -894,7 +894,7 @@ fn verify_control_proof_inner(
             log_head_digest,
             item,
         )?;
-        arkret_signatures::verify_ed25519_detached_jws_payload_proof(item, &transcript, &material)
+        arkret_signatures::verify_ed25519_payload_proof(item, &transcript, &material)
             .map_err(|error| control_proof_error(proof.proof_kind, error.to_string()))?;
     }
 
@@ -1172,7 +1172,7 @@ fn control_transcript_bytes(
     log_head_digest: &Hash,
     proof: &PayloadProof,
 ) -> Result<Vec<u8>, OrganizationRegistrationError> {
-    arkret_canonical::canonical_json_bytes(&json!({
+    arkret_wire::native_signing_bytes(ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1, &json!({
         "context": ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1,
         "challenge_id": challenge_id,
         "organization_id": organization_id,
@@ -1228,7 +1228,6 @@ fn sign_outcome(
             audience: None,
             proof_purpose: None,
             signature: Some("A".repeat(86)),
-            jws: None,
         },
     };
     receipt.registration_receipt_id = receipt
@@ -1579,7 +1578,6 @@ mod tests {
                 audience: None,
                 proof_purpose: None,
                 signature: Some("A".repeat(86)),
-                jws: None,
             };
             let bytes = control_transcript_bytes(
                 &challenge.challenge_id,
@@ -1592,7 +1590,7 @@ mod tests {
             )
             .unwrap();
             proof.payload_digest =
-                Some(Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap());
+                Some(Hash::new(arkret_canonical::sha256_digest(&bytes[ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1.len() + 1..])).unwrap());
             let raw_signature = signer.sign_raw_base64url(&bytes);
             let proof = proof.unsigned().finalize(raw_signature).unwrap();
             proofs.push(proof);

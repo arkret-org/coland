@@ -35,21 +35,17 @@ pub(super) async fn replaced_authorization(
     if prior == &after.authorization_event_ref {
         return Ok(false);
     }
-    let row=sql_query("WITH RECURSIVE auth AS (
+    let row=sql_query("WITH auth AS (
        SELECT e.envelope->>'event_id' AS id, e.kind, e.envelope->'payload' AS body, c.stream_ref,c.stream_position
        FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
        WHERE e.kind IN ('ak.device.authorize','ak.agent.key.authorize') AND e.state='committed' AND e.envelope->'actor_id'=$1
-    ), chain AS (
-       SELECT * FROM auth WHERE id=$3 AND kind='ak.agent.key.authorize'
-       UNION
-       SELECT a.* FROM chain p CROSS JOIN LATERAL jsonb_array_elements(p.body->'supersedes') prev
-          JOIN auth a ON a.id=prev->>'authorized_event_id' AND a.body->>'key_id'=prev->>'key_id'
-         WHERE a.stream_ref=p.stream_ref AND a.stream_position<p.stream_position AND a.kind=p.kind
     )
     SELECT to_jsonb(CASE WHEN old.kind='ak.device.authorize' THEN
        new.body->>'authorization_binding_kind'='pcr_recovery'
        AND (old.body->>'authorized_device_generation')::numeric < (new.body->>'authorized_device_generation')::numeric
-       ELSE EXISTS(SELECT 1 FROM chain WHERE id=old.id) END) AS payload
+       ELSE old.stream_position < new.stream_position
+            AND old.body->>'agent_id'=new.body->>'agent_id'
+            AND new.body->>'expected_control_commit_id' IS NOT NULL END) AS payload
     FROM auth old JOIN auth new ON new.stream_ref=old.stream_ref AND new.kind=old.kind
     WHERE old.id=$2 AND new.id=$3")
     .bind::<Jsonb,_>(serde_json::json!(after.actor_id))
@@ -251,20 +247,20 @@ pub(crate) async fn managed_exclusions(
           AND b.epoch=(g.value->>'epoch')::bigint
     )
     SELECT to_jsonb(b.leaf_index) AS payload FROM occupied b
-    WHERE EXISTS (
-        SELECT 1 FROM realm_actor_mls_cleanup c
-        WHERE c.realm_id=b.realm_id AND c.mls_group_id=b.mls_group_id AND c.actor_id=b.actor_id
-          AND c.queue_state='pending' AND c.leaf_index=b.leaf_index
-          AND c.device_id=b.binding#>>'{endpoint,device_id}'
-          AND c.authorization_ref->>'event_id'=b.binding->>'authorization_event_id'
-    ) OR EXISTS (
+        WHERE NOT EXISTS (
+            SELECT 1 FROM realm_actor_current_states a
+            CROSS JOIN LATERAL jsonb_array_elements(a.value->'active_endpoint_keys') endpoint
+            WHERE a.realm_id=b.realm_id AND a.actor_id=b.actor_id AND a.selector->>'kind'='realm_actor_state'
+            AND a.value->>'owner_status'='active' AND a.value->>'governance_status'='active'
+            AND endpoint->>'device_id'=b.binding#>>'{endpoint,device_id}'
+        ) OR EXISTS (
         SELECT 1 FROM member_state_current_states m
         JOIN stream_commits sc ON sc.realm_id=m.realm_id AND sc.commit_id=m.current_commit_id
         JOIN canonical_events e ON e.pk=sc.event_pk AND e.state='committed'
         JOIN applet_grant_registration_sources s ON s.realm_id=m.realm_id
             AND s.grant_id=e.envelope->>'authorization_ref' AND s.applet_id=e.envelope->>'applet_id'
         JOIN realm_actor_current_states manager ON manager.realm_id=m.realm_id AND manager.actor_id=b.actor_id
-            AND manager.selector->>'kind'='realm_actor_manager' AND manager.value->>'service_id'=s.service_id
+            AND manager.selector->>'kind'='realm_actor_state' AND manager.value->>'service_id'=s.service_id
         WHERE m.realm_id=b.realm_id AND m.membership='join' AND e.envelope->'scope_ref'=b.scope
           AND e.envelope->'actor_id'=b.actor_id AND s.install_id IS NOT NULL
           AND e.kind IN ('ak.member.state','ak.invite.accept')

@@ -131,13 +131,7 @@ pub(crate) async fn personal_claim(
     let Some(group) = crate::mls_group_current_states::locked_group(conn, &key).await? else {
         return Ok(Some(false));
     };
-    if !crate::sidecar_current_states::confirmed_audience(
-        conn,
-        &cut,
-        &group.value.genesis_event_ref,
-    )
-    .await?
-    {
+    if group.value.current_key_access_revision != group.value.covered_key_access_revision {
         return Ok(Some(false));
     }
     Ok(Some({
@@ -797,10 +791,32 @@ async fn freeze_leaf_allocation(
             latest = Some(creation.clone());
         }
     }
-    if latest != grant.replaced_leaf || (latest.is_none() && join_at >= genesis_at) {
+    if latest != grant.replaced_leaf {
         return Err(denied(
             "grant does not match the current generation's prior leaf creation",
         ));
+    }
+    if grant.replaced_leaf.is_none() {
+        let previous = sql_query(
+            "SELECT join_grant AS payload FROM mls_join_winning_grants
+            WHERE realm_id=$1 AND join_commit_id=$2 FOR SHARE",
+        )
+        .bind::<Text, _>(realm.as_str())
+        .bind::<Text, _>(grant.target_membership_commit_id.as_str())
+        .get_result::<JsonPayloadRow>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?;
+        if let Some(row) = previous {
+            let original: arkret_wire::MlsJoinKeypackageGrant =
+                serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+            if original.target.actor_id == grant.target.actor_id
+                && original.target.authorization_event_ref == grant.target.authorization_event_ref
+                && original.expires_at > arkret_canonical::Timestamp::now()
+            {
+                return Err(denied("original first-leaf grant is still live"));
+            }
+        }
     }
     let reference = grant
         .replaced_leaf
@@ -877,6 +893,22 @@ pub(crate) async fn freeze_post_join_allocation(
         return Err(denied(
             "post-join allocation requires the unique unused winning grant",
         ));
+    }
+    // Both entry points reserve the same first-leaf slot. The immutable
+    // post-join row separately fences reuse of the initial single-use grant.
+    let occupied = sql_query("INSERT INTO mls_leaf_allocations
+        (realm_id,join_commit_id,target_actor_id,endpoint,authorization_event_ref,predecessor,
+         source_id,claim_request_token,claim_id,allocation_digest)
+        SELECT a.realm_id,a.join_commit_id,a.target_actor_id,a.endpoint,a.authorization_event_ref,
+               '{}'::jsonb,a.source_id,a.claim_request_token,p.outcome#>>'{claims,0,claim_id}',a.grant_digest
+        FROM mls_post_join_allocations a JOIN peer_keypackage_claims p USING(source_id,claim_request_token)
+        WHERE a.source_id=$1 AND a.claim_request_token=$2
+        ON CONFLICT DO NOTHING")
+        .bind::<Text,_>(&attempt.ledger.source_id)
+        .bind::<Text,_>(&attempt.ledger.claim_request_token)
+        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    if occupied != 1 {
+        return Err(denied("first-leaf allocation slot is already occupied"));
     }
     require_grant_window(admission)
 }
@@ -1107,11 +1139,7 @@ pub(crate) async fn require_target(
     if row.effective_scope.as_ref() != Some(&guard.effective_scope)
         || row.owner_actor_id != guard.authority.actor_id
         || row.actor_id
-            != guard
-                .authority
-                .actor_id
-                .require_signing_principal_id()?
-                .as_str()
+            != crate::mls::actor_index(&guard.authority.actor_id)?
         || row.device_id.as_deref() != Some(guard.authority.device_id.as_str())
         || row.device_authorize_event_id.as_deref()
             != Some(guard.authority.authorization_ref.event_id.as_str())
@@ -1119,7 +1147,7 @@ pub(crate) async fn require_target(
         || row.endpoint_verification_method.is_some()
     {
         return Err(denied(
-            "claim package differs from its true original Account Device",
+            "claim package differs from its endorsed Realm Device",
         ));
     }
     lock_cuts(conn, &[guard], &[]).await?;
@@ -1178,7 +1206,11 @@ fn outcome_matches_row(
         row.owner_actor_id.clone()
     };
     if claim.keypackage_ref != row.keypackage_ref
-        || claim.principal_id.as_str() != row.actor_id
+        || claim.principal_id.as_ref() != recipient.signing_principal_id()
+        || claim
+            .principal_id
+            .as_ref()
+            .is_some_and(|id| id.as_str() != row.actor_id)
         || claim.actor_id != recipient
         || claim.device_id.as_ref().map(|id| id.as_str()) != row.device_id.as_deref()
         || claim

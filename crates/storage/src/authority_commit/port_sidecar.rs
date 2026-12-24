@@ -51,7 +51,6 @@ pub trait SidecarPort: Send + Sync {
         _controller: &arkret_wire::AccountId,
         _realm: Option<&arkret_wire::RealmId>,
         _device: &arkret_wire::DeviceId,
-        _sign: SidecarAudienceSigner<'_>,
     ) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::SidecarView>>;
 
     async fn sidecar_access_cut(
@@ -88,12 +87,6 @@ pub trait SidecarPort: Send + Sync {
         minimum: &[arkret_wire::CommitStreamHead],
     ) -> PersistenceResult<Vec<arkret_wire::CommitStreamHead>>;
 
-    async fn owner_sidecar_audience(
-        &self,
-        _reader: &OwnerSidecarHistoryReader,
-        _stream: &arkret_wire::StreamRef,
-        _issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>>;
 
     async fn owner_sidecar_history_material(
         &self,
@@ -109,13 +102,6 @@ pub trait SidecarPort: Send + Sync {
         _sign: RealmStateSnapshotSigner<'_>,
     ) -> PersistenceResult<Option<AccountRealmWindow>>;
 
-    async fn sidecar_admissions(
-        &self,
-        _account: &arkret_wire::AccountId,
-        _known: &std::collections::BTreeMap<String, u64>,
-    ) -> PersistenceResult<
-        Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
-    >;
 
     async fn private_sidecar_stream_listing(
         &self,

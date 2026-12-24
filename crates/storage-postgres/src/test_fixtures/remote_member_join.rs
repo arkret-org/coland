@@ -28,7 +28,6 @@ pub async fn prepare_remote_member_join(
             branch: AuthorityForwardBranch::AuthorityForward,
             event_submission: submission.clone(),
             mls_group_state_material: None,
-            content_backup_sources: None,
             producer_device_evidence: None,
             service_resolutions: vec![service_resolution.clone()],
             producer_agent_evidence: None,

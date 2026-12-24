@@ -953,15 +953,13 @@ async fn space_update_preserves_scope_and_leaves_the_accepted_cut_intact_on_reje
     let id = arkret_wire::SpaceId::from_event_id(&create.authority_commit.event.event_id);
     let query = "SELECT value FROM space_current_states WHERE space_id=$1";
     let before = value(&pool, query, id.as_str()).await;
-    let digest =
-        arkret_canonical::sha256_digest(arkret_canonical::canonical_json_bytes(&before).unwrap());
     let update = Box::pin(ordinary_realm::source_request(
         &pool,
         next_request(
             &create.authority_commit,
             arkret_wire::EventKind::SpaceUpdate,
             &founder(),
-            json!({"space_id":id,"expected_state_digest":digest,"patch":{
+            json!({"space_id":id,"expected_commit_id":create.authority_commit.commit.commit_id,"patch":{
                 "title":{"$op":"set","value":"Updated board"},
                 "rank":{"$op":"set","value":"b"}
             }}),
@@ -1001,8 +999,8 @@ async fn space_update_preserves_scope_and_leaves_the_accepted_cut_intact_on_reje
         ),
         (
             founder(),
-            json!({"space_id":id,"expected_state_digest":digest,"patch":{"title":{"$op":"set","value":"Stale"}}}),
-            "expected_state_digest",
+            json!({"space_id":id,"expected_commit_id":create.authority_commit.commit.commit_id,"patch":{"title":{"$op":"set","value":"Stale"}}}),
+            "cas_conflict",
         ),
         (
             founder(),
@@ -1125,9 +1123,9 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
             if schema_id=="ak.schema.local_test.v1" && value==&document)));
     let policy = Box::pin(ordinary_realm::source_request(&pool, next_request(
         &define.authority_commit,
-        arkret_wire::EventKind::RealmPolicyBundle,
+        arkret_wire::EventKind::RealmSettingsUpdate,
         &founder(),
-        json!({"policy_revision":2,"media_service_decryption_allowed":false,"federation_policy":"closed"}),
+coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&define.authority_commit,"policy_components",json!({"policy_revision":2,"media_service_decryption_allowed":false,"federation_policy":"closed"})).await,
         at,
     ))).await;
     uow.commit_event(policy.clone()).await.unwrap();
@@ -1135,9 +1133,9 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
         &pool,
         next_request(
             &policy.authority_commit,
-            arkret_wire::EventKind::RealmPolicyBundle,
+            arkret_wire::EventKind::RealmSettingsUpdate,
             &founder(),
-            json!({"policy_revision":3,"media_service_decryption_allowed":false,"federation_policy":"closed"}),
+coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&policy.authority_commit,"policy_components",json!({"policy_revision":3,"media_service_decryption_allowed":false,"federation_policy":"closed"})).await,
             at,
         ),
     ))
@@ -1165,9 +1163,15 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
             &pool,
             next_request(
                 &next.authority_commit,
-                arkret_wire::EventKind::RealmPolicyBundle,
+                arkret_wire::EventKind::RealmSettingsUpdate,
                 &actor,
-                payload,
+                coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
+                    &pool,
+                    &next.authority_commit,
+                    "policy_components",
+                    payload,
+                )
+                .await,
                 at,
             ),
         ))

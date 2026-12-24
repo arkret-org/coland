@@ -112,11 +112,6 @@ async fn verify_self_event_producer_key_inner(
         super::authority_mls_unit::verify_agent_pcr_genesis_controller(state, event, &actor)
             .await?;
     }
-    if arkret_models_kernel::authority_commit::uses_compensation_delegation(event) {
-        return Err(ServiceError::SchemaViolation(
-            "join timeout is an internal governance operation".into(),
-        ));
-    }
     if event.actual_signer() != &actor
         || (event.executed_by.is_some() && !delegated_agent && !controller_genesis)
     {
@@ -398,7 +393,7 @@ pub(super) async fn account_device_producer_key(
     .await?
     .ok_or_else(|| {
         ServiceError::protocol(
-            arkret_wire::ErrorCode::DeviceUnauthorized,
+            arkret_wire::ErrorCode::EndpointRevokedOrFenced,
             "Event producer device authorization is unavailable",
         )
     })?;

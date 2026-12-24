@@ -31,19 +31,11 @@ pub(crate) const DISCLOSED_EVENT_KINDS: &[EventKind] = &[
     EventKind::ActorProfileCreate,
     EventKind::ActorProfileUpdate,
     EventKind::RealmProfile,
-    EventKind::RealmPolicyBundle,
+    EventKind::RealmSettingsUpdate,
+    EventKind::RealmLifecycleSet,
     EventKind::PolicySet,
-    EventKind::RealmJoinRule,
-    EventKind::RealmHistoryAccess,
-    EventKind::ScopeReadReceiptPolicy,
-    EventKind::RealmPreviewPolicy,
-    EventKind::RealmAssetPrivacyPolicy,
-    EventKind::RealmDiscovery,
     EventKind::RealmAlias,
-    EventKind::RealmSchema,
-    EventKind::RealmSearchPolicy,
     EventKind::ActorProfileRealmOverride,
-    EventKind::RealmPlaintextVisibleServices,
     EventKind::MemberState,
     EventKind::MemberIdentityUpdate,
     EventKind::AppletRegistration,
@@ -72,7 +64,6 @@ pub(crate) const DISCLOSED_EVENT_KINDS: &[EventKind] = &[
     EventKind::SchemaDefine,
     EventKind::SpaceArchive,
     EventKind::SpaceRestore,
-    EventKind::RealmDefaultStrandSet,
     EventKind::MessageCreate,
     EventKind::MessageRevise,
     EventKind::MessageRedact,
@@ -107,7 +98,6 @@ pub(crate) fn member_shared_event_kind(kind: &EventKind) -> bool {
             | arkret_wire::event_kind_str::AGENT_DEACTIVATE
             | arkret_wire::CapabilityActionId::AGENT_KEY_AUTHORIZE
             | arkret_wire::CapabilityActionId::AGENT_KEY_REVOKE
-            | arkret_wire::event_kind_str::SIDECAR_SOLO_BEGIN
     ) && !kind.as_str().starts_with("ak.realm.actor.")
         && !kind.as_str().starts_with("ak.realm.ghost.")
         && !kind.as_str().starts_with("ak.device.")
@@ -153,7 +143,6 @@ const AUDITED_FAMILIES: &[&str] = &[
     "rsvp_current_states",
     "space_current_states",
     "space_parent_current_states",
-    "realm_set_default_strand_current_states",
     "message_revision_current_states",
     "mls_group_current_states",
     "object_redaction_current_states",
@@ -166,10 +155,7 @@ const AUDITED_FAMILIES: &[&str] = &[
     "moderation_state_current_states",
     "realm_organization_current_states",
     "realm_bootstrap_current_states",
-    "realm_schema_current_states",
-    "realm_search_policy_current_states",
     "actor_profile_realm_override_current_states",
-    "scope_read_receipt_policy_current_states",
     "agent_status_current_states",
     "agent_interaction_current_states",
     "agent_key_current_states",
@@ -374,7 +360,8 @@ pub(crate) async fn continuation_heads_covered_in_material(
             crate::sidecar_authority_cut::private_id(conn, &required.stream_ref.scope_ref())
                 .await?
                 .is_some();
-        if (is_sidecar && material.purpose != arkret_wire::RealmSnapshotPurpose::StreamHistory)
+        if (is_sidecar && (material.visible_stream_heads.len() != 1
+            || material.visible_stream_heads[0].stream_ref != required.stream_ref))
             || (!is_sidecar
                 && required
                     .stream_ref
@@ -1130,7 +1117,7 @@ fn disclose_snapshot_candidate_at_facts(
                 selector,
                 CurrentSelector::RealmGenesis
                     | CurrentSelector::RealmAuthorityRoot
-                    | CurrentSelector::RealmHistoryAccess
+                    | CurrentSelector::RealmSettings
             ) || matches!(selector, CurrentSelector::MemberState { actor_id }
                     if actor_id == actor
                         || facts.owner.as_ref().is_some_and(|(owner, _)| actor_id.as_account_id() == Some(owner)));
@@ -1227,7 +1214,7 @@ async fn disclosure_facts_in_connection(
             OR EXISTS(SELECT 1 FROM agent_pcr_genesis_declaration_current_states WHERE realm_id=$1) \
             OR EXISTS(SELECT 1 FROM agent_selector_claim_current_states WHERE realm_id=$1) \
             OR EXISTS(SELECT 1 FROM pcr_device_authorization_current_states WHERE realm_id=$1) \
-            OR EXISTS(SELECT 1 FROM pcr_device_revocation_proposals WHERE realm_id=$1) \
+            OR EXISTS(SELECT 1 FROM pcr_device_revocations WHERE realm_id=$1) \
             OR EXISTS(SELECT 1 FROM consent_current_states WHERE realm_id=$1)) AS present",
     )
     .bind::<Text, _>(realm_id.as_str())
@@ -1663,8 +1650,6 @@ pub(crate) async fn owner_history_material(
     let mut material = coland_storage::RealmStateSnapshotMaterial {
         realm_id: private_realm.clone(),
         governance_generation: 0,
-        purpose: arkret_wire::RealmSnapshotPurpose::StreamHistory,
-        history_basis: None,
         visible_stream_heads: vec![anchor.clone()],
         current_state_entries: rows,
         retention_and_history_floor: arkret_wire::RetentionAndHistoryFloor {
@@ -1735,17 +1720,14 @@ pub(crate) async fn owner_history_material(
     }
     if let Some(signed) = original {
         signed
-            .validate_purpose()
+            .validate_coverage()
             .map_err(|_| rejected("invalid private history source"))?;
-        let basis = signed
-            .history_basis
-            .as_ref()
-            .ok_or_else(|| rejected("missing owner history basis"))?;
+        let [basis] = signed.visible_stream_heads.as_slice() else {
+            return Err(rejected("expected a single current Sidecar head"));
+        };
         if &signed.realm_id != private_realm
-            || &basis.account_id != reader.account()
             || &basis.stream_ref != stream
-            || basis.anchor_position > anchor.stream_position
-            || !basis.accepted_dependency_refs.is_empty()
+            || basis.stream_position > anchor.stream_position
         {
             return Err(rejected(
                 "the private history original is outside the current chain",
@@ -1753,8 +1735,8 @@ pub(crate) async fn owner_history_material(
         }
         let prior = arkret_wire::CommitStreamHead {
             stream_ref: stream.clone(),
-            stream_position: basis.anchor_position,
-            commit_id: basis.anchor_commit_ref.clone(),
+            stream_position: basis.stream_position,
+            commit_id: basis.commit_id.clone(),
         };
         if !crate::issued_realm_snapshots::owner::accepted_head(conn, &prior).await? {
             return Err(rejected("the private history anchor is not held"));
@@ -1783,21 +1765,14 @@ pub(crate) async fn owner_history_material(
         require_original_sidecar_enrollment(
             &signed.retention_and_history_floor.stream_floors,
             stream,
-            basis.anchor_position,
+            basis.stream_position,
             sidecar_floor.oldest_position,
         )?;
-        anchor.stream_position = basis.anchor_position;
-        anchor.commit_id = basis.anchor_commit_ref.clone();
+        anchor.stream_position = basis.stream_position;
+        anchor.commit_id = basis.commit_id.clone();
         material.visible_stream_heads = signed.visible_stream_heads.clone();
         material.current_state_entries = signed.current_state_entries.clone();
     }
-    material.history_basis = Some(arkret_wire::RealmSnapshotHistoryBasis {
-        account_id: reader.account().clone(),
-        stream_ref: stream.clone(),
-        anchor_position: anchor.stream_position,
-        anchor_commit_ref: anchor.commit_id,
-        accepted_dependency_refs: Vec::new(),
-    });
     Ok(material)
 }
 
@@ -2219,18 +2194,11 @@ fn disclose_proved_rows(
                     .ok_or_else(|| rejected("RSVP target has no disclosed Strand current"))?;
                 Some(object_scope(strand)?)
             }
-            CurrentSelector::ScopeReadReceiptPolicy => Some(realm_stream.clone()),
+            CurrentSelector::RealmSettings | CurrentSelector::RealmLifecycle => Some(realm_stream.clone()),
             CurrentSelector::MlsGroup { scope_ref } => {
                 Some(StreamRef::from_scope(scope_ref, None).map_err(PersistenceError::database)?)
             }
-            CurrentSelector::ActorProfile { actor_profile_id } => {
-                crate::applet_scope_profiles::validate_disclosed(
-                    actor_profile_id,
-                    source_stream_ref,
-                    value,
-                )?;
-                Some(source_stream_ref.clone())
-            }
+            CurrentSelector::ActorProfile { .. } => return Err(rejected("private profiles cannot enter Realm snapshots").into()),
             CurrentSelector::Policy { policy_id } => {
                 crate::policy_current_states::management_policy_scope_target(
                     &material.realm_id,
@@ -2495,11 +2463,6 @@ fn disclose_proved_rows(
                     value,
                 )?;
             }
-            CurrentSelector::RealmMediaService => {
-                let descriptor: arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue =
-                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                descriptor.validate().map_err(PersistenceError::database)?;
-            }
             CurrentSelector::DirectConversationBinding { pair_key } => {
                 let binding: arkret_models_collaboration::events_payloads::direct_conversation::DirectConversationBindingCurrentValue =
                     serde_json::from_value(value.clone()).map_err(|_| {
@@ -2580,28 +2543,14 @@ fn disclose_proved_rows(
             }
             CurrentSelector::RealmGenesis => genesis = true,
             CurrentSelector::RealmTombstone
-            | CurrentSelector::RealmArchive
-            | CurrentSelector::RealmFreeze => {}
+            | CurrentSelector::RealmLifecycle => {}
             CurrentSelector::RealmAuthorityRoot => root = true,
-            CurrentSelector::RealmHistoryAccess => {
-                history_access = Some(
-                    serde_json::from_value::<arkret_wire::HistoryAccess>(value.clone())
-                        .map_err(PersistenceError::database)?,
-                );
-            }
-            CurrentSelector::ScopeReadReceiptPolicy => {
-                if !matches!(source_stream_ref, StreamRef::Realm { .. }) {
-                    return Err(rejected("receipt policy current has another source scope"));
-                }
-                let policy: arkret_models_collaboration::events_payloads::ReadReceiptPolicyPayload =
+            CurrentSelector::RealmSettings => {
+                let settings: arkret_models_collaboration::events_payloads::RealmSettings =
                     serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                policy.validate().map_err(PersistenceError::database)?;
-            }
-            CurrentSelector::RealmPreviewPolicy => {
-                let _: arkret_models_collaboration::events_payloads::preview::PreviewPolicyPayloadValue = serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-            }
-            CurrentSelector::RealmAssetPrivacyPolicy => {
-                let _: arkret_models_kernel::governance::realm_lifecycle::RealmAssetPrivacyPolicyValue = serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
+                let update=arkret_models_collaboration::events_payloads::RealmSettingsUpdatePayload { expected_commit_id:None,settings };
+                update.validate().map_err(PersistenceError::database)?;
+                history_access=Some(update.settings.history_access);
             }
             CurrentSelector::MemberState { actor_id } => {
                 own_join |=
@@ -2737,12 +2686,7 @@ fn disclose_proved_rows(
                 .map_err(|_| rejected("reaction current source differs from its exact cut"))?;
             }
             CurrentSelector::RealmProfile
-            | CurrentSelector::RealmPolicyBundle
-            | CurrentSelector::RealmJoinRule
-            | CurrentSelector::RealmDiscovery
             | CurrentSelector::RealmAlias
-            | CurrentSelector::RealmPlaintextVisibleServices
-            | CurrentSelector::RealmSetDefaultStrand
             | CurrentSelector::RealmInviteLinkDefinition { .. }
             | CurrentSelector::RealmInviteLinkLifecycle { .. }
             | CurrentSelector::RealmInviteLinkUse { .. }
@@ -2750,30 +2694,6 @@ fn disclose_proved_rows(
             | CurrentSelector::InviteLiveTarget { .. }
             | CurrentSelector::InviteDirectedInvitee { .. }
             | CurrentSelector::CapabilityGrant { .. } => {}
-            CurrentSelector::RealmSchema => {
-                let schema_val: arkret_models_kernel::governance::realm_lifecycle::RealmSchemaPayload =
-                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                if !schema_val
-                    .schema_refs
-                    .iter()
-                    .any(|id| id.as_str() == "ak.schema.realm.v1")
-                    || source_stream_ref != &realm_stream
-                {
-                    return Err(rejected("Realm schema differs from its Realm subject"));
-                }
-            }
-            CurrentSelector::RealmSearchPolicy => {
-                let search_policy: arkret_models_collaboration::objects::productivity::SearchPolicy =
-                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                search_policy
-                    .validate()
-                    .map_err(PersistenceError::database)?;
-                if source_stream_ref != &realm_stream {
-                    return Err(rejected(
-                        "Realm search policy differs from its Realm subject",
-                    ));
-                }
-            }
             CurrentSelector::RealmLink {
                 target_realm_id,
                 link_kind,
@@ -2799,13 +2719,7 @@ fn disclose_proved_rows(
                     ));
                 }
             }
-            CurrentSelector::ActorProfile { actor_profile_id } => {
-                crate::applet_scope_profiles::validate_disclosed(
-                    actor_profile_id,
-                    source_stream_ref,
-                    value,
-                )?;
-            }
+            CurrentSelector::ActorProfile { .. } => return Err(rejected("private profiles cannot enter Realm snapshots").into()),
             CurrentSelector::Policy { policy_id } => {
                 crate::policy_current_states::validate_disclosed_shared_policy(
                     &material.realm_id,
@@ -3299,13 +3213,15 @@ mod tests {
             ),
             row(CurrentSelector::RealmProfile, 1, json!({"title":"Example"})),
             row(
-                CurrentSelector::RealmPolicyBundle,
+                CurrentSelector::RealmSettings,
                 2,
-                json!({"policy_revision":1}),
+                json!({"join_rule":"invite","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":strand,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}}),
             ),
-            row(CurrentSelector::RealmJoinRule, 3, json!("invite")),
-            row(CurrentSelector::RealmHistoryAccess, 4, json!("since_join")),
-            row(CurrentSelector::RealmDiscovery, 5, json!({"listed":false})),
             row(
                 CurrentSelector::MemberState {
                     actor_id: actor.clone(),
@@ -3321,11 +3237,6 @@ mod tests {
                 json!({ "id": strand, "realm_id": realm_id() }),
             ),
             row(
-                CurrentSelector::RealmSetDefaultStrand,
-                8,
-                json!({ "default_strand_id": strand }),
-            ),
-            row(
                 CurrentSelector::MessageRevision {
                     message_id: MessageId::from_event_id(&event_id(0x33)),
                 },
@@ -3337,8 +3248,6 @@ mod tests {
             realm_id: realm_id(),
         };
         let material = coland_storage::RealmStateSnapshotMaterial {
-            purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
-            history_basis: None,
             realm_id: realm_id(),
             governance_generation: 0,
             visible_stream_heads: vec![CommitStreamHead {
@@ -3751,7 +3660,7 @@ mod tests {
         let (founder, mut material, facts) = fixture();
         let actor = ActorId::account(founder.clone());
         let strand_id = StrandId::from_event_id(&event_id(0x22));
-        material.current_state_entries[8] = row(
+        material.current_state_entries[5] = row(
             CurrentSelector::Strand {
                 strand_id: strand_id.clone(),
             },
@@ -3827,7 +3736,7 @@ mod tests {
             assert!(disclose_to_account(incomplete, &founder, &facts).is_err());
         }
         let mut foreign = material;
-        let CurrentState::Value { value, .. } = &mut foreign.current_state_entries[8];
+        let CurrentState::Value { value, .. } = &mut foreign.current_state_entries[5];
         value["realm_id"] = json!(RealmId::from_event_id(&event_id(0x68)));
         assert!(disclose_to_account(foreign, &founder, &facts).is_err());
     }
@@ -3888,7 +3797,7 @@ mod tests {
     fn a_redacted_message_is_disclosed_as_its_redaction_only() {
         let (founder, mut material, facts) = fixture();
         let message = MessageId::from_event_id(&event_id(0x33));
-        material.current_state_entries[10] = row(
+        material.current_state_entries[6] = row(
             CurrentSelector::MessageRevision {
                 message_id: message.clone(),
             },
@@ -3956,7 +3865,7 @@ mod tests {
         facts.caller_floor = None;
         assert!(disclose_to_account(material, &founder, &facts).is_err());
         let (founder, mut material, facts) = fixture();
-        let CurrentState::Value { value, .. } = &mut material.current_state_entries[7];
+        let CurrentState::Value { value, .. } = &mut material.current_state_entries[4];
         *value = json!({"membership":"leave"});
         assert!(disclose_to_account(material, &founder, &facts).is_err());
     }
@@ -4225,7 +4134,7 @@ mod tests {
         assert_eq!(disclosed.retention_and_history_floor.stream_floors.len(), 1);
         let _ = private_stream;
         let (founder, mut material, facts) = fixture();
-        let CurrentState::Value { revision, .. } = &mut material.current_state_entries[10];
+        let CurrentState::Value { revision, .. } = &mut material.current_state_entries[6];
         revision.stream_position = 10;
         assert!(disclose_to_account(material, &founder, &facts).is_err());
         let (founder, mut material, facts) = fixture();

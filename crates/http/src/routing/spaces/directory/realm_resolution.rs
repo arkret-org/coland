@@ -20,13 +20,13 @@ fn page_start(
     };
     if position.snapshot_digest != digest {
         return Err(crate::app_error!(
-            CursorExpired,
+            StreamResyncRequired,
             "directory snapshot has expired"
         ));
     }
     if position.offset == 0 || position.offset >= total {
         return Err(crate::app_error!(
-            CursorIntegrityInvalid,
+            StreamResyncRequired,
             "invalid directory position"
         ));
     }

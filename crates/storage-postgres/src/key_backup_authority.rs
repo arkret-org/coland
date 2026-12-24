@@ -25,10 +25,6 @@ pub(crate) struct BackupWriterAdmission {
     signer_device: Option<DeviceId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_method: Option<arkret_wire::DidUrl>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    custodian: Option<arkret_wire::ActorId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    custody_provision: Option<arkret_wire::EventId>,
     authorization_event_ref: arkret_wire::EventId,
     source_head: arkret_wire::StreamCommitId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,8 +49,6 @@ impl BackupWriterAdmission {
             subject: (backup.actor_id != *actor).then(|| backup.actor_id.clone()),
             signer_device: None,
             agent_method: Some(endpoint.verification_method.clone()),
-            custodian: None,
-            custody_provision: None,
             authorization_event_ref: endpoint.authorization_ref.event_id.clone(),
             source_head: endpoint.authorization_ref.commit_id.clone(),
             generation: None,
@@ -69,7 +63,7 @@ impl BackupWriterAdmission {
     }
 
     pub(crate) fn deposit_agent(&self) -> Option<&arkret_wire::AccountId> {
-        if self.subject.is_some() && self.agent_method.is_some() && self.custodian.is_none() {
+        if self.subject.is_some() && self.agent_method.is_some() {
             self.signer_actor.as_account_id()
         } else {
             None
@@ -104,10 +98,6 @@ impl BackupWriterAdmission {
             )
             .map_err(|_| missing())?,
         })
-    }
-
-    pub(crate) fn profile_custody(&self) -> Option<(&arkret_wire::ActorId, &arkret_wire::EventId)> {
-        self.custodian.as_ref().zip(self.custody_provision.as_ref())
     }
 
     pub(crate) fn authenticates_metadata(
@@ -150,7 +140,6 @@ impl BackupWriterAdmission {
                     && proof.agent_authorization_event_ref.is_none() => {}
             (None, Some(method), None)
                 if self.deposit_agent().is_some()
-                    && self.custodian.is_none()
                     && &proof.verification_method == method
                     && proof.agent_authorization_event_ref.as_ref()
                         == Some(&self.authorization_event_ref)
@@ -178,69 +167,6 @@ impl BackupWriterAdmission {
         }
         Ok(())
     }
-}
-
-/// Verify a real Realm-native writer without constructing an Account or PCR
-/// trust anchor. The caller has re-read this exact live authorization at the
-/// locked accepting cut and separately applies the resource/business gates.
-pub(crate) fn verify_realm_device_backup_signature(
-    backup: &KeyBackup,
-    authority: &coland_storage::AppletManagedDeviceAuthority,
-    accepted_at: arkret_canonical::Timestamp,
-) -> crate::PersistenceResult<BackupWriterAdmission> {
-    let invalid = || {
-        PersistenceError::Conflict(
-            "signature_invalid: native backup differs from its original Device".into(),
-        )
-    };
-    backup.validate().map_err(PersistenceError::database)?;
-    backup
-        .validate_ciphertext_digest()
-        .map_err(PersistenceError::database)?;
-    let binding = backup.authorization_binding.as_ref().ok_or_else(invalid)?;
-    let fingerprint = arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key);
-    if backup.actor_id != authority.actor_id
-        || backup.actor_id.as_realm_actor_id().is_none()
-        || backup.device_id.as_ref() != Some(&authority.device_id)
-        || backup.signature_proof.device_id.as_ref() != Some(&authority.device_id)
-        || backup.signature_proof.device_authorize_event_id.as_ref()
-            != Some(&authority.authorization_ref.event_id)
-        || backup.signature_proof.verification_method.as_str()
-            != format!("{}#{}", authority.native_did, authority.device_id)
-        || binding.device_generation != authority.current_device_generation
-        || backup.created_at < authority.not_before
-        || backup.created_at >= authority.expires_at
-        || accepted_at < authority.not_before
-        || accepted_at >= authority.expires_at
-    {
-        return Err(invalid());
-    }
-    if !arkret_signatures::verify_detached_ed25519_signature(
-        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-            bytes: authority.public_key.to_vec(),
-        },
-        &backup
-            .signing_payload_bytes()
-            .map_err(PersistenceError::database)?,
-        backup.signature_proof.signature.as_str(),
-    ) {
-        return Err(invalid());
-    }
-    Ok(BackupWriterAdmission {
-        envelope_digest: arkret_canonical::canonical_sha256(backup)
-            .map_err(PersistenceError::database)?,
-        signer_actor: authority.actor_id.clone(),
-        subject: None,
-        signer_device: Some(authority.device_id.clone()),
-        agent_method: None,
-        custodian: None,
-        custody_provision: None,
-        authorization_event_ref: authority.authorization_ref.event_id.clone(),
-        source_head: authority.authorization_ref.commit_id.clone(),
-        generation: Some(authority.current_device_generation),
-        public_key_did: format!("did:key:{fingerprint}"),
-        accepted_at,
-    })
 }
 
 fn rejected(code: impl std::fmt::Display, reason: &str) -> PgTransactionError {
@@ -386,8 +312,6 @@ pub(crate) async fn verify_human_backup_signature(
         subject: None,
         signer_device: Some(authorizer.clone()),
         agent_method: None,
-        custodian: None,
-        custody_provision: None,
         authorization_event_ref: authorization.event_id.clone(),
         source_head: cut.authority.authority_commit_id.clone(),
         generation: Some(generation),
@@ -432,7 +356,7 @@ pub(crate) async fn verify_current_backup_recipient(
     backup
         .validate_recovery_recipient(&policy, at)
         .map_err(|error| {
-            let code = if error.error_code() == Some(arkret_wire::ErrorCode::UnsupportedHpkeSuite) {
+            let code = if error.error_code() == Some(arkret_wire::ErrorCode::Unsupported) {
                 ConflictCode::UnsupportedHpkeSuite
             } else {
                 ConflictCode::RecoveryPolicyMismatch
@@ -502,7 +426,6 @@ pub(crate) async fn verify_backup_writer(
     if cut.lifecycle != PcrDeviceLifecycle::Active {
         let code = match cut.lifecycle {
             PcrDeviceLifecycle::Revoked => ConflictCode::DeviceRevoked,
-            PcrDeviceLifecycle::RevocationPending => ConflictCode::DeviceRevocationPending,
             PcrDeviceLifecycle::GenerationFenced => ConflictCode::DeviceGenerationFenced,
             _ => ConflictCode::DeviceUnauthorized,
         };
@@ -512,7 +435,3 @@ pub(crate) async fn verify_backup_writer(
     verify_current_backup_recipient(conn, backup, admission.accepted_at).await?;
     Ok(admission)
 }
-
-#[cfg(test)]
-#[path = "key_backup_authority/native_device_signature_tests.rs"]
-mod native_device_signature_tests;

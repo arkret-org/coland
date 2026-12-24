@@ -60,8 +60,6 @@ pub enum ContactCompletionAction {
     },
     Response {
         request_receipt: Box<RequestAcceptanceReceipt>,
-        absence:
-            Box<arkret_models_collaboration::contact_operations::OutgoingSlotAbsenceTranscript>,
     },
     Reject {
         request_receipt: Box<RequestAcceptanceReceipt>,
@@ -241,9 +239,6 @@ impl ContactCompletionIntent {
         // Freeze the same instant in the durable plan and signed transcript;
         // canonical wire timestamps cannot preserve sub-millisecond precision.
         let at = arkret_canonical::normalize_timestamp_canonical(at);
-        if let ContactCompletionAction::Response { absence, .. } = &mut self.plan.action {
-            absence.observed_at = at;
-        }
         self.confirmation = ContactCompletionConfirmation::Committed { accepted_at: at };
         Ok(())
     }

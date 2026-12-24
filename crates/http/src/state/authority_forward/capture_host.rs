@@ -174,7 +174,6 @@ async fn forward(
             EventAdmissionSubmission::new(event.clone()),
             None,
             None,
-            None,
             vec![],
         )?,
     );

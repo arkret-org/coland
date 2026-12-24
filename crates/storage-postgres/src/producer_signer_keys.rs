@@ -1052,31 +1052,6 @@ fn producer_fact_outcome(
 ) -> PersistenceResult<SignerKeyResolution> {
     use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     match fact {
-        Fact::MembershipCompensation(f) => {
-            let basis = f.compensation_basis_digest.clone();
-            let reference = arkret_models_identity::HistoricalTargetRef {
-                event_id: commit.event_ref.clone(),
-                commit_id: commit.commit_id.clone(),
-                stream_position: commit.stream_position,
-            };
-            let station = &f.executor_signer_fact;
-            Ok({
-                SignerKeyResolution::CompensationStationResolved {
-                    selector: SignerKeyQuerySelector::HistoricalEvent {
-                        sender: HistoricalSignerKeyQuerySender::Service {
-                            actor: station.actor.clone(),
-                            verification_method: station.verification_method.clone(),
-                            committed_event_ref: reference,
-                        },
-                    },
-                    key: arkret_models_identity::CurrentDeviceSigningKey {
-                        public_key_base64url: station.public_key_base64url.clone(),
-                    },
-                    accepted_at: station.accepted_at,
-                    compensation_basis_digest: basis,
-                }
-            })
-        }
         Fact::AccountDevice(fact) => Ok(human_fact_outcome(fact, commit)),
         Fact::Service(fact) => Ok(service_fact_outcome(fact, commit)),
         Fact::CallService(fact) => Ok(SignerKeyResolution::HistoricalCallServiceResolved {
@@ -1115,10 +1090,6 @@ fn producer_fact_outcome(
             },
             accepted_at: fact.accepted_at,
         }),
-        Fact::RealmControl(_) | Fact::RealmRecoveryService(_) => Err(PersistenceError::Conflict(
-            "not_found: private control signer facts are unavailable through public signer queries"
-                .into(),
-        )),
         Fact::OrganizationGenesis(_) => Err(PersistenceError::Conflict(
             "not_found: Org Genesis source is disclosed only by its authority certificate".into(),
         )),
@@ -1217,8 +1188,12 @@ pub(crate) async fn retain_prepared_applet_in_connection(
             .map_err(PersistenceError::database)?;
         return Ok(());
     }
-    let created_subject =
-        crate::realm_actor_control::creation(event)?.map(|candidate| candidate.actor_id);
+    let created_subject = if event.kind == arkret_wire::EventKind::RealmActorUpdate {
+        let bot_id = serde_json::from_value(event.payload.get("bot_id").cloned().unwrap_or_default()).map_err(PersistenceError::database)?;
+        Some(arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(event_realm_id.clone(), bot_id).map_err(coland_storage::PersistenceError::wire_validation)?))
+    } else if event.kind == arkret_wire::EventKind::RealmActorStatusSet {
+        Some(serde_json::from_value(event.payload.get("target_actor_id").cloned().unwrap_or_default()).map_err(PersistenceError::database)?)
+    } else { crate::realm_actor_control::creation(event)?.map(|candidate| candidate.actor_id) };
     let governed_subject: Option<arkret_wire::ActorId> =
         if crate::realm_actor_governance::is_command(event) {
             Some(
@@ -1240,8 +1215,6 @@ pub(crate) async fn retain_prepared_applet_in_connection(
         Fact::Service(fact) => {
             return retain_prepared_service_in_connection(conn, event, commit, fact).await;
         }
-        Fact::RealmRecoveryService(fact) => &fact.target_actor_id,
-        Fact::RealmControl(fact) => &fact.actor_id,
         _ => {
             return Err(PersistenceError::Conflict(
                 "private Applet signer branch differs".into(),
@@ -1417,8 +1390,7 @@ pub(crate) async fn read_original_in_connection(
         serde_json::from_value(row.envelope).map_err(PersistenceError::database)?;
     let commit: arkret_wire::StreamCommit =
         serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
-    if (arkret_models_kernel::authority_commit::uses_compensation_delegation(&event)
-        || event.actor_id.as_realm_actor_id().is_some()
+    if (event.actor_id.as_realm_actor_id().is_some()
         || event.ghost_gateway().is_some()
         || event
             .account_device_producer()
@@ -1482,7 +1454,6 @@ pub(crate) async fn read_original_in_connection(
         && matches!(
             outcome,
             SignerKeyResolution::HistoricalResolved { .. }
-                | SignerKeyResolution::CompensationStationResolved { .. }
                 | SignerKeyResolution::HistoricalServiceResolved { .. }
                 | SignerKeyResolution::HistoricalCallServiceResolved { .. }
                 | SignerKeyResolution::HistoricalRealmDeviceResolved { .. }
@@ -1981,7 +1952,7 @@ pub(crate) async fn retain_prepared_producer_in_connection(
         arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::Service(
             fact,
         ) if !matches!(commit.stream_ref, arkret_wire::StreamRef::RealmControl { .. }) => retain_prepared_service_in_connection(conn, event, commit, fact).await,
-        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_) => {
+        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) => {
             validate_producer_fact_binding(event, commit, Some(fact))?;
             retain_outcome_in_connection(conn, event, commit, producer_fact_outcome(fact, commit)?).await?;
             let written = sql_query("UPDATE producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1 AND producer_source_fact IS NULL")

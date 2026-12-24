@@ -637,11 +637,6 @@ impl PublishedContent {
         }
         .resolve(epoch.context.clone())
         .unwrap();
-        let protection = ContentProtection {
-            root_refs: vec![content.root_ref.clone()],
-            blob_refs: vec![],
-            backup_refs: vec![package.backup_id.clone()],
-        };
         let key = derive_content_key(&epoch.root, &content).unwrap();
         let commitment = content_key_commitment(&content, &key).unwrap();
         let header = EventContentPreEncryptionHeader::reconstruct(
@@ -657,7 +652,6 @@ impl PublishedContent {
             EventContentMaterial {
                 content_context: content.clone(),
                 outer_event: EventContentMaterial::outer_event_for(&raw).unwrap(),
-                protection: protection.clone(),
                 key_commitment: commitment.clone(),
             },
         )
@@ -681,7 +675,6 @@ impl PublishedContent {
                 content_key_salt: content.content_key_salt.clone(),
                 root_ref: content.root_ref.clone(),
                 key_commitment: commitment,
-                protection,
                 routing_context: None,
             },
             ciphertext,

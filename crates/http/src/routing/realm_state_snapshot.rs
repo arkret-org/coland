@@ -1,7 +1,7 @@
 use crate::state::AppState;
 
 fn snapshot_unavailable(message: &'static str) -> coland_http::error::AppError {
-    crate::app_error!(RealmStateSnapshotUnavailable, message,)
+    crate::app_error!(TemporarilyUnavailable, message,)
 }
 
 pub(crate) fn owner_by_ref_error(
@@ -16,7 +16,6 @@ pub(crate) fn owner_by_ref_error(
             | ConflictCode::DeviceUnauthorized
             | ConflictCode::DeviceRevoked
             | ConflictCode::DeviceGenerationFenced
-            | ConflictCode::DeviceRevocationPending
             | ConflictCode::AccountDeactivated
             | ConflictCode::AccountErased => {
                 AppError::capability_denied("the Realm snapshot is not readable by this caller")
@@ -355,18 +354,14 @@ pub(crate) fn require_visible_stream(
     stream: &arkret_wire::StreamRef,
 ) -> Result<(), crate::error::AppError> {
     if Some(&snapshot.realm_id) != stream.realm_id()
-        || snapshot
-            .history_basis
-            .as_ref()
-            .is_some_and(|basis| &basis.stream_ref != stream)
-        || snapshot.validate_purpose().is_err()
+        || snapshot.validate_coverage().is_err()
         || !snapshot
             .visible_stream_heads
             .iter()
             .any(|head| &head.stream_ref == stream)
     {
         return Err(crate::app_error!(
-            RealmStateSnapshotUnavailable,
+            TemporarilyUnavailable,
             "requested stream is not covered by the signed snapshot"
         ));
     }

@@ -29,14 +29,8 @@ pub(crate) async fn list_key_backups(
     let parameters = arkret_models_crypto::KeysBackupsListParameters::from_query_pairs(
         url::form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes()),
     )
-    .map_err(|error| crate::app_error!(QueryInvalid, error.to_string()))?;
+    .map_err(|error| crate::app_error!(InvalidRequest, error.to_string()))?;
     match parameters {
-        arkret_models_crypto::KeysBackupsListParameters::Device(query) => {
-            return super::native::head(depot, req, query).await;
-        }
-        arkret_models_crypto::KeysBackupsListParameters::Manager(query) => {
-            return super::native::inventory(depot, req, query).await;
-        }
         arkret_models_crypto::KeysBackupsListParameters::Sidecar(query) => {
             let state = depot.get_typed::<AppState>().expect("state injected");
             let session = aa.authenticated_session(state, req).await?;
@@ -45,7 +39,7 @@ pub(crate) async fn list_key_backups(
                 .private_backup()
                 .prepare_sidecar_backup(&input, &query.realm_id)
                 .await
-                .map_err(super::native::storage_error)?;
+                .map_err(super::storage_error)?;
             return coland_http::result::guarded_json_ok(
                 arkret_models_applet::KeysBackupsListResponseBody::Sidecar(result),
                 Some(guard),
@@ -59,7 +53,7 @@ pub(crate) async fn list_key_backups(
                 .private_backup()
                 .prepare_sidecar_capture(&input, &query)
                 .await
-                .map_err(super::native::storage_error)?;
+                .map_err(super::storage_error)?;
             return coland_http::result::guarded_json_ok(
                 arkret_models_applet::KeysBackupsListResponseBody::SidecarCapture(result),
                 Some(guard),
@@ -169,7 +163,7 @@ async fn list(
             .into_inner()
             .map(arkret_wire::Cursor::new)
             .transpose()
-            .map_err(|error| crate::app_error!(CursorInvalid, error.to_string()))?,
+            .map_err(|error| crate::app_error!(InvalidRequest, error.to_string()))?,
         limit: Some(limit),
     };
     let decoded = query
@@ -270,7 +264,10 @@ async fn list(
         .await
         .map_err(crate::routing::events::sync::cursor_revoke_error)?
         {
-            return Err(crate::app_error!(CursorExpired, "cursor has expired"));
+            return Err(crate::app_error!(
+                StreamResyncRequired,
+                "cursor has expired"
+            ));
         }
         Some(serde_json::from_value::<PagePosition>(position).map_err(invalid_cursor)?)
     } else {
@@ -319,7 +316,7 @@ async fn list(
         .map_err(internal)?;
     if backups.is_empty() && has_more {
         return Err(crate::app_error!(
-            LimitExceeded,
+            PayloadTooLarge,
             "one backup metadata row exceeds the page budget"
         ));
     }
@@ -404,17 +401,17 @@ async fn active_pointers_for_device(
 
 fn invalid_cursor(error: impl std::fmt::Display) -> AppError {
     crate::app_error!(
-        CursorIntegrityInvalid,
+        StreamResyncRequired,
         format!("invalid backup cursor: {error}")
     )
 }
 pub(super) fn cursor_authority_error(error: arkret_server::CursorAuthorityError) -> AppError {
     match error {
         arkret_server::CursorAuthorityError::ParamInvalid(message) => {
-            crate::app_error!(CursorInvalid, message)
+            crate::app_error!(InvalidRequest, message)
         }
         arkret_server::CursorAuthorityError::Expired => {
-            crate::app_error!(CursorExpired, "cursor has expired")
+            crate::app_error!(StreamResyncRequired, "cursor has expired")
         }
         arkret_server::CursorAuthorityError::IntegrityInvalid => {
             invalid_cursor("issuance or request binding mismatch")
@@ -423,7 +420,7 @@ pub(super) fn cursor_authority_error(error: arkret_server::CursorAuthorityError)
 }
 fn unavailable(error: impl std::fmt::Display) -> AppError {
     crate::app_error!(
-        RevisionUnavailable,
+        TemporarilyUnavailable,
         format!("accepted backup state unavailable: {error}")
     )
 }
@@ -440,19 +437,19 @@ mod cursor_error_tests {
         use arkret_server::CursorAuthorityError;
         let syntax =
             cursor_authority_error(CursorAuthorityError::ParamInvalid("invalid wire".into()));
-        assert_eq!(syntax.code, arkret_wire::ErrorCode::CursorInvalid);
+        assert_eq!(syntax.code, arkret_wire::ErrorCode::InvalidRequest);
         assert_eq!(syntax.reason_code.as_deref(), None);
         assert_eq!(
             cursor_authority_error(CursorAuthorityError::Expired).code,
-            arkret_wire::ErrorCode::CursorExpired
+            arkret_wire::ErrorCode::StreamResyncRequired
         );
         assert_eq!(
             cursor_authority_error(CursorAuthorityError::IntegrityInvalid).code,
-            arkret_wire::ErrorCode::CursorIntegrityInvalid
+            arkret_wire::ErrorCode::StreamResyncRequired
         );
         assert_eq!(
             invalid_cursor("changed revision").code,
-            arkret_wire::ErrorCode::CursorIntegrityInvalid
+            arkret_wire::ErrorCode::StreamResyncRequired
         );
     }
 }

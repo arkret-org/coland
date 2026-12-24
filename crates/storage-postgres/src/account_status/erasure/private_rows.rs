@@ -224,18 +224,6 @@ pub(super) async fn purge(
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    // A SecurityRotation plan and step response contain full backup ciphertext.
-    // Keep identity and accepted proof fields, but no retrievable private plan.
-    // Recovery R/C originals remain intact for the native recovery source.
-    sql_query("DELETE FROM security_transaction_step_attempts a USING security_transactions t WHERE a.transaction_id=t.id AND t.kind='security_rotation' AND t.principal_id=$1 AND t.station_id=$2")
-        .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
-        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-    sql_query("UPDATE security_transaction_step_outcomes o SET canonical_request=NULL,response=NULL FROM security_transactions t WHERE o.transaction_id=t.id AND t.kind='security_rotation' AND t.principal_id=$1 AND t.station_id=$2")
-        .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
-        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-    sql_query("UPDATE security_transactions SET canonical_request=NULL,prepared_plan=NULL WHERE kind='security_rotation' AND principal_id=$1 AND station_id=$2")
-        .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
-        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     // External Gateway receipts must already be durably verified. An active
     // registration or unfinished revoke is an infrastructure-pending execution.
     let push = sql_query("SELECT pk FROM accounts WHERE pk=$1 AND (EXISTS(SELECT 1 FROM push_devices WHERE payload->'account_id'=$2) OR EXISTS(SELECT 1 FROM push_registration_handoff_intents WHERE local_account_id=$2 AND (desired_state<>'revoked' OR status<>'receipt_verified')))")

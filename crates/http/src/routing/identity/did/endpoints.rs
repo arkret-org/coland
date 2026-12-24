@@ -211,7 +211,7 @@ async fn resolve_identity(
     let document = state.dids().resolve_did(&body.did).await.map_err(|error| {
         tracing::warn!(%error, %did, "DID resolution failed");
         crate::app_error!(
-            CurrentDidAuthorityUnavailable,
+            TemporarilyUnavailable,
             "DID resolution did not produce a verified document",
         )
     })?;
@@ -227,7 +227,7 @@ fn require_requested_webvh_evidence(
 ) -> Result<(), AppError> {
     if required && !matches!(evidence, Some(IdentityMethodEvidence::DidWebvh { .. })) {
         return Err(crate::app_error!(
-            CurrentDidAuthorityUnavailable,
+            TemporarilyUnavailable,
             "requested did_webvh method evidence is unavailable from a fully verified history",
         ));
     }
@@ -439,7 +439,7 @@ pub(crate) async fn identity_receipts(
             .map_err(crate::routing::collection_cursor::cursor_error)?;
         // This registry has no retained public witness receipts to issue a cursor for.
         return Err(crate::app_error!(
-            CursorIntegrityInvalid,
+            StreamResyncRequired,
             "no matching receipt cursor"
         ));
     }

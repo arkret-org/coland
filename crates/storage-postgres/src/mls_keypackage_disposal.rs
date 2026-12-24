@@ -44,7 +44,7 @@ pub(crate) async fn read(
             AND (($3 IS NOT NULL AND device_id=$3 AND owner_actor_id=$4 AND device_authorize_event_id=$5)
                OR ($6 IS NOT NULL AND endpoint_verification_method=$6 AND agent_key_authorize_event_id=$5))
             AND ($7 IS NULL OR effective_scope=$7) FOR UPDATE")
-            .bind::<Text,_>(reference.as_str()).bind::<Text,_>(owner.actor_id.require_signing_principal_id()?.as_str())
+            .bind::<Text,_>(reference.as_str()).bind::<Text,_>(crate::mls::actor_index(&owner.actor_id)?)
             .bind::<Nullable<Text>,_>(device).bind::<Jsonb,_>(serde_json::json!(owner.actor_id))
             .bind::<Binary,_>(owner.authorization_event_ref.token_bytes().to_vec()).bind::<Nullable<Text>,_>(agent_method)
             .bind::<Nullable<Jsonb>,_>(native.map(|n|serde_json::json!(n.effective_scope)))

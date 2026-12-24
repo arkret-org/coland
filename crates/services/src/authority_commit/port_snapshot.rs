@@ -164,38 +164,7 @@ impl AuthorityCommitApplication {
         clippy::too_many_arguments,
         reason = "Admission binds the complete original producer, request and current authority cut."
     )]
-    pub async fn issue_stream_history_snapshot_for_account(
-        &self,
-        realm_id: &arkret_wire::RealmId,
-        account: &arkret_wire::AccountId,
-        issuer: &DidCoreId,
-        stream: &StreamRef,
-        expected_membership: Option<&arkret_wire::StreamCommitId>,
-        verification_method: &DidUrl,
-        signing_key: &SigningKey,
-        created_at: Timestamp,
-    ) -> ServiceResult<Option<RealmStateSnapshot>> {
-        let sign = |material: &coland_storage::RealmStateSnapshotMaterial| {
-            build_signed_realm_state_snapshot(
-                material,
-                verification_method.clone(),
-                signing_key,
-                created_at,
-            )
-            .map_err(|e| coland_storage::PersistenceError::Internal(e.to_string()))
-        };
-        Ok(self
-            .store()
-            .issue_stream_history_snapshot_for_account(
-                realm_id,
-                account,
-                issuer,
-                stream,
-                expected_membership,
-                &sign,
-            )
-            .await?)
-    }
+
 
     /// Sign only the complete exact-scope material proved for this Device by
     /// the owning store's current PCR/business transaction.
@@ -343,24 +312,7 @@ impl AuthorityCommitApplication {
         Ok(self.store().is_private_snapshot_stream(stream).await?)
     }
 
-    /// The reserved basis of a frozen window, or `None` once the by-ref
-    /// guarantee is lost and the stream must be re-emitted as preview only.
-    pub async fn account_window_basis(
-        &self,
-        realm_id: &arkret_wire::RealmId,
-        account: &arkret_wire::AccountId,
-        window_cursor: &str,
-        stream_ref: &arkret_wire::StreamRef,
-        issuer: &DidCoreId,
-        now_ms: i64,
-    ) -> ServiceResult<
-        Option<arkret_models_collaboration::sync_frames::account_sync::StreamWindowStartBasis>,
-    > {
-        Ok(self
-            .store()
-            .account_window_basis(realm_id, account, window_cursor, stream_ref, issuer, now_ms)
-            .await?)
-    }
+
 
     /// Keyset page over one independent commit stream.
     ///

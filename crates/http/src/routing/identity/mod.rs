@@ -7,7 +7,6 @@ pub(crate) mod agents;
 pub(crate) mod applet_managed_device;
 pub(crate) mod auth;
 pub(crate) mod realm_actor_account_material;
-pub(crate) mod realm_actor_control;
 pub(crate) mod realm_actor_material;
 // api-conventions.md §3.3 — `/_arkret/self/*` inbound credential: a
 // `ak.session.grant` presented directly with a DPoP (RFC 9449) holder proof,

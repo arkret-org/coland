@@ -2,7 +2,6 @@
 //! Public RFC state is genuine; ordinary serving verification enters at its
 //! existing trusted PG port. These tests do not claim native HTTP or Blob IO.
 
-use arkret_models_crypto::MlsGovernanceBindingPayload;
 use arkret_wire::{ActorId, ScopeRef, StreamRef};
 use coland_storage::AccountStreamScan;
 use diesel::sql_types::{Jsonb, Text};
@@ -51,110 +50,8 @@ async fn controller_group() -> Box<ControllerGroup> {
         controller,
     ))
     .await;
-    let at = create.authority_commit.commit.committed_at + jiff::SignedDuration::from_millis(1);
-    let initial_attach = Box::pin(ordinary_realm::ensure_private(pool, &create, &strand_id)).await;
-    let realm = &ordinary_realm::source_realm(&create);
+    let genesis = Box::pin(ordinary_realm::ensure_private(pool, &create, &strand_id)).await;
     let sidecar = RealmId::from_event_id(&create.authority_commit.event.event_id);
-    let scope = ScopeRef::Realm {
-        realm_id: sidecar.clone(),
-    };
-    let cut = read(pool, realm, &sidecar, controller)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(cut.desired_agents.is_empty());
-    let binding = MlsGovernanceBindingPayload::sidecar(
-        sidecar.clone(),
-        None,
-        0,
-        0,
-        0,
-        cut.participant_authority_digest,
-    )
-    .unwrap();
-    let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
-        ActorId::account(controller.clone()),
-        owner.controller.history.founding_device_id.clone(),
-        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
-            ed25519_dalek::SigningKey::from_bytes(
-                &owner.controller.history.founding_device_signing_seed,
-            ),
-        ),
-    )
-    .unwrap()
-    .with_endpoint_auth_bundle(owner.controller.history.founding_endpoint())
-    .unwrap();
-    let group = identity
-        .create_group_with_governance_binding(&scope, &binding)
-        .unwrap();
-    let (info, tree) = group.public_group_state_bytes().unwrap();
-    let tracker = arkret_mls::MlsPublicGroupTracker::from_external(
-        &info,
-        &tree,
-        group.group_id().as_str(),
-        0,
-    )
-    .unwrap();
-    let blob = |bytes: &[u8]| {
-        arkret_wire::BlobRef::new(format!(
-            "ak:blob:{}",
-            arkret_canonical::sha256_digest(bytes)
-        ))
-        .unwrap()
-    };
-    let authorization = owner
-        .controller
-        .history
-        .events
-        .iter()
-        .find(|event| event.kind == EventKind::DeviceAuthorize)
-        .unwrap();
-    let payload = json!({
-        "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
-        "group_info_ref":blob(&info),"ratchet_tree_ref":blob(&tree),
-        "creator_leaf_authority":{
-            "leaf_signature_key_base64url":arkret_canonical::base64url_encode(
-                ed25519_dalek::SigningKey::from_bytes(&owner.controller.history.founding_device_signing_seed)
-                    .verifying_key().as_bytes()),
-            "endpoint":{"kind":"device","device_id":owner.controller.history.founding_device_id},
-            "authorization_event_id":authorization.event_id},
-        "governance_binding":binding,});
-    let event = device_authorization_history::sign_event(
-        ordinary_realm::event_for_actor(
-            EventKind::MlsGenesis,
-            scope.clone(),
-            ActorId::account(controller.clone()),
-            payload,
-            at,
-        ),
-        owner.controller.history.device_verification_method.clone(),
-        owner.controller.history.founding_device_signing_seed,
-    );
-    let mut genesis =
-        ordinary_realm::request_for_event(&initial_attach.authority_commit, event, at);
-    let public_blob = |bytes: &[u8]| coland_storage::MlsPublicBlob {
-        blob_ref: blob(bytes),
-        bytes: bytes.to_vec(),
-    };
-    genesis.authority_commit.mls_state = Some(coland_storage::MlsStateInstallation {
-        recovery_source: None,
-        effective_scope: scope,
-        base: None,
-        epoch: 0,
-        public_state: tracker.export_state().unwrap(),
-        member_principals: tracker
-            .leaves()
-            .unwrap()
-            .into_iter()
-            .map(|leaf| leaf.actor_id)
-            .collect(),
-        consumed_proposals: vec![],
-        public_blobs: vec![public_blob(&info), public_blob(&tree)],
-    });
-    let genesis = ordinary_realm::source_pcr_request(pool, genesis).await;
-    Box::pin(ordinary_realm::submit_private(pool, &genesis))
-        .await
-        .unwrap();
     Box::new(ControllerGroup {
         owner,
         sidecar,
@@ -346,22 +243,13 @@ async fn controller_rejoin_case() {
         .unwrap()
         .unwrap();
     assert!(cut.desired_agents.is_empty());
-    let binding: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
-        serde_json::from_value(
-            serde_json::to_value(&fixture.genesis.authority_commit.event.payload).unwrap(),
-        )
-        .unwrap();
     assert_eq!(
         cut.controller_join_event_ref,
         rejoin.authority_commit.event.event_id
     );
     assert_ne!(
-        cut.participant_authority_digest,
-        binding
-            .governance_binding
-            .sidecar_binding()
-            .unwrap()
-            .participant_authority_digest
+        json!(cut.controller_join_event_ref),
+        after["basis"]["controller_join_event_ref"]
     );
     let mut changed = before["basis"].clone();
     changed["controller_join_event_ref"] = json!(rejoin.authority_commit.event.event_id);
@@ -456,7 +344,7 @@ async fn assert_project_and_home_reads(
         .unwrap()
         .unwrap();
     let project_snapshot = sign(&material).unwrap();
-    project_snapshot.require_full_recovery().unwrap();
+    project_snapshot.validate_coverage().unwrap();
     let project_stream = StreamRef::Realm {
         realm_id: project.clone(),
     };
@@ -672,9 +560,7 @@ async fn snapshot_ledger(pool: &coland_storage_postgres::PgPool) -> Value {
             'snapshots', (SELECT jsonb_agg(to_jsonb(s) ORDER BY snapshot_id)
                           FROM realm_state_snapshots s),
             'issuances', (SELECT jsonb_agg(to_jsonb(i) ORDER BY account_id, snapshot_id)
-                          FROM realm_state_snapshot_issuances i),
-            'reservations', (SELECT jsonb_agg(to_jsonb(r) ORDER BY window_cursor, stream_key)
-                             FROM realm_state_snapshot_window_reservations r)) AS value",
+                          FROM realm_state_snapshot_issuances i)) AS value",
     )
     .get_result::<StoredSource>(&mut *conn)
     .await

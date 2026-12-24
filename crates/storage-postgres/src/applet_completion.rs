@@ -57,7 +57,7 @@ pub(crate) async fn pending(
     limit: u32,
     token: Option<&str>,
 ) -> PersistenceResult<Vec<AppletAuthoringCompletion>> {
-    let source = " FROM applet_authoring_completions c WHERE delivered_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at<=clock_timestamp()) AND EXISTS(SELECT 1 FROM realm_authorities a WHERE a.realm_id=c.realm_id AND a.service_id=current_device_inventory_station()) AND EXISTS(SELECT 1 FROM realm_actor_current_states m WHERE m.realm_id=c.realm_id AND m.selector=jsonb_build_object('kind','realm_actor_manager','actor_id',c.actor_id) AND m.value->>'service_id'=c.destination_id) AND NOT EXISTS(SELECT 1 FROM realm_authorities a JOIN stream_commits rc ON rc.realm_id=a.realm_id AND rc.governance_generation=a.generation JOIN canonical_events e ON e.pk=rc.event_pk WHERE a.realm_id=c.realm_id AND e.kind='ak.realm.governance_station.change') ORDER BY next_attempt_at NULLS FIRST,accepted_at,applet_id,request_digest LIMIT $1";
+    let source = " FROM applet_authoring_completions c WHERE delivered_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at<=clock_timestamp()) AND EXISTS(SELECT 1 FROM realm_authorities a WHERE a.realm_id=c.realm_id AND a.service_id=current_device_inventory_station()) AND EXISTS(SELECT 1 FROM realm_actor_current_states m WHERE m.realm_id=c.realm_id AND m.selector=jsonb_build_object('kind','realm_actor_state','actor_id',c.actor_id) AND m.value->>'service_id'=c.destination_id) AND NOT EXISTS(SELECT 1 FROM realm_authorities a JOIN stream_commits rc ON rc.realm_id=a.realm_id AND rc.governance_generation=a.generation JOIN canonical_events e ON e.pk=rc.event_pk WHERE a.realm_id=c.realm_id AND e.kind='ak.realm.governance_station.change') ORDER BY next_attempt_at NULLS FIRST,accepted_at,applet_id,request_digest LIMIT $1";
     let rows = if let Some(token) = token {
         sql_query(
         format!("WITH due AS (SELECT applet_id AS aid,request_digest AS digest {source} FOR UPDATE SKIP LOCKED)
@@ -171,7 +171,7 @@ pub(crate) async fn acknowledge(
     let (manager, _) = crate::realm_actor_control::current_source(
         conn,
         &completion.actor_id,
-        serde_json::to_value(arkret_wire::CurrentSelector::RealmActorManager {
+        serde_json::to_value(arkret_wire::CurrentSelector::RealmActorState {
             actor_id: completion.actor_id.clone(),
         })
         .map_err(PersistenceError::database)?,

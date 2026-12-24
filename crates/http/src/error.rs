@@ -17,16 +17,16 @@ pub struct ErrorExposure {
 ///
 /// ```ignore
 /// // Plain (or captured-interpolation) message:
-/// return Err(app_error!(ParamInvalid, "bad space_id"));
-/// return Err(app_error!(ParamInvalid, "invalid space_id: {err}"));
+/// return Err(app_error!(InvalidRequest, "bad space_id"));
+/// return Err(app_error!(InvalidRequest, "invalid space_id: {err}"));
 ///
 /// // Explicit-args `format!` variant:
-/// return Err(app_error!(ParamInvalid, "invalid space_id: {}", err));
+/// return Err(app_error!(InvalidRequest, "invalid space_id: {}", err));
 /// ```
 ///
 /// The first argument is a bare variant identifier resolved against
 /// [`crate::error::ErrorCode`] (i.e. `ParamInvalid`, not
-/// `ErrorCode::ParamInvalid`). When the message argument is a string
+/// `ErrorCode::InvalidRequest`). When the message argument is a string
 /// literal it is forwarded through `format!` so captured-arg
 /// interpolation (`{var}`) works in the single-arg form as well.
 /// Non-literal `String`/`&str` expressions are passed through unchanged.
@@ -101,7 +101,9 @@ pub fn render_error_with_reason_code(
         "unregistered reason code `{reason_code}`; internal discriminators belong on the \
          `reason_detail` channel"
     );
-    let mut envelope = arkret_wire::problem_details::Problem::from_code(code, message)
+    let diagnostic=arkret_wire::error_codes::problem_projection(reason_code)
+        .filter(|(base,_,_)|base.as_str()==code).map_or(code, |_|reason_code);
+    let mut envelope = arkret_wire::problem_details::Problem::from_code(diagnostic, message)
         .with_instance(request_id())
         .with_extension(
             "reason_code",
@@ -208,14 +210,14 @@ mod tests {
         );
         assert_eq!(
             ErrorCode::from_wire("json_invalid"),
-            Some(ErrorCode::JsonInvalid)
+            None
         );
         assert_eq!(
             ErrorCode::from_wire("capability_denied"),
             Some(ErrorCode::CapabilityDenied),
         );
         assert_eq!(
-            error_http_status(ErrorCode::JsonInvalid),
+            error_http_status(ErrorCode::InvalidRequest),
             StatusCode::BAD_REQUEST
         );
         assert_eq!(
@@ -227,7 +229,7 @@ mod tests {
     #[test]
     fn with_wire_code_accepts_registered_top_level_codes() {
         let error =
-            AppError::new(ErrorCode::Conflict, "bad").with_wire_code(ErrorCode::CAS_CONFLICT);
+            AppError::new(ErrorCode::FailedPrecondition, "bad").with_wire_code(ErrorCode::CAS_CONFLICT);
         assert_eq!(error.wire_code(), "cas_conflict");
         assert_eq!(error.code, ErrorCode::CasConflict);
     }
@@ -236,8 +238,8 @@ mod tests {
     fn wire_code_reclassification_always_renders_the_registry_status() {
         for code in ErrorCode::ALL {
             for base in [
-                ErrorCode::ParamInvalid,
-                ErrorCode::Conflict,
+                ErrorCode::InvalidRequest,
+                ErrorCode::FailedPrecondition,
                 ErrorCode::InternalError,
             ] {
                 let error = AppError::new(base, "bad").with_wire_code(code.as_str());
@@ -248,9 +250,9 @@ mod tests {
                 assert_eq!(error.http_status(), error_http_status(*code), "{code}");
             }
         }
-        let error = AppError::new(ErrorCode::Conflict, "denied")
+        let error = AppError::new(ErrorCode::FailedPrecondition, "denied")
             .with_status_context(arkret_wire::ErrorStatusContext::SessionIssuanceOrRefresh)
-            .with_wire_code(ErrorCode::ACCOUNT_DEACTIVATED);
+            .with_rejection_code(arkret_wire::ReasonCode::ACCOUNT_DEACTIVATED);
         assert_eq!(error.http_status(), StatusCode::FORBIDDEN);
     }
 
@@ -259,14 +261,14 @@ mod tests {
     fn with_wire_code_rejects_reason_codes_in_debug_builds() {
         // `proof_invalid` is a registered reason code, never a top-level one:
         // `error.code` is the RFC 9457 `type` tail and is bound to `codes[]`.
-        let _ = AppError::new(ErrorCode::ParamInvalid, "bad")
+        let _ = AppError::new(ErrorCode::InvalidRequest, "bad")
             .with_wire_code(arkret_wire::ReasonCode::PROOF_INVALID);
     }
 
     #[test]
     #[should_panic(expected = "unregistered top-level error code")]
     fn with_wire_code_rejects_internal_discriminators_in_debug_builds() {
-        let _ = AppError::new(ErrorCode::Conflict, "bad").with_wire_code("some_internal_state");
+        let _ = AppError::new(ErrorCode::FailedPrecondition, "bad").with_wire_code("some_internal_state");
     }
 
     #[test]
@@ -299,7 +301,7 @@ mod tests {
         // A *different* registered error code keeps its classifying value on
         // the unstable channel instead of being silently dropped.
         let error = AppError::new(ErrorCode::CapabilityDenied, "denied")
-            .with_internal_reason(arkret_wire::ErrorCode::REALM_FROZEN);
+            .with_internal_reason(arkret_wire::ReasonCode::REALM_FROZEN);
         assert_eq!(error.reason_code, None);
         assert_eq!(error.reason_detail.as_deref(), Some("realm_frozen"));
         // Unregistered internal discriminator → unstable reason_detail.
@@ -459,8 +461,11 @@ impl AppError {
     /// reach `error.code`.
     pub fn with_rejection_code(mut self, value: impl AsRef<str>) -> Self {
         let value = value.as_ref();
-        match ErrorCode::from_wire(value) {
-            Some(code) => self.code = code,
+        match arkret_wire::error_codes::problem_projection(value) {
+            Some((code, _, _)) => {
+                self.code = code;
+                self.reason_code = (value != code.as_str()).then(|| value.into());
+            }
             None => self.attach_internal_reason(value),
         }
         self
@@ -522,7 +527,10 @@ impl AppError {
     /// Resolve the HTTP status from the canonical registry binding.
     pub fn http_status(&self) -> StatusCode {
         let status = self.status_context.map_or_else(
-            || self.code.http_status(),
+            || self.reason_code.as_deref()
+                .and_then(arkret_wire::error_codes::problem_projection)
+                .filter(|(code,_,_)| *code==self.code)
+                .map_or_else(||self.code.http_status(),|(_,status,_)|status),
             |context| self.code.http_status_in(context),
         );
         StatusCode::from_u16(status).expect("registry status codes are valid HTTP statuses")
@@ -537,13 +545,13 @@ impl AppError {
     // `ErrorCode` set is always available via `AppError::new(code, msg)`.
 
     pub fn json_invalid(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::JsonInvalid, message)
+        Self::new(ErrorCode::InvalidRequest, message)
     }
     pub fn param_missing(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::ParamMissing, message)
+        Self::new(ErrorCode::InvalidRequest, message)
     }
     pub fn param_invalid(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::ParamInvalid, message)
+        Self::new(ErrorCode::InvalidRequest, message)
     }
     /// Parsed input outside the declared schema contract: `schema_violation`
     /// at its registry status (422), never a `param_invalid` 400 renamed.
@@ -573,18 +581,18 @@ impl AppError {
         error
     }
     pub fn conflict(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::Conflict, message)
+        Self::new(ErrorCode::FailedPrecondition, message)
     }
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::InternalError, message)
     }
     pub fn unsupported_feature(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::UnsupportedFeature, message)
+        Self::new(ErrorCode::Unsupported, message)
     }
     /// HTTP 415 for a canonical non-streaming JSON operation that carried a
     /// `Content-Encoding` header. See `zh/conformance/scalability-constraints.md` §2.1.4.
     pub fn unsupported_content_encoding(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::UnsupportedContentEncoding, message)
+        Self::new(ErrorCode::InvalidRequest, message)
     }
 }
 
@@ -625,6 +633,8 @@ impl Writer for AppError {
 
         let status = self.http_status();
         let wire = self.wire_code().to_owned();
+        let diagnostic=self.reason_code.as_deref().filter(|reason|
+            arkret_wire::error_codes::problem_projection(reason).is_some_and(|(base,_,_)|base==self.code)).unwrap_or(&wire).to_owned();
         let development_mode = depot
             .get_typed::<ErrorExposure>()
             .map(|exposure| exposure.development_mode)
@@ -665,7 +675,7 @@ impl Writer for AppError {
         });
         if let Some(wire_details) = self.wire_details.filter(|details| !details.is_empty()) {
             let mut envelope =
-                arkret_wire::problem_details::Problem::from_code(&wire, public_message)
+                arkret_wire::problem_details::Problem::from_code(&diagnostic, public_message)
                     .with_instance(request_id());
             for (key, value) in *wire_details {
                 envelope = envelope.with_extension(key, value);

@@ -200,7 +200,6 @@ fn handle_claim_proof(
         audience: audience.map(|value| Audience::Single(value.to_owned())),
         proof_purpose: Some(proof_purpose),
         signature: None,
-        jws: None,
     };
     let signing_bytes = handle_claim_proof_signing_bytes(&proof)
         .map_err(|error| AppError::internal(format!("handle claim transcript: {error}")))?;

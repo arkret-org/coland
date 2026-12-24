@@ -20,7 +20,7 @@ struct Counts {
     policies: i64,
 }
 async fn counts(pool: &coland_storage_postgres::PgPool) -> Counts {
-    diesel::sql_query("SELECT (SELECT count(*) FROM canonical_events) AS events,(SELECT count(*) FROM stream_commits) AS commits,(SELECT count(*) FROM scope_read_receipt_policy_current_states) AS policies")
+    diesel::sql_query("SELECT (SELECT count(*) FROM canonical_events) AS events,(SELECT count(*) FROM stream_commits) AS commits,(SELECT count(*) FROM realm_bootstrap_current_states WHERE state_family='realm_settings') AS policies")
         .get_result(&mut *pool.get().await.unwrap()).await.unwrap()
 }
 #[tokio::test]
@@ -36,9 +36,13 @@ async fn each_realm_replaces_one_policy_and_rejects_invalid_writes_atomically() 
         let head = &heads[i];
         let request = ordinary_realm::next_request_for_actor(
             head,
-            EventKind::ScopeReadReceiptPolicy,
+            EventKind::RealmSettingsUpdate,
             head.event.actor_id.clone(),
-            json!({"disclosure":disclosure}),
+            ordinary_realm::settings_update(
+                head,
+                "read_receipt_policy",
+                json!({"disclosure":disclosure}),
+            ),
             head.commit.committed_at,
         );
         let request = ordinary_realm::source_request(&pool, request).await;
@@ -60,7 +64,7 @@ async fn each_realm_replaces_one_policy_and_rejects_invalid_writes_atomically() 
             .iter()
             .filter_map(|row| match row {
                 CurrentState::Value {
-                    selector: CurrentSelector::ScopeReadReceiptPolicy,
+                    selector: CurrentSelector::RealmSettings,
                     revision,
                     value,
                 } => Some((revision, value)),
@@ -70,15 +74,18 @@ async fn each_realm_replaces_one_policy_and_rejects_invalid_writes_atomically() 
         assert_eq!(policies.len(), 1);
         let (revision, value) = policies[0];
         assert_eq!(revision.commit_id, head.commit.commit_id);
-        assert_eq!(*value, json!({"disclosure":disclosure}));
+        assert_eq!(
+            value["read_receipt_policy"],
+            json!({"disclosure":disclosure})
+        );
     }
     let head = &heads[0];
     let candidate = |payload| {
         ordinary_realm::next_request_for_actor(
             head,
-            EventKind::ScopeReadReceiptPolicy,
+            EventKind::RealmSettingsUpdate,
             head.event.actor_id.clone(),
-            payload,
+            ordinary_realm::settings_update(head, "read_receipt_policy", payload),
             head.commit.committed_at,
         )
     };

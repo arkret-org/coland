@@ -107,7 +107,7 @@ fn signature_input_rejects_mismatched_federation_key() {
         "test",
     )
     .expect_err("mismatched federation key must fail closed");
-    assert_eq!(error.code, arkret_wire::ErrorCode::HttpSignatureInvalid);
+    assert_eq!(error.code, arkret_wire::ErrorCode::SignatureInvalid);
     assert_eq!(error.http_status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         error.message.as_ref(),
@@ -198,7 +198,7 @@ async fn mimi_native_claim_binds_room_and_provider_once_without_same_domain_head
         let error = verify_inbound_peer_http_signature(&state, &mut request(missing), true)
             .await
             .unwrap_err();
-        assert_eq!(error.code, arkret_wire::ErrorCode::HttpSignatureInvalid);
+        assert_eq!(error.code, arkret_wire::ErrorCode::SignatureInvalid);
     }
     verify_inbound_peer_http_signature(&state, &mut request(""), true)
         .await
@@ -206,5 +206,5 @@ async fn mimi_native_claim_binds_room_and_provider_once_without_same_domain_head
     let replay = verify_inbound_peer_http_signature(&state, &mut request(""), true)
         .await
         .unwrap_err();
-    assert_eq!(replay.code, arkret_wire::ErrorCode::HttpSignatureInvalid);
+    assert_eq!(replay.code, arkret_wire::ErrorCode::SignatureInvalid);
 }

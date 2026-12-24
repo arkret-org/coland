@@ -350,7 +350,6 @@ pub(super) fn registration_fixture(value: serde_json::Value) -> PushRegisterDevi
         signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &digest,
         )),
-        jws: None,
     });
     intent.with_event(event)
 }

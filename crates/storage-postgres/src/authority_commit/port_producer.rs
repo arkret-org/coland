@@ -111,76 +111,6 @@ impl ProducerPort for PgAuthorityCommitStore {
         .await
     }
 
-    async fn realm_actor_control_replay(
-        &self,
-        event: &arkret_wire::Event,
-        carrier: &coland_storage::AppletControlCarrier,
-        request_digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<Option<arkret_wire::StreamCommit>> {
-        let event_realm_id = event
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?;
-        event.validate_for_submit_structural().map_err(invalid)?;
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            if event.actor_id != carrier.actor_id
-                || event.scope_ref
-                    != (arkret_wire::ScopeRef::RealmControl {
-                        realm_id: event_realm_id.clone(),
-                    })
-            {
-                return Err(invalid("control replay subject differs").into());
-            }
-            let current = crate::realm_actor_control_transport::current_carrier(
-                conn,
-                &carrier.actor_id,
-                &carrier.governance_service_id,
-                arkret_canonical::Timestamp::now(),
-            )
-            .await?;
-            if &current != carrier {
-                return Err(invalid("control replay current changed").into());
-            }
-            let Some(original) = crate::committed_disclosure::accepted_full_event_in_connection(
-                conn,
-                &event.event_id,
-            )
-            .await?
-            else {
-                return Ok(None);
-            };
-            if original.event != *event {
-                return Err(invalid("duplicate_conflict: control replay original differs").into());
-            }
-            if crate::producer_signer_keys::producer_source_for_commit_in_connection(
-                conn,
-                event,
-                &original.commit,
-            )
-            .await?
-            .is_none()
-            {
-                return Err(invalid("control replay has no retained signing original").into());
-            }
-            let outcome = arkret_wire::AuthoritySubmitResponseBody::Accepted {
-                status: arkret_wire::AuthorityCommitStatus::Committed,
-                commit: original.commit.clone(),
-            };
-            crate::realm_actor_material::retain_outcome(
-                conn,
-                event,
-                &event.actor_id,
-                request_digest,
-                &outcome,
-                original.commit.committed_at,
-            )
-            .await?;
-            Ok(Some(original.commit))
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-
     async fn read_realm_actor_material(
         &self,
         request: &arkret_models_applet::RealmActorMaterialRequestBody,
@@ -282,68 +212,6 @@ impl ProducerPort for PgAuthorityCommitStore {
             .await
     }
 
-    async fn realm_actor_control_carrier(
-        &self,
-        metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
-        governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<coland_storage::AppletControlCarrier> {
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            crate::realm_actor_control_transport::carrier(
-                conn,
-                metadata,
-                governor,
-                arkret_canonical::Timestamp::now(),
-            )
-            .await
-            .map_err(Into::into)
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-
-    async fn recheck_realm_actor_control(
-        &self,
-        expected: &coland_storage::AppletControlCarrier,
-        metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
-        signature_expires_at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<()> {
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            crate::realm_actor_control_transport::recheck_current(
-                conn,
-                expected,
-                metadata,
-                signature_expires_at,
-            )
-            .await
-            .map_err(Into::into)
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-
-    async fn prepare_realm_actor_control_signer_fact(
-        &self,
-        event: &arkret_wire::Event,
-        at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>
-    {
-        let event_realm_id = event
-            .require_realm_id()
-            .map_err(coland_storage::PersistenceError::wire_validation)?;
-        let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id)
-                .await?;
-            crate::realm_actor_control_source::signer_fact(conn, event, at)
-                .await
-                .map_err(Into::into)
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-
     async fn preflight_applet_transaction(
         &self,
         events: &[arkret_wire::Event],
@@ -372,16 +240,9 @@ impl ProducerPort for PgAuthorityCommitStore {
     {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            if !matches!(
-                event.kind,
-                arkret_wire::EventKind::RealmActorRecoveryBegin
-                    | arkret_wire::EventKind::RealmActorControlReset
-                    | arkret_wire::EventKind::KeyBackupActiveSeries
-            ) {
-                sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    .execute(&mut *conn)
-                    .await?;
-            }
+            sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .execute(&mut *conn)
+                .await?;
             crate::managed_message_actor::prepare_applet_producer_in_connection(
                 conn, event, guard, at,
             )

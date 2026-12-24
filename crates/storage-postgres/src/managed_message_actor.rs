@@ -115,7 +115,7 @@ pub(crate) async fn registration_for_scope(
     registration_for_scope_read(conn, realm, applet, service, true).await
 }
 
-async fn registration_for_scope_read(
+pub(crate) async fn registration_for_scope_read(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     applet: &arkret_wire::AppletId,
@@ -205,14 +205,6 @@ pub(crate) fn prepare_applet_producer_in_connection<'a>(
             .map_err(coland_storage::PersistenceError::wire_validation)?;
         // Preparation resolves the producer's immutable signing fact. The
         // accepting transaction checks business grants with its prepared votes.
-        if matches!(
-            event.kind,
-            EventKind::RealmActorRecoveryBegin
-                | EventKind::RealmActorControlReset
-                | EventKind::KeyBackupActiveSeries
-        ) {
-            return crate::realm_actor_control::recovery_service_fact(conn, event, guard, at).await;
-        }
         if event.kind == EventKind::CallState && event.applet_id.is_none() {
             return call_media_service_fact(conn, event, guard, at, None).await;
         }
@@ -241,23 +233,6 @@ pub(crate) fn require_applet_producer_in_connection<'a>(
         let event_realm_id = event
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?;
-        if matches!(
-            event.kind,
-            EventKind::RealmActorRecoveryBegin
-                | EventKind::RealmActorControlReset
-                | EventKind::KeyBackupActiveSeries
-        ) {
-            return Ok((
-                crate::realm_actor_control::recovery_service_fact(
-                    conn,
-                    event,
-                    guard,
-                    commit.committed_at,
-                )
-                .await?,
-                Vec::new(),
-            ));
-        }
         if event.kind == EventKind::CallState && event.applet_id.is_none() {
             return Ok((
                 call_media_service_fact(
@@ -352,7 +327,7 @@ async fn call_media_service_fact(
            AND c.stream_position = m.current_stream_position \
            AND c.stream_ref = m.source_stream_ref \
          JOIN canonical_events e ON e.pk = c.event_pk AND e.state = 'committed' \
-         WHERE m.realm_id = $1 AND e.kind = 'ak.realm.media_service' \
+         WHERE m.realm_id = $1 AND e.kind = 'ak.realm.settings.update' AND e.envelope->'payload'->'settings'->'media_service'=m.value \
          FOR SHARE OF m"
     } else {
         "SELECT m.value, c.commit_json \
@@ -362,7 +337,7 @@ async fn call_media_service_fact(
            AND c.stream_position = m.current_stream_position \
            AND c.stream_ref = m.source_stream_ref \
          JOIN canonical_events e ON e.pk = c.event_pk AND e.state = 'committed' \
-         WHERE m.realm_id = $1 AND e.kind = 'ak.realm.media_service'"
+         WHERE m.realm_id = $1 AND e.kind = 'ak.realm.settings.update' AND e.envelope->'payload'->'settings'->'media_service'=m.value"
     };
     let row = sql_query(query)
         .bind::<Text, _>(event_realm_id.as_str())
@@ -484,6 +459,51 @@ async fn require_applet_producer_inner(
         .registration_epoch_evidence
         .validate_against_did_document(&guard.service_did_document)
         .map_err(denied)?;
+    // Only an accepted manager may sign private updates. Their source is
+    // the exact Bot predecessor, never a substitute business grant.
+    let owner_source = if matches!(
+        event.kind,
+        EventKind::RealmActorUpdate | EventKind::RealmActorStatusSet
+    ) {
+        use arkret_models_applet::RealmActorStatusSetPayloadState::Retired;
+        let actor = crate::realm_actor_creation::service_subject(event)
+            .map_err(crate::PgTransactionError::into_persistence)?;
+        let (current, source) = crate::realm_actor_control::current_source(
+            conn,
+            &actor,
+            serde_json::json!({"kind":"realm_actor_state","actor_id":actor}),
+        )
+        .await?;
+        let state: arkret_models_applet::RealmActorStateValue =
+            serde_json::from_value(current).map_err(PersistenceError::database)?;
+        if event.actor_id != service
+            || event.executed_by.is_some()
+            || event.authorization_ref.is_some()
+            || finite.is_some()
+            || !matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. })
+            || actor
+                .as_realm_actor_id()
+                .is_none_or(|id| id.realm_id != event_realm_id)
+            || state.service_id != registration.service_id
+            || &state.applet_id != applet
+            || state.owner_status == Retired
+            || state.governance_status == Retired
+            || event
+                .payload
+                .get("expected_commit_id")
+                .and_then(Value::as_str)
+                != Some(source.commit_id.as_str())
+            || (event.kind == EventKind::RealmActorStatusSet
+                && event.payload.get("gate").and_then(Value::as_str) != Some("owner"))
+        {
+            return Err(denied(
+                "private Bot control requires its current installed Service and exact predecessor",
+            ));
+        }
+        Some((state.registration_ref, source))
+    } else {
+        None
+    };
     if !cleanup {
         let scope = coland_storage::applet_effective_scope_key(&effective_scope)?;
         let install=sql_query("SELECT i.record AS value FROM applet_installations i JOIN applet_registration_current_states r ON r.realm_id=$3 AND r.applet_id=i.applet_id AND r.service_id=i.service_id JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref AND a.registration_event_ref=i.record#>>'{registration_event,event_id}' WHERE i.applet_id=$1 AND i.effective_scope_key=$2 AND i.service_id=$4 ")
@@ -550,20 +570,29 @@ async fn require_applet_producer_inner(
         {
             return Err(PersistenceError::Conflict("applet_revoked: finite source belongs to a closed or replaced installation instance".into()));
         }
-        let original_source = delivery::source(
-            conn,
-            event,
-            applet,
-            &source_service,
-            effective_scope.clone(),
-        )
-        .await?;
-        if original_source
-            .install_id
-            .as_deref()
-            .is_some_and(|id| install.value.get("install_id").and_then(Value::as_str) != Some(id))
-        {
-            return Err(PersistenceError::Conflict("applet_revoked: authorization source belongs to a closed or replaced installation instance".into()));
+        if let Some((registration_id, _)) = &owner_source {
+            if install
+                .value
+                .pointer("/registration_event/event_id")
+                .and_then(Value::as_str)
+                != Some(registration_id.as_str())
+            {
+                return Err(denied("Bot manager installation was replaced"));
+            }
+        } else {
+            let original_source = delivery::source(
+                conn,
+                event,
+                applet,
+                &source_service,
+                effective_scope.clone(),
+            )
+            .await?;
+            if original_source.install_id.as_deref().is_some_and(|id| {
+                install.value.get("install_id").and_then(Value::as_str) != Some(id)
+            }) {
+                return Err(PersistenceError::Conflict("applet_revoked: authorization source belongs to a closed or replaced installation instance".into()));
+            }
         }
     }
     let proof = event
@@ -600,308 +629,6 @@ async fn require_applet_producer_inner(
         suite,
     )
     .map_err(|error| PersistenceError::Conflict(format!("signature_invalid: {error}")))?;
-    let grant_id = event
-        .authorization_ref
-        .as_ref()
-        .ok_or_else(|| denied("Applet authorization_ref absent"))?
-        .as_str()
-        .parse::<GrantId>()
-        .map_err(denied)?;
-    let grant = grants
-        .get(&grant_id)
-        .ok_or_else(|| denied("Applet authorization grant has no accepted current"))?;
-    // Only this exact installation contract binds a Service producer to its
-    // installed authority pair. The generic grant evaluator retains distinct
-    // Account and Service identities.
-    let native_service = event.actor_id == service && event.executed_by.is_none();
-    if event.kind == EventKind::AppletBridgeError {
-        let payload: arkret_models_applet::AppletBridgeErrorPayload = serde_json::from_value(
-            serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
-        )
-        .map_err(denied)?;
-        if !native_service || payload.applet_id != registration.applet_id {
-            return Err(denied(
-                "bridge audit must bind its exact native Service installation",
-            ));
-        }
-    }
-    // Grant authority belongs to the actual original producer. A Service
-    // executing an Account-shaped Event cannot borrow that Account's terminal
-    // child; this is the same coordinate used by the SDK Applet admission.
-    let grant_actor = event.executed_by.as_ref().unwrap_or(&event.actor_id);
-    if grant_actor != &event.actor_id {
-        let account_self = matches!(
-            event.kind.as_str(),
-            arkret_wire::CapabilityActionId::INVITE_ACCEPT
-                | arkret_wire::event_kind_str::ACTOR_PROFILE_CREATE
-                | arkret_wire::event_kind_str::ACTOR_PROFILE_UPDATE
-                | arkret_wire::CapabilityActionId::CAPABILITY_RELINQUISH
-        ) || (event.kind == EventKind::MemberState
-            && event.payload.get("member_actor_id")
-                == serde_json::to_value(&event.actor_id).ok().as_ref());
-        if account_self {
-            return Err(denied(
-                "Applet Service cannot sign the managed Account's own consent or identity control",
-            ));
-        }
-    }
-    // Closing one's own accepted terminal child is issuer control. It does
-    // not spend or revive a revoked/expired business parent.
-    let revoking_own_child = cleanup;
-    if !matches!(&grant.subject,CapabilitySubject::Actor(actor) if actor==grant_actor) {
-        return Err(PersistenceError::Conflict(
-            "capability_denied: Applet authorization grant names another original producer".into(),
-        ));
-    }
-    if !grant_is_active_at(grant, at) && !revoking_own_child {
-        if ghost.is_some() {
-            return Err(denied("Ghost creation grant is no longer active"));
-        }
-        return Err(PersistenceError::Conflict(
-            "applet_revoked: Applet authorization grant is no longer active".into(),
-        ));
-    }
-    if matches!(
-        event.kind,
-        EventKind::MessageCreate | EventKind::MemberState | EventKind::AppletBridgeError
-    ) && !arkret_schema::capability_actions_for_event_kind(event.kind.as_str())
-        .filter(|descriptor| {
-            descriptor.required_evaluator_checks.is_empty()
-                || (event.kind == EventKind::AppletBridgeError
-                    && native_service
-                    && descriptor.required_evaluator_checks == ["active_applet_registration_exact"])
-        })
-        .any(|descriptor| {
-            grant
-                .actions
-                .iter()
-                .any(|action| action == descriptor.action.as_str())
-        })
-    {
-        return Err(denied(
-            "Applet authorization grant does not authorize this Event action",
-        ));
-    }
-    let resource = match &effective_scope {
-        arkret_wire::ScopeRef::Realm { realm_id } => {
-            arkret_wire::WireResourceSelector::realm(realm_id.clone())
-        }
-        _ => {
-            return Err(denied(
-                "Applet producer has no supported exact installation scope",
-            ));
-        }
-    };
-    if !grant
-        .resources
-        .iter()
-        .any(|candidate| candidate.is_exact_scope(&effective_scope))
-    {
-        return Err(denied(
-            "Applet authorization grant does not name its exact installation scope",
-        ));
-    }
-    if !cleanup
-        && !grant.constraints.iter().any(|constraint| {
-            constraint.constraint_kind == GrantConstraintKind::AuthorityControl
-                && constraint.constraint_subkind == Some(GrantConstraintSubkind::AppletAuthority)
-                && constraint.applet_id.as_ref() == Some(&registration.applet_id)
-                && constraint.executed_by.as_ref() == Some(&service)
-                && constraint.registration_epoch.as_ref() == Some(&registration.registration_epoch)
-                && ghost.as_ref().is_none_or(|ghost| {
-                    constraint
-                        .ghost_external_namespace
-                        .as_ref()
-                        .is_some_and(|namespace| namespace.contains(&ghost.external_ref))
-                })
-        })
-    {
-        return Err(denied(
-            "Applet authorization grant lacks the exact Service and registration epoch binding",
-        ));
-    }
-    if matches!(
-        event.kind,
-        EventKind::MessageCreate | EventKind::MemberState | EventKind::AppletBridgeError
-    ) {
-        let actions = arkret_schema::capability_actions_for_event_kind(event.kind.as_str())
-            .filter(|descriptor| {
-                descriptor.required_evaluator_checks.is_empty()
-                    || (event.kind == EventKind::AppletBridgeError
-                        && native_service
-                        && descriptor.required_evaluator_checks
-                            == ["active_applet_registration_exact"])
-            })
-            .map(|descriptor| descriptor.action.as_str())
-            .collect::<Vec<_>>();
-        let facts = coland_storage::OperationFacts {
-            applet_id: Some(registration.applet_id.to_string()),
-            // A native Service write has no delegated executed_by carrier.
-            // Both native and delegated producers were bound to this exact
-            // Service above; the Applet constraint evaluates that executor.
-            executed_by: Some(executor),
-            registration_epoch: Some(registration.registration_epoch.to_string()),
-            strand_id: event
-                .payload
-                .get("strand_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            track: event
-                .payload
-                .get("track_name")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            object_kind: (event.kind == EventKind::MessageCreate).then(|| "message".to_owned()),
-            ..Default::default()
-        };
-        if let Some((commit, prepared)) = acceptance {
-            accepted.extend(
-                crate::boxed_future(|| {
-                    require_producer_grant(
-                        conn,
-                        event,
-                        commit,
-                        prepared,
-                        grant,
-                        grant_actor,
-                        &actions,
-                        &resource,
-                        &facts,
-                    )
-                })
-                .await?,
-            );
-        }
-    }
-    let creation_action = if ghost.is_some() {
-        if !native_service || grant.resources.as_slice() != std::slice::from_ref(&resource) {
-            return Err(denied(
-                "Ghost creation requires its exact Service and Realm grant",
-            ));
-        }
-        Some(arkret_wire::CapabilityActionId::REALM_GHOST_CREATE)
-    } else {
-        creation
-            .as_ref()
-            .map(|candidate| match candidate.actor_role {
-                arkret_models_applet::RealmActorCreatePayloadActorRole::Bot => {
-                    arkret_wire::CapabilityActionId::APPLET_BOT_PROVISION
-                }
-            })
-    };
-    if let Some(action) = creation_action {
-        if !native_service {
-            return Err(denied(
-                "creation requires its exact Service provisioning permission",
-            ));
-        }
-        if !grant.actions.iter().any(|value| value == action) {
-            return Err(PersistenceError::Conflict(
-                "capability_denied: creation requires its exact Service provisioning permission"
-                    .into(),
-            ));
-        }
-        let facts = coland_storage::OperationFacts {
-            applet_id: Some(registration.applet_id.to_string()),
-            executed_by: Some(service.clone()),
-            registration_epoch: Some(registration.registration_epoch.to_string()),
-            ghost_external_namespace: ghost.as_ref().map(|ghost| {
-                arkret_models_kernel::events_payloads::realm::GhostExternalNamespace {
-                    protocol: ghost.external_ref.protocol.clone(),
-                    instance_id: ghost.external_ref.instance_id.clone(),
-                }
-            }),
-            ..Default::default()
-        };
-        if let Some((commit, prepared)) = acceptance {
-            accepted.extend(
-                crate::boxed_future(|| crate::realm_authorization_cut::RealmAuthorizationCut::require_applet_actor_creation(
-                    conn, event, commit, prepared, &grant_id, &resource, &facts,
-                )).await?,
-            );
-        }
-    }
-
-    let delegated_capture = if !native_service
-        && event.actor_id.as_account_id().is_some()
-        && event.executed_by.as_ref() == Some(&service)
-        && grant.issuer_id == event.actor_id
-    {
-        delegated_recording_result_actions(event)?
-    } else {
-        None
-    };
-    if let Some(actions) = delegated_capture.as_ref() {
-        let facts = coland_storage::OperationFacts {
-            applet_id: Some(registration.applet_id.to_string()),
-            executed_by: Some(service.clone()),
-            registration_epoch: Some(registration.registration_epoch.to_string()),
-
-            ..Default::default()
-        };
-        if let Some((commit, prepared)) = acceptance {
-            accepted.extend(crate::realm_authorization_cut::RealmAuthorizationCut::require_call_service_producer(conn, event, commit, prepared, grant, &resource, &facts, actions).await?);
-        }
-    }
-    // A native Account's explicit delegation to the exact registered Service
-    // is not a managed Account terminal child. Its scoped business grant and
-    // approvals are rechecked independently by the registered unit's cut.
-    if !native_service && delegated_capture.is_none() {
-        let [
-            arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::Grant {
-                grant_id: parent_id,
-            },
-        ] = grant.issuer_authority_refs.as_slice()
-        else {
-            return Err(denied("managed Actor grant lacks exact Service parent"));
-        };
-        let parent = grants
-            .get(parent_id)
-            .ok_or_else(|| denied("managed Actor parent absent"))?;
-        if !matches!(&parent.subject,CapabilitySubject::Actor(actor) if actor==&service)
-            || grant.issuer_id != service
-        {
-            return Err(denied("managed Actor permission source differs"));
-        }
-        let facts = coland_storage::OperationFacts {
-            applet_id: Some(registration.applet_id.to_string()),
-            executed_by: Some(service.clone()),
-            registration_epoch: Some(registration.registration_epoch.to_string()),
-            ..Default::default()
-        };
-        let actions = grant.actions.iter().map(String::as_str).collect::<Vec<_>>();
-        if let Some((commit, prepared)) = acceptance {
-            accepted.extend(
-                crate::boxed_future(|| {
-                    require_producer_grant(
-                        conn, event, commit, prepared, parent, &service, &actions, &resource,
-                        &facts,
-                    )
-                })
-                .await?,
-            );
-        }
-    }
-    let root=sql_query("SELECT realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1")
-        .bind::<Text,_>(event_realm_id.as_str()).get_result::<RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    if !revoking_own_child
-        && !accepted_grant_is_current(
-            &grant_id,
-            grants,
-            &decode_authority_root(root)?,
-            &event_realm_id,
-            at,
-        )?
-    {
-        if ghost.is_some() {
-            return Err(PersistenceError::Conflict(
-                "capability_denied: Ghost creation grant dependency is no longer current".into(),
-            ));
-        }
-        return Err(PersistenceError::Conflict(
-            "applet_revoked: Applet authorization source is no longer current".into(),
-        ));
-    }
     #[derive(diesel::QueryableByName)]
     struct CommitSource {
         #[diesel(sql_type=Jsonb)]
@@ -910,9 +637,6 @@ async fn require_applet_producer_inner(
     let registration_commit=sql_query("SELECT c.commit_json FROM applet_registration_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3")
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(registration.applet_id.as_str()).bind::<Text,_>(registration.service_id.as_str())
         .get_result::<CommitSource>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let authorization_event = grant_id.as_str().replacen("ak:grant:", "ak:event:", 1);
-    let grant_commit = sql_query("SELECT c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.envelope->>'event_id'=$1 AND e.realm_id=$2 AND e.kind='ak.capability.grant' AND e.state='committed'")
-        .bind::<Text,_>(authorization_event).bind::<Text,_>(event_realm_id.as_str()).get_result::<CommitSource>(&mut *conn).await.map_err(PersistenceError::database)?;
     let coordinate = |row: CommitSource| -> PersistenceResult<arkret_wire::CommittedEventRef> {
         let commit: arkret_wire::StreamCommit =
             serde_json::from_value(row.commit_json).map_err(PersistenceError::database)?;
@@ -922,6 +646,323 @@ async fn require_applet_producer_inner(
             stream_ref: commit.stream_ref,
             stream_position: commit.stream_position,
         })
+    };
+    let authorization_ref = if let Some((_, predecessor)) = owner_source {
+        // Transfer-specific governance Grant and successor signature are
+        // checked by admit_service_update before the atomic state change.
+        predecessor
+    } else {
+        let grant_id = event
+            .authorization_ref
+            .as_ref()
+            .ok_or_else(|| denied("Applet authorization_ref absent"))?
+            .as_str()
+            .parse::<GrantId>()
+            .map_err(denied)?;
+        let grant = grants
+            .get(&grant_id)
+            .ok_or_else(|| denied("Applet authorization grant has no accepted current"))?;
+        // Only this exact installation contract binds a Service producer to its
+        // installed authority pair. The generic grant evaluator retains distinct
+        // Account and Service identities.
+        let native_service = event.actor_id == service && event.executed_by.is_none();
+        if event.kind == EventKind::AppletBridgeError {
+            let payload: arkret_models_applet::AppletBridgeErrorPayload = serde_json::from_value(
+                serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
+            )
+            .map_err(denied)?;
+            if !native_service || payload.applet_id != registration.applet_id {
+                return Err(denied(
+                    "bridge audit must bind its exact native Service installation",
+                ));
+            }
+        }
+        // Grant authority belongs to the actual original producer. A Service
+        // executing an Account-shaped Event cannot borrow that Account's terminal
+        // child; this is the same coordinate used by the SDK Applet admission.
+        let grant_actor = event.executed_by.as_ref().unwrap_or(&event.actor_id);
+        if grant_actor != &event.actor_id {
+            let account_self = matches!(
+                event.kind.as_str(),
+                arkret_wire::CapabilityActionId::INVITE_ACCEPT
+                    | arkret_wire::event_kind_str::ACTOR_PROFILE_CREATE
+                    | arkret_wire::event_kind_str::ACTOR_PROFILE_UPDATE
+                    | arkret_wire::CapabilityActionId::CAPABILITY_RELINQUISH
+            ) || (event.kind == EventKind::MemberState
+                && event.payload.get("member_actor_id")
+                    == serde_json::to_value(&event.actor_id).ok().as_ref());
+            if account_self {
+                return Err(denied(
+                    "Applet Service cannot sign the managed Account's own consent or identity control",
+                ));
+            }
+        }
+        // Closing one's own accepted terminal child is issuer control. It does
+        // not spend or revive a revoked/expired business parent.
+        let revoking_own_child = cleanup;
+        if !matches!(&grant.subject,CapabilitySubject::Actor(actor) if actor==grant_actor) {
+            return Err(PersistenceError::Conflict(
+                "capability_denied: Applet authorization grant names another original producer"
+                    .into(),
+            ));
+        }
+        if !grant_is_active_at(grant, at) && !revoking_own_child {
+            if ghost.is_some() {
+                return Err(denied("Ghost creation grant is no longer active"));
+            }
+            return Err(PersistenceError::Conflict(
+                "applet_revoked: Applet authorization grant is no longer active".into(),
+            ));
+        }
+        if matches!(
+            event.kind,
+            EventKind::MessageCreate | EventKind::MemberState | EventKind::AppletBridgeError
+        ) && !arkret_schema::capability_actions_for_event_kind(event.kind.as_str())
+            .filter(|descriptor| {
+                descriptor.required_evaluator_checks.is_empty()
+                    || (event.kind == EventKind::AppletBridgeError
+                        && native_service
+                        && descriptor.required_evaluator_checks
+                            == ["active_applet_registration_exact"])
+            })
+            .any(|descriptor| {
+                grant
+                    .actions
+                    .iter()
+                    .any(|action| action == descriptor.action.as_str())
+            })
+        {
+            return Err(denied(
+                "Applet authorization grant does not authorize this Event action",
+            ));
+        }
+        let resource = match &effective_scope {
+            arkret_wire::ScopeRef::Realm { realm_id } => {
+                arkret_wire::WireResourceSelector::realm(realm_id.clone())
+            }
+            _ => {
+                return Err(denied(
+                    "Applet producer has no supported exact installation scope",
+                ));
+            }
+        };
+        if !grant
+            .resources
+            .iter()
+            .any(|candidate| candidate.is_exact_scope(&effective_scope))
+        {
+            return Err(denied(
+                "Applet authorization grant does not name its exact installation scope",
+            ));
+        }
+        if !cleanup
+            && !grant.constraints.iter().any(|constraint| {
+                constraint.constraint_kind == GrantConstraintKind::AuthorityControl
+                    && constraint.constraint_subkind
+                        == Some(GrantConstraintSubkind::AppletAuthority)
+                    && constraint.applet_id.as_ref() == Some(&registration.applet_id)
+                    && constraint.executed_by.as_ref() == Some(&service)
+                    && constraint.registration_epoch.as_ref()
+                        == Some(&registration.registration_epoch)
+                    && ghost.as_ref().is_none_or(|ghost| {
+                        constraint
+                            .ghost_external_namespace
+                            .as_ref()
+                            .is_some_and(|namespace| namespace.contains(&ghost.external_ref))
+                    })
+            })
+        {
+            return Err(denied(
+                "Applet authorization grant lacks the exact Service and registration epoch binding",
+            ));
+        }
+        if matches!(
+            event.kind,
+            EventKind::MessageCreate | EventKind::MemberState | EventKind::AppletBridgeError
+        ) {
+            let actions = arkret_schema::capability_actions_for_event_kind(event.kind.as_str())
+                .filter(|descriptor| {
+                    descriptor.required_evaluator_checks.is_empty()
+                        || (event.kind == EventKind::AppletBridgeError
+                            && native_service
+                            && descriptor.required_evaluator_checks
+                                == ["active_applet_registration_exact"])
+                })
+                .map(|descriptor| descriptor.action.as_str())
+                .collect::<Vec<_>>();
+            let facts = coland_storage::OperationFacts {
+                applet_id: Some(registration.applet_id.to_string()),
+                // A native Service write has no delegated executed_by carrier.
+                // Both native and delegated producers were bound to this exact
+                // Service above; the Applet constraint evaluates that executor.
+                executed_by: Some(executor),
+                registration_epoch: Some(registration.registration_epoch.to_string()),
+                strand_id: event
+                    .payload
+                    .get("strand_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                track: event
+                    .payload
+                    .get("track_name")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                object_kind: (event.kind == EventKind::MessageCreate).then(|| "message".to_owned()),
+                ..Default::default()
+            };
+            if let Some((commit, prepared)) = acceptance {
+                accepted.extend(
+                    crate::boxed_future(|| {
+                        require_producer_grant(
+                            conn,
+                            event,
+                            commit,
+                            prepared,
+                            grant,
+                            grant_actor,
+                            &actions,
+                            &resource,
+                            &facts,
+                        )
+                    })
+                    .await?,
+                );
+            }
+        }
+        let creation_action = if ghost.is_some() {
+            if !native_service || grant.resources.as_slice() != std::slice::from_ref(&resource) {
+                return Err(denied(
+                    "Ghost creation requires its exact Service and Realm grant",
+                ));
+            }
+            Some(arkret_wire::CapabilityActionId::REALM_GHOST_CREATE)
+        } else {
+            creation
+                .as_ref()
+                .map(|candidate| match candidate.actor_role {
+                    arkret_models_applet::RealmActorCreatePayloadActorRole::Bot => {
+                        arkret_wire::CapabilityActionId::APPLET_BOT_PROVISION
+                    }
+                })
+        };
+        if let Some(action) = creation_action {
+            if !native_service {
+                return Err(denied(
+                    "creation requires its exact Service provisioning permission",
+                ));
+            }
+            if !grant.actions.iter().any(|value| value == action) {
+                return Err(PersistenceError::Conflict(
+                "capability_denied: creation requires its exact Service provisioning permission"
+                    .into(),
+            ));
+            }
+            let facts = coland_storage::OperationFacts {
+                applet_id: Some(registration.applet_id.to_string()),
+                executed_by: Some(service.clone()),
+                registration_epoch: Some(registration.registration_epoch.to_string()),
+                ghost_external_namespace: ghost.as_ref().map(|ghost| {
+                    arkret_models_kernel::events_payloads::realm::GhostExternalNamespace {
+                        protocol: ghost.external_ref.protocol.clone(),
+                        instance_id: ghost.external_ref.instance_id.clone(),
+                    }
+                }),
+                ..Default::default()
+            };
+            if let Some((commit, prepared)) = acceptance {
+                accepted.extend(
+                crate::boxed_future(|| crate::realm_authorization_cut::RealmAuthorizationCut::require_applet_actor_creation(
+                    conn, event, commit, prepared, &grant_id, &resource, &facts,
+                )).await?,
+            );
+            }
+        }
+
+        let delegated_capture = if !native_service
+            && event.actor_id.as_account_id().is_some()
+            && event.executed_by.as_ref() == Some(&service)
+            && grant.issuer_id == event.actor_id
+        {
+            delegated_recording_result_actions(event)?
+        } else {
+            None
+        };
+        if let Some(actions) = delegated_capture.as_ref() {
+            let facts = coland_storage::OperationFacts {
+                applet_id: Some(registration.applet_id.to_string()),
+                executed_by: Some(service.clone()),
+                registration_epoch: Some(registration.registration_epoch.to_string()),
+
+                ..Default::default()
+            };
+            if let Some((commit, prepared)) = acceptance {
+                accepted.extend(crate::realm_authorization_cut::RealmAuthorizationCut::require_call_service_producer(conn, event, commit, prepared, grant, &resource, &facts, actions).await?);
+            }
+        }
+        // A native Account's explicit delegation to the exact registered Service
+        // is not a managed Account terminal child. Its scoped business grant and
+        // approvals are rechecked independently by the registered unit's cut.
+        if !native_service && delegated_capture.is_none() {
+            let [
+                arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef::Grant {
+                    grant_id: parent_id,
+                },
+            ] = grant.issuer_authority_refs.as_slice()
+            else {
+                return Err(denied("managed Actor grant lacks exact Service parent"));
+            };
+            let parent = grants
+                .get(parent_id)
+                .ok_or_else(|| denied("managed Actor parent absent"))?;
+            if !matches!(&parent.subject,CapabilitySubject::Actor(actor) if actor==&service)
+                || grant.issuer_id != service
+            {
+                return Err(denied("managed Actor permission source differs"));
+            }
+            let facts = coland_storage::OperationFacts {
+                applet_id: Some(registration.applet_id.to_string()),
+                executed_by: Some(service.clone()),
+                registration_epoch: Some(registration.registration_epoch.to_string()),
+                ..Default::default()
+            };
+            let actions = grant.actions.iter().map(String::as_str).collect::<Vec<_>>();
+            if let Some((commit, prepared)) = acceptance {
+                accepted.extend(
+                    crate::boxed_future(|| {
+                        require_producer_grant(
+                            conn, event, commit, prepared, parent, &service, &actions, &resource,
+                            &facts,
+                        )
+                    })
+                    .await?,
+                );
+            }
+        }
+        let root=sql_query("SELECT realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref FROM realm_authority_root_current_states WHERE realm_id=$1")
+        .bind::<Text,_>(event_realm_id.as_str()).get_result::<RealmAuthorityRootReadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        if !revoking_own_child
+            && !accepted_grant_is_current(
+                &grant_id,
+                grants,
+                &decode_authority_root(root)?,
+                &event_realm_id,
+                at,
+            )?
+        {
+            if ghost.is_some() {
+                return Err(PersistenceError::Conflict(
+                    "capability_denied: Ghost creation grant dependency is no longer current"
+                        .into(),
+                ));
+            }
+            return Err(PersistenceError::Conflict(
+                "applet_revoked: Applet authorization source is no longer current".into(),
+            ));
+        }
+        let authorization_event = grant_id.as_str().replacen("ak:grant:", "ak:event:", 1);
+        let grant_commit = sql_query("SELECT c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE e.envelope->>'event_id'=$1 AND e.realm_id=$2 AND e.kind='ak.capability.grant' AND e.state='committed'")
+        .bind::<Text,_>(authorization_event).bind::<Text,_>(event_realm_id.as_str()).get_result::<CommitSource>(&mut *conn).await.map_err(PersistenceError::database)?;
+        coordinate(grant_commit)?
     };
     let fact = arkret_models_kernel::authority_commit::ServiceHistoricalSignerFact {
         event_id: event.event_id.clone(),
@@ -935,7 +976,7 @@ async fn require_applet_producer_inner(
             applet_id: registration.applet_id.clone(),
             registration_epoch: registration.registration_epoch.clone(),
             registration_ref: coordinate(registration_commit)?,
-            authorization_ref: coordinate(grant_commit)?,
+            authorization_ref,
             effective_scope: effective_scope.clone(),
         },
         accepted_at: arkret_canonical::normalize_timestamp_canonical(at),
@@ -1225,22 +1266,14 @@ pub(crate) async fn require_managed_identity_in_connection(
     let (manager, _) = crate::realm_actor_control::current_source(
         conn,
         actor_id,
-        serde_json::json!({"kind":"realm_actor_manager","actor_id":actor_id}),
+        serde_json::json!({"kind":"realm_actor_state","actor_id":actor_id}),
     )
     .await?;
     if manager["service_id"] != serde_json::json!(registration.service_id) {
         return Err(denied("Realm manager differs from current registration"));
     }
-    for gate in ["owner", "governance"] {
-        let (status, _) = crate::realm_actor_control::current_source(
-            conn,
-            actor_id,
-            serde_json::json!({"kind":"realm_actor_status","actor_id":actor_id,"gate":gate}),
-        )
-        .await?;
-        if status != "active" {
-            return Err(denied(format!("Realm identity {gate} gate is not active")));
-        }
+    if manager["owner_status"] != "active" || manager["governance_status"] != "active" {
+        return Err(denied("managed endpoint is not active"));
     }
     let _ = (subject, at);
     Ok(())
@@ -1250,13 +1283,6 @@ pub(crate) async fn service_for_event(
     conn: &mut AsyncPgConnection,
     event: &Event,
 ) -> PersistenceResult<arkret_wire::DidCoreId> {
-    if event.kind == arkret_wire::EventKind::RealmActorManagerChange {
-        let change: arkret_models_applet::RealmActorManagerChangePayload = serde_json::from_value(
-            serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
-        )
-        .map_err(PersistenceError::database)?;
-        return Ok(change.new_service_id);
-    }
     if let ActorId::Service { service_id } = event.executed_by.as_ref().unwrap_or(&event.actor_id) {
         return Ok(service_id.clone());
     }
@@ -1265,10 +1291,10 @@ pub(crate) async fn service_for_event(
         let (value, _) = crate::realm_actor_control::current_source(
             conn,
             actor,
-            serde_json::json!({"kind":"realm_actor_manager","actor_id":actor}),
+            serde_json::json!({"kind":"realm_actor_state","actor_id":actor}),
         )
         .await?;
-        let manager: arkret_models_applet::RealmActorManagerValue =
+        let manager: arkret_models_applet::RealmActorStateValue =
             serde_json::from_value(value).map_err(PersistenceError::database)?;
         return Ok(manager.service_id);
     }

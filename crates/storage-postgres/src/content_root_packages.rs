@@ -12,7 +12,6 @@ use crate::{AsyncPgConnection, PersistenceError, PgTransactionError};
 
 pub(crate) struct RootPacket {
     pub actor: ActorId,
-    pub recipient_subject: ActorId,
     pub expires_at: Option<arkret_canonical::Timestamp>,
     pub roots: Vec<(Hash, ContentRootContext)>,
     backup: arkret_models_crypto::KeyBackup,
@@ -56,10 +55,6 @@ impl RootPacket {
         &self,
         conn: &mut AsyncPgConnection,
     ) -> crate::PersistenceResult<arkret_canonical::Timestamp> {
-        if self.backup.actor_id.as_realm_actor_id().is_some() {
-            return crate::realm_actor_content_backup::current_root_recipient(conn, &self.backup)
-                .await;
-        }
         let until = crate::key_backup_history::recipient(conn, &self.backup).await?;
         Ok(self.expires_at.map_or(until, |expiry| expiry.min(until)))
     }
@@ -74,7 +69,6 @@ pub(crate) async fn read_in_connection(
     if !matches!(
         backup.encryption.recipient_method,
         arkret_models_crypto::KeyBackupRecipientMethod::RecoveryPublicKey
-            | arkret_models_crypto::KeyBackupRecipientMethod::RealmActorRecovery
     ) {
         return Err(PersistenceError::Conflict(
             "failed_precondition: root package has no recovery recipient".into(),
@@ -93,7 +87,6 @@ pub(crate) async fn read_in_connection(
         .collect();
     Ok(RootPacket {
         actor: backup.actor_id.clone(),
-        recipient_subject: backup.actor_id.clone(),
         expires_at: backup.expires_at,
         roots,
         backup,
@@ -102,52 +95,36 @@ pub(crate) async fn read_in_connection(
 
 pub(crate) struct OriginalRootIndex {
     pub actor: ActorId,
-    pub profile_custody: Option<(ActorId, arkret_wire::EventId)>,
     pub roots: Vec<(Hash, ContentRootContext)>,
 }
 
-impl OriginalRootIndex {
-    pub(crate) fn covers_personal_scope(
-        &self,
-        owner: &ActorId,
-        scope: &arkret_wire::ScopeRef,
-        is_sidecar: bool,
-    ) -> bool {
-        &self.actor == owner
-            && (!is_sidecar
-                || (self.profile_custody.is_none()
-                    && matches!(self.roots.as_slice(), [(_, context)] if &context.effective_scope == scope)))
-    }
-}
-
-/// Recheck the immutable original index after policy and Actor-series locks.
-/// A current replacement can cover only this first-admitted Actor/R/context.
 #[derive(diesel::QueryableByName)]
 struct RootSubjectRow {
-    #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Jsonb>)]
-    custodian: Option<serde_json::Value>,
     #[diesel(sql_type = Text)]
     actor_id: String,
 }
 
-/// Read immutable subject IDs before taking the actor lock, then verify the full
+/// Read the immutable Account subject before taking the actor lock, then verify the full
 /// indexed packet under that lock in the consuming transaction.
-pub(crate) async fn subjects_in_connection(
+pub(crate) async fn subject_in_connection(
     conn: &mut AsyncPgConnection,
     id: &arkret_wire::BackupId,
-) -> crate::PersistenceResult<(ActorId, ActorId)> {
-    let row = sql_query("SELECT actor_id,writer_admission->'custodian' AS custodian FROM key_backup_identities WHERE id=$1")
-        .bind::<diesel::sql_types::Uuid, _>(crate::ids::typed_uuid_part_expect_internal(id.as_str()))
-        .get_result::<RootSubjectRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
-        .ok_or_else(|| PersistenceError::Conflict("failed_precondition: original root admission unavailable".into()))?;
-    let actor: ActorId = serde_json::from_str(&row.actor_id).map_err(PersistenceError::database)?;
-    let recipient = row
-        .custodian
-        .map(serde_json::from_value)
-        .transpose()
+) -> crate::PersistenceResult<ActorId> {
+    let row = sql_query("SELECT actor_id FROM key_backup_identities WHERE id=$1")
+        .bind::<diesel::sql_types::Uuid, _>(crate::ids::typed_uuid_part_expect_internal(
+            id.as_str(),
+        ))
+        .get_result::<RootSubjectRow>(&mut *conn)
+        .await
+        .optional()
         .map_err(PersistenceError::database)?
-        .unwrap_or_else(|| actor.clone());
-    Ok((actor, recipient))
+        .ok_or_else(|| {
+            PersistenceError::Conflict(
+                "failed_precondition: original root admission unavailable".into(),
+            )
+        })?;
+    let actor: ActorId = serde_json::from_str(&row.actor_id).map_err(PersistenceError::database)?;
+    Ok(actor)
 }
 
 pub(crate) async fn original_index_in_connection(
@@ -189,98 +166,7 @@ pub(crate) async fn original_index_in_connection(
     if roots.is_empty() {
         return Err(invalid());
     }
-    Ok(OriginalRootIndex {
-        actor,
-        profile_custody: admission
-            .profile_custody()
-            .map(|(actor, source)| (actor.clone(), source.clone())),
-        roots,
-    })
-}
-
-/// Find a currently sufficient signed package after the Actor-series lock.
-/// The caller has separately bound the original signed backup reference.
-pub(crate) async fn current_root_in_connection(
-    conn: &mut AsyncPgConnection,
-    original_id: &BackupId,
-    actor: &ActorId,
-    root: &Hash,
-    context: &ContentRootContext,
-) -> Result<
-    (
-        RootPacket,
-        arkret_canonical::Timestamp,
-        std::collections::BTreeSet<String>,
-    ),
-    PgTransactionError,
-> {
-    #[derive(QueryableByName)]
-    struct Candidate {
-        #[diesel(sql_type=diesel::sql_types::Uuid)]
-        id: uuid::Uuid,
-    }
-    let selector = serde_json::json!([{"item_kind":"content_epoch_root","root_ref":root,"root_context":context}]);
-    let mut after = uuid::Uuid::nil();
-    let mut replacements = std::collections::BTreeSet::new();
-    let mut first = None;
-    let mut earliest = arkret_canonical::Timestamp::MAX;
-    loop {
-        let page = sql_query("SELECT b.id FROM key_backups b JOIN key_backup_identities i USING(id) WHERE b.actor_id=$1 AND i.actor_id=b.actor_id AND i.deleted_at IS NULL AND b.id>$2 AND i.content_index @> $3 ORDER BY b.id LIMIT 64 FOR SHARE OF b,i")
-            .bind::<Text,_>(actor.to_string()).bind::<diesel::sql_types::Uuid,_>(after)
-            .bind::<Jsonb,_>(&selector).get_results::<Candidate>(&mut *conn).await?;
-        let last = page.len() < 64;
-        for candidate in page {
-            after = candidate.id;
-            let id = BackupId::new(format!("ak:backup:{}", candidate.id))
-                .map_err(PersistenceError::database)?;
-            let packet = read_in_connection(conn, &id, &[root.to_string()]).await?;
-            if packet.actor != *actor
-                || !packet.roots.iter().any(|(r, c)| r == root && c == context)
-            {
-                return Err(PersistenceError::SchemaViolation(
-                    "replacement differs from original Actor/root/context".into(),
-                )
-                .into());
-            }
-            if packet
-                .expires_at
-                .is_some_and(|expires| expires <= arkret_canonical::Timestamp::now())
-            {
-                continue;
-            }
-            if &id != original_id && !packet.replacement_series_is_current(conn).await? {
-                continue;
-            }
-            match packet.current_recipient_valid_until(conn).await {
-                Ok(until) => {
-                    // A live signed reference counts only for its actual key.
-                    // Follow an indexed replacement only when this original is no longer usable.
-                    if &id == original_id {
-                        let keys = packet
-                            .recipient_key()
-                            .map(str::to_owned)
-                            .into_iter()
-                            .collect();
-                        return Ok((packet, until, keys));
-                    }
-                    if let Some(key) = packet.recipient_key() {
-                        replacements.insert(key.to_owned());
-                    }
-                    earliest = earliest.min(until);
-                    first.get_or_insert(packet);
-                }
-                Err(PersistenceError::Conflict(_)) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        if last {
-            break;
-        }
-    }
-    if let Some(packet) = first {
-        return Ok((packet, earliest, replacements));
-    }
-    Err(PersistenceError::Conflict("failed_precondition: original references a missing durable root package or sufficient current-recipient substitute".into()).into())
+    Ok(OriginalRootIndex { actor, roots })
 }
 
 /// Verify the retained signed body and the immutable index together. Historical

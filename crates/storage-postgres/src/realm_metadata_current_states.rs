@@ -60,174 +60,6 @@ fn position_i64(position: u64) -> PersistenceResult<i64> {
         .map_err(|_| schema_violation("stream position exceeds PostgreSQL BIGINT"))
 }
 
-pub(crate) async fn upsert_realm_schema_in_connection(
-    conn: &mut AsyncPgConnection,
-    realm_id: &arkret_wire::RealmId,
-    commit_id: &str,
-    stream_position: i64,
-    value: &Value,
-    updated_at: arkret_canonical::Timestamp,
-) -> PersistenceResult<()> {
-    let changed = diesel::sql_query(
-        "INSERT INTO realm_schema_current_states \
-         (realm_id,current_commit_id,current_stream_position,value,updated_at) \
-         VALUES($1,$2,$3,$4,$5) \
-         ON CONFLICT(realm_id) DO UPDATE SET \
-         current_commit_id=EXCLUDED.current_commit_id, \
-         current_stream_position=EXCLUDED.current_stream_position, \
-         value=EXCLUDED.value,updated_at=EXCLUDED.updated_at \
-         WHERE realm_schema_current_states.current_stream_position < EXCLUDED.current_stream_position \
-            OR (realm_schema_current_states.current_stream_position = EXCLUDED.current_stream_position \
-                AND realm_schema_current_states.current_commit_id = EXCLUDED.current_commit_id \
-                AND realm_schema_current_states.value = EXCLUDED.value)",
-    )
-    .bind::<Text, _>(realm_id.as_str())
-    .bind::<Text, _>(commit_id)
-    .bind::<BigInt, _>(stream_position)
-    .bind::<Jsonb, _>(value)
-    .bind::<Timestamptz, _>(updated_at)
-    .execute(&mut *conn)
-    .await
-    .map_err(PersistenceError::database)?;
-    if changed != 1 {
-        return Err(PersistenceError::Conflict(
-            "realm_schema current state cannot advance from this Commit".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) async fn commit_realm_schema_authority_current_state_in_connection(
-    conn: &mut AsyncPgConnection,
-    event: &arkret_wire::Event,
-    commit: &arkret_wire::StreamCommit,
-    prepared: Option<&coland_storage::EventApprovalCommit>,
-) -> PersistenceResult<()> {
-    if event.kind != arkret_wire::EventKind::RealmSchema {
-        return Ok(());
-    }
-    crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
-        conn, event, commit, prepared,
-    )
-    .await?;
-    commit_realm_schema_current_state_in_connection(conn, event, commit).await
-}
-
-pub(crate) async fn commit_realm_schema_current_state_in_connection(
-    conn: &mut AsyncPgConnection,
-    event: &arkret_wire::Event,
-    commit: &arkret_wire::StreamCommit,
-) -> PersistenceResult<()> {
-    if event.kind != arkret_wire::EventKind::RealmSchema {
-        return Ok(());
-    }
-    let event_realm_id = require_realm_singleton_scope(event, commit, "realm_schema")?;
-    let payload = EventPayloadExt::as_realm_schema(event).map_err(schema_violation)?;
-    if !payload
-        .schema_refs
-        .iter()
-        .any(|id| id.as_str() == "ak.schema.realm.v1")
-    {
-        return Err(schema_violation(
-            "realm_schema schema_refs must include ak.schema.realm.v1",
-        ));
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    for id in &payload.schema_refs {
-        if !seen.insert(id.as_str()) {
-            return Err(schema_violation("realm_schema schema_refs must be unique"));
-        }
-    }
-    let value = serde_json::to_value(&payload).map_err(PersistenceError::database)?;
-    upsert_realm_schema_in_connection(
-        conn,
-        &event_realm_id,
-        commit.commit_id.as_str(),
-        position_i64(commit.stream_position)?,
-        &value,
-        commit.committed_at,
-    )
-    .await
-}
-
-pub(crate) async fn upsert_realm_search_policy_in_connection(
-    conn: &mut AsyncPgConnection,
-    realm_id: &arkret_wire::RealmId,
-    commit_id: &str,
-    stream_position: i64,
-    value: &Value,
-    updated_at: arkret_canonical::Timestamp,
-) -> PersistenceResult<()> {
-    let changed = diesel::sql_query(
-        "INSERT INTO realm_search_policy_current_states \
-         (realm_id,current_commit_id,current_stream_position,value,updated_at) \
-         VALUES($1,$2,$3,$4,$5) \
-         ON CONFLICT(realm_id) DO UPDATE SET \
-         current_commit_id=EXCLUDED.current_commit_id, \
-         current_stream_position=EXCLUDED.current_stream_position, \
-         value=EXCLUDED.value,updated_at=EXCLUDED.updated_at \
-         WHERE realm_search_policy_current_states.current_stream_position < EXCLUDED.current_stream_position \
-            OR (realm_search_policy_current_states.current_stream_position = EXCLUDED.current_stream_position \
-                AND realm_search_policy_current_states.current_commit_id = EXCLUDED.current_commit_id \
-                AND realm_search_policy_current_states.value = EXCLUDED.value)",
-    )
-    .bind::<Text, _>(realm_id.as_str())
-    .bind::<Text, _>(commit_id)
-    .bind::<BigInt, _>(stream_position)
-    .bind::<Jsonb, _>(value)
-    .bind::<Timestamptz, _>(updated_at)
-    .execute(&mut *conn)
-    .await
-    .map_err(PersistenceError::database)?;
-    if changed != 1 {
-        return Err(PersistenceError::Conflict(
-            "realm_search_policy current state cannot advance from this Commit".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) async fn commit_realm_search_policy_authority_current_state_in_connection(
-    conn: &mut AsyncPgConnection,
-    event: &arkret_wire::Event,
-    commit: &arkret_wire::StreamCommit,
-    prepared: Option<&coland_storage::EventApprovalCommit>,
-) -> PersistenceResult<()> {
-    if event.kind != arkret_wire::EventKind::RealmSearchPolicy {
-        return Ok(());
-    }
-    crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
-        conn, event, commit, prepared,
-    )
-    .await?;
-    commit_realm_search_policy_current_state_in_connection(conn, event, commit).await
-}
-
-pub(crate) async fn commit_realm_search_policy_current_state_in_connection(
-    conn: &mut AsyncPgConnection,
-    event: &arkret_wire::Event,
-    commit: &arkret_wire::StreamCommit,
-) -> PersistenceResult<()> {
-    if event.kind != arkret_wire::EventKind::RealmSearchPolicy {
-        return Ok(());
-    }
-    let event_realm_id = require_realm_singleton_scope(event, commit, "realm_search_policy")?;
-    let policy = EventPayloadExt::as_realm_search_policy(event).map_err(schema_violation)?;
-    policy
-        .validate()
-        .map_err(PersistenceError::wire_validation)?;
-    let value = serde_json::to_value(&policy).map_err(PersistenceError::database)?;
-    upsert_realm_search_policy_in_connection(
-        conn,
-        &event_realm_id,
-        commit.commit_id.as_str(),
-        position_i64(commit.stream_position)?,
-        &value,
-        commit.committed_at,
-    )
-    .await
-}
-
 fn validate_override_payload(
     payload: &ProfileRealmOverridePayload,
     _event_realm_id: &arkret_wire::RealmId,
@@ -297,7 +129,7 @@ async fn override_commit_order(
 }
 
 /// Fold override assertions in accepted commit order from `{}` and compute the
-/// canonical SHA-256 digest checked by `expected_state_digest`.
+/// display state. Revision checks use the locked row.
 fn fold_override_display_state(assertions: &[Value]) -> PersistenceResult<Value> {
     let mut folded = json!({});
     for entry in assertions {
@@ -314,13 +146,6 @@ fn fold_override_display_state(assertions: &[Value]) -> PersistenceResult<Value>
         folded = patch.apply(&folded).map_err(PersistenceError::database)?;
     }
     Ok(folded)
-}
-
-fn canonical_state_digest(value: &Value) -> PersistenceResult<arkret_wire::Hash> {
-    let bytes =
-        arkret_canonical::canonical_json_bytes(value).map_err(PersistenceError::database)?;
-    arkret_wire::Hash::new(arkret_canonical::sha256_digest(&bytes))
-        .map_err(PersistenceError::database)
 }
 
 pub(crate) fn validate_profile_realm_override_value(
@@ -453,11 +278,13 @@ async fn commit_profile_realm_override_inner(
 
     #[derive(diesel::QueryableByName)]
     struct PreviousRow {
+        #[diesel(sql_type = Text)]
+        current_commit_id: String,
         #[diesel(sql_type = Jsonb)]
         value: Value,
     }
     let existing = diesel::sql_query(
-        "SELECT value FROM actor_profile_realm_override_current_states \
+        "SELECT current_commit_id,value FROM actor_profile_realm_override_current_states \
          WHERE realm_id=$1 AND actor_profile_id=$2 FOR UPDATE",
     )
     .bind::<Text, _>(event_realm_id.as_str())
@@ -467,6 +294,13 @@ async fn commit_profile_realm_override_inner(
     .optional()
     .map_err(PersistenceError::database)?;
 
+    if enforce_authority && payload.expected_commit_id.as_ref().map(|id|id.as_str())
+        != existing.as_ref().map(|row|row.current_commit_id.as_str())
+    {
+        return Err(PersistenceError::Conflict(
+            "cas_conflict: profile override revision changed".into(),
+        ));
+    }
     let mut assertions = match existing {
         Some(row) => row
             .value
@@ -492,14 +326,6 @@ async fn commit_profile_realm_override_inner(
     if enforce_authority {
         let ordered = override_commit_order(conn, &event_realm_id, &assertions).await?;
         let folded_before = fold_override_display_state(&ordered)?;
-        if let Some(expected) = &payload.expected_state_digest {
-            if *expected != canonical_state_digest(&folded_before)? {
-                return Err(PersistenceError::Conflict(format!(
-                    "{}: expected_state_digest does not match folded actor_profile_realm_override state",
-                    ConflictCode::FailedPrecondition
-                )));
-            }
-        }
         payload
             .patch
             .apply(&folded_before)

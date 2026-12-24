@@ -97,9 +97,6 @@ fn utc_ms() -> u64 {
 impl DurableClock {
     fn check(&self, now: u64, physical: u64) -> Result<()> {
         match self.guard.check(now, physical) {
-            Ok(arkret_identifiers::hlc::HlcFutureDrift::SoftFail) => {
-                tracing::warn!(now, physical, "HLC ahead of UTC")
-            }
             Ok(_) => (),
             Err(error) => {
                 tracing::error!(%error,now,physical,"HLC writes suspended");

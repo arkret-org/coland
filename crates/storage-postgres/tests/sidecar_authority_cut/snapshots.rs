@@ -144,28 +144,10 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
     assert!(guard.prepare_handoff().await);
     guard.finish().await.unwrap();
     assert_eq!(head.realm_id, private_realm);
-    assert_eq!(head.history_basis.as_ref().unwrap().stream_ref, stream);
-    head.validate_purpose().unwrap();
-    let (exact, mut guard) = store
-        .owner_sidecar_history_by_ref(&reader, &realm, &stream, &head.snapshot_id, &station)
-        .await
-        .unwrap()
-        .expect("issued private head by reference");
-    assert!(guard.prepare_handoff().await);
-    guard.finish().await.unwrap();
-    assert_eq!(exact, head);
     assert!(
-        store
-            .owner_sidecar_history_by_ref(
-                &reader,
-                &realm,
-                &public_stream,
-                &head.snapshot_id,
-                &station
-            )
-            .await
-            .unwrap()
-            .is_none()
+        head.visible_stream_heads
+            .iter()
+            .any(|h| h.stream_ref == stream)
     );
     let attach_tx = &attach.authority_commit;
     let fact = attach_tx
@@ -199,10 +181,9 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
         .owner_sidecar_history_material(&reader, &stream, &station)
         .await
         .unwrap();
-    assert_eq!(
-        snapshot.purpose,
-        arkret_wire::RealmSnapshotPurpose::StreamHistory
-    );
+    assert!(coland_storage::signed_snapshot_matches_material(
+        &head, &snapshot
+    ));
     let foreign_snapshot = store
         .realm_state_snapshot_material_for_account(&project, &foreign)
         .await
@@ -268,7 +249,6 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
     );
     assert_eq!(private.window.next_position, 2);
     assert!(private.window.complete);
-    assert!(private.window.preview_only.is_none());
     assert!(private.additional_windows.is_empty());
     assert_eq!(private.current_stream_heads, snapshot.visible_stream_heads);
     assert_eq!(
@@ -394,7 +374,7 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
             delivered_heads:Vec::new(), selected_stream_refs:Some(vec![stream.clone()]),
         };
         let frozen = store.freeze_owner_sidecar_window(&reader, &bounded, &sign).await.unwrap().unwrap();
-        assert_eq!(frozen.window.preview_only, None);
+assert!(frozen.window.limited && frozen.window.complete);
         assert_eq!(frozen.committed_events.len(), 1);
         assert_eq!(frozen.committed_events[0].commit(), &next.authority_commit.commit);
         let frame_for=|frozen:&coland_storage::AccountRealmWindow, cursor:&str| arkret_models_collaboration::sync_frames::account_subscribe::RealmSyncEntry {
@@ -436,64 +416,20 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
         let tail = store.freeze_owner_sidecar_window(&reader, &continuation, &sign).await.unwrap().unwrap();
         assert_eq!(tail.committed_events.len(), 1);
         assert_eq!(tail.committed_events[0].commit(), &next.authority_commit.commit);
-        let basis = frozen.window.window_start_basis.unwrap();
-        let Some((history,mut guard)) = store
-            .owner_sidecar_history_by_ref(&reader, &realm, &stream, &basis.snapshot_ref, &station)
-            .await.unwrap() else {panic!("the window must retain its independently signed private history");};
-        assert!(guard.prepare_handoff().await);
-        guard.finish().await.unwrap();
-        assert!(coland_storage::signed_snapshot_matches_material(&history, &snapshot));
-        assert_eq!(publication.streams[0].0.window_start_basis.as_ref(),Some(&basis));
-        let (same_original, mut original_guard)=store.owner_sidecar_history_by_ref(
-            &reader,&realm,&stream,&basis.snapshot_ref,&station,
-        ).await.unwrap().expect("the owner's exact reserved original remains readable");
-        assert!(original_guard.prepare_handoff().await);
-        original_guard.finish().await.unwrap();
-        assert_eq!(same_original, history);
-        assert_eq!(history.snapshot_id, basis.snapshot_ref);
-        assert_eq!(history.realm_id, private_realm);
-        assert_eq!(history.governance_generation, frozen.governance_generation);
-        assert_eq!(history.purpose, arkret_wire::RealmSnapshotPurpose::StreamHistory);
-        history.validate_purpose().unwrap();
-        assert!(history.require_full_recovery().is_err());
-        assert!(store
-            .issued_realm_state_snapshot(&realm, &foreign, &basis.snapshot_ref, &station)
-            .await
-            .unwrap()
-            .is_none());
-        let signed_basis = history.history_basis.as_ref().unwrap();
-        assert_eq!(&signed_basis.account_id, controller);
-        assert_eq!(signed_basis.stream_ref, stream);
-        assert_eq!(signed_basis.anchor_position, attach.authority_commit.commit.stream_position);
-        assert_eq!(signed_basis.anchor_commit_ref, attach.authority_commit.commit.commit_id);
-        assert_eq!(basis.anchor_commit_ref, attach.authority_commit.commit.commit_id);
-        let refs = basis.accepted_dependency_refs.as_ref().unwrap();
-        assert_eq!(signed_basis.accepted_dependency_refs.as_slice(), refs.as_slice());
-        assert!(refs.is_empty());
+assert_eq!(frozen.current_stream_heads,complete.current_stream_heads);
+assert_eq!(frozen.current_state_entries,complete.current_state_entries);
+let (history,mut guard)=store.owner_sidecar_history_head(&reader,&realm,&stream,&station,&sign).await.unwrap().unwrap();
+assert!(guard.prepare_handoff().await);
+guard.finish().await.unwrap();
+assert_eq!(history.realm_id,private_realm);
+assert_ne!(head.snapshot_id,history.snapshot_id);
+assert_eq!(history.current_state_entries,frozen.current_state_entries);
+assert_eq!(history.visible_stream_heads,frozen.current_stream_heads);
         let (definition, _) = history.sidecar_history_definition().unwrap();
         assert_eq!(definition.event_id, create.authority_commit.event.event_id);
         assert_eq!(definition.commit_id, create.authority_commit.commit.commit_id);
         assert_eq!(definition.stream_ref, create.authority_commit.commit.stream_ref);
         assert_eq!(definition.stream_position, create.authority_commit.commit.stream_position);
-        let missing=arkret_wire::RealmSnapshotId::from_digest(arkret_canonical::sha256_bytes(b"unissued owner snapshot"));
-        assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&stream,&missing,&station).await.unwrap().is_none());
-        // Model a membership ABA between two reads. There is no new private
-        // commit and the final digest is identical, but the old frame is stale.
-        let old = publication.audience_state.as_ref().unwrap();
-        assert_eq!(old.realm_id, sidecar);
-        assert_eq!(old.governance_station_id, station);
-        {
-            use diesel_async::RunQueryDsl;
-            let mut conn = pool.get().await.unwrap();
-            let changed = diesel::sql_query("UPDATE sidecar_current_states SET audience_revision=audience_revision+2 WHERE sidecar_id=$1")
-                .bind::<diesel::sql_types::Text,_>(sidecar.as_str())
-                .execute(&mut *conn).await.unwrap();
-            assert_eq!(changed, 1);
-        }
-        let probe = store.owner_sidecar_audience(&reader, &stream, &station).await.unwrap().unwrap();
-        assert_eq!(probe.audience_revision, old.audience_revision + 2);
-        assert_eq!(probe.participant_authority_digest, old.participant_authority_digest);
-        assert!(store.guard_owner_sidecar_frame(publication,&reader,&realm,&station,&detail).await.is_err());
         let refresh = coland_storage::AccountRealmWindowRequest {
             delivered_heads: heads,
             window_cursor: format!("ak:cursor:{}", uuid::Uuid::now_v7().as_simple()),
@@ -502,7 +438,6 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
         let empty = store.freeze_owner_sidecar_window(&reader, &refresh, &sign).await.unwrap().unwrap();
         assert!(empty.committed_events.is_empty());
         let fresh = empty.owner_publication.as_ref().unwrap();
-        assert_eq!(fresh.audience_state.as_ref().unwrap().audience_revision, probe.audience_revision);
         let empty_detail = frame_for(&empty, &refresh.window_cursor);
         let mut lease = store.guard_owner_sidecar_frame(fresh,&reader,&realm,&station,&empty_detail).await.unwrap();
         assert!(lease.prepare_handoff().await);
@@ -513,13 +448,9 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
             arkret_models_kernel::objects::account_status::AccountStatus::Deactivated);
         management_append_status(&PgPersistenceStore::new(pool.clone()),&historical_station,&next_status).await;
         assert!(store.guard_owner_sidecar_frame(publication,&reader,&realm,&station,&detail).await.is_err());
-        assert!(store.owner_sidecar_audience(&reader, &stream, &station).await.is_err());
         assert!(store.guard_owner_sidecar_frame(fresh,&reader,&realm,&station,&empty_detail).await.is_err());
-        assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&stream,&basis.snapshot_ref,&station).await.is_err(),
-            "the same issued original becomes unavailable when the owner's active Account status ends");
-        assert!(store.owner_sidecar_history_by_ref(&reader,&realm,&stream,&missing,&station).await.is_err(),
-            "qualification also precedes looking up a missing original");
-        eprintln!("[owner-sidecar-history] window=delivered ordered=3 by_ref=verified unissued=unavailable continuation=covered deactivated=denied");
+assert!(store.owner_sidecar_history_head(&reader,&realm,&stream,&station,&sign).await.is_err());
+eprintln!("[owner-sidecar-history] window=delivered ordered=3 current=verified continuation=covered deactivated=denied");
 
     }).await;
 }

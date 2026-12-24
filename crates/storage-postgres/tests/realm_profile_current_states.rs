@@ -31,9 +31,9 @@ async fn family_current(
     realm: &arkret_wire::RealmId,
     family: &str,
 ) -> Current {
-    if family == "scope_read_receipt_policy" {
+    if family == "read_receipt_policy" {
         let mut conn = pool.get().await.unwrap();
-        return diesel::sql_query("SELECT current_commit_id,current_stream_position,value FROM scope_read_receipt_policy_current_states WHERE realm_id=$1")
+        return diesel::sql_query("SELECT current_commit_id,current_stream_position,value->'read_receipt_policy' AS value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings'")
             .bind::<Text,_>(realm.as_str()).get_result(&mut conn).await.unwrap();
     }
     let mut conn = pool.get().await.unwrap();
@@ -146,9 +146,9 @@ async fn read_receipt_policy_replacement_snapshot_replay_and_denial_share_the_pg
     ] {
         let request = next_request(
             &head,
-            arkret_wire::EventKind::ScopeReadReceiptPolicy,
+            arkret_wire::EventKind::RealmSettingsUpdate,
             &founder,
-            payload.clone(),
+            ordinary_realm::settings_update(&head, "read_receipt_policy", payload.clone()),
             head.commit.committed_at,
         );
         let request = Box::pin(ordinary_realm::source_request(&pool, request)).await;
@@ -158,7 +158,7 @@ async fn read_receipt_policy_replacement_snapshot_replay_and_denial_share_the_pg
                 .unwrap()
                 .event_inserted
         );
-        let row = family_current(&pool, &realm, "scope_read_receipt_policy").await;
+        let row = family_current(&pool, &realm, "read_receipt_policy").await;
         assert_eq!(row.value, payload);
         assert_eq!(
             row.current_commit_id,
@@ -188,7 +188,7 @@ async fn read_receipt_policy_replacement_snapshot_replay_and_denial_share_the_pg
                 matches!(
                     entry,
                     arkret_wire::CurrentState::Value {
-                        selector: arkret_wire::CurrentSelector::ScopeReadReceiptPolicy,
+                        selector: arkret_wire::CurrentSelector::RealmSettings,
                         ..
                     }
                 )
@@ -197,7 +197,7 @@ async fn read_receipt_policy_replacement_snapshot_replay_and_denial_share_the_pg
         assert_eq!(policies.len(), 1);
         assert!(
             matches!(policies[0], arkret_wire::CurrentState::Value {revision,value,..}
-            if revision.commit_id == request.authority_commit.commit.commit_id && revision.stream_position == request.authority_commit.commit.stream_position && *value == payload)
+            if revision.commit_id == request.authority_commit.commit.commit_id && revision.stream_position == request.authority_commit.commit.stream_position && value["read_receipt_policy"] == payload)
         );
         let count = commits(&pool, &realm).await;
         assert!(
@@ -207,13 +207,13 @@ async fn read_receipt_policy_replacement_snapshot_replay_and_denial_share_the_pg
                 .event_inserted
         );
         assert_eq!(
-            family_current(&pool, &realm, "scope_read_receipt_policy").await,
+            family_current(&pool, &realm, "read_receipt_policy").await,
             row
         );
         assert_eq!(commits(&pool, &realm).await, count);
         head = request.authority_commit;
     }
-    let before = family_current(&pool, &realm, "scope_read_receipt_policy").await;
+    let before = family_current(&pool, &realm, "read_receipt_policy").await;
     let count = commits(&pool, &realm).await;
     let outsider = Box::pin(ordinary_realm::human_profile::admit(
         &pool,
@@ -241,9 +241,9 @@ async fn read_receipt_policy_replacement_snapshot_replay_and_denial_share_the_pg
     ] {
         let request = next_request(
             &head,
-            arkret_wire::EventKind::ScopeReadReceiptPolicy,
+            arkret_wire::EventKind::RealmSettingsUpdate,
             &actor,
-            payload,
+            ordinary_realm::settings_update(&head, "read_receipt_policy", payload),
             head.commit.committed_at,
         );
         let request = Box::pin(ordinary_realm::source_request(&pool, request)).await;
@@ -257,7 +257,7 @@ async fn read_receipt_policy_replacement_snapshot_replay_and_denial_share_the_pg
                 .is_none()
         );
         assert_eq!(
-            family_current(&pool, &realm, "scope_read_receipt_policy").await,
+            family_current(&pool, &realm, "read_receipt_policy").await,
             before
         );
         assert_eq!(commits(&pool, &realm).await, count);

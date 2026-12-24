@@ -146,7 +146,7 @@ async fn verify_inbound_peer_http_signature_inner(
     if !req.headers().contains_key("signature") || !req.headers().contains_key("signature-input") {
         return Err(signature_error_with_code(
             "missing transport signature",
-            ErrorCode::HttpSignatureRequired,
+            ErrorCode::Unauthenticated,
         ));
     }
     let closed_peer_submit = is_closed_peer_submit(req.method().as_str(), req.uri().path());
@@ -358,7 +358,7 @@ fn federation_verification_error(
             // `signature_window_invalid`.
             signature_error_with_code(
                 format!("{label} signature window invalid: {error}"),
-                ErrorCode::SignatureWindowInvalid,
+                ErrorCode::AuthExpired,
             )
         }
         _ => signature_error(format!(
@@ -539,14 +539,14 @@ fn public_base_url_authority(state: &AppState) -> Option<String> {
 }
 
 fn signature_error(message: impl Into<String>) -> AppError {
-    signature_error_with_code(message, ErrorCode::HttpSignatureInvalid)
+    signature_error_with_code(message, ErrorCode::SignatureInvalid)
 }
 
 fn current_peer_key_error(message: impl Into<String>, closed_peer_submit: bool) -> AppError {
     let code = if closed_peer_submit {
         ErrorCode::SignatureInvalid
     } else {
-        ErrorCode::HttpSignatureInvalid
+        ErrorCode::SignatureInvalid
     };
     signature_error_with_code(message, code)
 }
@@ -637,7 +637,7 @@ mod tests {
             let expected = if closed {
                 ErrorCode::SignatureInvalid
             } else {
-                ErrorCode::HttpSignatureInvalid
+                ErrorCode::SignatureInvalid
             };
             let current_key = current_peer_key_error("private key-state reason", closed);
             let invalid_signature = federation_verification_error(
@@ -656,7 +656,7 @@ mod tests {
             "outer",
             true,
         );
-        assert_eq!(expired.code, ErrorCode::SignatureWindowInvalid);
+        assert_eq!(expired.code, ErrorCode::AuthExpired);
         assert_eq!(expired.http_status(), salvo::http::StatusCode::UNAUTHORIZED);
         assert_eq!(expired.message.as_ref(), FEDERATION_AUTH_FAILURE_MESSAGE);
     }

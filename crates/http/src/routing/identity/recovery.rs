@@ -24,8 +24,8 @@ use arkret_models_crypto::{
     RecoverySession as RecoverySessionState, RecoverySessionCreateRequestBody,
     RecoverySessionProofSubmitRequestBody, RecoverySessionProofSubmitResponseBody,
     RecoverySessionProofSummary as ProofSummary, RecoveryTranscriptProofBody, SecurityTransaction,
-    SecurityTransactionContinueRequestBody, SecurityTransactionCreateRequestBody,
-    TrustedRecoveryServiceProofBody, TrustedRecoveryServiceProofBodyWithSignature,
+    SecurityTransactionCreateRequestBody, TrustedRecoveryServiceProofBody,
+    TrustedRecoveryServiceProofBodyWithSignature,
 };
 use arkret_wire::{
     AccountId, AuthoritySetId, AuthoritySetPolicyKind, Base64UrlString as Challenge, DeviceId,
@@ -59,9 +59,7 @@ mod session_endpoints;
 pub(crate) use session_endpoints::validate_frozen_session_policy;
 use session_endpoints::*;
 mod security_transaction_endpoints;
-#[cfg(feature = "test-support")]
-pub(crate) use security_transaction_endpoints::execute_rotation_erase_for_test;
-pub(crate) use security_transaction_endpoints::sweep_rotation_worker;
+pub(crate) use security_transaction_endpoints::verify_device_revoke_approval;
 use security_transaction_endpoints::*;
 mod signatures;
 use signatures::*;
@@ -86,10 +84,6 @@ pub(super) fn self_protocol_router() -> Router {
         .push(
             Router::with_path("security-transactions/{transaction_id}")
                 .get(security_transaction_get),
-        )
-        .push(
-            Router::with_path("security-transactions/{transaction_id}/continue")
-                .post(security_transaction_continue),
         )
 }
 

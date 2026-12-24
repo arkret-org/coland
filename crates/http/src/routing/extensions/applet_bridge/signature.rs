@@ -131,37 +131,8 @@ pub(crate) async fn verify_self_service_grant_read(
     verify_self_service(state, req, false).await
 }
 
-/// Transport authentication for the three registered native manager archive
-/// operations only. The consuming storage unit still proves the exact current
-/// manager, full target actor, role and immutable target-source disclosure cut.
-pub(crate) async fn verify_native_backup_manager_service(
-    state: &AppState,
-    req: &mut Request,
-) -> Result<VerifiedAppletService, AppError> {
-    let operation =
-        arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
-            .filter(|operation| {
-                matches!(
-                *operation,
-                arkret_wire::ServiceOperationId::SelfKeysBackupReadListV1
-                    | arkret_wire::ServiceOperationId::SelfKeysBackupUnlockChallengeCommandIssueV1
-                    | arkret_wire::ServiceOperationId::SelfKeysBackupCommandUnlockV1
-            )
-            })
-            .ok_or_else(|| AppError::unauthenticated("Service native archive operation differs"))?;
-    if !crate::routing::identity::session_pop::request_matches_operation(req, operation) {
-        return Err(AppError::unauthenticated(
-            "Service native archive operation does not match its method and path",
-        ));
-    }
-    verify_self_service(
-        state,
-        req,
-        operation == arkret_wire::ServiceOperationId::SelfKeysBackupReadListV1,
-    )
-    .await
-}
-
+/// Authenticate the registered Applet Service. The receiving operation
+/// checks its authority over the requested Realm actor.
 async fn verify_self_service(
     state: &AppState,
     req: &mut Request,
@@ -726,19 +697,19 @@ fn applet_verification_error(error: HttpMessageVerificationError) -> AppError {
 /// machine discriminator, so each signature failure carries its own registered
 /// top-level code rather than a generic code plus a `reason` extension.
 pub(super) fn applet_signature_error_required(message: impl Into<String>) -> AppError {
-    crate::app_error!(HttpSignatureRequired, message)
+    crate::app_error!(Unauthenticated, message)
 }
 
 /// 401 `http_signature_invalid` — signature present but verification, digest,
 /// or source binding failed.
 pub(super) fn applet_signature_error_invalid(message: impl Into<String>) -> AppError {
-    crate::app_error!(HttpSignatureInvalid, message)
+    crate::app_error!(SignatureInvalid, message)
 }
 
 /// 401 `signature_window_invalid` — `created` / `expires` outside the freshness
 /// window.
 pub(super) fn applet_signature_error_window(message: impl Into<String>) -> AppError {
-    crate::app_error!(SignatureWindowInvalid, message)
+    crate::app_error!(AuthExpired, message)
 }
 
 #[cfg(test)]
@@ -782,9 +753,6 @@ mod delivery_freshness_tests {
             .validate(&input(100, 160), Some("sha-256=:abc=:"), 200)
             .unwrap_err();
         let problem = applet_verification_error(HttpMessageVerificationError::Policy(error));
-        assert_eq!(
-            problem.code,
-            coland_http::error::ErrorCode::SignatureWindowInvalid
-        );
+        assert_eq!(problem.code, coland_http::error::ErrorCode::AuthExpired);
     }
 }

@@ -8,7 +8,6 @@
 
 use arkret_identifiers::RealmId;
 use arkret_models_identity::actor_profile::ActorProfile;
-use arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload;
 use arkret_wire::{ActorProfileId, EventKind, ScopeRef};
 use coland_http::config::AppConfig;
 use coland_http::service;
@@ -175,7 +174,7 @@ async fn create_and_update_share_one_profile_and_a_patch_is_a_delta() {
         &state,
         &fixture,
         EventKind::ActorProfileUpdate,
-        json!({"actor_profile_id": profile_id, "patch": {"display_name": "Alice C."}}),
+        json!({"actor_profile_id": profile_id,"expected_commit_id":created["commit"]["commit_id"], "patch": {"display_name": "Alice C."}}),
     );
     let (status, updated) = post_profile_event(&state, &token, &update).await;
     assert_eq!(status, StatusCode::OK, "profile update: {updated}");
@@ -225,7 +224,7 @@ async fn create_and_update_share_one_profile_and_a_patch_is_a_delta() {
             &state,
             &fixture,
             EventKind::ActorProfileUpdate,
-            json!({"actor_profile_id": profile_id, "patch": patch}),
+            json!({"actor_profile_id": profile_id,"expected_commit_id":updated["commit"]["commit_id"], "patch": patch}),
         );
         let (status, body) = post_profile_event(&state, &token, &forbidden).await;
         assert!(status.is_client_error(), "{body}");
@@ -240,7 +239,7 @@ async fn create_and_update_share_one_profile_and_a_patch_is_a_delta() {
 }
 
 #[tokio::test]
-async fn a_stale_expected_state_digest_refuses_the_profile_update() {
+async fn a_stale_expected_commit_id_refuses_the_profile_update() {
     let state = coland_test_support::app_state(test_config());
     let fixture = PcrGenesisFixture::new(state.service_did());
     let token = account_session(&state, &fixture).await;
@@ -260,7 +259,7 @@ async fn a_stale_expected_state_digest_refuses_the_profile_update() {
         json!({
             "actor_profile_id": profile_id,
             "patch": {"display_name": "Bob B."},
-            "expected_state_digest": format!("sha256:{}", "0".repeat(64))
+        "expected_commit_id":arkret_wire::StreamCommitId::from_digest([0;32])
         }),
     );
     let (status, body) = post_profile_event(&state, &token, &stale).await;
@@ -279,7 +278,7 @@ async fn a_stale_expected_state_digest_refuses_the_profile_update() {
         json!({
             "actor_profile_id": profile_id,
             "patch": {"display_name": "Bob B."},
-            "expected_state_digest": ActorProfileUpdatePayload::state_digest(&current).unwrap()
+        "expected_commit_id":created["commit"]["commit_id"]
         }),
     );
     let (status, body) = post_profile_event(&state, &token, &guarded).await;

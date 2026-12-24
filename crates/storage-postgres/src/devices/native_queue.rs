@@ -147,7 +147,7 @@ async fn continuation(
     let cursor = arkret_server::cursor::Cursor::decode_for_purpose_at(token, now, &purpose)
         .map_err(|error| {
             cursor_error(
-                if error.error_code() == Some(arkret_wire::ErrorCode::CursorExpired) {
+                if error.error_code() == Some(arkret_wire::ErrorCode::StreamResyncRequired) {
                     "cursor_expired"
                 } else {
                     "cursor_integrity_invalid"

@@ -68,11 +68,10 @@ pub(super) async fn verify_ordinary_realm_bootstrap(
     let policy_event = submission
         .events
         .iter()
-        .find(|submitted| submitted.event.kind == EventKind::RealmPolicyBundle)
+        .find(|submitted| submitted.event.kind == EventKind::RealmSettingsUpdate)
         .expect("validated required policy slot");
     let policy: RealmPolicyBundlePayload = serde_json::from_value(
-        serde_json::to_value(&policy_event.event.payload)
-            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?,
+        policy_event.event.payload["settings"]["policy_components"].clone(),
     )
     .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
     policy
@@ -99,18 +98,10 @@ pub(super) async fn verify_ordinary_realm_bootstrap(
             "a parent_membership gate needs join_gate_from links the new Realm cannot have",
         ));
     }
-    let join_rule_event = submission
-        .events
-        .iter()
-        .find(|submitted| submitted.event.kind == EventKind::RealmJoinRule)
-        .expect("validated required join-rule slot");
     // join-policy.md §2: `restricted` and `knock_restricted` need at least one
     // automatic gate; with only hard gates they would admit the `public` set.
     if matches!(
-        join_rule_event
-            .event
-            .payload
-            .get("value")
+        policy_event.event.payload["settings"].get("join_rule")
             .and_then(serde_json::Value::as_str),
         Some("restricted" | "knock_restricted")
     ) && !gates.iter().any(|gate| {

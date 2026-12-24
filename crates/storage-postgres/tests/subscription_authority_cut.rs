@@ -46,9 +46,15 @@ async fn accepted_append_preserves_digest_policy_change_rebinds_and_missing_sour
     assert_ne!(before.listing, after.listing);
     let policy = ordinary_realm::next_request(
         &message.authority_commit,
-        EventKind::RealmHistoryAccess,
+        EventKind::RealmSettingsUpdate,
         head.event.actor_id.signing_principal_id().unwrap(),
-        serde_json::json!({"from":"all_history_for_current_members","to":"since_join"}),
+        coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
+            &pool,
+            &message.authority_commit,
+            "history_access",
+            serde_json::json!("since_join"),
+        )
+        .await,
         head.commit.committed_at,
     );
     let policy = Box::pin(ordinary_realm::source_request(&pool, policy)).await;
@@ -61,9 +67,15 @@ async fn accepted_append_preserves_digest_policy_change_rebinds_and_missing_sour
     assert_ne!(rebound.history_digest, after.history_digest);
     let reversal = ordinary_realm::next_request(
         &policy.authority_commit,
-        EventKind::RealmHistoryAccess,
+        EventKind::RealmSettingsUpdate,
         head.event.actor_id.signing_principal_id().unwrap(),
-        serde_json::json!({"from":"since_join","to":"all_history_for_current_members"}),
+        coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
+            &pool,
+            &policy.authority_commit,
+            "history_access",
+            serde_json::json!("all_history_for_current_members"),
+        )
+        .await,
         head.commit.committed_at,
     );
     let reversal = Box::pin(ordinary_realm::source_request(&pool, reversal)).await;
@@ -86,7 +98,7 @@ async fn accepted_append_preserves_digest_policy_change_rebinds_and_missing_sour
     );
     // Fault the stored source identity rather than inventing an accepted policy.
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("UPDATE realm_bootstrap_current_states SET current_commit_id=$2 WHERE realm_id=$1 AND state_family='realm_history_access'")
+    diesel::sql_query("UPDATE realm_bootstrap_current_states SET current_commit_id=$2 WHERE realm_id=$1 AND state_family='realm_settings'")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(StreamCommitId::from_digest([91;32]).as_str())
         .execute(&mut *conn).await.unwrap();
     drop(conn);

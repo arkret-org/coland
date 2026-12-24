@@ -94,10 +94,10 @@ pub fn operation_policy_reason_code(message: &str) -> (salvo::http::StatusCode, 
         )
     } else if message == "sidecar_create_denied" {
         (salvo::http::StatusCode::FORBIDDEN, "sidecar_create_denied")
-    } else if message == arkret_wire::ErrorCode::REALM_FROZEN {
+    } else if message == arkret_wire::ReasonCode::REALM_FROZEN {
         (
             salvo::http::StatusCode::FORBIDDEN,
-            arkret_wire::ErrorCode::REALM_FROZEN,
+            arkret_wire::ReasonCode::REALM_FROZEN,
         )
     } else if matches!(
         message,
@@ -223,7 +223,7 @@ async fn validate_one_operation_policy(
         validate_applet_registration_authz(state, operation).await?;
         validate_call_recording_start_policy(state, operation).await?;
         validate_moderation_event_policy(state, operation).await?;
-        validate_set_default_strand_policy(state, operation).await?;
+        // Settings permissions are checked per changed field under the authority lock.
         validate_realm_organization_policy(state, operation).await?;
         validate_audience_mention_operation_policy(state, operation).await?;
         validate_reaction_scope_policy(state, operation)?;

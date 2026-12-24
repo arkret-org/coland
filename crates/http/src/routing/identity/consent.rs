@@ -81,7 +81,7 @@ pub(crate) fn consent_error(error: coland_services::ServiceError) -> AppError {
         ServiceError::NotFound(_) => ErrorCode::NotFound,
         ServiceError::SchemaViolation(_) => ErrorCode::SchemaViolation,
         ServiceError::MlsApprovalShortfall(_) => ErrorCode::ClaimRequired,
-        ServiceError::UnsupportedEventKind(_) => ErrorCode::UnsupportedEventKind,
+        ServiceError::UnsupportedEventKind(_) => ErrorCode::Unsupported,
         ServiceError::Conflict(detail) => detail
             .split_once(':')
             .and_then(|(code, _)| ErrorCode::from_wire(code.trim()))

@@ -531,7 +531,7 @@ pub enum DeviceCheckpointIneligibility {
 /// Evaluate the complete live-authorization fence for one durable device
 /// verification checkpoint.
 ///
-/// Revocation and revocation-pending are represented by a non-active
+/// Revocation is represented by a non-active
 /// revocation gate and do not rewrite the orthogonal verification projection.
 /// Generation or exact-key mismatch prevents use of the former checkpoint;
 /// callers may separately project generation mismatch as `stale`.
@@ -882,11 +882,7 @@ impl RecoverySessionService {
 }
 
 pub use coland_storage::{
-    BackupSeriesEraseProgressRecord as BackupSeriesEraseProgressState, RecoveryUnitCommitWrite,
-    RevokeCommandTerminalWrite, RevokeProposalCommitWrite, RotationContinuationWrite,
-    RotationPointerSwitchWrite, RotationUploadCommitWrite, SecurityTransactionRecord,
-    SecurityTransactionStepAttemptRecord as SecurityTransactionStepAttemptState,
-    SecurityTransactionStepOutcomeRecord as SecurityTransactionStepOutcomeState,
+    SeriesEraseWrite, DeviceRevokeWrite, RecoveryUnitCommitWrite, SecurityTransactionRecord,
 };
 
 #[async_trait]
@@ -980,71 +976,19 @@ pub trait SecurityTransactionPort: Send + Sync {
         )
         .into())
     }
-    async fn commit_revoke_proposal(
+    async fn erase_superseded_series(&self, write: SeriesEraseWrite) -> ServiceResult<()>;
+    async fn commit_device_revoke(
         &self,
-        write: RevokeProposalCommitWrite,
+        write: DeviceRevokeWrite,
     ) -> ServiceResult<arkret_wire::StreamCommit>;
-    async fn commit_revoke_command_terminal(
-        &self,
-        write: RevokeCommandTerminalWrite,
-    ) -> ServiceResult<SecurityTransactionRecord>;
-    async fn create(
-        &self,
-        transaction: SecurityTransactionRecord,
-    ) -> ServiceResult<SecurityTransactionRecord>;
     async fn transaction(
         &self,
         transaction_id: &str,
     ) -> ServiceResult<Option<SecurityTransactionRecord>>;
-    async fn save(&self, transaction: SecurityTransactionRecord) -> ServiceResult<()>;
-    async fn rotations_awaiting_worker(&self, limit: u32) -> ServiceResult<Vec<String>>;
-    async fn commit_rotation_upload(
-        &self,
-        write: RotationUploadCommitWrite,
-    ) -> ServiceResult<SecurityTransactionRecord>;
-    async fn commit_rotation_pointer_switch(
-        &self,
-        write: RotationPointerSwitchWrite,
-    ) -> ServiceResult<SecurityTransactionRecord>;
-    async fn commit_rotation_continuation(
-        &self,
-        write: RotationContinuationWrite,
-    ) -> ServiceResult<SecurityTransactionRecord>;
-    async fn step_outcome(
-        &self,
-        transaction_id: &str,
-        step: arkret_models_crypto::security_transaction::SecurityTransactionStep,
-    ) -> ServiceResult<Option<SecurityTransactionStepOutcomeState>>;
-    async fn step_attempt(
-        &self,
-        transaction_id: &str,
-        step: arkret_models_crypto::security_transaction::SecurityTransactionStep,
-    ) -> ServiceResult<Option<SecurityTransactionStepAttemptState>>;
-    async fn begin_step(
-        &self,
-        attempt: SecurityTransactionStepAttemptState,
-    ) -> ServiceResult<SecurityTransactionStepAttemptState>;
-    async fn accept_step(
-        &self,
-        transaction: SecurityTransactionRecord,
-        outcome: SecurityTransactionStepOutcomeState,
-    ) -> ServiceResult<SecurityTransactionStepOutcomeState>;
     async fn commit_recovery_unit(
         &self,
         write: RecoveryUnitCommitWrite,
     ) -> ServiceResult<SecurityTransactionRecord>;
-    async fn backup_erase_progress(
-        &self,
-        transaction_id: &str,
-    ) -> ServiceResult<Option<BackupSeriesEraseProgressState>>;
-    async fn begin_backup_erase(
-        &self,
-        progress: BackupSeriesEraseProgressState,
-    ) -> ServiceResult<BackupSeriesEraseProgressState>;
-    async fn update_backup_erase(
-        &self,
-        progress: BackupSeriesEraseProgressState,
-    ) -> ServiceResult<BackupSeriesEraseProgressState>;
 }
 
 #[derive(Clone)]
@@ -1155,55 +1099,21 @@ impl SecurityTransactionService {
         Self { transactions }
     }
 
-    pub async fn commit_revoke_proposal(
+    pub async fn erase_superseded_series(&self, write: SeriesEraseWrite) -> ServiceResult<()> {
+        self.transactions.erase_superseded_series(write).await
+    }
+    pub async fn commit_device_revoke(
         &self,
-        write: RevokeProposalCommitWrite,
+        write: DeviceRevokeWrite,
     ) -> ServiceResult<arkret_wire::StreamCommit> {
-        self.transactions.commit_revoke_proposal(write).await
+        self.transactions.commit_device_revoke(write).await
     }
 
-    pub async fn commit_revoke_command_terminal(
-        &self,
-        write: RevokeCommandTerminalWrite,
-    ) -> ServiceResult<SecurityTransactionRecord> {
-        self.transactions
-            .commit_revoke_command_terminal(write)
-            .await
-    }
 
-    pub async fn rotations_awaiting_worker(&self, limit: u32) -> ServiceResult<Vec<String>> {
-        self.transactions.rotations_awaiting_worker(limit).await
-    }
 
-    pub async fn commit_rotation_upload(
-        &self,
-        write: RotationUploadCommitWrite,
-    ) -> ServiceResult<SecurityTransactionRecord> {
-        self.transactions.commit_rotation_upload(write).await
-    }
 
-    pub async fn commit_rotation_pointer_switch(
-        &self,
-        write: RotationPointerSwitchWrite,
-    ) -> ServiceResult<SecurityTransactionRecord> {
-        self.transactions
-            .commit_rotation_pointer_switch(write)
-            .await
-    }
 
-    pub async fn commit_rotation_continuation(
-        &self,
-        write: RotationContinuationWrite,
-    ) -> ServiceResult<SecurityTransactionRecord> {
-        self.transactions.commit_rotation_continuation(write).await
-    }
 
-    pub async fn create(
-        &self,
-        transaction: SecurityTransactionRecord,
-    ) -> ServiceResult<SecurityTransactionRecord> {
-        self.transactions.create(transaction).await
-    }
 
     pub async fn transaction(
         &self,
@@ -1212,40 +1122,10 @@ impl SecurityTransactionService {
         self.transactions.transaction(transaction_id).await
     }
 
-    pub async fn save(&self, transaction: SecurityTransactionRecord) -> ServiceResult<()> {
-        self.transactions.save(transaction).await
-    }
 
-    pub async fn step_outcome(
-        &self,
-        transaction_id: &str,
-        step: arkret_models_crypto::security_transaction::SecurityTransactionStep,
-    ) -> ServiceResult<Option<SecurityTransactionStepOutcomeState>> {
-        self.transactions.step_outcome(transaction_id, step).await
-    }
 
-    pub async fn step_attempt(
-        &self,
-        transaction_id: &str,
-        step: arkret_models_crypto::security_transaction::SecurityTransactionStep,
-    ) -> ServiceResult<Option<SecurityTransactionStepAttemptState>> {
-        self.transactions.step_attempt(transaction_id, step).await
-    }
 
-    pub async fn begin_step(
-        &self,
-        attempt: SecurityTransactionStepAttemptState,
-    ) -> ServiceResult<SecurityTransactionStepAttemptState> {
-        self.transactions.begin_step(attempt).await
-    }
 
-    pub async fn accept_step(
-        &self,
-        transaction: SecurityTransactionRecord,
-        outcome: SecurityTransactionStepOutcomeState,
-    ) -> ServiceResult<SecurityTransactionStepOutcomeState> {
-        self.transactions.accept_step(transaction, outcome).await
-    }
 
     pub async fn commit_recovery_unit(
         &self,
@@ -1254,28 +1134,9 @@ impl SecurityTransactionService {
         self.transactions.commit_recovery_unit(write).await
     }
 
-    pub async fn backup_erase_progress(
-        &self,
-        transaction_id: &str,
-    ) -> ServiceResult<Option<BackupSeriesEraseProgressState>> {
-        self.transactions
-            .backup_erase_progress(transaction_id)
-            .await
-    }
 
-    pub async fn begin_backup_erase(
-        &self,
-        progress: BackupSeriesEraseProgressState,
-    ) -> ServiceResult<BackupSeriesEraseProgressState> {
-        self.transactions.begin_backup_erase(progress).await
-    }
 
-    pub async fn update_backup_erase(
-        &self,
-        progress: BackupSeriesEraseProgressState,
-    ) -> ServiceResult<BackupSeriesEraseProgressState> {
-        self.transactions.update_backup_erase(progress).await
-    }
+
 }
 
 #[async_trait]
@@ -3091,10 +2952,10 @@ mod tests {
             Err(DeviceCheckpointIneligibility::LifecycleNotActive),
         );
 
-        let mut revocation_pending = live_checkpoint_facts();
-        revocation_pending.revocation_gate_active = false;
+        let mut closed_gate = live_checkpoint_facts();
+        closed_gate.revocation_gate_active = false;
         assert_eq!(
-            evaluate_device_checkpoint_live_eligibility(revocation_pending),
+            evaluate_device_checkpoint_live_eligibility(closed_gate),
             Err(DeviceCheckpointIneligibility::RevocationGateNotActive),
         );
     }

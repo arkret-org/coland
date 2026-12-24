@@ -70,7 +70,7 @@ fn validate_handoff_admission(
     // Keep absent/invalid mandatory new-admission material a schema failure.
     request.handoff.validate_shape().map_err(refused)?;
     let source = &request.private_state;
-    let management = arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest {
+    let management = arkret_models_kernel::authority_commit::PrivateHandoffManifest {
         realm_id: source.realm_id.clone(),
         governance_generation: source.governance_generation,
         final_stream_heads_digest: source.final_stream_heads_digest.clone(),

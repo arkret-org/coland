@@ -173,10 +173,10 @@ pub(crate) async fn apply_cross_object_redaction(
         }
         // Shared by the governing transaction and verified replica replay.
         diesel::sql_query(
-            "UPDATE realm_set_default_strand_current_states
-            SET value=jsonb_build_object('default_strand_id',NULL),current_commit_id=$3,
+            "UPDATE realm_bootstrap_current_states
+            SET value=jsonb_set(value,'{default_strand_id}','null'::jsonb),current_commit_id=$3,
                 current_stream_position=$4,updated_at=$5
-            WHERE realm_id=$1 AND value->>'default_strand_id'=$2 AND current_stream_position<$4",
+            WHERE realm_id=$1 AND state_family='realm_settings' AND value->>'default_strand_id'=$2 AND current_stream_position<$4",
         )
         .bind::<Text, _>(event_realm_id.as_str())
         .bind::<Text, _>(&target)

@@ -46,16 +46,14 @@ fn watch(
     discussion: &ordinary_realm::Discussion,
     previous: &coland_storage::AuthorityCommitTransaction,
     level: Value,
-    expected: Option<Value>,
+    expected: Option<arkret_wire::StreamCommitId>,
     offset: i64,
 ) -> coland_storage::EventCommitRequest {
     let mut payload = json!({
         "strand_id": discussion.strand_id,
         "level": level,
     });
-    if let Some(expected) = expected {
-        payload["expected_value"] = expected;
-    }
+    payload["expected_commit_id"] = json!(expected);
     ordinary_realm::next_request(
         previous,
         arkret_wire::EventKind::StrandWatchSet,
@@ -131,7 +129,7 @@ async fn fanout_basis_reads_committed_membership_strand_and_watch_currents() {
         &discussion,
         &all.authority_commit,
         Value::Null,
-        Some(json!({ "level": "all" })),
+        Some(all.authority_commit.commit.commit_id.clone()),
         31,
     );
     let cleared = Box::pin(ordinary_realm::source_request(&pool, cleared)).await;

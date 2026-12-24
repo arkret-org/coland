@@ -6,17 +6,9 @@ use arkret_canonical::Timestamp;
 use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RevokeCommandDecision {
-    Pending,
-    Rejected,
-    Accepted,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PcrDeviceLifecycle {
     Revoked,
     GenerationFenced,
-    RevocationPending,
     Expired,
     Active,
     NotYetEffective,
@@ -27,17 +19,14 @@ pub(crate) enum PcrDeviceLifecycle {
 pub(crate) fn fold_confirmed_device_status(
     authorization: &DeviceAuthorizePayload,
     current_generation: u64,
-    proposals: &[RevokeCommandDecision],
+    revoked: bool,
     now: Timestamp,
 ) -> PcrDeviceLifecycle {
-    if proposals.contains(&RevokeCommandDecision::Accepted) {
+    if revoked {
         return PcrDeviceLifecycle::Revoked;
     }
     if authorization.authorized_device_generation != current_generation {
         return PcrDeviceLifecycle::GenerationFenced;
-    }
-    if proposals.contains(&RevokeCommandDecision::Pending) {
-        return PcrDeviceLifecycle::RevocationPending;
     }
     if authorization
         .expires_at
@@ -93,60 +82,26 @@ mod tests {
         let mut payload = authorization();
         let start = payload.not_before;
         let cut = start - jiff::SignedDuration::from_secs(4);
-        let status = |p: &DeviceAuthorizePayload| fold_confirmed_device_status(p, 1, &[], cut);
+        let status = |p: &DeviceAuthorizePayload| fold_confirmed_device_status(p, 1, false, cut);
         assert_eq!(status(&payload), PcrDeviceLifecycle::Active);
         payload.not_before = start + jiff::SignedDuration::from_millis(1);
         assert_eq!(status(&payload), PcrDeviceLifecycle::NotYetEffective);
         payload.not_before = start;
         payload.expires_at = Some(start + jiff::SignedDuration::from_secs(1));
         assert_eq!(
-            fold_confirmed_device_status(&payload, 1, &[], payload.expires_at.unwrap()),
+            fold_confirmed_device_status(&payload, 1, false, payload.expires_at.unwrap()),
             PcrDeviceLifecycle::Expired
         );
     }
 
     #[test]
-    fn accepted_revoke_wins_even_with_another_pending_dot() {
+    fn committed_revoke_is_terminal_even_after_generation_changes() {
         let now = "2026-09-24T00:00:00Z".parse().unwrap();
-        assert_eq!(
-            fold_confirmed_device_status(
-                &authorization(),
-                2,
-                &[
-                    RevokeCommandDecision::Rejected,
-                    RevokeCommandDecision::Pending,
-                    RevokeCommandDecision::Accepted,
-                ],
-                now,
-            ),
-            PcrDeviceLifecycle::Revoked
-        );
-    }
-
-    #[test]
-    fn rejected_dot_does_not_clear_another_pending_dot() {
-        let now = "2026-09-24T00:00:00Z".parse().unwrap();
-        let authorization = authorization();
-        assert_eq!(
-            fold_confirmed_device_status(
-                &authorization,
-                1,
-                &[
-                    RevokeCommandDecision::Rejected,
-                    RevokeCommandDecision::Pending,
-                ],
-                now,
-            ),
-            PcrDeviceLifecycle::RevocationPending
-        );
-        assert_eq!(
-            fold_confirmed_device_status(
-                &authorization,
-                1,
-                &[RevokeCommandDecision::Rejected],
-                now,
-            ),
-            PcrDeviceLifecycle::Active
-        );
+        for generation in [1, 2] {
+            assert_eq!(
+                fold_confirmed_device_status(&authorization(), generation, true, now),
+                PcrDeviceLifecycle::Revoked
+            );
+        }
     }
 }

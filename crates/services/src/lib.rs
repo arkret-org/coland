@@ -131,7 +131,7 @@ impl ServiceError {
     pub fn protocol(code: arkret_wire::ErrorCode, detail: impl std::fmt::Display) -> Self {
         match code {
             arkret_wire::ErrorCode::SchemaViolation => Self::SchemaViolation(detail.to_string()),
-            arkret_wire::ErrorCode::UnsupportedEventKind => {
+            arkret_wire::ErrorCode::Unsupported => {
                 Self::UnsupportedEventKind(detail.to_string())
             }
             code => Self::Conflict(format!("{}: {detail}", code.as_str())),

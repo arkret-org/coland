@@ -176,7 +176,7 @@ pub(super) async fn account_response(
             }
             Err(SyncCursorError::Expired) => {
                 coland_http::error::render_error_code(
-                    coland_http::error::ErrorCode::CursorExpired,
+                    coland_http::error::ErrorCode::StreamResyncRequired,
                     res,
                     "cursor has expired",
                 );
@@ -184,7 +184,7 @@ pub(super) async fn account_response(
             }
             Err(SyncCursorError::Invalid(message)) => {
                 coland_http::error::render_error_code(
-                    coland_http::error::ErrorCode::CursorInvalid,
+                    coland_http::error::ErrorCode::InvalidRequest,
                     res,
                     message,
                 );
@@ -192,7 +192,7 @@ pub(super) async fn account_response(
             }
             Err(SyncCursorError::Mismatch(message)) | Err(SyncCursorError::Integrity(message)) => {
                 coland_http::error::render_error_code(
-                    coland_http::error::ErrorCode::CursorIntegrityInvalid,
+                    coland_http::error::ErrorCode::StreamResyncRequired,
                     res,
                     message,
                 );
@@ -200,7 +200,7 @@ pub(super) async fn account_response(
             }
             Err(SyncCursorError::Revoked) => {
                 coland_http::error::render_error_code(
-                    coland_http::error::ErrorCode::CursorExpired,
+                    coland_http::error::ErrorCode::StreamResyncRequired,
                     res,
                     "cursor has expired",
                 );
@@ -770,7 +770,7 @@ pub(crate) fn account_checkpoint_frame(
     cursor: Option<String>,
 ) -> arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame {
     arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame {
-        sidecar_windows:None,sidecar_admissions:None,realm_list: None,
+        sidecar_windows:None,realm_list: None,
         realm_list_changes: None,
         realm_invalidations: None,
         baseline: None,
@@ -791,7 +791,7 @@ pub(crate) fn account_catchup_complete_frame(
     cursor: Option<String>,
 ) -> arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame {
     arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame {
-        sidecar_windows:None,sidecar_admissions:None,realm_list: None,
+        sidecar_windows:None,realm_list: None,
         realm_list_changes: None,
         realm_invalidations: None,
         baseline: None,
@@ -818,7 +818,7 @@ pub(crate) fn delta_is_empty(
 ) -> bool {
     if response.kind != arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrameKind::Delta
         || response.realm_list.is_some() || response.realm_list_changes.is_some()
-        || response.sidecar_admissions.is_some() || response.sidecar_windows.is_some()
+        || response.sidecar_windows.is_some()
         || response.realm_invalidations.as_ref().is_some_and(|items| !items.is_empty())
         || response.baseline.is_some() { return false; }
     response.account_data.as_ref().is_none_or(|data| {
@@ -990,24 +990,24 @@ pub(crate) fn render_account_cursor_error(
             message,
         ),
         SyncCursorError::Expired => coland_http::error::render_error_code(
-            coland_http::error::ErrorCode::CursorExpired,
+            coland_http::error::ErrorCode::StreamResyncRequired,
             res,
             &format!("{context} cursor has expired"),
         ),
         SyncCursorError::Invalid(message) => coland_http::error::render_error_code(
-            coland_http::error::ErrorCode::CursorInvalid,
+            coland_http::error::ErrorCode::InvalidRequest,
             res,
             message,
         ),
         SyncCursorError::Mismatch(message) | SyncCursorError::Integrity(message) => {
             coland_http::error::render_error_code(
-                coland_http::error::ErrorCode::CursorIntegrityInvalid,
+                coland_http::error::ErrorCode::StreamResyncRequired,
                 res,
                 message,
             )
         }
         SyncCursorError::Revoked => coland_http::error::render_error_code(
-            coland_http::error::ErrorCode::CursorExpired,
+            coland_http::error::ErrorCode::StreamResyncRequired,
             res,
             &format!("{context} cursor has expired"),
         ),
@@ -1051,7 +1051,6 @@ fn account_reconnect_control_frame(
     };
     arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame {
         sidecar_windows: None,
-        sidecar_admissions: None,
         kind,
         cursor,
         baseline: None,

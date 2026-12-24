@@ -1304,7 +1304,6 @@ mod consent_proof_tests {
                 audience: Some(Audience::Single(state.service_id().to_owned())),
                 proof_purpose: None,
                 signature: Some("A".repeat(86)),
-                jws: None,
             },
             reason: None,
             expires_at: None,
@@ -1314,7 +1313,6 @@ mod consent_proof_tests {
             .unsigned_signature_binding_bytes(&request.signature.unsigned())
             .unwrap();
         let signing_key = arkret_test_kit::keys::development_signing_key(&verification_method);
-        request.signature.jws = None;
         request.signature.payload_digest = None;
         request.signature.signature = Some(arkret_canonical::base64url_encode(
             ed25519_dalek::Signer::sign(&signing_key, &binding).to_bytes(),
@@ -1419,7 +1417,6 @@ mod consent_proof_tests {
         let binding = body
             .unsigned_signature_binding_bytes(&body.signature.unsigned())
             .unwrap();
-        body.signature.jws = None;
         body.signature.payload_digest = None;
         body.signature.signature = Some(arkret_canonical::base64url_encode(
             ed25519_dalek::Signer::sign(&ed25519_dalek::SigningKey::from_bytes(&seed), &binding)
@@ -1769,9 +1766,6 @@ mod consent_proof_tests {
         assert!(current[0].commit.stream_position > revision.stream_position);
     }
 
-    /// Commit the real SecurityRotation proposal and accepted terminal. The
-    /// prepared replacement backup/pointer are signed native material; this
-    /// test stops at the revoke decision, before later backup-rotation steps.
     async fn revoke_original_device(
         state: &AppState,
         fixture: &coland_test_support::pcr_genesis::PcrGenesisFixture,
@@ -1779,63 +1773,9 @@ mod consent_proof_tests {
         authorizer: &coland_test_support::pcr_genesis::AcceptedDevice,
         source: &arkret_wire::StreamCommit,
     ) {
-        use arkret_models_crypto::security_transaction::*;
-        use arkret_models_crypto::{BackupKind, KeyBackup};
-        use arkret_models_kernel::events_payloads::key_backup::{
-            ControllerBackupTrustAnchor, UnsignedKeyBackupActiveSeries,
-        };
-        use arkret_wire::{BackupId, BackupSeriesId, Base64UrlString, TransactionId};
-        use coland_storage::{
-            RevokeCommandTerminalWrite, RevokeProposalCommitWrite, SecurityTransactionRecord,
-            SecurityTransactionStepOutcomeRecord,
-        };
-        use ed25519_dalek::Signer as _;
         let at = arkret_canonical::normalize_timestamp_canonical(now());
         let account = &fixture.history.account;
         let authorizing_device = DeviceId::new(authorizer.authorization.device_id.clone()).unwrap();
-        let new_series =
-            BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
-        let previous_series =
-            BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
-        let key = ed25519_dalek::SigningKey::from_bytes(&authorizer.signing_seed);
-        let mut envelope: KeyBackup = serde_json::from_value(json!({
-            "backup_id":format!("ak:backup:{}",uuid::Uuid::now_v7()),
-            "actor_id":arkret_wire::ActorId::account(account.clone()),
-            "backup_version":"kb_1","created_at":arkret_canonical::format_timestamp_canonical(at),
-            "series_id":new_series,"series_sequence":0,
-            "encryption":{"recipient_kind":"secret_storage_key","recipient_key_ref":"backup-key","aead":{"name":"xchacha20_poly1305","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-            "contents":[{"item_kind":"recovery_key_share","secret_id":"share"}],
-            "ciphertext":"AAAA",
-            "signature_proof":{"device_id":authorizing_device,"verification_method":authorizer.verification_method,
-                "signature_algorithm":"Ed25519","signature":"AAAA",
-                "device_authorize_event_id":authorizer.authorization.authorization_ref.event_id}
-        })).unwrap();
-        envelope.signature_proof.signature =
-            Base64UrlString::new(arkret_canonical::base64url_encode(
-                key.sign(&envelope.signing_payload_bytes().unwrap())
-                    .to_bytes(),
-            ))
-            .unwrap();
-        let unsigned = UnsignedKeyBackupActiveSeries::new(
-            arkret_wire::ActorId::account(account.clone()),
-            BackupKind::SecretStorage,
-            new_series.clone(),
-            1,
-            vec![previous_series.clone()],
-            source.commit_id.clone(),
-            at,
-            authorizer.verification_method.clone(),
-            ControllerBackupTrustAnchor {
-                authorize_event_id: authorizer.authorization.authorization_ref.event_id.clone(),
-                generation_ref: 1,
-            },
-        )
-        .unwrap();
-        let signature = Base64UrlString::new(arkret_canonical::base64url_encode(
-            key.sign(&unsigned.signing_payload_bytes().unwrap())
-                .to_bytes(),
-        ))
-        .unwrap();
         let sign = |kind: EventKind, payload: Value| {
             let mut event = arkret_wire::test_support::raw_event_at(
                 kind.as_str(),
@@ -1854,68 +1794,11 @@ mod consent_proof_tests {
                 authorizer.signing_seed,
             )
         };
-        let pointer = sign(
-            EventKind::KeyBackupActiveSeries,
-            serde_json::to_value(unsigned.attach_signature(signature).unwrap()).unwrap(),
-        );
         let revoke = sign(
             EventKind::DeviceRevoke,
             json!({"device_id":revoked_id,
-            "revoked_by":authorizing_device,"revoked_at":arkret_canonical::format_timestamp_canonical(at),"reason":"security_rotation"}),
+            "revoked_by":authorizing_device,"revoked_at":arkret_canonical::format_timestamp_canonical(at),"reason":"device_lost"}),
         );
-        let unit = |event| {
-            PreparedEventUnit::new(
-                arkret_canonical::DigestSuite::Sha256,
-                EventAdmissionSubmission::new(event),
-            )
-            .unwrap()
-        };
-        let request = SecurityRotationTransactionCreateRequestBody::from_prepared_rotations(
-            TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
-            account.clone(),
-            authorizing_device,
-            at + jiff::SignedDuration::from_hours(1),
-            unit(revoke.clone()),
-            Hash::new(arkret_canonical::sha256_digest(b"new-secret")).unwrap(),
-            vec![BackupRotationPlan {
-                binding: BackupRotationBinding {
-                    backup_kind: BackupRotationKind::SecretStorage,
-                    previous_series_id: previous_series,
-                    new_series_id: new_series,
-                    new_backups: vec![BackupObjectRef {
-                        backup_id: envelope.backup_id.clone(),
-                        ciphertext_digest: envelope.ciphertext_digest.clone(),
-                    }],
-                    active_series_event_id: pointer.event_id.clone(),
-                    old_backups: vec![BackupObjectRef {
-                        backup_id: BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7()))
-                            .unwrap(),
-                        ciphertext_digest: Hash::new(arkret_canonical::sha256_digest(
-                            b"old-backup",
-                        ))
-                        .unwrap(),
-                    }],
-                },
-                new_backup_envelopes: vec![envelope],
-                active_series_unit: unit(pointer),
-            }],
-        )
-        .unwrap();
-        let (mut resource, canonical_request) =
-            SecurityTransactionCreateRequestBody::SecurityRotation(
-                coland_test_support::approve_test_rotation(request),
-            )
-            .into_rotation_resource(at)
-            .unwrap();
-        let transaction_id = resource.transaction_id().clone();
-        state
-            .security_transactions()
-            .create(SecurityTransactionRecord {
-                resource: resource.clone(),
-                canonical_request: canonical_request.clone(),
-            })
-            .await
-            .unwrap();
         let method = arkret_wire::DidUrl::new(
             crate::routing::federation::federation_service_signature_key_id(
                 state.service_did().as_str(),
@@ -1934,70 +1817,11 @@ mod consent_proof_tests {
             .await
             .unwrap();
         let covering = transaction.commit.clone();
-        let SecurityTransaction::SecurityRotation(rotation) = &mut resource else {
-            panic!("Rotation create returned a Recovery completion")
-        };
-        rotation.revoke_proposal = Some(SecurityRotationRevokeProposal {
-            proposal_event_id: revoke.event_id.clone(),
-            covering_commit_id: covering.commit_id.clone(),
-        });
-        state
-            .security_transactions()
-            .commit_revoke_proposal(RevokeProposalCommitWrite {
-                transaction: SecurityTransactionRecord {
-                    resource,
-                    canonical_request,
-                },
-                commit: transaction,
-                queued_at: at,
-            })
-            .await
-            .unwrap();
-        let mut accepted = state
-            .security_transactions()
-            .transaction(transaction_id.as_str())
-            .await
-            .unwrap()
-            .unwrap();
-        accepted
-            .rotation_mut()
-            .unwrap()
-            .accepted_steps
-            .push(AcceptedSecurityTransactionStep {
-                acceptor: SecurityTransactionAcceptor::Principal {
-                    principal_id: state.service_core_id(),
-                },
-                accepted_at: at,
-            });
-        accepted.rotation_mut().unwrap().revoke_command_outcome =
-            Some(SecurityRotationRevokeCommandOutcome {
-                proposal_event_id: revoke.event_id,
-                covering_commit_id: covering.commit_id,
-                outcome: SecurityRotationRevokeCommandDecision::Accepted,
-                decided_at: at,
-            });
-        state
-            .security_transactions()
-            .commit_revoke_command_terminal(RevokeCommandTerminalWrite {
-                step_outcome: Some(SecurityTransactionStepOutcomeRecord {
-                    transaction_id: accepted.resource.transaction_id().to_string(),
-                    step: SecurityTransactionStep::Revoke,
-                    canonical_request: b"revoke-worker-request".to_vec(),
-                    response: serde_json::to_value(&accepted.resource).unwrap(),
-                    participant_outcome: None,
-                }),
-                transaction: accepted,
-            })
-            .await
-            .unwrap();
-        assert_ne!(
-            state
-                .device_credentials()
-                .pcr_device_admission(account, revoked_id, now())
-                .await
-                .unwrap(),
-            arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-        );
+        state.security_transactions().commit_device_revoke(coland_storage::DeviceRevokeWrite {
+            approval: coland_test_support::approve_device_revoke(account, &authorizing_device, &revoke),
+            commit: transaction,
+            queued_at: at,
+        }).await.unwrap();
     }
 
     #[tokio::test]
@@ -2644,7 +2468,6 @@ mod consent_proof_tests {
             audience: Some(Audience::Single(state.service_id().to_owned())),
             proof_purpose: None,
             signature: Some("A".repeat(86)),
-            jws: None,
         }
     }
 
@@ -2688,7 +2511,6 @@ mod consent_proof_tests {
         let binding = body
             .unsigned_proof_binding_bytes(&proof.unsigned())
             .unwrap();
-        body.proofs[0].jws = None;
         body.proofs[0].payload_digest = None;
         body.proofs[0].signature = Some(arkret_canonical::base64url_encode(
             ed25519_dalek::Signer::sign(signing_key, &binding).to_bytes(),
@@ -2697,7 +2519,7 @@ mod consent_proof_tests {
     }
 
     fn assert_rejected_proof(error: &AppError) {
-        assert_eq!(error.code, ErrorCode::ParamInvalid);
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
         assert_eq!(
             error.reason_code.as_deref(),
             Some(arkret_wire::ReasonCode::PROOF_INVALID)
@@ -2729,7 +2551,6 @@ mod consent_proof_tests {
         let binding = b"MIMI current device proof revocation regression";
         let mut proof = unsigned_request_proof(&state, &fixture.history.device_verification_method);
         proof.payload_digest = Some(Hash::new(arkret_canonical::sha256_digest(binding)).unwrap());
-        proof.jws = None;
         proof.payload_digest = None;
         proof.signature = Some(arkret_canonical::base64url_encode(
             ed25519_dalek::Signer::sign(
@@ -2747,8 +2568,6 @@ mod consent_proof_tests {
         verify_mimi_operation_proof(&state, binding, &proof, signer(), "MIMI test")
             .await
             .unwrap();
-        // Exercise the real durable terminal gate. The complete SecurityRotation
-        // ceremony is independently covered by its owner, not simulated here.
         persistence
             .device_revocations()
             .commit_revocation(&coland_storage::DeviceRevocationTransition {

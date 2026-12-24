@@ -205,31 +205,11 @@ fn canonical_event_surfaces_use_the_committed_terminal_state() {
 }
 
 #[test]
-fn security_transaction_uses_the_protocol_terminal_outcome_name_at_creation() {
-    assert!(INITIAL_UP.contains("terminal_outcome jsonb"));
-    assert!(!INITIAL_UP.contains("terminal_result"));
-}
-
-#[test]
-fn security_rotation_persists_its_authorizing_device_at_creation() {
-    let security_transactions = INITIAL_UP
-        .split("CREATE TABLE public.security_transactions (")
-        .nth(1)
-        .and_then(|tail| tail.split(");").next())
-        .expect("security_transactions table");
-    assert!(security_transactions.contains("authorizing_device_id text"));
-    let recovery_branch = security_transactions
-        .split("(kind = 'recovery' AND")
-        .nth(1)
-        .and_then(|tail| tail.split("OR (kind = 'security_rotation'").next())
-        .expect("recovery constraint branch");
-    assert!(recovery_branch.contains("authorizing_device_id IS NULL"));
-    assert!(recovery_branch.contains("canonical_request IS NOT NULL"));
-    assert!(
-        security_transactions
-            .contains("kind = 'security_rotation' AND authorizing_device_id IS NOT NULL")
-    );
-
+fn single_use_revoke_and_recovery_have_independent_ledgers() {
+    assert!(INITIAL_UP.contains("kind='recovery'"));
+    assert!(INITIAL_UP.contains("CREATE TABLE public.device_revoke_approvals"));
+    assert!(INITIAL_UP.contains("CREATE TABLE public.secret_storage_rotation_needed"));
+    assert!(INITIAL_UP.contains("CREATE TABLE public.superseded_secret_storage"));
     let revocation_heads = INITIAL_UP
         .split("CREATE TABLE public.device_revocation_linearization_heads (")
         .nth(1)

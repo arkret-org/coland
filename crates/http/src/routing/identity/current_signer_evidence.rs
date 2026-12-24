@@ -257,7 +257,7 @@ pub(crate) fn self_request_error(error: arkret_wire::WireError) -> AppError {
 pub(crate) fn self_result_error(error: arkret_wire::WireError) -> AppError {
     AppError::from_rejection(
         match error.error_code() {
-            Some(arkret_wire::ErrorCode::LimitExceeded) => arkret_wire::ErrorCode::LimitExceeded,
+            Some(arkret_wire::ErrorCode::PayloadTooLarge) => arkret_wire::ErrorCode::PayloadTooLarge,
             _ => arkret_wire::ErrorCode::SchemaViolation,
         },
         error.to_string(),
@@ -693,7 +693,6 @@ async fn exact_visible_committed_event(
         return false;
     }
     if record.event.kind == arkret_wire::EventKind::RealmCreate
-        || arkret_models_kernel::authority_commit::uses_compensation_delegation(&record.event)
     {
         let Ok(actor) = super::session_actor::validated_session_actor(state, session).await else {
             return false;

@@ -68,7 +68,7 @@ fn consent_replace_accepts_full_set_and_empty_with_exact_expected_current() {
 fn relation_create_effective_scope_ban_is_owned_by_the_payload_schema() {
     let stamped = wire_operation(
         arkret_wire::EventKind::RelationCreate,
-        json!({"relation": {
+        json!({"expected_commit_id":null,"relation": {
             "kind": "references",
             "from_ref": TEST_STRAND,
             "to_ref": TEST_STRAND_2,
@@ -86,14 +86,14 @@ fn relation_create_effective_scope_ban_is_owned_by_the_payload_schema() {
 fn relation_update_rejects_effective_scope_patch_paths() {
     let canonical = wire_operation(
         arkret_wire::EventKind::RelationUpdate,
-        json!({"relation_id": TEST_RELATION, "patch": {"fields.label": "ok"}}),
+        json!({"relation_id": TEST_RELATION, "expected_commit_id": arkret_wire::StreamCommitId::from_digest([4;32]), "patch": {"fields.label": "ok"}}),
     );
     assert_eq!(validate_relation_operation_payload(&canonical), Ok(()));
 
     for path in ["effective_scope", "effective_scope.realm_id"] {
         let patched = wire_operation(
             arkret_wire::EventKind::RelationUpdate,
-            json!({"relation_id": TEST_RELATION, "patch": {path: {"$op": "set", "value": "x"}}}),
+            json!({"relation_id": TEST_RELATION, "expected_commit_id": arkret_wire::StreamCommitId::from_digest([4;32]), "patch": {path: {"$op": "set", "value": "x"}}}),
         );
         assert_eq!(
             validate_relation_operation_payload(&patched),
@@ -108,7 +108,7 @@ fn relation_update_rejects_effective_scope_patch_paths() {
 fn relation_derived_edge_admission_is_not_duplicated_in_the_payload_validator() {
     let derived = wire_operation(
         arkret_wire::EventKind::RelationCreate,
-        json!({"relation": {"kind": "contains", "from_ref": TEST_SPACE, "to_ref": TEST_STRAND}}),
+        json!({"expected_commit_id":null,"relation": {"kind": "contains", "from_ref": TEST_SPACE, "to_ref": TEST_STRAND}}),
     );
     assert_eq!(validate_relation_operation_payload(&derived), Ok(()));
 }

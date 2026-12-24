@@ -1088,7 +1088,7 @@ async fn accept_local_invitation(
             Ok(()) => break,
             Err(error)
                 if awaiting_basis
-                    && error.wire_code() == arkret_wire::ErrorCode::SIGNAL_CLASS_DENIED =>
+                    && error.wire_code() == arkret_wire::ReasonCode::SIGNAL_CLASS_DENIED =>
             {
                 if std::time::Duration::try_from(
                     envelope.expires_at.min(request.invitation.expires_at)

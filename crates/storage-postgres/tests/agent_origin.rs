@@ -334,7 +334,7 @@ async fn agent_slug_is_reserved_until_accepted_terminal_lifecycle() {
         &f.controller.history.account.principal_id,
         "late-runtime",
         [0x61; 32],
-        Vec::new(),
+        &terminal.commit.commit_id,
         at,
     );
     late_payload["audience"] = serde_json::json!([f.station]);

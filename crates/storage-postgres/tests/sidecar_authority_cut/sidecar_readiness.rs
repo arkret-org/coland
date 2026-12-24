@@ -67,7 +67,7 @@ pub(super) fn claim_outcome(
         claim_id: claim_id.to_string(),
         keypackage_ref: package.keypackage_ref.to_string(),
         actor_id: arkret_wire::ActorId::account(agent.clone()),
-        principal_id: agent.principal_id.clone(),
+        principal_id: Some(agent.principal_id.clone()),
         device_id: None,
         agent_id: Some(agent.principal_id.clone()),
         agent_verification_method: Some(method.clone()),

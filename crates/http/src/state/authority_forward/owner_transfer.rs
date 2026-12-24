@@ -34,7 +34,7 @@ pub(in crate::state) async fn received(
         at,
     )
     .map_err(|error| match error.error_code() {
-        Some(arkret_wire::ErrorCode::DeviceUnauthorized) => temporarily_unavailable(
+        Some(arkret_wire::ErrorCode::EndpointRevokedOrFenced) => temporarily_unavailable(
             "successor current observation is unavailable at this acceptance instant",
         ),
         code => ServiceError::protocol(

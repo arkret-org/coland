@@ -3,7 +3,7 @@ use super::*;
 
 fn unsupported() -> AppError {
     crate::app_error!(
-        UnsupportedFeature,
+        Unsupported,
         "MIMI asset proxy is not available for this asset or privacy mode"
     )
     .with_internal_reason("mimi_asset_proxy_unavailable")

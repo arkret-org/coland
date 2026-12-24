@@ -1,4 +1,4 @@
-//! Private consent is available only at the pre-Genesis membership cut that authorized it.
+//! Private consent is scoped to the current membership and exact device authorization.
 use arkret_wire::{
     CapabilityActionId, DidCoreId, MlsFirstLeafRequestBody, MlsLeafAllocation, ScopeRef,
     WireResourceSelector,
@@ -61,7 +61,7 @@ async fn reconcile_locked(
         JOIN realm_bootstrap_current_states r ON r.realm_id=m.realm_id AND r.state_family='realm_genesis' AND r.value->>'purpose'='collaboration'
         JOIN stream_commits j ON j.commit_id=m.current_commit_id
         JOIN stream_commits g ON g.stream_key=j.stream_key AND g.commit_json->>'event_id'=$4
-        WHERE m.realm_id=$1 AND m.current_commit_id=$2 AND m.membership='join' AND j.stream_position<g.stream_position")
+        WHERE m.realm_id=$1 AND m.current_commit_id=$2 AND m.membership='join'")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(join.as_str()).bind::<Text,_>(issuer.as_str()).bind::<Text,_>(group.genesis_event_ref.as_str())
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)? else{return Ok(None)};
     let Some(member) = member.payload.as_str() else {
@@ -99,7 +99,11 @@ async fn reconcile_locked(
           SELECT $6::jsonb,$6::jsonb#>'{target,endpoint}',$6::jsonb#>>'{target,authorization_event_id}',$4 WHERE $6::jsonb IS NOT NULL
         )
         SELECT c.allocation AS payload FROM candidates c
-        WHERE NOT EXISTS(SELECT 1 FROM stream_commits g JOIN canonical_events e ON g.event_pk=e.pk
+        WHERE NOT EXISTS(SELECT 1 FROM mls_join_winning_grants w WHERE w.realm_id=$1 AND w.join_commit_id=$2
+            AND w.join_grant#>'{target,actor_id}'=c.allocation#>'{target,actor_id}'
+            AND w.join_grant#>>'{target,authorization_event_id}'=c.authorization_event_ref
+            AND (w.join_grant->>'expires_at')::timestamptz>$4)
+          AND NOT EXISTS(SELECT 1 FROM stream_commits g JOIN canonical_events e ON g.event_pk=e.pk
             WHERE g.realm_id=$1 AND g.commit_json->>'event_id'=$7
               AND e.envelope->'actor_id'=c.allocation#>'{target,actor_id}'
               AND e.envelope#>'{payload,creator_leaf_authority,endpoint}'=c.endpoint

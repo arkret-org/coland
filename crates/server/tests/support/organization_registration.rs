@@ -93,7 +93,6 @@ pub fn signed_control_proof(
         audience: None,
         proof_purpose: None,
         signature: Some("A".repeat(86)),
-        jws: None,
     };
     let transcript = serde_json::json!({
         "context": ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1,
@@ -108,7 +107,7 @@ pub fn signed_control_proof(
     });
     let bytes = arkret_canonical::canonical_json_bytes(&transcript).unwrap();
     proof.payload_digest = Some(Hash::new(arkret_canonical::sha256_digest(&bytes)).unwrap());
-    proof.signature = Some(signer.sign_raw_base64url(&bytes));
+    proof.signature = Some(signer.sign_raw_base64url(&arkret_wire::native_signing_bytes(arkret_wire::ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1, &transcript).unwrap()));
     OrganizationControlProof {
         proof_kind: OrganizationControlProofKind::ResolvedVerificationMethod,
         min_signature_count: None,

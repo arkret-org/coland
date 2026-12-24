@@ -535,9 +535,9 @@ async fn an_archived_realm_admits_only_its_exemption_set() {
     let archive = by(
         &pool,
         &admin.authority_commit,
-        arkret_wire::EventKind::RealmArchive,
+        arkret_wire::EventKind::RealmLifecycleSet,
         &founder_actor(),
-        serde_json::json!({"reason": "fixture archive"}),
+        serde_json::json!({"expected_commit_id":null,"archived":true,"frozen":false}),
     )
     .await;
     uow.commit_event(archive.clone()).await.unwrap();
@@ -586,9 +586,9 @@ async fn an_archived_realm_admits_only_its_exemption_set() {
     let restore = by(
         &pool,
         &revoke.authority_commit,
-        arkret_wire::EventKind::RealmRestore,
+        arkret_wire::EventKind::RealmLifecycleSet,
         &founder_actor(),
-        serde_json::json!({"reason": "fixture restore"}),
+        serde_json::json!({"expected_commit_id":archive.authority_commit.commit.commit_id,"archived":false,"frozen":false}),
     )
     .await;
     uow.commit_event(restore.clone()).await.unwrap();
@@ -1341,7 +1341,7 @@ async fn delegation_requires_the_actual_issuer_and_contributing_parents() {
                 let root: arkret_wire::RealmAuthorityRootValue =
                     serde_json::from_value(row.value).unwrap();
                 let reset = by(&pool, &event.authority_commit, EventKind::RealmAuthorityReset, &founder,
-                    json!({"expected_state_digest":arkret_canonical::canonical_sha256(&root).unwrap()})).await;
+                    json!({"expected_commit_id":coland_storage_postgres::test_fixtures::ordinary_realm::root_revision(&pool,&discussion.realm_id).await})).await;
                 uow.commit_event(reset.clone()).await.unwrap();
                 let blocked = message(
                     &pool,

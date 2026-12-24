@@ -107,10 +107,6 @@ pub(crate) async fn retain_replacement(
     event: &Event,
     commit: &StreamCommit,
 ) -> PersistenceResult<()> {
-    let payload = event.as_agent_key_authorize().map_err(unavailable)?;
-    if payload.supersedes.is_empty() {
-        return Ok(());
-    }
     let (replacement, _) = endpoint(event)?;
     let account = event
         .actor_id
@@ -132,12 +128,8 @@ pub(crate) async fn retain_replacement(
         }
         old.insert(prior.authorization_event_ref, prior.endpoint);
     }
-    if payload
-        .supersedes
-        .iter()
-        .any(|prior| !old.contains_key(&prior.authorized_event_ref))
-    {
-        return Err(unavailable("superseded authorization original is absent"));
+    if old.is_empty() {
+        return Ok(());
     }
     super::replacement_freshness::check_mls_history(
         conn,

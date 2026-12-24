@@ -1193,7 +1193,6 @@ async fn resolve_invite_locator(
             created_at: now(),
             domain: None,
             audience: None,
-            jws: None,
         };
     let signing_bytes = locator
         .proof_signing_bytes(&proof)
@@ -1717,13 +1716,12 @@ mod invite_locator_security_tests {
             )
             .is_err()
         );
-        assert!(locator.proofs[0].proof.jws.is_none());
         let mut legacy = locator.clone();
         let binding = locator
             .proof_signing_bytes(&locator.proofs[0].proof)
             .unwrap();
         legacy.proofs[0].proof.signature = None;
-        legacy.proofs[0].proof.jws = Some(
+        legacy.proofs[0].proof.signature = Some(
             arkret_signatures::jws::sign_jws_ed25519(
                 &binding,
                 state.station_signing_key().as_ref(),

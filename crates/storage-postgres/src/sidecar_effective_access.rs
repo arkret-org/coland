@@ -151,7 +151,7 @@ async fn endpoints_in_connection(
         realm_id: cut.realm_id.clone(),
     };
     let group = accepted_group_in_connection(conn, &cut.source_realm_id, &cut.realm_id).await?;
-    let protected = if let Some(group) = group {
+    let (current, leaves) = if let Some(group) = group {
         let event: arkret_wire::Event =
             serde_json::from_value(group.envelope).map_err(PersistenceError::database)?;
         let binding = match event.kind {
@@ -178,17 +178,13 @@ async fn endpoints_in_connection(
                 ));
             }
         };
-        if binding.effective_scope() != &scope
-            || binding.sidecar_binding().is_none_or(|binding| {
-                binding.participant_authority_digest != cut.participant_authority_digest
-            })
-        {
+        if binding.effective_scope() != &scope {
             return Ok(Vec::new());
         }
         let current: MlsGroupValue =
             serde_json::from_value(group.value).map_err(PersistenceError::database)?;
-        if !crate::sidecar_current_states::confirmed_audience(conn, cut, &current.genesis_event_ref)
-            .await?
+        if binding.key_access_revision() != current.covered_key_access_revision
+            || current.current_key_access_revision != current.covered_key_access_revision
         {
             return Ok(Vec::new());
         }
@@ -204,9 +200,7 @@ async fn endpoints_in_connection(
             return Ok(Vec::new());
         }
         let leaves = group_leaves(&scope, &current, &group.public_state)?;
-        Some((current, leaves))
-    } else if crate::sidecar_current_states::plaintext_confirmed(conn, cut).await? {
-        None
+        (current, leaves)
     } else {
         return Ok(Vec::new());
     };
@@ -267,23 +261,6 @@ async fn endpoints_in_connection(
                 }) {
                     continue;
                 }
-                let Some((current, leaves)) = &protected else {
-                    let endpoint = arkret_wire::EndpointId::AgentRuntime {
-                        verification_method: authorization.verification_method,
-                    };
-                    if let Some(floor) =
-                        plaintext_floor(conn, cut, desired, &endpoint, &event).await?
-                    {
-                        effective.push(SidecarEffectiveEndpoint {
-                            agent_account_id: desired.agent_account_id.clone(),
-                            admission_generation: desired.admission_generation,
-                            endpoint,
-                            authorization_event_ref: event,
-                            history_floor: floor.oldest_position,
-                        });
-                    }
-                    continue;
-                };
                 if !leaves
                     .iter()
                     .any(|leaf| leaf.actor_id == actor && leaf.signature_key.as_str() == key_bytes)
@@ -332,38 +309,4 @@ async fn endpoints_in_connection(
         }
     }
     Ok(effective)
-}
-
-/// An endpoint confirmation is an immutable, signed lower bound. Resolve the
-/// referenced audience against the same owner and Agent enrollments.
-pub(crate) async fn plaintext_floor(
-    conn: &mut AsyncPgConnection,
-    cut: &SidecarParticipantAuthorityCut,
-    desired: &arkret_models_collaboration::sidecar::SidecarParticipantAuthorityAgent,
-    endpoint: &arkret_wire::EndpointId,
-    authorization: &arkret_wire::EventId,
-) -> PersistenceResult<Option<arkret_wire::ReadableFloor>> {
-    let row=sql_query("SELECT c.commit_json AS value FROM stream_commits c
-        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.sidecar.endpoint.confirm'
-        JOIN canonical_events a ON a.envelope->>'event_id'=e.envelope->'payload'->>'audience_event_id' AND a.kind='ak.sidecar.audience.confirm' AND a.state='committed'
-        JOIN stream_commits original ON original.event_pk=a.pk AND original.stream_ref=c.stream_ref AND original.stream_position<c.stream_position
-        WHERE c.stream_ref=$1 AND e.envelope->'actor_id'=$2 AND e.envelope->'payload'->'endpoint'=$3
-        AND e.envelope->'payload'->>'authorization_event_id'=$4 AND e.envelope->'payload'->>'admission_generation'=$5
-        AND a.envelope->'payload'->'participant_authority'->>'controller_join_event_id'=$6
-        AND a.envelope->'payload'->'participant_authority'->'desired_agents' @> $7
-        ORDER BY c.stream_position LIMIT 1")
-        .bind::<Jsonb,_>(serde_json::json!(ScopeRef::Realm { realm_id: cut.realm_id.clone() }))
-        .bind::<Jsonb,_>(serde_json::json!(ActorId::account(desired.agent_account_id.clone())))
-        .bind::<Jsonb,_>(serde_json::json!(endpoint)).bind::<Text,_>(authorization.as_str())
-        .bind::<Text,_>(desired.admission_generation.to_string()).bind::<Text,_>(cut.controller_join_event_ref.as_str())
-        .bind::<Jsonb,_>(serde_json::json!([desired]))
-        .get_result::<KeyRow>(conn).await.optional().map_err(PersistenceError::database)?;
-    let Some(row) = row else { return Ok(None) };
-    let commit: arkret_wire::StreamCommit =
-        serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-    Ok(Some(arkret_wire::ReadableFloor {
-        oldest_position: commit.stream_position,
-        floor_commit_id: commit.commit_id,
-        floor_reason: arkret_wire::ReadableFloorReason::HistoryAccessPolicy,
-    }))
 }

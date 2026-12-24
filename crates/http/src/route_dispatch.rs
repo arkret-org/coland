@@ -346,7 +346,7 @@ pub async fn wait_for_sync_token(
     }
     let Ok(header_value) = values[0].to_str() else {
         crate::error::render_error_code(
-            crate::error::ErrorCode::CursorInvalid,
+            crate::error::ErrorCode::InvalidRequest,
             res,
             "X-Arkret-Wait-For must be ASCII",
         );
@@ -357,7 +357,7 @@ pub async fn wait_for_sync_token(
     // validation. Do not collapse an expired token to cursor_invalid here.
     if arkret_wire::Cursor::new(token.to_owned()).is_err() {
         crate::error::render_error_code(
-            crate::error::ErrorCode::CursorInvalid,
+            crate::error::ErrorCode::InvalidRequest,
             res,
             "exactly one cursor is required",
         );

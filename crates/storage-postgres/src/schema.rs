@@ -1111,50 +1111,14 @@ diesel::table! {
 }
 
 diesel::table! {
-    security_transaction_backup_erase_progress (transaction_id) {
-        transaction_id -> Uuid,
-        canonical_request -> Binary,
-        outcome -> Jsonb,
-        updated_at -> Timestamptz,
-    }
-}
-
-diesel::table! {
-    security_transaction_step_attempts (transaction_id, step) {
-        transaction_id -> Uuid,
-        step -> Text,
-        canonical_request -> Binary,
-    }
-}
-
-diesel::table! {
-    security_transaction_step_outcomes (transaction_id, step) {
-        transaction_id -> Uuid,
-        step -> Text,
-        canonical_request -> Nullable<Binary>,
-        response -> Nullable<Jsonb>,
-        participant_outcome -> Nullable<Jsonb>,
-    }
-}
-
-diesel::table! {
     security_transactions (id) {
         id -> Uuid,
         kind -> Text,
         principal_id -> Text,
         station_id -> Text,
-        authorizing_device_id -> Nullable<Text>,
-        expires_at -> Nullable<Timestamptz>,
         created_at -> Timestamptz,
-        request_digest -> Nullable<Text>,
-        prepared_plan -> Nullable<Jsonb>,
-        prepared_plan_digest -> Nullable<Text>,
-        accepted_steps -> Nullable<Jsonb>,
-        revoke_proposal -> Nullable<Jsonb>,
-        revoke_command_outcome -> Nullable<Jsonb>,
-        terminal_outcome -> Nullable<Jsonb>,
-        recovery_completion -> Nullable<Jsonb>,
-        canonical_request -> Nullable<Binary>,
+        recovery_completion -> Jsonb,
+        canonical_request -> Binary,
     }
 }
 
@@ -1411,9 +1375,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     realm_organizations,
     recovery_policies,
     recovery_sessions,
-    security_transaction_backup_erase_progress,
-    security_transaction_step_attempts,
-    security_transaction_step_outcomes,
     security_transactions,
     retention_tombstones,
     server_settings,

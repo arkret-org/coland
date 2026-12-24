@@ -11,7 +11,7 @@
 //! Agent. The unit then installs the new Realm authority and writes the
 //! genesis Event, its position-zero Commit and the registered create results
 //! (`realm_genesis`, `realm_authority_root`, `identity_resolution`,
-//! `realm_history_access` and the `uninitialized -> active` `agent_status`
+//! `realm_settings.history_access` and the `uninitialized -> active` `agent_status`
 //! transition) together.
 
 use arkret_event_draft::EventPayloadExt;

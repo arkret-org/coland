@@ -95,17 +95,6 @@ impl AuthorityCommitApplication {
     /// An exact retry of an accepted Event returns its stored Commit before
     /// any authority read; the unit itself rechecks the approving device,
     /// generation, target history and every signature at the locked PCR cut.
-    pub async fn realm_actor_control_replay(
-        &self,
-        event: &Event,
-        carrier: &coland_storage::AppletControlCarrier,
-        request_digest: &arkret_wire::Hash,
-    ) -> ServiceResult<Option<StreamCommit>> {
-        Ok(self
-            .store()
-            .realm_actor_control_replay(event, carrier, request_digest)
-            .await?)
-    }
 
     pub async fn read_realm_actor_material(
         &self,
@@ -220,28 +209,7 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
-    pub async fn realm_actor_control_carrier(
-        &self,
-        metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
-        governor: &DidCoreId,
-    ) -> ServiceResult<coland_storage::AppletControlCarrier> {
-        Ok(self
-            .store()
-            .realm_actor_control_carrier(metadata, governor)
-            .await?)
-    }
 
-    pub async fn recheck_realm_actor_control(
-        &self,
-        expected: &coland_storage::AppletControlCarrier,
-        metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
-        signature_expires_at: Timestamp,
-    ) -> ServiceResult<()> {
-        Ok(self
-            .store()
-            .recheck_realm_actor_control(expected, metadata, signature_expires_at)
-            .await?)
-    }
 
     pub async fn historical_self_pcr_producer_signer_key(
         &self,

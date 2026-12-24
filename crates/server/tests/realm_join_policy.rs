@@ -1,7 +1,7 @@
 //! Reducer-level tests for Join Policy `principal_admission`.
 //!
 //! The gate is a hard pre-admission constraint: when the projected
-//! the `ak.realm.policy_bundle` payload path `join_policy` contains it, `membership=join`
+//! the `settings.policy_components` payload path `join_policy` contains it, `membership=join`
 //! must pass before the member transition is updated.
 
 use arkret_event_draft::ProjectedEventOperation as Operation;
@@ -34,9 +34,8 @@ fn op(kind: impl AsRef<str>, realm_id: &str, payload: Value) -> Operation {
 
 fn apply_policy(state: &mut ProjectionState, hlc: &ServerHlc, join_policy: Value) {
     let effect = state.apply(
-        &op(
-            arkret_wire::EventKind::RealmPolicyBundle,
-            REALM_A,
+        &settings_operation(
+            state.realm_default_join_rule(REALM_A),
             json!({
                 "policy_revision": 1,
                 "join_policy": join_policy
@@ -45,31 +44,34 @@ fn apply_policy(state: &mut ProjectionState, hlc: &ServerHlc, join_policy: Value
         hlc,
     );
     assert!(
-        matches!(effect, ProjectionEffect::RealmPolicyBundleProjected { .. }),
+        matches!(
+            effect,
+            ProjectionEffect::RealmBootstrapFacetProjected { .. }
+        ),
         "policy_bundle projection must write the canonical cell, got {effect:?}"
     );
 }
 
 fn apply_join_rule(state: &mut ProjectionState, join_rule: &str) {
-    let payload = json!({"value": join_rule});
-    let operation = op(arkret_wire::EventKind::RealmJoinRule, REALM_A, payload);
-    let effect = state.apply(
-        &operation,
-        &ServerHlc::new(
-            &"ak:did_core:web:join-policy-test.example".parse().unwrap(),
-            &[1; 32],
-        )
-        .unwrap(),
-    );
-    assert!(
-        matches!(
-            effect,
-            ProjectionEffect::RealmBootstrapFacetProjected { .. }
-        ),
-        "join-rule projection must write the canonical Realm cell, got {effect:?}"
-    );
+    state
+        .realm_join_rules
+        .insert(REALM_A.into(), join_rule.into());
 }
-
+fn settings_operation(join_rule: &str, components: Value) -> Operation {
+    let mut settings = json!({"join_rule":"invite","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}});
+    settings["join_rule"] = json!(join_rule);
+    settings["policy_components"] = components;
+    op(
+        arkret_wire::EventKind::RealmSettingsUpdate,
+        REALM_A,
+        json!({"expected_commit_id":null,"settings":settings}),
+    )
+}
 fn join_op(member: &str) -> Operation {
     op(
         arkret_wire::EventKind::MemberState,
@@ -217,9 +219,8 @@ fn principal_admission_requires_selector_on_policy_write() {
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
 
     let effect = state.apply(
-        &op(
-            arkret_wire::EventKind::RealmPolicyBundle,
-            REALM_A,
+        &settings_operation(
+            state.realm_default_join_rule(REALM_A),
             json!({
                 "policy_revision": 1,
                 "join_policy": {
@@ -249,9 +250,8 @@ fn join_policy_requires_explicit_combinator_on_policy_write() {
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
 
     let effect = state.apply(
-        &op(
-            arkret_wire::EventKind::RealmPolicyBundle,
-            REALM_A,
+        &settings_operation(
+            state.realm_default_join_rule(REALM_A),
             json!({
                 "policy_revision": 1,
                 "join_policy": {
@@ -442,9 +442,8 @@ fn manual_review_gate_is_rejected_as_non_v1_policy() {
     apply_join_rule(&mut state, "restricted");
 
     let effect = state.apply(
-        &op(
-            arkret_wire::EventKind::RealmPolicyBundle,
-            REALM_A,
+        &settings_operation(
+            state.realm_default_join_rule(REALM_A),
             json!({
                 "policy_revision": 1,
                 "join_policy": {
@@ -478,9 +477,8 @@ fn restricted_join_rule_rejects_a_policy_without_an_automatic_gate() {
     apply_join_rule(&mut state, "restricted");
 
     let effect = state.apply(
-        &op(
-            arkret_wire::EventKind::RealmPolicyBundle,
-            REALM_A,
+        &settings_operation(
+            state.realm_default_join_rule(REALM_A),
             json!({
                 "policy_revision": 1,
                 "join_policy": {
@@ -545,9 +543,8 @@ fn a_claim_gate_without_an_issuer_boundary_is_not_an_admissible_policy() {
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     apply_join_rule(&mut state, "restricted");
     let effect = state.apply(
-        &op(
-            arkret_wire::EventKind::RealmPolicyBundle,
-            REALM_A,
+        &settings_operation(
+            state.realm_default_join_rule(REALM_A),
             json!({
                 "policy_revision": 1,
                 "join_policy": {

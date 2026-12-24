@@ -465,7 +465,6 @@ async fn install_evidence(
             },
             request_receipts: vec![response_receipt.request_receipt.clone()],
             normal_response_receipt: Some(response_receipt.clone()),
-            glare_concurrency_attestations: None,
         };
         record
             .current_state

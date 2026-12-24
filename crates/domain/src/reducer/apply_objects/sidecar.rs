@@ -249,7 +249,6 @@ mod tests {
                 "ak:realm:AUbhLbszCE22Bm-rjOxxh9NLjudxjc1Jm38OX5PZttdw",
             )
             .unwrap(),
-            arkret_models_kernel::sidecar_types::SidecarEncryptionMode::PlaintextAllowed,
         )
         .unwrap();
         let payload =

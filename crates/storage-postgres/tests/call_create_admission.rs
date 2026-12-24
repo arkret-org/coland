@@ -492,12 +492,9 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
     let issuer = ordinary_realm::station();
     let media = ordinary_realm::next_request_for_actor(
         &call.authority_commit,
-        EventKind::RealmMediaService,
+        EventKind::RealmSettingsUpdate,
         founder.clone(),
-        json!({"value":{"service_id":issuer,"foci":[{
-            "focus_id":"permission-cut","focus_kind":"livekit",
-            "token_endpoint":"https://media.example/token","connect_url":"wss://media.example"
-        }]}}),
+coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&call.authority_commit,"media_service",json!({"service_id":issuer,"foci":[{            "focus_id":"permission-cut","focus_kind":"livekit",            "token_endpoint":"https://media.example/token","connect_url":"wss://media.example"        }]})).await,
         at,
     );
     uow.commit_event(media.clone()).await.unwrap();
@@ -918,12 +915,9 @@ async fn exercise_actor_roster(plaintext: bool) {
     .unwrap();
     let service = ordinary_realm::next_request_for_actor(
         &call.authority_commit,
-        EventKind::RealmMediaService,
+        EventKind::RealmSettingsUpdate,
         founder.clone(),
-        json!({"value":{"service_id":issuer,"foci":[{
-            "focus_id":"direct-actor","focus_kind":"livekit",
-            "token_endpoint":"https://media.example/token","connect_url":"wss://media.example"
-        }]}}),
+coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&call.authority_commit,"media_service",json!({"service_id":issuer,"foci":[{            "focus_id":"direct-actor","focus_kind":"livekit",            "token_endpoint":"https://media.example/token","connect_url":"wss://media.example"        }]})).await,
         at,
     );
     uow.commit_event(service.clone()).await.unwrap();
@@ -931,10 +925,9 @@ async fn exercise_actor_roster(plaintext: bool) {
     let service = if plaintext {
         let visible = ordinary_realm::next_request_for_actor(
             &service.authority_commit,
-            EventKind::RealmPlaintextVisibleServices,
+            EventKind::RealmSettingsUpdate,
             founder.clone(),
-            json!({"services":[{"service_id":issuer,"service_kind":"media","purposes":["recording"],
-            "data_classes":[arkret_wire::PlaintextDataClassKind::MediaPlaintext],"visibility":"private_plaintext"}]}),
+coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&service.authority_commit,"plaintext_visible_services",json!([{"service_id":issuer,"service_kind":"media","purposes":["recording"],            "data_classes":[arkret_wire::PlaintextDataClassKind::MediaPlaintext],"visibility":"private_plaintext"}])).await,
             at,
         );
         uow.commit_event(visible.clone()).await.unwrap();
@@ -950,9 +943,15 @@ async fn exercise_actor_roster(plaintext: bool) {
         bundle["media_service_decryption_allowed"] = json!(true);
         let policy = ordinary_realm::next_request_for_actor(
             &visible.authority_commit,
-            EventKind::RealmPolicyBundle,
+            EventKind::RealmSettingsUpdate,
             founder.clone(),
-            bundle,
+            coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
+                &pool,
+                &visible.authority_commit,
+                "policy_components",
+                bundle,
+            )
+            .await,
             at,
         );
         uow.commit_event(policy.clone()).await.unwrap();

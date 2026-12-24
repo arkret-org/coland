@@ -126,8 +126,9 @@ pub(crate) async fn revoke(
             let row = sql_query("SELECT id,keypackage_ref,keypackage_digest,owner_actor_id,effective_scope,actor_id,device_id,endpoint_verification_method,key_package_bytes,capabilities,capabilities_digest,last_resort,last_resort_realm_id,lifetime_not_before,lifetime_not_after,claimed_by_mls_group_id,device_authorize_event_id,agent_key_authorize_event_id,claimed_at,claim_expires_at_unix_ms,consumed_at,created_at FROM mls_key_packages WHERE keypackage_ref=$1 FOR UPDATE")
                 .bind::<Text,_>(&reference).get_result::<MlsKeyPackagePgRow>(&mut *conn).await.optional()?
                 .map(validated_keypackage_row).transpose()?;
+            let actor_index = crate::mls::actor_index(&owner)?;
             let own = row.filter(|row| row.owner_actor_id == owner
-                && Some(row.actor_id.as_str()) == owner.signing_principal_id().map(|id| id.as_str())
+                && row.actor_id == actor_index
                 && row.device_id.as_deref() == Some(body.device_id.as_str())
                 && row.device_authorize_event_id.as_deref() == Some(event.as_str())
                 && row.agent_key_authorize_event_id.is_none()
@@ -149,7 +150,7 @@ pub(crate) async fn revoke(
             let row = rows.remove(reference)
                 .ok_or_else(|| PersistenceError::Internal("missing preflighted package".into()))?;
             if row.consumed_at.is_some() || row.claimed_by_mls_group_id.as_deref() == Some("retired") {
-                outcome.failures.make_present().push(failure(reference, arkret_wire::ErrorCode::KEYPACKAGE_ALREADY_CONSUMED));
+                outcome.failures.make_present().push(failure(reference, arkret_wire::ReasonCode::KEYPACKAGE_ALREADY_CONSUMED));
                 continue;
             }
             // A prior status alone cannot prove this signed batch succeeded.

@@ -70,7 +70,7 @@ pub(super) async fn enforce_key_backup_series_chain_typed(
         validate_series_genesis_shape_typed(backup)?;
         if let Some(existing_seq) = max_existing_seq {
             return Err(crate::app_error!(
-                Conflict,
+                FailedPrecondition,
                 format!(
                     "series_seq_not_monotonic: genesis envelope for series already has sequence={existing_seq} persisted"
                 ),
@@ -87,7 +87,7 @@ pub(super) async fn enforce_key_backup_series_chain_typed(
         .unwrap_or_default();
     if supersedes.is_none() || supersedes_digest.is_empty() {
         return Err(crate::app_error!(
-            Conflict,
+            FailedPrecondition,
             "series_chain_broken: successor envelope requires `supersedes` + `supersedes_digest`",
         )
         .with_reason_code(arkret_wire::ReasonCode::SERIES_CHAIN_BROKEN));
@@ -95,7 +95,7 @@ pub(super) async fn enforce_key_backup_series_chain_typed(
     let expected = max_existing_seq.map(|sequence| sequence + 1);
     if expected != Some(series_sequence) {
         return Err(crate::app_error!(
-            Conflict,
+            FailedPrecondition,
             format!(
                 "series_seq_not_monotonic: expected series_sequence={} but got {series_sequence}",
                 expected
@@ -107,7 +107,7 @@ pub(super) async fn enforce_key_backup_series_chain_typed(
     }
     let Some(predecessor) = predecessor else {
         return Err(crate::app_error!(
-            Conflict,
+            FailedPrecondition,
             "series_predecessor_not_found: `supersedes` references a backup_id that is not persisted",
         )
         .with_reason_code(arkret_wire::ReasonCode::SERIES_PREDECESSOR_NOT_FOUND));
@@ -123,7 +123,7 @@ pub(super) async fn enforce_key_backup_series_chain_typed(
     };
     if !digests_equal {
         return Err(crate::app_error!(
-            Conflict,
+            FailedPrecondition,
             "series_chain_broken: supersedes_digest does not match predecessor canonical digest",
         )
         .with_reason_code(arkret_wire::ReasonCode::SERIES_CHAIN_BROKEN));
@@ -193,20 +193,8 @@ pub(super) async fn put_key_backup(
     backup: JsonBody<arkret_models_crypto::KeyBackupUpload>,
     depot: &mut Depot,
     req: &mut Request,
-) -> JsonResult<arkret_models_crypto::KeysBackupsReplaceOperationResponseBody> {
+) -> JsonResult<arkret_models_crypto::KeysBackupsReplaceResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    if let Ok(device) = depot
-        .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>(
-    ) {
-        let path = backup_id.into_inner();
-        let id = arkret_identifiers::BackupId::new(path.clone())
-            .map_err(|error| AppError::param_invalid(error.to_string()))?;
-        let backup = backup
-            .into_inner()
-            .bind_path(id)
-            .map_err(|error| AppError::param_invalid(error.to_string()))?;
-        return super::native::put(state, device, &path, backup, req).await;
-    }
     let session = aa.authenticated_session(state, req).await?;
     let idempotency_principal_id = arkret_wire::DidCoreId::new(session.actor.clone())
         .map_err(|error| AppError::internal(format!("session actor invalid: {error}")))?;
@@ -260,9 +248,9 @@ pub(super) async fn put_key_backup(
             .private_backup()
             .put_agent_root_backup(writer, &backup, &idempotency_key)
             .await
-            .map_err(super::native::storage_error)?;
+            .map_err(super::storage_error)?;
         return json_ok(
-            arkret_models_crypto::KeysBackupsReplaceOperationResponseBody::Account(result),
+            result,
         );
     }
     validate_key_backup_body_typed(&typed_backup_id, &account_actor, &backup)?;
@@ -312,7 +300,7 @@ pub(super) async fn put_key_backup(
                     ))
                 })?;
             return json_ok(
-                arkret_models_crypto::KeysBackupsReplaceOperationResponseBody::Account(outcome),
+                outcome,
             );
         }
         Some(_) => {
@@ -363,7 +351,7 @@ pub(super) async fn put_key_backup(
         )
         .await;
         return json_ok(
-            arkret_models_crypto::KeysBackupsReplaceOperationResponseBody::Account(outcome),
+            outcome,
         );
     }
     if backup.backup_kind == arkret_models_crypto::BackupKind::SecretStorage {
@@ -404,30 +392,27 @@ pub(super) async fn put_key_backup(
             use coland_storage::ConflictCode;
             match error.conflict_code() {
                 Some(ConflictCode::BackupRevisionStale) => {
-                    return crate::app_error!(Conflict, "backup authoring checkpoint changed")
-                        .with_reason_code(arkret_wire::ReasonCode::BACKUP_REVISION_STALE);
+                    return crate::app_error!(
+                        FailedPrecondition,
+                        "backup authoring checkpoint changed"
+                    )
+                    .with_reason_code(arkret_wire::ReasonCode::BACKUP_REVISION_STALE);
                 }
                 Some(ConflictCode::SchemaViolation) => {
                     return crate::app_error!(SchemaViolation, "backup envelope validation failed");
                 }
                 Some(ConflictCode::DeviceGenerationFenced) => {
                     return crate::app_error!(
-                        DeviceGenerationFenced,
+                        EndpointRevokedOrFenced,
                         "backup writer generation was fenced"
                     );
                 }
                 Some(ConflictCode::DeviceRevoked) => {
-                    return crate::app_error!(DeviceRevoked, "backup writer was revoked");
-                }
-                Some(ConflictCode::DeviceRevocationPending) => {
-                    return crate::app_error!(
-                        DeviceRevocationPending,
-                        "backup writer revocation is pending"
-                    );
+                    return crate::app_error!(EndpointRevokedOrFenced, "backup writer was revoked");
                 }
                 Some(ConflictCode::DeviceUnauthorized) => {
                     return crate::app_error!(
-                        DeviceUnauthorized,
+                        EndpointRevokedOrFenced,
                         "backup writer is not authorized"
                     );
                 }
@@ -439,27 +424,30 @@ pub(super) async fn put_key_backup(
                 }
                 Some(ConflictCode::RecoveryPolicyMismatch) => {
                     return crate::app_error!(
-                        RecoveryPolicyMismatch,
+                        FailedPrecondition,
                         "backup recipient policy changed"
                     );
                 }
                 Some(ConflictCode::UnsupportedHpkeSuite) => {
-                    return crate::app_error!(
-                        UnsupportedHpkeSuite,
-                        "backup recipient suite is unsupported"
-                    );
+                    return crate::app_error!(Unsupported, "backup recipient suite is unsupported");
                 }
                 Some(ConflictCode::SeriesChainBroken) => {
-                    return crate::app_error!(Conflict, "backup predecessor binding differs")
-                        .with_reason_code(arkret_wire::ReasonCode::SERIES_CHAIN_BROKEN);
+                    return crate::app_error!(
+                        FailedPrecondition,
+                        "backup predecessor binding differs"
+                    )
+                    .with_reason_code(arkret_wire::ReasonCode::SERIES_CHAIN_BROKEN);
                 }
                 Some(ConflictCode::SeriesPredecessorNotFound) => {
-                    return crate::app_error!(Conflict, "backup predecessor is missing")
+                    return crate::app_error!(FailedPrecondition, "backup predecessor is missing")
                         .with_reason_code(arkret_wire::ReasonCode::SERIES_PREDECESSOR_NOT_FOUND);
                 }
                 Some(ConflictCode::SeriesSeqNotMonotonic) => {
-                    return crate::app_error!(Conflict, "backup successor sequence is not current")
-                        .with_reason_code(arkret_wire::ReasonCode::SERIES_SEQ_NOT_MONOTONIC);
+                    return crate::app_error!(
+                        FailedPrecondition,
+                        "backup successor sequence is not current"
+                    )
+                    .with_reason_code(arkret_wire::ReasonCode::SERIES_SEQ_NOT_MONOTONIC);
                 }
                 Some(
                     code @ (ConflictCode::BackupOmitsInUseSecret
@@ -513,7 +501,7 @@ pub(super) async fn put_key_backup(
         )
         .await;
     }
-    json_ok(arkret_models_crypto::KeysBackupsReplaceOperationResponseBody::Account(outcome))
+    json_ok(outcome)
 }
 
 async fn persist_key_backup_idempotency(
@@ -568,7 +556,6 @@ pub(super) async fn unlock_key_backup(
     let account_proof = match body.into_inner().proof {
         arkret_models_crypto::KeyBackupUnlockProof::CurrentDevice(proof)
         | arkret_models_crypto::KeyBackupUnlockProof::RecoverySession(proof) => proof,
-        proof => return super::native::unlock(depot, req, backup_id.into_inner(), proof).await,
     };
     let session = aa.authenticated_session(state, req).await?;
     if session.agent_session().is_some() {
@@ -743,7 +730,6 @@ pub(super) async fn unlock_key_backup(
 #[tracing::instrument(skip_all, fields(op = "ak.self.keys.backup.command.erase.v1"))]
 pub(super) async fn delete_key_backup(
     aa: AuthArgs,
-    backup_id: PathParam<String>,
     depot: &mut Depot,
     req: &mut Request,
     res: &mut Response,
@@ -754,25 +740,54 @@ pub(super) async fn delete_key_backup(
         super::delete::require_online_human_device_session(&session)?.to_owned();
     let idempotency_principal_id = arkret_wire::DidCoreId::new(session.actor.clone())
         .map_err(|error| AppError::internal(format!("session actor invalid: {error}")))?;
-    let backup_id = backup_id.into_inner();
-    let _ = arkret_identifiers::BackupId::new(backup_id.clone())
-        .map_err(|error| AppError::param_invalid(format!("backup_id is invalid: {error}")))?;
-    // spec `keys_backups_delete_request_body` (additionalProperties: false):
-    // `{request_id, challenge_token, proof, reason?}` travels in the JSON body,
-    // never a header.
-    let body = req
-        .parse_json::<KeysBackupsDeleteRequestBody>()
+    let request = req
+        .parse_json::<KeysBackupsEraseRequestBody>()
         .await
-        .map_err(|error| {
-            AppError::schema_violation(format!(
-                "ak.self.keys.backup.command.erase.v1 request body is invalid: {error}"
-            ))
-        })?;
-    // The closed `HighRiskAuthorityProof` admits only the four online high-risk
-    // branches; reject invalid shapes before any idempotency, challenge or
-    // pointer read.
-    super::delete::require_high_risk_delete_proof(&body)?;
-
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    request
+        .validate()
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    let request_hash = arkret_canonical::canonical_sha256(&request)
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    let (backup_id, body) = match request {
+        KeysBackupsEraseRequestBody::Package {
+            request_id,
+            backup_id,
+            challenge_token,
+            proof,
+            reason,
+        } => (
+            backup_id.to_string(),
+            super::delete::PackageErase {
+                request_id,
+                challenge_token,
+                proof,
+                reason,
+            },
+        ),
+        KeysBackupsEraseRequestBody::SupersededSeries {
+            request_id,
+            superseded_series_id,
+            ..
+        } => {
+            state
+                .security_transactions()
+                .erase_superseded_series(coland_storage::SeriesEraseWrite {
+                    account: arkret_wire::AccountId::new(
+                        idempotency_principal_id,
+                        state.service_core_id(),
+                    ),
+                    device: arkret_wire::DeviceId::new(session_device_id)
+                        .map_err(|e| AppError::schema_violation(e.to_string()))?,
+                    series: superseded_series_id,
+                    request: request_id,
+                    digest: request_hash,
+                })
+                .await
+                .map_err(unlock_consumption_error)?;
+            return empty_delete_success(res);
+        }
+    };
     // key-management.md §7.8.1 step 4 (checked FIRST before dual-revision or
     // object existence checks). The ledger is keyed on
     // `(account_id, backup_id, request_id)`, so an identical lost-response
@@ -784,11 +799,6 @@ pub(super) async fn delete_key_backup(
         KEY_BACKUP_DELETE_OPERATION,
         body.request_id.as_str()
     );
-    let request_hash = arkret_canonical::canonical_sha256(&body).map_err(|error| {
-        AppError::param_invalid(format!(
-            "delete request body is not canonical-hashable: {error}"
-        ))
-    })?;
     let authenticated_actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         idempotency_principal_id.clone(),
         state.service_core_id(),
@@ -938,7 +948,6 @@ fn unlock_consumption_error(error: coland_services::ServiceError) -> AppError {
         }
         Some(
             code @ (ConflictCode::DeviceRevoked
-            | ConflictCode::DeviceRevocationPending
             | ConflictCode::DeviceGenerationFenced
             | ConflictCode::DeviceUnauthorized),
         ) => arkret_wire::ErrorCode::from_wire(code.as_str()).map_or_else(

@@ -32,7 +32,7 @@ pub(super) fn validate_realm_lifecycle_write_gate(
         || projection.realm_is_frozen(realm_id)
         || (!staged_creation && projection.realm_ordinary_writes_blocked(realm_id));
     if blocked && !arkret_wire::events::kinds::realm_write_gate_exempt(&kind, &operation.payload) {
-        return Err(arkret_wire::ErrorCode::REALM_FROZEN);
+        return Err(arkret_wire::ReasonCode::REALM_FROZEN);
     }
     Ok(())
 }

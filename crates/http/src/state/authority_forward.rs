@@ -224,7 +224,7 @@ pub(super) async fn resolve_forwarded_producer(
         return Ok(service);
     }
     Err(ServiceError::protocol(
-        ErrorCode::DependencyMissing,
+        ErrorCode::StreamResyncRequired,
         "forwarded producer authority is unavailable",
     ))
 }
@@ -337,33 +337,6 @@ fn needs_content_source(event: &Event) -> ServiceResult<bool> {
             .is_some())
 }
 
-pub(super) fn require_content_backup_source_presence(
-    events: &[&Event],
-    sources: Option<&[arkret_models_kernel::content_history::ContentBackupSource]>,
-) -> ServiceResult<()> {
-    let mut required = Vec::new();
-    for event in events {
-        if needs_content_source(event)? {
-            required.push(&event.event_id);
-        }
-    }
-    let valid = match sources {
-        None => required.is_empty(),
-        Some(sources) => {
-            sources.len() == required.len()
-                && sources
-                    .iter()
-                    .zip(required)
-                    .all(|(source, event)| &source.attestation.event_ref == event)
-        }
-    };
-    if !valid {
-        return Err(ServiceError::SchemaViolation(
-            "missing, extra or unordered original root custody sources".into(),
-        ));
-    }
-    Ok(())
-}
 
 pub(crate) async fn admit_forwarded_event(
     state: &AppState,
@@ -429,7 +402,6 @@ pub(crate) async fn admit_forwarded_event(
         verify_genesis_replay(event, request.mls_group_state_material.as_ref())?;
         return Ok(outcome);
     }
-    require_content_backup_source_presence(&[event], request.content_backup_sources.as_deref())?;
     let producer_id = request
         .producer_device_evidence
         .as_ref()
@@ -530,15 +502,6 @@ pub(crate) async fn admit_forwarded_event(
                 }
                 None => None,
             },
-            content_backup_source: request
-                .content_backup_sources
-                .as_ref()
-                .and_then(|sources| sources.first())
-                .cloned()
-                .map(|source| coland_storage::BoundContentBackupSource {
-                    source,
-                    service_resolutions: request.service_resolutions.clone(),
-                }),
             ..Default::default()
         },
     )
@@ -625,7 +588,6 @@ pub(crate) async fn admit_forwarded_mls(
             "the exact complete MLS original has no terminal result".into(),
         ));
     }
-    require_content_backup_source_presence(&[event], request.content_backup_sources.as_deref())?;
     // The transport dictionary covers both the producer and forwarded Adds.
     // Keep the producer verifier's exact single-subject contract.
     let producer_id = request
@@ -883,20 +845,12 @@ async fn fresh_device_request_inner(
     let grant_scope =
         super::authority_agent_grant::prepare_owned_forward_scope(state, event, crate::wire::now())
             .await?;
-    let (resolutions, has_backup) = match request {
-        PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => (
-            &mut v.service_resolutions,
-            v.content_backup_sources.is_some(),
-        ),
-        PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => (
-            &mut v.service_resolutions,
-            v.content_backup_sources.is_some(),
-        ),
+    let resolutions = match request {
+        PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => &mut v.service_resolutions,
+        PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => &mut v.service_resolutions,
         _ => unreachable!("checked branch"),
     };
-    // A backup source already froze the issuer version hashed by the business
-    // transcript. Ordinary retries without a backup refresh the current root.
-    if !has_backup {
+    {
         resolutions.clear();
         resolutions.push(
             crate::routing::system::service_resolution::current_authenticated_service_resolution(
@@ -1378,150 +1332,7 @@ async fn require_live_forward(
     Ok(())
 }
 
-/// Freeze root custody sources before computing any producer body evidence.
-async fn content_backup_public_evidence(
-    state: &AppState,
-    destination: &DidCoreId,
-    event: &Event,
-) -> ServiceResult<Option<coland_storage::ContentBackupSourcePublicEvidence>> {
-    let event_realm_id = event
-        .require_realm_id()
-        .map_err(|e| coland_services::ServiceError::SchemaViolation(e.to_string()))?;
-    use arkret_models_kernel::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody;
-    if state
-        .mls_groups()
-        .current(&event.scope_ref)
-        .await?
-        .is_some()
-    {
-        return Ok(None);
-    }
-    let missing = || temporarily_unavailable("content source public MLS evidence is unavailable");
-    let group = state
-        .mls_groups()
-        .held_current_value(&event.scope_ref)
-        .await?
-        // An activated replica without a covered cut already fails above.
-        // Absence is the same send refusal as on local encrypted submission.
-        .ok_or_else(|| {
-            let refusal = coland_storage::MlsSendGateRefusal::NotActivated;
-            ServiceError::Conflict(format!("{}: {}", refusal.conflict_code(), refusal.detail()))
-        })?;
-    let original = state
-        .event_queries()
-        .canonical_event(group.current_mls_commit_event_ref.as_str())
-        .await?
-        .ok_or_else(missing)?;
-    let invalid = |error: serde_json::Error| ServiceError::SchemaViolation(error.to_string());
-    let original: Event = serde_json::from_value(original.envelope).map_err(invalid)?;
-    let value = serde_json::to_value(&original.payload).map_err(invalid)?;
-    let (group_info_ref, ratchet_tree_ref) = match original.kind {
-        arkret_wire::EventKind::MlsGenesis => {
-            let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
-                serde_json::from_value(value).map_err(invalid)?;
-            (payload.group_info_ref, payload.ratchet_tree_ref)
-        }
-        arkret_wire::EventKind::MlsCommit => {
-            let payload: arkret_models_crypto::MlsCommitPayload =
-                serde_json::from_value(value).map_err(invalid)?;
-            (
-                payload.group_info_ref().clone(),
-                payload.ratchet_tree_ref().clone(),
-            )
-        }
-        _ => return Err(missing()),
-    };
-    let request = MlsMemberGroupStateMaterialReadRequestBody {
-        effective_scope: event.scope_ref.clone(),
-        epoch: group.epoch,
-        group_state_event_id: group.current_mls_commit_event_ref.clone(),
-        caller_actor_id: event.actual_signer().clone(),
-        target_commit_event_ref: group.current_mls_commit_event_ref.clone(),
-        target_epoch: group.epoch,
-        group_info_ref,
-        ratchet_tree_ref,
-        max_response_bytes: None,
-    };
-    let material = crate::routing::mls::read_member_group_state_material(state, &request)
-        .await
-        .map_err(|error| temporarily_unavailable(error.message))?;
-    let located = crate::routing::realm_join::resolve_verified_authority_of_service(
-        state,
-        &event_realm_id,
-        destination,
-    )
-    .await
-    .map_err(|error| temporarily_unavailable(error.message))?;
-    Ok(Some(coland_storage::ContentBackupSourcePublicEvidence {
-        expected_authority: located.current_authority(),
-        group,
-        realm_declaration: located.bundle.genesis_event,
-        request,
-        material,
-    }))
-}
 
-pub(crate) async fn content_backup_sources(
-    state: &AppState,
-    destination: &DidCoreId,
-    events: &[&Event],
-    service_resolutions: &mut Vec<arkret_models_identity::AuthenticatedServiceResolution>,
-) -> ServiceResult<Option<Vec<arkret_models_kernel::content_history::ContentBackupSource>>> {
-    use ed25519_dalek::Signer as _;
-    if events.is_empty() || events.len() > 2 {
-        return Err(ServiceError::SchemaViolation(
-            "content sources require one original or an audit pair".into(),
-        ));
-    }
-    let mut sources = Vec::new();
-    for event in events {
-        if !needs_content_source(event)? {
-            continue;
-        }
-        let method = state
-            .service_verification_method("station-signing")
-            .map_err(ServiceError::internal)?;
-        let public_evidence = content_backup_public_evidence(state, destination, event).await?;
-        let draft = state
-            .authority_commits()
-            .prepare_content_backup_source(
-                event,
-                &state.service_core_id(),
-                destination,
-                &method,
-                public_evidence.as_ref(),
-            )
-            .await?;
-        let bytes = draft.signing_payload_bytes().map_err(wire_refusal)?;
-        let signature = arkret_models_crypto::KeyOperationSignature {
-            kid: arkret_wire::NonEmptyString::new(method.as_str())
-                .map_err(temporarily_unavailable)?,
-            signature_algorithm: None,
-            signature: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
-                state.station_signing_key().as_ref().sign(&bytes).to_bytes(),
-            ))
-            .map_err(temporarily_unavailable)?,
-        };
-        if service_resolutions.is_empty() {
-            service_resolutions.push(crate::routing::system::service_resolution::current_authenticated_service_resolution(state).await.map_err(|e|temporarily_unavailable(e.message))?);
-        }
-        let source = arkret_models_kernel::content_history::ContentBackupSource {
-            attestation: draft.into_attestation(signature).map_err(wire_refusal)?,
-            service_resolution_index: 0,
-        };
-        arkret_identity::content_backup_source::verify_content_backup_source_signature(
-            &source,
-            service_resolutions,
-        )
-        .map_err(wire_refusal)?;
-        source
-            .attestation
-            .validate_at(crate::wire::now())
-            .map_err(wire_refusal)?;
-        sources.push(source);
-    }
-    Ok((!sources.is_empty()).then_some(sources))
-}
 
 async fn forward_self_event_inner(
     state: &AppState,
@@ -1536,7 +1347,7 @@ async fn forward_self_event_inner(
     )
     .await?;
     // Device admission and Genesis material are preflight gates.  In
-    // particular, a revoked/pending/fenced producer must leave no queued
+    // particular, a revoked/fenced producer must leave no queued
     // Event behind at the forwarding Station.
     let mut inner = submission.clone();
     let material = inner.mls_group_state_material.take();
@@ -1550,13 +1361,6 @@ async fn forward_self_event_inner(
         branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: inner,
         mls_group_state_material: material,
-        content_backup_sources: content_backup_sources(
-            state,
-            governance,
-            &[&submission.event],
-            &mut service_resolutions,
-        )
-        .await?,
         service_resolutions,
         producer_device_evidence: None,
         producer_agent_evidence: None,
@@ -1728,13 +1532,6 @@ pub(super) async fn forward_self_mls(
         mls_submission: submission.clone().for_origin_forward(source),
         mls_group_state_material: public,
         mls_add_claim_sources: forward_claim_sources(state, governance, &submission).await?,
-        content_backup_sources: content_backup_sources(
-            state,
-            governance,
-            &[&submission.commit_event],
-            &mut service_resolutions,
-        )
-        .await?,
         service_resolutions,
         producer_device_evidence: None,
         producer_agent_evidence: None,
@@ -2087,18 +1884,7 @@ async fn recover_pending_mls_forward(
     let mut probe = forward.clone();
     probe.producer_device_evidence = None;
     probe.producer_agent_evidence = None;
-    // Service resolution entries are indexed by first use. Backup sources
-    // occupy the prefix; the dynamic Device proof can own a trailing row.
-    // Dropping the proof also removes that now-unused lookup material while
-    // retaining every frozen backup resolution and original certificate.
-    let backup_resolution_count = probe
-        .content_backup_sources
-        .iter()
-        .flatten()
-        .map(|source| source.service_resolution_index as usize + 1)
-        .max()
-        .unwrap_or(0);
-    probe.service_resolutions.truncate(backup_resolution_count);
+    probe.service_resolutions.clear();
     probe.validate_replay_shape().map_err(wire_refusal)?;
     if !probe.is_original_result_probe() {
         return Err(ServiceError::SchemaViolation(

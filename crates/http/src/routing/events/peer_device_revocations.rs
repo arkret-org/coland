@@ -30,7 +30,6 @@ fn admit_origin_current_selector(
                 error.conflict_code(),
                 Some(
                     coland_storage::ConflictCode::DeviceRevoked
-                        | coland_storage::ConflictCode::DeviceRevocationPending
                         | coland_storage::ConflictCode::DeviceGenerationFenced
                         | coland_storage::ConflictCode::DeviceUnauthorized
                 )
@@ -997,7 +996,6 @@ mod tests {
     fn native_device_refusals_remain_refusals_instead_of_availability_faults() {
         for decision in [
             AccountDeviceRevocationAdmissionDecision::Revoked,
-            AccountDeviceRevocationAdmissionDecision::RevocationPending,
             AccountDeviceRevocationAdmissionDecision::GenerationMismatch,
             AccountDeviceRevocationAdmissionDecision::AuthorityMismatch,
         ] {

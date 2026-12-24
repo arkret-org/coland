@@ -40,53 +40,6 @@ pub struct KeyBackupActiveSeriesCommitWrite {
     pub queued_at: arkret_canonical::Timestamp,
 }
 
-/// Process-local inputs independently established for this native PUT. The
-/// transaction rechecks the Device, governance, scope and current resources;
-/// none of these values is a wire credential or an Account/PCR substitute.
-#[derive(Clone)]
-pub struct RealmActorBackupPutContext {
-    pub endpoint: crate::AppletManagedDeviceScopeGuard,
-    pub credential_expires_at: arkret_canonical::Timestamp,
-    pub authority: arkret_identity::VerifiedRealmAuthority,
-    pub authority_keys: arkret_identity::RealmAuthorityKeyMap,
-    pub origin_resolution: arkret_models_identity::AuthenticatedServiceResolution,
-    pub governance_history: arkret_models_applet::RealmActorBackupGovernanceHistory,
-    pub max_actor_bytes: u64,
-    pub max_realm_bytes: u64,
-    pub idempotency_key: String,
-}
-
-/// A fresh, registered Service transport still needs exact current-manager
-/// qualification at the private namespace's locked read cut.
-#[derive(Clone)]
-pub struct RealmActorBackupManagerReader {
-    pub actor: arkret_wire::RealmActorId,
-    pub service_id: arkret_wire::DidCoreId,
-    pub verification_method: arkret_wire::DidUrl,
-    pub service_did_document: arkret_identity::W3cDidDocument,
-    pub transport_expires_at: arkret_canonical::Timestamp,
-    pub authority: arkret_identity::VerifiedRealmAuthority,
-    pub authority_keys: arkret_identity::RealmAuthorityKeyMap,
-    /// Native histories of the governors independently authenticated by the
-    /// nonce-bound authority bundle, never archive-provided resolution hints.
-    pub authority_service_resolutions: Vec<arkret_models_identity::AuthenticatedServiceResolution>,
-}
-
-/// Process-local role established by the corresponding transport verifier.
-#[derive(Clone)]
-pub enum RealmActorBackupReader {
-    Device(Box<RealmActorBackupPutContext>),
-    Manager(Box<RealmActorBackupManagerReader>),
-}
-
-pub type RealmActorBackupAdmissionSigner<'a> = &'a (
-        dyn Fn(
-    arkret_models_crypto::RealmActorContentBackupAdmissionSignatureInput,
-) -> PersistenceResult<arkret_models_crypto::RealmActorContentBackupAdmission>
-            + Send
-            + Sync
-    );
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum KeyBackupActiveSeriesCommitOutcome {
     Committed(arkret_wire::StreamCommit),
@@ -210,9 +163,9 @@ pub trait KeyBackupStore: Send + Sync {
     async fn prepare_sidecar_capture(
         &self,
         _input: &crate::AccountContentDeliveryInput,
-        _query: &arkret_models_crypto::realm_actor_content_backup::SidecarCapturePrepareQuery,
+        _query: &arkret_models_crypto::account_content_backup::SidecarCapturePrepareQuery,
     ) -> PersistenceResult<(
-        arkret_models_crypto::realm_actor_content_backup::SidecarCaptureSeriesContextResponseBody,
+        arkret_models_crypto::account_content_backup::SidecarCaptureSeriesContextResponseBody,
         Box<dyn crate::AccountContentDeliveryGuard>,
     )>;
 
@@ -223,68 +176,6 @@ pub trait KeyBackupStore: Send + Sync {
         _idempotency_key: &str,
     ) -> PersistenceResult<arkret_models_crypto::KeysBackupsReplaceResponseBody>;
 
-    async fn issue_native_unlock(
-        &self,
-        _reader: &RealmActorBackupReader,
-        _backup_id: &arkret_wire::BackupId,
-        _request: &arkret_models_crypto::RealmActorBackupIssueUnlockChallengeRequestBody,
-        _audience: &str,
-        _service_id: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<arkret_models_crypto::RealmActorBackupUnlockChallenge>;
-    async fn consume_native_unlock(
-        &self,
-        _reader: &RealmActorBackupReader,
-        _proof: &arkret_models_crypto::KeyBackupUnlockProof,
-    ) -> PersistenceResult<(
-        arkret_models_applet::KeysBackupsUnlockResponseBody,
-        Box<dyn crate::AccountContentDeliveryGuard>,
-    )>;
-    async fn native_head(
-        &self,
-        _context: &RealmActorBackupPutContext,
-    ) -> PersistenceResult<(
-        arkret_models_crypto::RealmActorBackupSeriesHeadResponseBody,
-        Box<dyn crate::AccountContentDeliveryGuard>,
-    )>;
-
-    /// Resolve only the accepted originals needed for historical-key material.
-    /// This is an internal locator preflight, never a verified inventory or a
-    /// response body; callers still require the full native_inventory gate.
-    async fn native_inventory_commits(
-        &self,
-        _reader: &RealmActorBackupManagerReader,
-    ) -> PersistenceResult<Vec<arkret_wire::StreamCommit>>;
-    async fn native_inventory(
-        &self,
-        _reader: &RealmActorBackupManagerReader,
-    ) -> PersistenceResult<arkret_models_applet::RealmActorArchiveInventoryManifest>;
-    async fn native_inventory_delivery(
-        &self,
-        _reader: &RealmActorBackupManagerReader,
-        _manifest: &arkret_models_applet::RealmActorArchiveInventoryManifest,
-    ) -> PersistenceResult<Box<dyn crate::AccountContentDeliveryGuard>>;
-    async fn put_native(
-        &self,
-        _backup: &arkret_models_crypto::KeyBackup,
-        _context: &RealmActorBackupPutContext,
-        _sign: RealmActorBackupAdmissionSigner<'_>,
-    ) -> PersistenceResult<arkret_models_crypto::RealmActorBackupPutResponseBody>;
-    async fn commit_native_active_series_pointer(
-        &self,
-        _write: KeyBackupActiveSeriesCommitWrite,
-        _producer: &crate::AppletEventProducerGuard,
-    ) -> PersistenceResult<KeyBackupActiveSeriesCommitOutcome>;
-    /// Recover a fixed native PUT before resolving installation, epoch or a new
-    /// recipient. This authenticates only the still-valid original Device and
-    /// its exact metadata scope; `None` grants no first-PUT authority.
-    async fn recover_native_put(
-        &self,
-        _backup: &arkret_models_crypto::KeyBackup,
-        _credential: &crate::AppletManagedDeviceAuthority,
-        _effective_scope: &arkret_wire::ScopeRef,
-        _credential_expires_at: arkret_canonical::Timestamp,
-        _idempotency_key: &str,
-    ) -> PersistenceResult<Option<arkret_models_crypto::RealmActorBackupPutResponseBody>>;
     /// Resolve the PCR Realm head and the secret-storage pointer from one
     /// confirmed database cut. `None` means the PCR/current authority could
     /// not be established; it must never be mapped to `Absent` by a caller.

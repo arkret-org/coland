@@ -105,7 +105,6 @@ pub(crate) fn corrupt(detail: impl std::fmt::Display) -> PgTransactionError {
 fn signer_status_code(lifecycle: PcrDeviceLifecycle) -> ConflictCode {
     match lifecycle {
         PcrDeviceLifecycle::Revoked => ConflictCode::DeviceRevoked,
-        PcrDeviceLifecycle::RevocationPending => ConflictCode::DeviceRevocationPending,
         PcrDeviceLifecycle::GenerationFenced => ConflictCode::DeviceGenerationFenced,
         PcrDeviceLifecycle::Active
         | PcrDeviceLifecycle::Expired
@@ -470,7 +469,7 @@ async fn commit_verified(
 async fn locked_profile(
     conn: &mut AsyncPgConnection,
     event: &Event,
-) -> Result<Option<ActorProfile>, PgTransactionError> {
+) -> Result<Option<(ActorProfile, arkret_wire::StreamCommitId)>, PgTransactionError> {
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
@@ -529,7 +528,7 @@ async fn locked_profile(
         if profile.id.as_ref().map(|id| id.as_str()) != Some(row.actor_profile_id.as_str()) {
             return Err(corrupt("actor profile row id differs from its value"));
         }
-        Ok(Some(profile))
+        Ok(Some((profile, commit.commit_id)))
     }
 }
 
@@ -687,7 +686,7 @@ pub(crate) async fn materialize_profile_at_with_source(
         }
         _ => {
             let update: ActorProfileUpdatePayload = payload(event, WHAT)?;
-            let current = current.ok_or_else(|| {
+            let (current, revision) = current.ok_or_else(|| {
                 rejected(
                     ConflictCode::FailedPrecondition,
                     "the Account and scope have no accepted Actor Profile to update",
@@ -708,18 +707,18 @@ pub(crate) async fn materialize_profile_at_with_source(
             update
                 .validate_paths()
                 .map_err(|error| rejected(ConflictCode::SchemaViolation, &error.to_string()))?;
-            if let Some(expected) = &update.expected_state_digest {
-                let digest = ActorProfileUpdatePayload::state_digest(&current)
-                    .map_err(|error| corrupt(error.to_string()))?;
-                if *expected != digest {
-                    return Err(rejected(
-                        ConflictCode::FailedPrecondition,
-                        "expected_state_digest does not match the current Actor Profile",
-                    ));
-                }
+            if update
+                .expected_commit_id
+                .as_ref()
+                .is_some_and(|expected| expected.as_ref() != Some(&revision))
+            {
+                return Err(rejected(
+                    ConflictCode::CasConflict,
+                    "profile revision changed",
+                ));
             }
             let next = update
-                .apply(event, &current)
+                .apply_at(event, &current, Some(&revision))
                 .map_err(|error| rejected(ConflictCode::FailedPrecondition, &error.to_string()))?;
             if event.executed_by.is_none()
                 && next.agent_slug.is_some()
@@ -911,7 +910,7 @@ pub(crate) async fn admit_accountability_grant_in_connection(
     let binding = grant
         .canonical_proof_binding_bytes()
         .map_err(|error| rejected(ConflictCode::SignatureInvalid, &error.to_string()))?;
-    arkret_signatures::verify_ed25519_detached_jws_payload_proof(
+    arkret_signatures::verify_ed25519_payload_proof(
         &grant.proof,
         &binding,
         &signer.device_key,

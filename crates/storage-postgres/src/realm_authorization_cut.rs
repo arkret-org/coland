@@ -97,6 +97,8 @@ struct MembershipRow {
 
 #[derive(QueryableByName)]
 struct LifecycleRow {
+    #[diesel(sql_type = Jsonb)]
+    payload: serde_json::Value,
     #[diesel(sql_type = Text)]
     kind: String,
 }
@@ -878,9 +880,11 @@ impl RealmAuthorizationCut {
                         authority_event_ref: root.authority_event_ref,
                     });
                 }
-                arkret_wire::CurrentSelector::RealmPolicyBundle => {
-                    cut.policy_bundle =
-                        Some(serde_json::from_value(value).map_err(PersistenceError::database)?);
+                arkret_wire::CurrentSelector::RealmSettings => {
+                    cut.policy_bundle = Some(
+                        serde_json::from_value(value["policy_components"].clone())
+                            .map_err(PersistenceError::database)?,
+                    );
                 }
                 arkret_wire::CurrentSelector::CapabilityGrant { grant_id } => {
                     if arkret_models_kernel::governance::grant_constraint::has_retired_session_constraint(
@@ -1009,7 +1013,7 @@ impl RealmAuthorizationCut {
             }
         }
         let policy_bundle =
-            sql_query("SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1")
+            sql_query("SELECT value->'policy_components' AS value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings'")
                 .bind::<Text, _>(realm_id.as_str())
                 .get_result::<PolicyBundleRow>(&mut *conn)
                 .await
@@ -1467,10 +1471,10 @@ impl RealmAuthorizationCut {
         let authority_changes = vec![
             EventKind::RealmOwnerTransfer.as_str(),
             EventKind::RealmAuthorityReset.as_str(),
-            EventKind::RealmPolicyBundle.as_str(),
+            EventKind::RealmSettingsUpdate.as_str(),
             EventKind::PolicySet.as_str(),
         ];
-        let revoked = sql_query("SELECT (EXISTS(SELECT 1 FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=ANY($2) AND status<>'active' AND updated_at >= $3) OR EXISTS(SELECT 1 FROM realm_authority_root_current_states WHERE realm_id=$1 AND updated_at >= $3) OR EXISTS(SELECT 1 FROM replica_authorization_rows WHERE realm_id=$1 AND updated_at >= $3 AND ((selector->>'kind'='capability_grant' AND selector->>'grant_id'=ANY($2) AND value->>'status'<>'active') OR selector->>'kind' IN ('realm_authority_root','realm_policy_bundle','policy') OR (selector->>'kind'='policy_action' AND value->>'action'=$6))) OR EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND GREATEST(e.received_at,c.committed_at) >= $3 AND (e.kind=ANY($4) OR (e.kind='ak.policy.action' AND e.envelope#>>'{payload,action}'=$6) OR (e.kind IN ('ak.capability.revoke','ak.capability.relinquish') AND (e.envelope#>>'{payload,grant_id}'=ANY($2) OR NOT(e.envelope#>>'{payload,grant_id}'=ANY($5))))))) AS present")
+        let revoked = sql_query("SELECT (EXISTS(SELECT 1 FROM capability_grant_current_states WHERE realm_id=$1 AND grant_id=ANY($2) AND status<>'active' AND updated_at >= $3) OR EXISTS(SELECT 1 FROM realm_authority_root_current_states WHERE realm_id=$1 AND updated_at >= $3) OR EXISTS(SELECT 1 FROM replica_authorization_rows WHERE realm_id=$1 AND updated_at >= $3 AND ((selector->>'kind'='capability_grant' AND selector->>'grant_id'=ANY($2) AND value->>'status'<>'active') OR selector->>'kind' IN ('realm_authority_root','realm_settings','policy') OR (selector->>'kind'='policy_action' AND value->>'action'=$6))) OR EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.state='committed' AND GREATEST(e.received_at,c.committed_at) >= $3 AND (e.kind=ANY($4) OR (e.kind='ak.policy.action' AND e.envelope#>>'{payload,action}'=$6) OR (e.kind IN ('ak.capability.revoke','ak.capability.relinquish') AND (e.envelope#>>'{payload,grant_id}'=ANY($2) OR NOT(e.envelope#>>'{payload,grant_id}'=ANY($5))))))) AS present")
             .bind::<Text,_>(self.realm_id.as_str())
             .bind::<diesel::sql_types::Array<Text>,_>(&ids)
             .bind::<diesel::sql_types::Timestamptz,_>(signed_at)
@@ -2760,30 +2764,6 @@ impl RealmAuthorizationCut {
         self.require_membership_basis(kind.as_str())
     }
 
-    pub(crate) fn require_native_backup_subject(&self) -> PersistenceResult<()> {
-        if self.lifecycle.terminal {
-            return Err(PersistenceError::Conflict(
-                "failed_precondition: terminal Realm refuses a new native backup".into(),
-            ));
-        }
-        if self.lifecycle.archived || self.lifecycle.frozen {
-            return Err(PersistenceError::Conflict(
-                "realm_frozen: archived or frozen Realm refuses a new native backup".into(),
-            ));
-        }
-        self.require_membership_basis("ak.self.keys.backup.resource.replace.v1")
-    }
-
-    pub(crate) fn require_native_archive_lifecycle(&self) -> PersistenceResult<()> {
-        if self.lifecycle.terminal {
-            return Err(PersistenceError::Conflict(
-                "failed_precondition: terminal Realm has no native archive maintenance authority"
-                    .into(),
-            ));
-        }
-        Ok(())
-    }
-
     fn require_membership_basis(&self, operation: &str) -> PersistenceResult<()> {
         if self.profile_authorized() {
             return if self.actor_is_joined() {
@@ -3267,7 +3247,7 @@ impl RealmAuthorizationCut {
         let action = match event.kind {
             EventKind::RealmGhostStatusSet => CapabilityActionId::RealmGhostStatusSet,
             EventKind::RealmGhostProfileUpdate => CapabilityActionId::RealmGhostProfileUpdate,
-            EventKind::RealmActorStatusSet | EventKind::RealmActorRecoverySet => {
+            EventKind::RealmActorStatusSet => {
                 CapabilityActionId::RealmActorManage
             }
             _ => return Err(capability_denied("unknown private governance action")),
@@ -3300,14 +3280,18 @@ impl RealmAuthorizationCut {
 
     /// The receiving Service holds the exact governance grant; the original
     /// Event remains signed by the subject's newly accepted control method.
-    pub(crate) async fn require_realm_actor_manager_change(
+    pub(crate) async fn require_realm_actor_transfer(
         conn: &mut AsyncPgConnection,
         event: &arkret_wire::Event,
         commit: &arkret_wire::StreamCommit,
         prepared: Option<&coland_storage::EventApprovalCommit>,
-        payload: &arkret_models_applet::RealmActorManagerChangePayload,
+        applet: &arkret_wire::AppletId,
+        payload: &arkret_models_applet::RealmActorUpdatePayload,
     ) -> PersistenceResult<()> {
-        let service = ActorId::service(payload.new_service_id.clone());
+        let arkret_models_applet::RealmActorUpdatePayload::Transfer {bot_id,new_service_id,management_authorization_grant_id,..} = payload else {return Err(capability_denied("missing transfer"));};
+        let realm = event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?;
+        let actor = ActorId::realm(arkret_wire::RealmActorId::new(realm.clone(),bot_id.clone()).map_err(coland_storage::PersistenceError::wire_validation)?);
+        let service = ActorId::service(new_service_id.clone());
         let mut cut = Self::read(
             conn,
             &event
@@ -3317,19 +3301,11 @@ impl RealmAuthorizationCut {
         )
         .await?;
         cut.require_open_lifecycle(event)?;
-        cut.selected_grant = Some(payload.management_authorization_ref.clone());
-        let target = WireResourceSelector::realm_actor(event.actor_id.clone())
+        cut.selected_grant = Some(management_authorization_grant_id.clone());
+        let target = WireResourceSelector::realm_actor(actor)
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
         let (_, mut facts) = cut.event_operation(event);
-        let registration = crate::managed_message_actor::registration(conn, event).await?;
-        if registration.service_id != payload.new_service_id {
-            return Err(capability_denied(
-                "receiving Service differs from accepted registration",
-            ));
-        }
-        // This grant authorizes the receiving Service's management handover.
-        // Its subject is not the Device business producer, and the original
-        // control-signed Event must remain unchanged for approvals and audit.
+        let registration = crate::managed_message_actor::registration_for_scope(conn,&realm,applet,new_service_id).await?;
         facts.applet_id = Some(registration.applet_id.to_string());
         facts.executed_by = Some(service);
         facts.registration_epoch = Some(registration.registration_epoch.to_string());
@@ -3339,10 +3315,10 @@ impl RealmAuthorizationCut {
                 event,
                 commit,
                 prepared,
-                CapabilityActionId::RealmActorManagerChange,
+                CapabilityActionId::RealmActorUpdate,
                 &target,
                 &facts,
-                &[CapabilityActionId::REALM_ACTOR_MANAGER_CHANGE],
+                &[CapabilityActionId::REALM_ACTOR_UPDATE],
             )
             .await?;
         crate::approval_admission::consume_and_audit(
@@ -3350,7 +3326,7 @@ impl RealmAuthorizationCut {
             event,
             commit,
             &approved,
-            &serde_json::json!({"realm_actor_manager_change":true,"target":target}),
+            &serde_json::json!({"realm_actor_transfer":true,"target":target}),
         )
         .await?;
         Ok(())
@@ -3388,6 +3364,74 @@ impl RealmAuthorizationCut {
         prepared: Option<&coland_storage::EventApprovalCommit>,
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
         self.require_open_lifecycle(event)?;
+        if matches!(
+            event.kind,
+            EventKind::RealmSettingsUpdate | EventKind::RealmLifecycleSet
+        ) {
+            self.require_governed_member(&event.kind)?;
+            let (target, mut facts) = self.event_operation(event);
+            self.complete_event_facts_in_connection(conn, event, &mut facts, commit.committed_at)
+                .await?;
+            let (family, next) = if event.kind == EventKind::RealmSettingsUpdate {
+                (
+                    "realm_settings",
+                    event.payload.get("settings").cloned().ok_or_else(|| {
+                        PersistenceError::SchemaViolation("missing settings".into())
+                    })?,
+                )
+            } else {
+                (
+                    "realm_lifecycle",
+                    serde_json::json!({"archived":event.payload.get("archived"),"frozen":event.payload.get("frozen")}),
+                )
+            };
+            let prior =
+                crate::realm_bootstrap_current_states::locked_configuration(conn, event, family)
+                    .await?;
+            let mut actions = Vec::new();
+            for (name, value) in next.as_object().ok_or_else(|| {
+                PersistenceError::SchemaViolation("configuration object required".into())
+            })? {
+                if prior.as_ref().and_then(|row| row.value.get(name)) == Some(value) {
+                    continue;
+                }
+                let action = match name.as_str() {
+                    "default_strand_id" => CapabilityActionId::RealmDefaultStrandSet,
+                    "preview_policy" => CapabilityActionId::RealmPreviewPolicy,
+                    "search_policy" => CapabilityActionId::RealmSearchPolicy,
+                    "media_service" => CapabilityActionId::RealmMediaService,
+                    "plaintext_visible_services" => {
+                        CapabilityActionId::RealmPlaintextVisibleServices
+                    }
+                    "archived" => CapabilityActionId::RealmArchive,
+                    "frozen" => CapabilityActionId::RealmFreeze,
+                    _ => CapabilityActionId::RealmAdmin,
+                };
+                if !actions.contains(&action) {
+                    actions.push(action);
+                }
+            }
+            if actions.is_empty() {
+                actions.push(CapabilityActionId::RealmAdmin);
+            }
+            let mut accepted = Vec::new();
+            for action in actions {
+                accepted.extend(
+                    Box::pin(self.require_selected_action_with_approvals(
+                        conn,
+                        event,
+                        commit,
+                        prepared,
+                        action,
+                        &target,
+                        &facts,
+                        &[action.as_str(), CapabilityActionId::REALM_OWNER],
+                    ))
+                    .await?,
+                );
+            }
+            return Ok(accepted);
+        }
         if event.kind == EventKind::RelationReplace {
             self.require_governed_member(&event.kind)?;
             let (_, mut facts) = self.event_operation(event);
@@ -3712,6 +3756,7 @@ impl RealmAuthorizationCut {
         facts: &OperationFacts,
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
         let action = match event.kind {
+            EventKind::RealmActorUpdate|EventKind::RealmActorStatusSet=>CapabilityActionId::RealmActorUpdate,
             EventKind::RealmActorCreate => CapabilityActionId::AppletBotProvision,
             EventKind::RealmGhostCreate => CapabilityActionId::RealmGhostCreate,
             _ => return Err(capability_denied("expected an Applet actor creation")),
@@ -4151,7 +4196,9 @@ impl RealmAuthorizationCut {
         if let Some(channel) = &self.ghost_channel {
             facts.ghost_channel = Some(channel.clone());
         }
-        if event.applet_id.is_some() {
+        // Account governance identifies the target Applet. Its operator is
+        // checked against the explicit RealmActorManage grant at this cut.
+        if event.applet_id.is_some() && !crate::realm_actor_governance::targets_applet(event) {
             let registration = crate::managed_message_actor::registration(conn, event).await?;
             facts.applet_id = Some(registration.applet_id.to_string());
             facts.executed_by = Some(
@@ -4628,10 +4675,9 @@ pub(crate) async fn project_collaboration_open(
 impl RealmLifecycleGates {
     async fn read(conn: &mut AsyncPgConnection, realm_id: &RealmId) -> PersistenceResult<Self> {
         let events = sql_query(
-            "SELECT e.kind FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
-             WHERE e.realm_id=$1 AND c.realm_id=e.realm_id AND e.state='committed' \
-               AND e.kind IN ('ak.realm.archive','ak.realm.restore','ak.realm.freeze',\
-                              'ak.realm.unfreeze','ak.realm.tombstone') \
+            "SELECT e.kind,e.envelope->'payload' AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk
+             WHERE e.realm_id=$1 AND c.realm_id=e.realm_id AND e.state='committed'
+               AND e.kind IN ('ak.realm.lifecycle.set','ak.realm.tombstone')
              ORDER BY c.stream_position ASC",
         )
         .bind::<Text, _>(realm_id.as_str())
@@ -4641,10 +4687,12 @@ impl RealmLifecycleGates {
         let mut gates = Self::default();
         for event in events {
             match event.kind.as_str() {
-                arkret_wire::CapabilityActionId::REALM_ARCHIVE => gates.archived = true,
-                arkret_wire::event_kind_str::REALM_RESTORE => gates.archived = false,
-                arkret_wire::CapabilityActionId::REALM_FREEZE => gates.frozen = true,
-                arkret_wire::event_kind_str::REALM_UNFREEZE => gates.frozen = false,
+                arkret_wire::event_kind_str::REALM_LIFECYCLE_SET => {
+                    let state: arkret_models_kernel::governance::realm_lifecycle::RealmLifecycleSetPayload =
+                        serde_json::from_value(event.payload).map_err(PersistenceError::database)?;
+                    gates.archived = state.archived;
+                    gates.frozen = state.frozen;
+                }
                 _ => gates.terminal = true,
             }
         }
@@ -4688,11 +4736,7 @@ pub(crate) async fn prepare_commit_lifecycle_in_connection(
     }
     if !matches!(
         event.kind,
-        EventKind::RealmTombstone
-            | EventKind::RealmArchive
-            | EventKind::RealmRestore
-            | EventKind::RealmFreeze
-            | EventKind::RealmUnfreeze
+        EventKind::RealmTombstone | EventKind::RealmLifecycleSet
     ) {
         return Ok(Vec::new());
     }

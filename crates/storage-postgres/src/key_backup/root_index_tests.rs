@@ -20,12 +20,13 @@ struct RootIndexRow {
 
 fn root_packet(fixture: &OriginFixture) -> KeyBackup {
     let sample: Value = serde_json::from_str(include_str!(
-        "../../../../../arkret/spec/v1/artifacts/fixtures/realm-actor-content-backup-fixture.json"
+        "../../../../../arkret/spec/v1/artifacts/fixtures/content-history-fixture.json"
     ))
     .unwrap();
-    let context: arkret_models_crypto::ContentRootContext =
-        serde_json::from_value(sample["native_packet"]["contents"][0]["root_context"].clone())
-            .unwrap();
+    let context: arkret_models_crypto::ContentRootContext = serde_json::from_value(
+        sample["root_backup"]["envelope"]["contents"][0]["root_context"].clone(),
+    )
+    .unwrap();
     let root_base64url = arkret_models_crypto::ContentRootSecret::new([43; 32]);
     let root_ref = content_history::content_root_ref(&root_base64url, &context).unwrap();
     let material =
@@ -153,6 +154,7 @@ async fn signed_root_index_keeps_exact_items_and_returns_the_winning_deposit() {
         crate::content_root_packages::original_index_in_connection(&mut conn, &packet.backup_id)
             .await
             .unwrap();
+    assert_eq!(original.actor, packet.actor_id);
     assert_eq!(
         original.roots[0].0,
         packet.contents[0].root_ref.clone().unwrap()

@@ -448,7 +448,10 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
             arkret_wire::EventKind::RealmProfile,
             serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"forbidden"}),
         ),
-        (arkret_wire::EventKind::RealmRestore, serde_json::json!({})),
+        (
+            arkret_wire::EventKind::RealmLifecycleSet,
+            serde_json::json!({"expected_commit_id":null,"archived":false,"frozen":false}),
+        ),
         (
             arkret_wire::EventKind::RealmTombstone,
             RealmTombstonePayload::new(

@@ -18,10 +18,7 @@ impl ManagementCandidate<'_> {
                 candidate.validate().is_ok()
                     && event.kind == arkret_wire::EventKind::RealmActorCreate
                     && event.actor_id == ActorId::service(candidate.service_id.clone())
-                    && candidate
-                        .actor_id
-                        .as_realm_actor_id()
-                        .is_some_and(|actor| Some(&actor.realm_id) == event.scope_ref.realm_id())
+                    && candidate.creation_scope.realm_id()==event.scope_ref.realm_id()
                     && matches!(event.scope_ref, ScopeRef::RealmControl { .. })
                     && event.executed_by.is_none()
                     && event.applet_id.as_ref() == Some(&candidate.applet_id)

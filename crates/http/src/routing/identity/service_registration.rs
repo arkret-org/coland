@@ -113,7 +113,7 @@ pub(crate) async fn ensure(
         }
         ServiceRegistrationCommitResult::Existing(outcome) => json_ok(outcome),
         ServiceRegistrationCommitResult::Conflict => Err(crate::app_error!(
-            ServiceIdentityConflict,
+            FailedPrecondition,
             "service registration key, DID, or control root is already bound differently",
         )),
     }
@@ -153,7 +153,7 @@ pub(crate) async fn get(
         .map_err(provider_unavailable)?
         .ok_or_else(|| {
             crate::app_error!(
-                DidNotFound,
+                NotFound,
                 "service registration does not exist for the requested key",
             )
         })?;
@@ -226,7 +226,6 @@ async fn sign_registration_receipt(
             audience: None,
             proof_purpose: None,
             signature: Some("A".repeat(86)),
-            jws: None,
         },
     };
     receipt.registration_receipt_id = receipt
@@ -250,14 +249,14 @@ async fn sign_registration_receipt(
 
 fn registration_rejected(error: impl std::fmt::Display) -> AppError {
     crate::app_error!(
-        ServiceRegistrationDenied,
+        InvalidRequest,
         format!("service registration rejected: {error}"),
     )
 }
 
 fn provider_unavailable(error: impl std::fmt::Display) -> AppError {
     crate::app_error!(
-        ServiceIdentityProviderUnavailable,
+        TemporarilyUnavailable,
         format!("service identity provider unavailable: {error}"),
     )
 }

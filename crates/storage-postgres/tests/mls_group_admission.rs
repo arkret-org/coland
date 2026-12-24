@@ -803,17 +803,20 @@ async fn realm_mls_material_read_authorizes_exact_member_and_target_cut() {
 /// MLS Commit cut that it is allowed to replicate.
 /// G freezes the signed claim coordinates, not a fabricated proof of Add.
 async fn assert_activated_grant(pool: &PgPool, join: &EventCommitRequest) {
-    let store = PgAuthorityCommitStore { pool: pool.clone() };
     let original = join.realm_fanout_source.as_ref().unwrap();
     let receipt = original.mls_join_keypackage_grant.as_deref().unwrap();
     let commit = &join.authority_commit.commit;
-    let activation = store
-        .compensation_activation(&receipt.realm_id, &commit.commit_id)
-        .await
-        .unwrap()
-        .expect("the accepted membership freezes the grant before any claim");
-    assert_eq!(&activation.grant, receipt);
-    assert_eq!(&activation.join.commit, commit);
+    let mut conn = pool.get().await.unwrap();
+    let row = diesel::sql_query("SELECT join_grant AS payload FROM mls_join_winning_grants WHERE realm_id=$1 AND join_commit_id=$2")
+        .bind::<diesel::sql_types::Text,_>(receipt.realm_id.as_str())
+        .bind::<diesel::sql_types::Text,_>(commit.commit_id.as_str())
+        .get_result::<FrozenGrant>(&mut *conn).await.unwrap();
+    assert_eq!(row.payload, serde_json::to_value(receipt).unwrap());
+    #[derive(diesel::QueryableByName)]
+    struct FrozenGrant {
+        #[diesel(sql_type = diesel::sql_types::Jsonb)]
+        payload: serde_json::Value,
+    }
 }
 
 #[tokio::test]

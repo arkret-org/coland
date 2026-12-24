@@ -374,8 +374,11 @@ impl Cut {
                         .and_then(serde_json::Value::as_u64)
                         .ok_or_else(|| unavailable("snapshot root omits controller epoch"))?;
                 }
-                S::RealmPolicyBundle => {
-                    cut.policy = Some(serde_json::from_value(value.clone()).map_err(unavailable)?)
+                S::RealmSettings => {
+                    cut.policy = Some(
+                        serde_json::from_value(value["policy_components"].clone())
+                            .map_err(unavailable)?,
+                    )
                 }
                 S::MemberState { actor_id } => {
                     let current: arkret_wire::MemberStateValue =
@@ -426,13 +429,11 @@ impl Cut {
                     cut.cipher = Some(current.cipher_suite.as_str().to_owned());
                     cut.mls_current = Some(current);
                 }
-                S::RealmArchive => {
+                S::RealmLifecycle => {
                     cut.archived = value
                         .get("archived")
                         .and_then(serde_json::Value::as_bool)
-                        .ok_or_else(|| unavailable("snapshot archive value is invalid"))?
-                }
-                S::RealmFreeze => {
+                        .ok_or_else(|| unavailable("snapshot archive value is invalid"))?;
                     cut.frozen = value
                         .get("frozen")
                         .and_then(serde_json::Value::as_bool)
@@ -647,8 +648,14 @@ impl Cut {
                     self.policies.insert(policy.id.clone(), *policy);
                 }
             }
-            EventKind::RealmPolicyBundle => {
-                self.policy = Some(event.as_realm_policy_bundle().map_err(unavailable)?);
+            EventKind::RealmSettingsUpdate => {
+                self.policy = Some(
+                    event
+                        .as_realm_settings_update()
+                        .map_err(unavailable)?
+                        .settings
+                        .policy_components,
+                );
             }
             EventKind::RealmLink => {
                 let p = event.as_realm_link().map_err(unavailable)?;
@@ -657,10 +664,11 @@ impl Cut {
                     p.status.as_str().to_owned(),
                 );
             }
-            EventKind::RealmArchive => self.archived = true,
-            EventKind::RealmRestore => self.archived = false,
-            EventKind::RealmFreeze => self.frozen = true,
-            EventKind::RealmUnfreeze => self.frozen = false,
+            EventKind::RealmLifecycleSet => {
+                let state = event.as_realm_lifecycle_set().map_err(unavailable)?;
+                self.archived = state.archived;
+                self.frozen = state.frozen;
+            }
             EventKind::RealmTombstone => self.terminal = true,
             EventKind::MlsGenesis => {
                 let p = event.as_mls_genesis().map_err(unavailable)?;
@@ -1445,13 +1453,16 @@ mod typed_replay_tests {
         ];
         if with_policy {
             entries.push(row(
-                arkret_wire::CurrentSelector::RealmPolicyBundle,
-                serde_json::to_value(RealmPolicyBundlePayload::new(1)).unwrap(),
+                arkret_wire::CurrentSelector::RealmSettings,
+                serde_json::json!({"join_rule":"invite","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}}),
             ));
         }
         let material = coland_storage::RealmStateSnapshotMaterial {
-            purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
-            history_basis: None,
             realm_id: realm,
             governance_generation: 0,
             visible_stream_heads: vec![head],

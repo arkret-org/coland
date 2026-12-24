@@ -371,7 +371,7 @@ pub struct AppConfig {
     /// Media token issuance configuration for this deployment.
     ///
     /// It is deliberately configuration and not Realm state: the signed
-    /// `ak.realm.media_service` cell describes which foci exist and where their
+    /// `settings.media_service` cell describes which foci exist and where their
     /// token endpoints are, while the signing key and TTL belong to the service
     /// those endpoints name (`media-service-binding.md` §2).
     pub media: MediaIssuerConfig,
@@ -409,10 +409,6 @@ pub struct AppConfig {
     pub development_mode: bool,
     #[cfg(feature = "conformance-harness")]
     pub probes: ConformanceProbes,
-    /// Typed fault-injection points for durable-workflow crash-consistency
-    /// tests. Parsed once here from `COLAND_FAILPOINTS` and always empty
-    /// unless `development_mode` is on. See [`crate::failpoints`].
-    pub failpoints: crate::failpoints::FailpointRegistry,
     pub session_grant_introspection_url: Option<String>,
     /// Only supply bounds guaranteed across requests to this Account Authority.
     pub issuer_clock_bounds: coland_storage::session_budget::IssuerClockBounds,
@@ -518,10 +514,6 @@ pub struct AppConfig {
     /// propagation projection becomes `incomplete`.
     /// Env: `COLAND_DEACTIVATION_PROPAGATION_WINDOW_MS` (default 86_400_000).
     pub deactivation_propagation_window_ms: u64,
-    /// Cadence of the durable SecurityRotation worker sweep in seconds.
-    /// Env: `COLAND_SECURITY_ROTATION_WORKER_INTERVAL_SECONDS` (default `5`,
-    /// `1..=3600`).
-    pub security_rotation_worker_interval_seconds: u64,
     /// Default page size for `GET /_coland/admin/cells` and the rest of
     /// the admin paginated read surfaces when the caller omits `limit`.
     /// Env: `COLAND_ADMIN_PAGE_LIMIT` (default `100`).
@@ -880,7 +872,7 @@ impl std::fmt::Debug for LiveKitConfig {
 ///
 /// `media-service-binding.md` §3 anchors an issued token by requiring the bare
 /// controller of `participant_binding.issuer_kid` to equal a current-epoch
-/// `ak.realm.media_service.service_id`. The key itself is this deployment's,
+/// `settings.media_service.service_id`. The key itself is this deployment's,
 /// so it is configured here: putting it in the Realm cell would make an issuer
 /// key rotation require a capability-holding Realm Event and would publish
 /// issuer internals to every member.
@@ -1044,7 +1036,6 @@ impl AppConfig {
             development_mode: false,
             #[cfg(feature = "conformance-harness")]
             probes: ConformanceProbes::default(),
-            failpoints: crate::failpoints::FailpointRegistry::disabled(),
             session_grant_introspection_url: None,
             issuer_clock_bounds: Default::default(),
             auth_session_logout_url: None,
@@ -1072,7 +1063,6 @@ impl AppConfig {
             // traffic; the in-process enqueue path still writes outbox rows.
             federation_outbound_enabled: false,
             deactivation_propagation_window_ms: 86_400_000,
-            security_rotation_worker_interval_seconds: 5,
             admin_default_page_limit: 100,
             admin_max_page_limit: 1000,
             admin_principal_ids: Vec::new(),
@@ -1382,20 +1372,6 @@ impl AppConfig {
                 i64::MAX
             );
         }
-        let security_rotation_worker_interval_seconds =
-            match env_non_empty(values, "COLAND_SECURITY_ROTATION_WORKER_INTERVAL_SECONDS") {
-                None => 5,
-                Some(raw) => raw
-                    .trim()
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|seconds| (1..=3_600).contains(seconds))
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "COLAND_SECURITY_ROTATION_WORKER_INTERVAL_SECONDS must be in 1..=3600"
-                        )
-                    })?,
-            };
         let admin_default_page_limit =
             bounded_number(values, "COLAND_ADMIN_PAGE_LIMIT", 1, usize::MAX)?.unwrap_or(100);
         let admin_max_page_limit =
@@ -1611,10 +1587,6 @@ impl AppConfig {
             anyhow::anyhow!("COLAND_TRUST_DOMAIN must be ak:trust_domain:<scope>: {error}")
         })?;
         let receive_policy_constraints = load_receive_policy_constraints(values)?;
-        let failpoints = crate::failpoints::FailpointRegistry::parse(
-            env_non_empty(values, crate::failpoints::FAILPOINTS_ENV).as_deref(),
-            development_mode,
-        )?;
         let log_format = LogFormat::from_values(values, development_mode)?;
 
         Ok(Self {
@@ -1649,7 +1621,6 @@ impl AppConfig {
             development_mode,
             #[cfg(feature = "conformance-harness")]
             probes: ConformanceProbes::resolve(values, development_mode)?,
-            failpoints,
             session_grant_introspection_url,
             issuer_clock_bounds: coland_storage::session_budget::IssuerClockBounds {
                 sample: match (
@@ -1693,7 +1664,6 @@ impl AppConfig {
             trusted_push_gateways,
             federation_outbound_enabled,
             deactivation_propagation_window_ms,
-            security_rotation_worker_interval_seconds,
             admin_default_page_limit,
             admin_max_page_limit,
             admin_principal_ids,

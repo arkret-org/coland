@@ -22,7 +22,7 @@ fn missing() -> AppError {
 }
 fn unavailable() -> AppError {
     crate::app_error!(
-        RevisionUnavailable,
+        TemporarilyUnavailable,
         "native recovery scope cannot be verified"
     )
 }

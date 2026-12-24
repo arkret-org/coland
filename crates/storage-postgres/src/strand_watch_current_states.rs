@@ -1,4 +1,4 @@
-//! Self watch preferences: canonical whole-value CAS at the accepting Commit cut.
+//! Self watch preferences: commit revision CAS at the accepting Commit cut.
 use arkret_models_collaboration::events_payloads::strand::StrandWatchSetPayload;
 use arkret_wire::{
     ActorId, CommitStreamHead, CurrentRevision, Event, EventKind, RealmId, ScopeRef, StrandId,
@@ -21,6 +21,8 @@ struct PresentRow {
 
 #[derive(diesel::QueryableByName)]
 struct CurrentRow {
+    #[diesel(sql_type = Text)]
+    current_commit_id: String,
     #[diesel(sql_type = Jsonb)]
     value: Value,
 }
@@ -256,7 +258,7 @@ pub(crate) async fn commit_in_connection(
         conn, event, commit, prepared,
     )
     .await?;
-    let strand = sql_query("SELECT s.value FROM strand_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=$3 FOR SHARE OF s")
+    let strand = sql_query("SELECT s.value,s.current_commit_id FROM strand_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id WHERE s.realm_id=$1 AND s.strand_id=$2 AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=$3 FOR SHARE OF s")
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.strand_id.as_str())
         .bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
         .get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
@@ -292,19 +294,14 @@ pub(crate) async fn commit_in_connection(
         event.event_id.as_str(),
     )
     .await?;
-    let current = sql_query("SELECT value FROM strand_watch_current_states WHERE realm_id=$1 AND strand_id=$2 AND watcher_actor_id=$3 FOR UPDATE")
+    let current = sql_query("SELECT value,current_commit_id FROM strand_watch_current_states WHERE realm_id=$1 AND strand_id=$2 AND watcher_actor_id=$3 FOR UPDATE")
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(payload.strand_id.as_str()).bind::<Text,_>(event.actor_id.to_string())
         .get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    // Omission asserts never-written. Explicit JSON null asserts a written,
-    // cleared value and is never confused with the missing row.
-    let expected = event.payload.get("expected_value");
-    if match (&current, expected) {
-        (None, None) => false,
-        (Some(current), Some(expected)) => current.value != *expected,
-        _ => true,
-    } {
-        return Err(refusal(
-            "watch expected_value differs from the complete current value",
+    if current.as_ref().map(|r| r.current_commit_id.as_str())
+        != payload.expected_commit_id.as_ref().map(|id| id.as_str())
+    {
+        return Err(PersistenceError::Conflict(
+            "cas_conflict: watch revision changed".into(),
         ));
     }
     install_in_connection(

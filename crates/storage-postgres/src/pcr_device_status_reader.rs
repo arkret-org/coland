@@ -1,7 +1,6 @@
 //! One repeatable-read PCR cut for the device lifecycle inputs. No caller may
 //! infer `active` from an absent transaction result.
 
-use arkret_models_crypto::{SecurityRotationRevokeCommandDecision, SecurityTransactionStep};
 use arkret_wire::{AccountId, DeviceId};
 use diesel::sql_types::{BigInt, Jsonb, Text};
 use diesel::{QueryableByName, sql_query};
@@ -9,25 +8,13 @@ use diesel_async::AsyncConnection;
 use horme::{OptionalExtension, RunQueryDsl};
 use serde_json::Value;
 
-use crate::pcr_device_revocation_proposals::{
+use crate::pcr_device_revocations::{
     ConfirmedPcrDeviceCut, confirmed_pcr_device_cut_in_connection,
 };
-use crate::pcr_device_status_fold::{
-    PcrDeviceLifecycle, RevokeCommandDecision, fold_confirmed_device_status,
-};
+use crate::pcr_device_status_fold::{PcrDeviceLifecycle, fold_confirmed_device_status};
 use crate::{
     AsyncPgConnection, PersistenceError, PersistenceResult, PgPool, PgTransactionError, pg_conn,
 };
-
-#[derive(QueryableByName)]
-struct StatusInputsRow {
-    #[diesel(sql_type = BigInt)]
-    proposal_count: i64,
-    #[diesel(sql_type = BigInt)]
-    bound_transaction_count: i64,
-    #[diesel(sql_type = Jsonb)]
-    transaction_rows: Value,
-}
 
 pub(crate) struct ConfirmedPcrDeviceStatusCut {
     pub authority: ConfirmedPcrDeviceCut,
@@ -43,7 +30,6 @@ impl ConfirmedPcrDeviceStatusCut {
         match self.lifecycle {
             PcrDeviceLifecycle::Active => Decision::Allow,
             PcrDeviceLifecycle::Revoked => Decision::Revoked,
-            PcrDeviceLifecycle::RevocationPending => Decision::RevocationPending,
             PcrDeviceLifecycle::GenerationFenced => Decision::GenerationMismatch,
             PcrDeviceLifecycle::Expired | PcrDeviceLifecycle::NotYetEffective => {
                 Decision::AuthorityMismatch
@@ -102,7 +88,7 @@ pub(crate) async fn confirmed_pcr_device_status_at_private_authority(
     now: arkret_canonical::Timestamp,
 ) -> Result<Option<ConfirmedPcrDeviceStatusCut>, PgTransactionError> {
     let Some(authority) =
-        crate::pcr_device_revocation_proposals::confirmed_pcr_device_cut_at_private_authority(
+        crate::pcr_device_revocations::confirmed_pcr_device_cut_at_private_authority(
             conn, cut, device_id,
         )
         .await?
@@ -117,117 +103,12 @@ pub(crate) async fn confirmed_pcr_device_status_at_private_authority(
 /// Fold a cut already read on this connection, without querying a second
 /// authorization. The caller must preserve the same snapshot or writer lock.
 pub(crate) async fn confirmed_pcr_device_status_from_authority(
-    conn: &mut AsyncPgConnection,
-    account: &AccountId,
-    device_id: &DeviceId,
+    _conn: &mut AsyncPgConnection,
+    _account: &AccountId,
+    _device_id: &DeviceId,
     authority: ConfirmedPcrDeviceCut,
     now: arkret_canonical::Timestamp,
 ) -> Result<ConfirmedPcrDeviceStatusCut, PgTransactionError> {
-    let row = sql_query(
-            "SELECT \
-               (SELECT count(*) FROM pcr_device_revocation_proposals r WHERE r.realm_id=$1 AND r.device_id=$2) AS proposal_count, \
-               (SELECT count(*) FROM pcr_device_revocation_proposals r JOIN security_transactions t \
-                  ON t.revoke_proposal->>'proposal_event_id'=r.event_id \
-                 AND t.revoke_proposal->>'covering_commit_id'=r.commit_id \
-                 AND t.kind='security_rotation' AND t.principal_id=$3 AND t.station_id=$4 \
-                 AND t.prepared_plan->'revoke_unit'->'request'->'event'->>'event_id'=r.event_id \
-                WHERE r.realm_id=$1 AND r.device_id=$2) AS bound_transaction_count, \
-               (SELECT coalesce(jsonb_agg(jsonb_build_object( \
-                    'event_id',r.event_id,'commit_id',r.commit_id,'tag_id',r.tag_id, \
-                    'transaction_id',t.id::text, \
-                    'proposal',t.revoke_proposal,'outcome',t.revoke_command_outcome, \
-                    'terminal',t.terminal_outcome,'accepted_steps',t.accepted_steps) \
-                    ORDER BY r.tag_id),'[]'::jsonb) \
-                  FROM pcr_device_revocation_proposals r LEFT JOIN security_transactions t \
-                    ON t.revoke_proposal->>'proposal_event_id'=r.event_id \
-                   AND t.revoke_proposal->>'covering_commit_id'=r.commit_id \
-                   AND t.kind='security_rotation' AND t.principal_id=$3 AND t.station_id=$4 \
-                   AND t.prepared_plan->'revoke_unit'->'request'->'event'->>'event_id'=r.event_id \
-                 WHERE r.realm_id=$1 AND r.device_id=$2) AS transaction_rows",
-        )
-        .bind::<Text, _>(authority.realm_id.as_str())
-        .bind::<Text, _>(device_id.as_str())
-        .bind::<Text, _>(account.principal_id.as_str())
-        .bind::<Text, _>(account.station_id.as_str())
-        .get_result::<StatusInputsRow>(&mut *conn)
-        .await?;
-    if row.proposal_count != authority.proposals.len() as i64
-        || row.bound_transaction_count != row.proposal_count
-    {
-        return Err(incomplete("PCR device status inputs are incomplete").into());
-    }
-    let rows = row
-        .transaction_rows
-        .as_array()
-        .ok_or_else(|| incomplete("PCR revoke transaction rows are not an array"))?;
-    if rows.len() != authority.proposals.len() {
-        return Err(incomplete("PCR revoke transaction rows are incomplete").into());
-    }
-    let mut decisions = Vec::with_capacity(rows.len());
-    for (source, record) in authority.proposals.iter().zip(rows) {
-        let tag_id = record["tag_id"].as_str();
-        let event_id = record["event_id"].as_str();
-        let commit_id = record["commit_id"].as_str();
-        if tag_id != Some(source.tag_id.as_str())
-            || event_id != source.tag_id.strip_suffix(":0")
-            || record["proposal"]["proposal_event_id"].as_str() != event_id
-            || record["proposal"]["covering_commit_id"].as_str() != commit_id
-        {
-            return Err(incomplete("PCR revoke transaction provenance differs").into());
-        }
-        let transaction_uuid = record["transaction_id"]
-            .as_str()
-            .ok_or_else(|| incomplete("PCR revoke transaction id is absent"))?;
-        let transaction_id = format!("ak:transaction:{transaction_uuid}");
-        let stored = crate::security_transactions::load_one(conn, &transaction_id, false)
-            .await?
-            .ok_or_else(|| incomplete("PCR revoke transaction is absent"))?;
-        let resource = stored
-            .rotation()
-            .map_err(|_| incomplete("PCR revoke transaction is not SecurityRotation"))?;
-        let plan = &resource.prepared_plan;
-        let durable_step = crate::security_transactions::load_step_outcome(
-            conn,
-            &transaction_id,
-            SecurityTransactionStep::Revoke,
-        )
-        .await?;
-        if resource.revoke_proposal.as_ref().is_none_or(|proposal| {
-            Some(proposal.proposal_event_id.as_str()) != event_id
-                || Some(proposal.covering_commit_id.as_str()) != commit_id
-        }) || Some(plan.revoke_unit.request.event.event_id.as_str()) != event_id
-        {
-            return Err(incomplete("PCR revoke typed transaction changed its proposal").into());
-        }
-        let decision = match resource.revoke_command_outcome.as_ref() {
-            Some(outcome) if outcome.outcome == SecurityRotationRevokeCommandDecision::Accepted => {
-                if durable_step.is_none() || resource.accepted_steps.is_empty() {
-                    return Err(incomplete(
-                        "PCR revoke accepted step is absent from the durable terminal outcome",
-                    )
-                    .into());
-                }
-                RevokeCommandDecision::Accepted
-            }
-            Some(outcome) if outcome.outcome == SecurityRotationRevokeCommandDecision::Rejected => {
-                if durable_step.is_some() {
-                    return Err(
-                        incomplete("PCR rejected revoke has an accepted step outcome").into(),
-                    );
-                }
-                RevokeCommandDecision::Rejected
-            }
-            None if durable_step.is_none() => RevokeCommandDecision::Pending,
-            _ => return Err(incomplete("PCR revoke command outcome is invalid").into()),
-        };
-        if !record["outcome"].is_null()
-            && (record["outcome"]["proposal_event_id"].as_str() != event_id
-                || record["outcome"]["covering_commit_id"].as_str() != commit_id)
-        {
-            return Err(incomplete("PCR revoke outcome changed its proposal").into());
-        }
-        decisions.push(decision);
-    }
     let authorization = authority
         .authorization
         .as_ref()
@@ -235,8 +116,12 @@ pub(crate) async fn confirmed_pcr_device_status_from_authority(
     let generation = authority
         .current_generation
         .ok_or_else(|| incomplete("PCR device has no current generation"))?;
-    let lifecycle =
-        fold_confirmed_device_status(&authorization.payload, generation, &decisions, now);
+    let lifecycle = fold_confirmed_device_status(
+        &authorization.payload,
+        generation,
+        !authority.revocations.is_empty(),
+        now,
+    );
     Ok(ConfirmedPcrDeviceStatusCut {
         authority,
         lifecycle,

@@ -227,15 +227,15 @@ pub(super) fn mimi_resolve_verifying_key(
 /// `applet-integration.md` §7.3.1: each failure carries its own registered
 /// top-level code, never a generic code plus a `reason` extension.
 pub(super) fn mimi_signature_error_required(message: impl Into<String>) -> AppError {
-    crate::app_error!(HttpSignatureRequired, message)
+    crate::app_error!(Unauthenticated, message)
 }
 
 pub(super) fn mimi_signature_error_invalid(message: impl Into<String>) -> AppError {
-    crate::app_error!(HttpSignatureInvalid, message)
+    crate::app_error!(SignatureInvalid, message)
 }
 
 pub(super) fn mimi_signature_error_window(message: impl Into<String>) -> AppError {
-    crate::app_error!(SignatureWindowInvalid, message)
+    crate::app_error!(AuthExpired, message)
 }
 
 #[cfg(test)]
@@ -254,7 +254,7 @@ mod signature_boundary_tests {
         let error = verify_mimi_source_service_signature(&state, &mut request, None)
             .await
             .unwrap_err();
-        assert_eq!(error.code, arkret_wire::ErrorCode::HttpSignatureRequired);
+        assert_eq!(error.code, arkret_wire::ErrorCode::Unauthenticated);
     }
 
     #[test]
@@ -265,6 +265,6 @@ mod signature_boundary_tests {
         let error =
             mimi_resolve_verifying_key(&state, "did:web:unresolved-provider.invalid#provider-key")
                 .unwrap_err();
-        assert_eq!(error.code, arkret_wire::ErrorCode::HttpSignatureInvalid);
+        assert_eq!(error.code, arkret_wire::ErrorCode::SignatureInvalid);
     }
 }

@@ -31,8 +31,8 @@ fn frozen_realm_blocks_ordinary_write_but_allows_lifecycle_escape() {
     assert!(
         frozen_realm_check(
             true,
-            arkret_wire::EventKind::RealmFreeze.as_str(),
-            &json!({})
+arkret_wire::EventKind::RealmLifecycleSet.as_str(),
+&json!({"expected_commit_id":"ak:stream_commit:AaE8e4n3nA8AyIlk8Sh9_DhbS-5fInpC8DrDoA81pxI-","archived":false,"frozen":false})
         )
         .is_none()
     );
@@ -43,8 +43,7 @@ fn frozen_realm_blocks_ordinary_write_but_allows_lifecycle_escape() {
 #[test]
 fn lifecycle_escape_preserves_terminal_and_authority_boundaries() {
     for kind in [
-        "ak.realm.restore",
-        "ak.realm.unfreeze",
+        "ak.realm.lifecycle.set",
         "ak.capability.revoke",
         "ak.device.revoke",
     ] {
@@ -59,7 +58,7 @@ fn lifecycle_escape_preserves_terminal_and_authority_boundaries() {
         );
     }
     for kind in [
-        "ak.realm.policy_bundle",
+        "ak.realm.settings.update",
         "ak.capability.grant",
         "ak.message.create",
     ] {

@@ -680,7 +680,6 @@ mod tests {
             signature: Some(arkret_wire::test_support::structural_only_event_signature(
                 &event_digest,
             )),
-            jws: None,
         });
         event
     }

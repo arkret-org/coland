@@ -1,7 +1,7 @@
 //! Real accepted W1 originals cross the existing private management inventory.
 //! Ordinary prerequisite copying below is test setup, not operational migration.
 
-use arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest;
+use arkret_models_kernel::authority_commit::PrivateHandoffManifest;
 use arkret_wire::{ActorId, EventKind, Hash};
 use coland_storage::EventCommitUnitOfWork as _;
 use coland_storage_postgres::test_database::TestDatabase;
@@ -35,7 +35,7 @@ async fn stored(pool: &PgPool, fixture: &native_owner::NativeOwnerTransfer) -> O
 
 async fn reject_changed_inventory(
     target: &PgAuthorityCommitStore,
-    manifest: &ManagementPrivateHandoffManifest,
+    manifest: &PrivateHandoffManifest,
     changed: Value,
 ) {
     let bytes = arkret_canonical::canonical_json_bytes(&changed).unwrap();

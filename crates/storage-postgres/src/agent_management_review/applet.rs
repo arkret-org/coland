@@ -45,21 +45,6 @@ pub(super) fn event_target<'a>(request: &ManagementCandidate<'a>) -> Persistence
         return creation_target(request).map(|(event, _)| event);
     }
     let event = request.event;
-    if crate::applet_scope_profiles::is_profile(event) {
-        if request.management_operation != ManagementOperation::Publish
-            || request
-                .effective_scope
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?
-                != &event
-                    .require_realm_id()
-                    .map_err(coland_storage::PersistenceError::wire_validation)?
-            || !matches!(request.requester_actor_id, ActorId::Service { .. })
-        {
-            return Err(hidden());
-        }
-        return Ok(event);
-    }
     let event = request.event;
     if !native_event(request)
         || !matches!(
@@ -91,40 +76,6 @@ pub(super) async fn event_pins(
     current: &ManagementReviewCurrent,
 ) -> PersistenceResult<(Value, Vec<PolicyRequirement>)> {
     let event = event_target(request)?;
-    if crate::applet_scope_profiles::is_profile(event) {
-        crate::realm_authorization_cut::lock_realm_authorization_cut(
-            conn,
-            &event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?,
-        )
-        .await?;
-        let admission = crate::applet_scope_profiles::prepare_control(conn, event, at).await?;
-        if admission.publish_scope.as_ref() != Some(&request.effective_scope) {
-            return Err(hidden());
-        }
-        let (pins, _, requirements) =
-            crate::applet_scope_profiles::publish_basis(conn, event, &admission, at).await?;
-        if pins["requester"] != json!(request.requester_actor_id) {
-            return Err(hidden());
-        }
-        let authority = sql_query(
-            "SELECT to_jsonb(service_id) AS value FROM realm_authorities WHERE realm_id=$1",
-        )
-        .bind::<Text, _>(
-            event
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?
-                .as_str(),
-        )
-        .get_result::<JsonRow>(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)?;
-        if authority.value != json!(current.station_id) {
-            return Err(hidden());
-        }
-        return Ok((pins, requirements));
-    }
     let material = current.applet_event.as_ref().ok_or_else(|| {
         refused(
             "revision_unavailable",
@@ -169,17 +120,14 @@ pub(super) async fn event_pins(
         .as_object_mut()
         .ok_or_else(hidden)?
         .remove("accepted_at");
-    let scope_profile = if crate::applet_scope_profiles::is_profile(event) {
-        let profile =
-            crate::boxed_future(|| crate::applet_scope_profiles::prepare(conn, event, &guard, at))
-                .await?;
-        if !profile.is_public() {
-            return Err(hidden());
-        }
-        Some(profile.pins())
-    } else {
-        None
-    };
+    if event.actor_id.as_realm_actor_id().is_some()
+        && matches!(
+            event.kind,
+            arkret_wire::EventKind::ActorProfileCreate | arkret_wire::EventKind::ActorProfileUpdate
+        )
+    {
+        return Err(hidden());
+    }
     let (policies, _, requirements) =
         crate::applet_device_admission::select_management(conn, event, &registration, at).await?;
     let revisions = evidence::policy_revisions(conn, &policies).await?;
@@ -212,18 +160,17 @@ pub(super) async fn event_pins(
         true,
     )
     .await?;
-    let identity = crate::realm_actor_control_source::current(conn, &authority.actor_id).await?;
     let profile = crate::realm_actor_control::optional_current_source(
         conn,
         &authority.actor_id,
-        json!({"kind":"realm_actor_profile","actor_id":authority.actor_id}),
+        json!({"kind":"realm_actor_state","actor_id":authority.actor_id}),
     )
     .await?;
     Ok((
         json!({"producer":source,"original_proof":event.producer_proof,"scope":event.scope_ref,
         "device_scopes":authority.scopes,"device_expires_at":authority.expires_at,"device_generation":authority.current_device_generation,
         "registration":registration,"installation_status":installation["status"],"package":installation["package"],"registration_event":installation["registration_event"],
-        "scope_profile":scope_profile,"resolution":identity.value.resolution,"resolution_source":identity.current_event,"profile":profile,"membership":membership,
+        "realm_actor_state":profile,"membership":membership,
         "grant_revisions":grants,"authority_root":root,"policies":policies,"policy_revisions":revisions }),
         requirements,
     ))
@@ -238,7 +185,7 @@ pub(super) fn creation(request: &ManagementCandidate<'_>) -> bool {
 
 fn creation_target<'a>(
     request: &ManagementCandidate<'a>,
-) -> PersistenceResult<(&'a Event, RealmActorCreatePayload)> {
+) -> PersistenceResult<(&'a Event, crate::realm_actor_control::Creation)> {
     request.validate().map_err(invalid)?;
     let event = request.event;
     let candidate = crate::realm_actor_control::creation(event)?.ok_or_else(hidden)?;
@@ -320,7 +267,7 @@ pub(crate) async fn require_creation_preview(
            AND signed_request->'basis' @> $3
          ORDER BY issued_at DESC LIMIT 1 FOR SHARE",
     )
-    .bind::<Timestamptz, _>(candidate.control_signature.created_at)
+    .bind::<Timestamptz, _>(at)
     .bind::<Timestamptz, _>(at)
     .bind::<Jsonb, _>(basis)
     .get_result::<JsonRow>(&mut *conn)
@@ -375,7 +322,8 @@ pub(super) async fn pins(
     .await?;
     cut.require_open_lifecycle(event)?;
     if let Some(candidate) = crate::realm_actor_control::creation(event)? {
-        arkret_identity::verify_realm_actor_initial_resolution(&candidate, at).map_err(invalid)?;
+        arkret_identity::verify_realm_actor_creation_identity(&candidate, event.created_at, at)
+            .map_err(invalid)?;
     }
     let signer = crate::managed_message_actor::prepare_applet_producer_in_connection(
         conn,

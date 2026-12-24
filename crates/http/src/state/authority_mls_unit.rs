@@ -442,6 +442,7 @@ async fn admit_mls_event_inner(
     let outcome = super::authority_self_event_unit::commit_event_unit(
         state,
         &EventAdmissionSubmission {
+            device_revoke_approval: None,
             request_attestation: None,
             recovery_policy_approval: None,
             mls_group_state_material: None,
@@ -462,7 +463,6 @@ async fn admit_mls_event_inner(
                 welcomes,
                 native_request: native_request.clone(),
             }),
-            content_backup_source: None,
         },
     )
     .await;
@@ -700,7 +700,7 @@ fn carried_blob_addresses(blob_ref: &arkret_wire::BlobRef, bytes: &[u8]) -> Serv
         .ok_or_else(|| schema("MLS public Blob ref is not an ak:blob ref"))?;
     arkret_canonical::verify_digest(bytes, digest).map_err(|_| {
         ServiceError::protocol(
-            arkret_wire::ErrorCode::DigestMismatch,
+            arkret_wire::ErrorCode::SchemaViolation,
             format!("MLS public material does not address {blob_ref}"),
         )
     })
@@ -888,7 +888,7 @@ async fn prepare_commit(
     .map_err(|error| {
         if matches!(error, arkret_mls::MlsError::UnsupportedFeature(_)) {
             ServiceError::protocol(
-                arkret_wire::ErrorCode::UnsupportedFeature,
+                arkret_wire::ErrorCode::Unsupported,
                 format!("MLS Commit public transition is unsupported: {error}"),
             )
         } else {
@@ -1738,15 +1738,7 @@ mod tests {
             realm_id: sidecar_id.clone(),
         };
         let binding_for = |base, previous, next| {
-            MlsGovernanceBindingPayload::sidecar(
-                sidecar_id.clone(),
-                base,
-                previous,
-                next,
-                0,
-                arkret_wire::Hash::new(arkret_canonical::sha256_digest([0x81])).unwrap(),
-            )
-            .unwrap()
+            MlsGovernanceBindingPayload::realm(sidecar_id.clone(), base, previous, next, 0).unwrap()
         };
         let (mut group, genesis) =
             accepted_genesis_in_scope(&state, scope.clone(), binding_for(None, 0, 0)).await;
@@ -1771,8 +1763,7 @@ mod tests {
         }));
 
         let mut wrong_binding = event.clone();
-        wrong_binding.payload.get_mut("governance_binding").unwrap()["participant_authority_digest"] =
-            serde_json::json!(arkret_canonical::sha256_digest([0x83]));
+        wrong_binding.payload.get_mut("governance_binding").unwrap()["realm_id"] = serde_json::json!(arkret_wire::RealmId::from_event_id(&event.event_id));
         let error = verify_commit(&state, &wrong_binding, &material)
             .await
             .unwrap_err();

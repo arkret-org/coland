@@ -249,11 +249,6 @@ fn apply_device_event(
             let payload: DeviceRevokePayload = event
                 .typed_payload::<arkret_wire::event_spec::DeviceRevoke>()
                 .map_err(invalid)?;
-            // A committed revoke Event is only the immutable proposal of a
-            // SecurityRotation: whether the device is pending,
-            // revoked or active again after a rejected result is the PCR
-            // device status fold, which every consumer of this history reads
-            // at its own cut. The authorization instance stays named here.
             if !history.current_by_device.contains_key(&payload.device_id) {
                 return Err(invalid(
                     "committed device revoke has no current authorization",
@@ -495,11 +490,9 @@ pub(crate) async fn load_confirmed_device_history(
 mod tests {
     use super::*;
 
-    /// A committed revoke proposal neither ends nor restores an
-    /// authorization in this history: the lifecycle comes from the PCR
-    /// status fold (pending, revoked, or active after a rejected result).
+    /// Historical authorization remains available after irreversible revocation.
     #[test]
-    fn committed_revoke_proposal_keeps_the_authorization_instance() {
+    fn committed_device_revoke_keeps_the_authorization_instance() {
         let account = AccountId::new(
             arkret_wire::DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
             crate::test_event::station_id(),
@@ -544,7 +537,7 @@ mod tests {
                     "device_id": device,
                     "revoked_by": "ak:device:01970000-0000-7000-8000-000000000002",
                     "revoked_at": "2026-09-24T00:00:00.000Z",
-                    "reason": "security_rotation"
+                    "reason": "device_lost"
                 }),
             )
             .unwrap()

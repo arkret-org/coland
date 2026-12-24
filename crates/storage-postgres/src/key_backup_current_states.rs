@@ -21,6 +21,8 @@ use crate::{
 
 #[derive(QueryableByName)]
 struct CurrentRow {
+    #[diesel(sql_type = Text)]
+    current_commit_id: String,
     #[diesel(sql_type = Jsonb)]
     value: Value,
 }
@@ -110,7 +112,7 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
         return Err(invalid("KeyBackup pointer targets a different PCR"));
     }
     let prior = sql_query(
-        "SELECT value FROM key_backup_active_series_current_states \
+        "SELECT current_commit_id,value FROM key_backup_active_series_current_states \
          WHERE realm_id=$1 AND current_key=$2 FOR UPDATE",
     )
     .bind::<Text, _>(event_realm_id.as_str())
@@ -119,6 +121,11 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
     .await
     .optional()
     .map_err(PersistenceError::database)?;
+    let prior_commit = prior
+        .as_ref()
+        .map(|row| arkret_wire::StreamCommitId::new(row.current_commit_id.clone()))
+        .transpose()
+        .map_err(PersistenceError::database)?;
     let prior = prior
         .map(|row| {
             serde_json::from_value::<KeyBackupActiveSeries>(row.value)
@@ -130,8 +137,12 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
         .map(arkret_models_kernel::events_payloads::key_backup::key_backup_active_series_head)
         .transpose()
         .map_err(|error| invalid(error.to_string()))?;
-    validate_key_backup_active_series_transition(prior_head.as_ref(), &record)
-        .map_err(|error| PersistenceError::Conflict(error.reason_code().to_owned()))?;
+    validate_key_backup_active_series_transition(
+        prior_head.as_ref(),
+        prior_commit.as_ref(),
+        &record,
+    )
+    .map_err(|error| PersistenceError::Conflict(error.reason_code().to_owned()))?;
     if prior
         .as_ref()
         .is_some_and(|prior| record.series_pointer_revision <= prior.series_pointer_revision)
@@ -148,6 +159,33 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
         coverage_policy.as_ref(),
     )
     .await?;
+    if let Some(previous) = prior
+        .as_ref()
+        .filter(|p| p.active_series_id != record.active_series_id)
+    {
+        if record.backup_kind != BackupKind::SecretStorage {
+            return Err(invalid("only secret storage has a replacement series"));
+        }
+        let saved = sql_query("INSERT INTO superseded_secret_storage(realm_id,series_id,switch_commit_id)
+             SELECT $1,$2,$3 WHERE NOT EXISTS(SELECT 1 FROM superseded_secret_storage WHERE realm_id=$1 AND series_id=$4)
+             AND EXISTS(SELECT 1 FROM key_backups WHERE actor_id=$5 AND backup_kind='secret_storage' AND series_id=$4)")
+            .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(previous.active_series_id.as_str())
+            .bind::<Text,_>(commit.commit_id.as_str()).bind::<Text,_>(record.active_series_id.as_str())
+            .bind::<Text,_>(record.actor_id.to_string()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        if saved != 1 {
+            return Err(invalid(
+                "replacement must be a new, durable secret storage series",
+            ));
+        }
+        sql_query(
+            "UPDATE secret_storage_rotation_needed SET switch_commit_id=$2 WHERE realm_id=$1",
+        )
+        .bind::<Text, _>(event_realm_id.as_str())
+        .bind::<Text, _>(commit.commit_id.as_str())
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+    }
     let position = i64::try_from(commit.stream_position)
         .map_err(|_| invalid("KeyBackup pointer stream position overflow"))?;
     let value = serde_json::to_value(&record).map_err(PersistenceError::database)?;
@@ -684,6 +722,7 @@ pub(crate) async fn confirmed_key_backup_pointer_basis_in_connection(
                 .map_err(|_| invalid("stored KeyBackup tail mutation revision is negative"))?;
             BackupActiveSeriesPointer::Active {
                 active_series_id: record.active_series_id,
+                current_commit_id: commit.commit_id,
                 series_pointer_revision: record.series_pointer_revision,
                 series_tail_mutation_revision,
             }
@@ -858,7 +897,7 @@ mod tests {
             "actor_id":ActorId::account(account.clone()),
             "backup_kind":"secret_storage",
             "active_series_id":"ak:backup_series:01964137-1000-7000-8000-000000000000",
-            "series_pointer_revision": "1",
+            "expected_commit_id":null, "series_pointer_revision": "1",
             "previous_series_ids":[],
             "source_commit_ref":{"stream_commit_id":genesis_commit.commit_id,"device_generation":1},
             "issued_at":"2026-09-24T00:00:00.000Z",
@@ -898,7 +937,6 @@ mod tests {
                 event: event.clone(),
                 commit: successor.clone(),
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,
@@ -960,11 +998,8 @@ mod tests {
             .unwrap();
         assert_eq!(active.authority_commit_id, successor.commit_id);
         assert!(matches!(
-            active.secret_storage,
-            BackupActiveSeriesPointer::Active {
-                series_pointer_revision: 1,
-                ..
-            }
+            &active.secret_storage,
+            BackupActiveSeriesPointer::Active {current_commit_id,series_pointer_revision:1,..} if current_commit_id==&successor.commit_id
         ));
         let active_basis = confirmed_key_backup_pointer_basis(&pool, &account)
             .await
@@ -982,6 +1017,7 @@ mod tests {
         // An accepted successor without its typed current projection makes
         // the read unavailable; it must not return the earlier pointer.
         let mut later_payload = serde_json::to_value(&event.payload).unwrap();
+        later_payload["expected_commit_id"] = serde_json::json!(successor.commit_id);
         later_payload["series_pointer_revision"] = serde_json::json!("2");
         later_payload["source_commit_ref"]["stream_commit_id"] =
             serde_json::to_value(&successor.commit_id).unwrap();

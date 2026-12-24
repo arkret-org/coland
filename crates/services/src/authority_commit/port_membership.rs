@@ -90,7 +90,7 @@ impl AuthorityCommitApplication {
         realm_id: &arkret_wire::RealmId,
     ) -> ServiceResult<
         Option<
-            arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload,
+            Vec<arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleService>,
         >,
     > {
         Ok(self

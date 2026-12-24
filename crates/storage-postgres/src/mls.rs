@@ -523,9 +523,14 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         body.validate_shape().map_err(|error| {
             PersistenceError::SchemaViolation(format!("claim candidate command: {error}"))
         })?;
-        let principal = body
+        let target_index = body
             .unsigned_request()
             .target_principal_id()
+            .map(|principal| principal.to_string())
+            .or_else(|| {
+                body.target_actor_id.as_ref()?.as_realm_actor_id()
+                    .map(|bot| bot.bot_id.to_string())
+            })
             .ok_or_else(|| {
                 PersistenceError::SchemaViolation("claim target identity is incomplete".into())
             })?;
@@ -569,7 +574,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
              ) \
              ORDER BY created_at ASC,id ASC",
         )
-        .bind::<Text,_>(principal.as_str())
+        .bind::<Text,_>(target_index)
         .bind::<Nullable<Jsonb>,_>(owner)
         .bind::<diesel::sql_types::Array<Text>,_>(devices)
         .bind::<Nullable<Text>,_>(reference)
@@ -1652,7 +1657,7 @@ pub(super) struct MlsKeyPackagePgRow {
     #[diesel(sql_type = Nullable<Jsonb>)]
     effective_scope: Option<Value>,
     #[diesel(sql_type = Text)]
-    actor_id: arkret_wire::DidCoreId,
+    actor_id: String,
     #[diesel(sql_type = Nullable<Text>)]
     device_id: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
@@ -1733,6 +1738,14 @@ impl From<PeerKeyPackageClaimPgRow> for PeerKeyPackageClaimLedgerRecord {
         }
     }
 }
+/// SQL lookup only. The typed owner and Realm scope must also match.
+pub(crate) fn actor_index(actor: &arkret_wire::ActorId) -> PersistenceResult<&str> {
+    match actor.as_realm_actor_id() {
+        Some(bot) => Ok(bot.bot_id.as_str()),
+        None => Ok(actor.require_signing_principal_id()?.as_str()),
+    }
+}
+
 pub(super) fn validated_keypackage_row(
     row: MlsKeyPackagePgRow,
 ) -> PersistenceResult<MlsKeyPackageRow> {
@@ -1747,7 +1760,7 @@ pub(super) fn validated_keypackage_row(
             .map(serde_json::from_value)
             .transpose()
             .map_err(PersistenceError::database)?,
-        actor_id: row.actor_id.to_string(),
+        actor_id: row.actor_id,
         device_id: row.device_id,
         endpoint_verification_method: row.endpoint_verification_method,
         key_package_bytes: row.key_package_bytes,
@@ -1771,6 +1784,20 @@ pub(super) fn validated_keypackage_row(
         consumed_at: row.consumed_at,
         created_at: row.created_at,
     };
+    // An Agent key is indexed by its own principal, while the typed owner
+    // identifies its controller Account. Devices use their owner's index.
+    if row.agent_key_authorize_event_id.is_some() {
+        arkret_wire::DidCoreId::new(row.actor_id.clone()).map_err(PersistenceError::database)?;
+        if row.owner_actor_id.as_account_id().is_none() {
+            return Err(PersistenceError::SchemaViolation(
+                "Agent KeyPackage has no controller Account".into(),
+            ));
+        }
+    } else if row.actor_id != actor_index(&row.owner_actor_id)? {
+        return Err(PersistenceError::SchemaViolation(
+            "KeyPackage owner and lookup index disagree".into(),
+        ));
+    }
     row.lifecycle().map_err(|error| {
         PersistenceError::SchemaViolation(format!(
             "stored MLS KeyPackage lifecycle is invalid: {error}"

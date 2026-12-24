@@ -532,7 +532,6 @@ async fn finite_service_successor_authenticates_the_actual_service_source_not_th
                 submission,
                 None,
                 None,
-                None,
                 Vec::new(),
             )
             .unwrap(),
@@ -607,8 +606,7 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
             session_anchor_at: None,
             endpoint_auth_bundles:Vec::new(),
             service_resolutions:Vec::new(),branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
-                event_submission:submission,mls_group_state_material:None,content_backup_sources:None,
-                producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
+                event_submission:submission,mls_group_state_material:None,                producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
             });
         // Production origin assembly decides current accepted Device status and
         // binds the complete original body, including the finite Org votes.

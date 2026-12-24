@@ -46,7 +46,7 @@ pub(super) async fn consumed_sidecar_agent_scenario(
             principal.admit_founding_device(&PgPersistenceStore::new(pool.clone())).await.unwrap(),
         ));
 
-        let initial_main=Box::pin(ordinary_realm::ensure_private(&pool,&create,&source_strand)).await;
+        let initial_main=Box::pin(ordinary_realm::ensure_private_unit(&pool,&create,&source_strand)).await;
         let realm_id = &ordinary_realm::source_realm(&create);
         let sidecar = RealmId::from_event_id(&create.authority_commit.event.event_id);
         let content_scope = Some({
@@ -98,7 +98,6 @@ pub(super) async fn consumed_sidecar_agent_scenario(
                     event: key_event.clone(),
                     commit: key_commit.clone(),
                     producer_signer_fact: None,
-                    content_backup_source: None,
                     mls_state: None,
                     welcomes: Vec::new(),
                     recipient_queue_capacity: 0,
@@ -143,7 +142,7 @@ pub(super) async fn consumed_sidecar_agent_scenario(
             .unwrap()
             .unwrap();
         assert!(not_joined.desired_agents.is_empty());
-        assert_eq!(not_joined.participant_authority_digest, no_key.participant_authority_digest);
+        assert_eq!(not_joined.desired_agents, no_key.desired_agents);
 let join=project_agent_change(&pool,&project_strand.authority_commit,controller,&agent,Some(&parent.event.event_id),key_commit.committed_at).await;
         let project_parent = parent.clone();
         (database, resolution, principal, create, initial_main, source_strand, agent_did, agent, genesis,
@@ -156,11 +155,12 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
     let controller = &principal.history.account;
     let realm_id = &ordinary_realm::source_realm(&create);
     let sidecar = RealmId::from_event_id(&create.authority_commit.event.event_id);
+    let initial_strand_id=arkret_wire::StrandId::from_event_id(&initial_main.main.authority_commit.event.event_id);
     let (head, mut group, mut tracker) = fixture_future(|| {
         pending_agent_handshake_reads(
             &pool,
             &principal,
-            &initial_main.authority_commit,
+            initial_main,
             &project_parent,
             &source_strand,
             &create.authority_commit.event.event_id,
@@ -188,7 +188,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             .unwrap();
         let groups = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() };
         let base = groups.current(&scope).await.unwrap().unwrap().value;
-        let head = fixture_future(|| confirm_welcome_audience(
+        let head = fixture_future(|| grant_welcome_permission(
             &pool, &head, &cut, &principal.history.founding_device_id, &base.genesis_event_ref,
         )).await;
         // The second admission starts from the actual accepted Add and the
@@ -197,7 +197,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         let mut prior_add = None;
         loop {
         let solo_note = if matches!(scenario, AgentScenario::Resume) || prior_add.is_some() {
-            let (resumed, note) = fixture_future(|| project_resume::resume_with_agent(
+            let (resumed, note) = fixture_future(|| owner_only::remove_then_reauthorize(
                 &pool, &principal, &head, &cut, &base, &mut group, &mut tracker,
             )).await;
             head = resumed;
@@ -307,14 +307,12 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         let group_id = scope.canonical_mls_group_id().unwrap();
         package.state = arkret_models_crypto::MlsKeyPackageState::Claimed;
         package.claim_id = Some(claim_id.to_string());
-        let binding = MlsGovernanceBindingPayload::sidecar(
+        let binding = MlsGovernanceBindingPayload::realm(
             sidecar.clone(),
             Some(base.current_mls_commit_event_ref.clone()),
             base.epoch,
             base.epoch + 1,
-            0,
-            cut.participant_authority_digest.clone(),
-        )
+            0)
         .unwrap();
         let add = group
             .add_member_with_governance_binding(&package, &binding)
@@ -864,7 +862,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             &historical_station,
             &principal,
             &sidecar,
-            &arkret_wire::StrandId::from_event_id(&initial_main.authority_commit.event.event_id),
+            &initial_strand_id,
             &request.authority_commit,
             &project_parent.event.require_realm_id().expect("Realm fixture"),
             &mut group,

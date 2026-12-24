@@ -253,8 +253,9 @@ pub(crate) async fn check_invitation_policy(
     if candidate != current {
         return Err(gate_check_failed());
     }
-    let rule =
-        crate::member_state_admission::realm_current_value(conn, realm, "realm_join_rule").await?;
+    let rule = crate::member_state_admission::realm_current_value(conn, realm, "realm_settings")
+        .await?
+        .and_then(|value| value.get("join_rule").cloned());
     let restricted = matches!(
         rule.as_ref().and_then(serde_json::Value::as_str),
         Some("restricted" | "knock_restricted")
@@ -372,8 +373,12 @@ pub(super) async fn prepare_parent_membership_transaction(
     request: &EventCommitRequest,
 ) -> PersistenceResult<()> {
     let event = &request.authority_commit.event;
-    if event.kind == arkret_wire::EventKind::RealmPolicyBundle {
-        let Some(join_policy) = event.payload.get("join_policy") else {
+    if event.kind == arkret_wire::EventKind::RealmSettingsUpdate {
+        let Some(join_policy) = event
+            .payload
+            .get("settings")
+            .and_then(|value| value["policy_components"].get("join_policy"))
+        else {
             return Ok(());
         };
         let Some(dependencies) = parent_membership_dependencies(join_policy)? else {
@@ -608,7 +613,7 @@ pub(crate) async fn commit_parent_membership_current_states(
         PersistenceError::Internal(format!("Event payload serialization failed: {error}"))
     })?;
     match event.kind {
-        arkret_wire::EventKind::RealmPolicyBundle => {
+        arkret_wire::EventKind::RealmSettingsUpdate => {
             advisory_lock(
                 conn,
                 format!(
@@ -617,63 +622,13 @@ pub(crate) async fn commit_parent_membership_current_states(
                 ),
             )
             .await?;
+            let payload_value = &payload_value["settings"]["policy_components"];
             let bundle: arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload =
                 serde_json::from_value(payload_value.clone())
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-            bundle
-                .validate()
-                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-            let previous = sql_query(
-                "SELECT value FROM realm_policy_bundle_current_states WHERE realm_id=$1 FOR UPDATE",
-            )
-            .bind::<Text, _>(event_realm_id.as_str())
-            .get_result::<ParentMembershipPolicyRow>(&mut *conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?;
-            let previous = previous
-                .map(|row| {
-                    serde_json::from_value::<
-                        arkret_models_kernel::events_payloads::realm::RealmPolicyBundlePayload,
-                    >(row.value)
-                })
-                .transpose()
-                .map_err(PersistenceError::database)?
-                .map_or(0, |bundle| bundle.policy_revision);
-            let expected = previous.checked_add(1).ok_or_else(|| {
-                PersistenceError::Conflict(
-                    "policy_revision_rollback: policy revision is exhausted".to_owned(),
-                )
-            })?;
-            if bundle.policy_revision < expected {
-                return Err(PersistenceError::Conflict(
-                    "policy_revision_rollback: policy revision must advance by one".to_owned(),
-                ));
-            }
-            if bundle.policy_revision > expected {
-                return Err(PersistenceError::Conflict(
-                    "policy_revision_gap: policy revision must advance by one".to_owned(),
-                ));
-            }
-            let join_rule = sql_query("SELECT value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_join_rule' FOR SHARE")
-                .bind::<Text,_>(event_realm_id.as_str()).get_result::<ParentMembershipPolicyRow>(&mut *conn)
-                .await.optional().map_err(PersistenceError::database)?;
             if let Some(policy) = payload_value.get("join_policy") {
                 coland_storage::validate_join_policy_payload(policy)
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_owned()))?;
-            }
-            if join_rule
-                .as_ref()
-                .and_then(|row| row.value.as_str())
-                .is_some_and(coland_storage::join_rule_requires_an_automatic_gate)
-                && !coland_storage::join_policy_declares_an_automatic_gate(
-                    payload_value.get("join_policy"),
-                )
-            {
-                return Err(PersistenceError::Conflict(
-                    "join_rule_policy_mismatch: restricted join rule requires an automatic gate"
-                        .to_owned(),
-                ));
             }
             let genesis = sql_query("SELECT value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_genesis' FOR SHARE")
                 .bind::<Text,_>(event_realm_id.as_str()).get_result::<ParentMembershipPolicyRow>(&mut *conn)

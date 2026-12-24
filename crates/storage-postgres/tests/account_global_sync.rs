@@ -490,7 +490,6 @@ async fn racing_stream_commit_accepts_only_one_event_and_rolls_back_the_loser() 
             signature: Some(arkret_wire::test_support::structural_only_event_signature(
                 &event_digest,
             )),
-            jws: None,
         });
         let record = coland_storage::CanonicalEventRecord {
             event_id: event.event_id.to_string(),
@@ -543,7 +542,6 @@ async fn racing_stream_commit_accepts_only_one_event_and_rolls_back_the_loser() 
                 },
                 event,
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,

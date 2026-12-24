@@ -83,7 +83,7 @@ pub(crate) async fn list_realm_links(
                 .await
                 .map_err(|error| match error {
                     coland_storage::PersistenceError::NotFound(_) if frozen.is_some() => {
-                        crate::app_error!(CursorExpired, "frozen link source unavailable")
+                        crate::app_error!(StreamResyncRequired, "frozen link source unavailable")
                     }
                     other => AppError::internal(other.to_string()),
                 })?
@@ -156,7 +156,7 @@ pub(crate) async fn admin_list_realm_links(
     let query = realm_link_query(req)?;
     if query.cursor.is_some() || query.limit.is_some() {
         return Err(crate::app_error!(
-            QueryInvalid,
+            InvalidRequest,
             "the administrative read does not accept pagination parameters"
         ));
     }
@@ -178,9 +178,9 @@ fn realm_link_query(req: &Request) -> Result<RealmLinkListQuery, AppError> {
     ))
     .map_err(|error| match error {
         RealmLinkListQueryError::InvalidCursor => {
-            crate::app_error!(CursorInvalid, error.to_string())
+            crate::app_error!(InvalidRequest, error.to_string())
         }
-        _ => crate::app_error!(QueryInvalid, error.to_string()),
+        _ => crate::app_error!(InvalidRequest, error.to_string()),
     })
 }
 
@@ -281,7 +281,7 @@ mod tests {
             assert_eq!(problem.status, 400, "{query}: {problem:?}");
             assert_eq!(
                 problem.problem_type,
-                arkret_wire::ErrorCode::QueryInvalid.type_uri(),
+                arkret_wire::ErrorCode::InvalidRequest.type_uri(),
                 "{query}: {problem:?}"
             );
         }

@@ -98,7 +98,7 @@ pub(crate) async fn verify(
             .map_err(refused)?;
     if one_header(req, "destination-service-id").ok() != Some(state.service_id().as_str()) {
         return Err(crate::app_error!(
-            HttpSignatureInvalid,
+            SignatureInvalid,
             "managed Device request must target this Station"
         ));
     }
@@ -123,19 +123,7 @@ pub(crate) async fn verify(
         operation.descriptor().body_class != Some("binary_stream"),
     )?;
 
-    // Accepted native PUT outcomes remain recoverable after business status,
-    // epoch or recipient changes. Authenticate the real original credential
-    // here; only the storage first-PUT branch may grant a new publication.
-    let put_outcome = operation == ServiceOperationId::SelfKeysBackupResourceReplaceV1;
-    let authority = if put_outcome {
-        coland_storage::DeviceRevocationStore::native_backup_put_device_credential(
-            state.persistence(),
-            &metadata.actor_id,
-            &metadata.device_id,
-            arkret_canonical::Timestamp::now(),
-        )
-        .await
-    } else {
+    let authority = {
         coland_storage::DeviceRevocationStore::applet_managed_device_authority(
             state.persistence(),
             &metadata.actor_id,
@@ -156,28 +144,7 @@ pub(crate) async fn verify(
         ));
     }
     let scope_rule = arkret_wire::applet_managed_device_scope_rule(operation);
-    // This is only the original action ceiling. Each exact root handler
-    // still checks its native role, target and current transactional gates;
-    // no ordinary business grant is substituted for that consumer.
-    if let Some(arkret_wire::ManagedDeviceScopeRule::AllActionsAndControl { control, .. }) =
-        scope_rule
-        && (control != arkret_wire::ManagedDeviceControl::NativeRootBackup
-            || !matches!(
-                operation,
-                ServiceOperationId::SelfKeysBackupResourceReplaceV1
-                    | ServiceOperationId::SelfKeysBackupReadListV1
-                    | ServiceOperationId::SelfKeysBackupUnlockChallengeCommandIssueV1
-                    | ServiceOperationId::SelfKeysBackupCommandUnlockV1
-            ))
-    {
-        return Err(refused(
-            "no implemented native root consumer for this combined control rule",
-        ));
-    }
-    if let Some(
-        arkret_wire::ManagedDeviceScopeRule::AllActions(actions)
-        | arkret_wire::ManagedDeviceScopeRule::AllActionsAndControl { actions, .. },
-    ) = scope_rule
+    if let Some(arkret_wire::ManagedDeviceScopeRule::AllActions(actions)) = scope_rule
         && !authority.scopes.permits(&metadata.effective_scope, actions)
     {
         return Err(refused(
@@ -210,15 +177,7 @@ pub(crate) async fn verify(
     let signature_expires_at =
         arkret_canonical::Timestamp::from_parts(verified.signature_input.expires, 0)
             .ok_or_else(|| refused("signature expiry cannot be represented"))?;
-    let authority = if put_outcome {
-        coland_storage::DeviceRevocationStore::recheck_native_backup_put_device(
-            state.persistence(),
-            &authority,
-            &metadata,
-            signature_expires_at,
-        )
-        .await
-    } else {
+    let authority = {
         state
             .device_credentials()
             .recheck_applet_managed_device(&authority, &metadata, signature_expires_at)

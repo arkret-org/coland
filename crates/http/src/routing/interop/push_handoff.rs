@@ -969,7 +969,7 @@ fn persistence_error(error: coland_storage::PersistenceError) -> AppError {
 fn handoff_unavailable(stage: &'static str, _error: impl std::fmt::Display) -> AppError {
     tracing::warn!(stage, "public Push Gateway registration handoff failed");
     crate::app_error!(
-        PushGatewayUnreachable,
+        TemporarilyUnavailable,
         "public Push Gateway registration is unavailable",
     )
     .with_private_detail(stage)
@@ -979,7 +979,7 @@ fn handoff_unavailable(stage: &'static str, _error: impl std::fmt::Display) -> A
 /// revoke intent whose remote tombstone is not yet confirmed is the universal
 /// retryable `temporarily_unavailable`, never a 204.
 fn unregistration_error(error: AppError) -> AppError {
-    if error.code != ErrorCode::PushGatewayUnreachable {
+    if error.code != ErrorCode::TemporarilyUnavailable {
         return error;
     }
     let mut unavailable = crate::app_error!(
@@ -1104,7 +1104,6 @@ mod tests {
                         .unwrap()
                         .into_string(),
                     ),
-                    jws: None,
                 },
             };
             receipt.proof.payload_digest = Some(receipt.expected_payload_digest().unwrap());
@@ -1309,7 +1308,7 @@ mod tests {
             "Gateway request failed",
             "remote body echoed provider-secret",
         );
-        assert_eq!(error.code, ErrorCode::PushGatewayUnreachable);
+        assert_eq!(error.code, ErrorCode::TemporarilyUnavailable);
         assert_eq!(error.http_status().as_u16(), 503);
         assert_eq!(
             error.message.as_ref(),
@@ -1335,7 +1334,7 @@ mod tests {
             register_codes.contains(&OperationSpecificError::Code(not_onboarded.code)),
             "register must report a registered push Gateway failure"
         );
-        assert_ne!(not_onboarded.code, ErrorCode::DependencyMissing);
+        assert_ne!(not_onboarded.code, ErrorCode::StreamResyncRequired);
 
         let unregister = unregistration_error(handoff_unavailable(
             "Gateway request failed",

@@ -95,7 +95,6 @@ pub(super) async fn native_reply_key_revoke_request(
             event,
             commit: commit.clone(),
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,

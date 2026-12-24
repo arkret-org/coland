@@ -152,7 +152,7 @@ async fn parse_exact_closed_body<T: serde::de::DeserializeOwned>(
                 if matches!(error, salvo::http::ParseError::PayloadTooLarge) {
                     ErrorCode::PayloadTooLarge
                 } else {
-                    ErrorCode::JsonInvalid
+                    ErrorCode::InvalidRequest
                 },
                 res,
                 &format!("unable to read request body: {error}"),
@@ -166,7 +166,7 @@ async fn parse_exact_closed_body<T: serde::de::DeserializeOwned>(
             let code = if error.is_data() {
                 ErrorCode::SchemaViolation
             } else {
-                ErrorCode::JsonInvalid
+                ErrorCode::InvalidRequest
             };
             crate::error::render_error_code(code, res, &format!("invalid request body: {error}"));
             None
@@ -302,20 +302,29 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
         let (token, detail) = detail
             .split_once(": ")
             .unwrap_or((detail.as_str(), detail.as_str()));
-        if let Some(
-            code @ (ErrorCode::DigestMismatch
-            | ErrorCode::Unauthenticated
-            | ErrorCode::CapabilityDenied
-            | ErrorCode::RevisionUnavailable
-            | ErrorCode::RevisionStale
-            | ErrorCode::UnsupportedFeature
-            | ErrorCode::UnsupportedProfilePatchPath
-            | ErrorCode::AvatarBlobRefInvalid
-            | ErrorCode::TrackDisabled
-            | ErrorCode::DiscussionTrackDisabled),
-        ) = ErrorCode::from_wire(token)
-        {
-            return crate::error::render_error_code(code, res, detail);
+        if matches!(
+            token,
+            "digest_mismatch"
+                | "unauthenticated"
+                | "capability_denied"
+                | "revision_unavailable"
+                | "revision_stale"
+                | "unsupported_feature"
+                | "unsupported_profile_patch_path"
+                | "avatar_blob_ref_invalid"
+                | "track_disabled"
+                | "discussion_track_disabled"
+                | "account_deactivated"
+                | "account_erased"
+                | "schema_violation"
+                | "temporarily_unavailable"
+                | "unsupported"
+                | "failed_precondition"
+                | "cas_conflict"
+        ) {
+            let problem = arkret_wire::Problem::from_code(token, detail);
+            let status = StatusCode::from_u16(problem.status).expect("registered problem status");
+            return crate::error::render_problem_envelope(res, status, problem);
         }
         if token == arkret_wire::ReasonCode::RECORDING_DENIED {
             return crate::error::render_error_with_reason_code(
@@ -358,7 +367,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 return crate::error::render_error_with_reason_code(
                     res,
                     StatusCode::CONFLICT,
-                    ErrorCode::CONFLICT,
+                    arkret_wire::ReasonCode::CONFLICT,
                     detail,
                     arkret_wire::ReasonCode::REALM_ALREADY_EXISTS,
                     None,
@@ -403,19 +412,6 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                     None,
                 );
             }
-            Some(coland_storage::ConflictCode::AccountDeactivated) => {
-                return crate::error::render_error_code(ErrorCode::AccountDeactivated, res, detail);
-            }
-            Some(coland_storage::ConflictCode::AccountErased) => {
-                return crate::error::render_error_code(ErrorCode::AccountErased, res, detail);
-            }
-            Some(coland_storage::ConflictCode::MembershipCompensationConflict) => {
-                return crate::error::render_error_code(
-                    ErrorCode::MembershipCompensationConflict,
-                    res,
-                    detail,
-                );
-            }
             Some(coland_storage::ConflictCode::EventIdDigestMismatch) => {
                 return crate::error::render_error_with_reason_code(
                     res,
@@ -455,7 +451,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             }
             Some(coland_storage::ConflictCode::EpochMismatch) => {
                 return crate::error::render_error_code(
-                    arkret_wire::ErrorCode::EpochMismatch,
+                    arkret_wire::ErrorCode::CasConflict,
                     res,
                     detail,
                 );
@@ -469,14 +465,14 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             }
             Some(coland_storage::ConflictCode::DidMethodSuccessorInvalid) => {
                 return crate::error::render_error_code(
-                    arkret_wire::ErrorCode::DidMethodSuccessorInvalid,
+                    arkret_wire::ErrorCode::FailedPrecondition,
                     res,
                     detail,
                 );
             }
             Some(coland_storage::ConflictCode::CallAlreadyAnswered) => {
                 return crate::error::render_error_code(
-                    ErrorCode::CallAlreadyAnswered,
+                    ErrorCode::DuplicateConflict,
                     res,
                     "Another answer was already accepted",
                 );
@@ -535,7 +531,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             }
             Some(coland_storage::ConflictCode::PolicyRevisionRollback) => {
                 return crate::error::render_error_code(
-                    arkret_wire::ErrorCode::PolicyRevisionRollback,
+                    arkret_wire::ErrorCode::CasConflict,
                     res,
                     detail,
                 );
@@ -551,7 +547,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             }
             Some(coland_storage::ConflictCode::RealmFrozen) => {
                 return crate::error::render_error_code(
-                    arkret_wire::ErrorCode::RealmFrozen,
+                    arkret_wire::ErrorCode::FailedPrecondition,
                     res,
                     detail,
                 );
@@ -631,35 +627,24 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             // operations, including an outcome relayed from the governance
             // Station.
             Some(code) => {
-                let registered = match code {
-                    coland_storage::ConflictCode::DeviceRevoked => {
-                        Some(arkret_wire::ErrorCode::DeviceRevoked)
-                    }
-                    coland_storage::ConflictCode::DeviceRevocationPending => {
-                        Some(arkret_wire::ErrorCode::DeviceRevocationPending)
-                    }
-                    coland_storage::ConflictCode::DeviceGenerationFenced => {
-                        Some(arkret_wire::ErrorCode::DeviceGenerationFenced)
-                    }
-                    coland_storage::ConflictCode::DeviceUnauthorized => {
-                        Some(arkret_wire::ErrorCode::DeviceUnauthorized)
-                    }
-                    coland_storage::ConflictCode::AppletRevoked => {
-                        Some(arkret_wire::ErrorCode::AppletRevoked)
-                    }
-                    coland_storage::ConflictCode::AppletE2eeJoinUnauthorized => {
-                        Some(arkret_wire::ErrorCode::AppletE2eeJoinUnauthorized)
-                    }
-                    coland_storage::ConflictCode::SignatureInvalid => {
-                        Some(arkret_wire::ErrorCode::SignatureInvalid)
-                    }
-                    coland_storage::ConflictCode::SchemaViolation => {
-                        Some(arkret_wire::ErrorCode::SchemaViolation)
-                    }
-                    _ => None,
-                };
-                if let Some(registered) = registered {
-                    return crate::error::render_error_code(registered, res, detail);
+                if matches!(
+                    code,
+                    coland_storage::ConflictCode::DeviceRevoked
+                        | coland_storage::ConflictCode::DeviceGenerationFenced
+                        | coland_storage::ConflictCode::DeviceUnauthorized
+                        | coland_storage::ConflictCode::AppletRevoked
+                        | coland_storage::ConflictCode::AppletE2eeJoinUnauthorized
+                        | coland_storage::ConflictCode::SignatureInvalid
+                        | coland_storage::ConflictCode::SchemaViolation
+                ) && let Some((_, status, _)) =
+                    arkret_wire::error_codes::problem_projection(code.as_str())
+                {
+                    return crate::error::render_error(
+                        res,
+                        StatusCode::from_u16(status).expect("registered Problem status"),
+                        code.as_str(),
+                        detail,
+                    );
                 }
             }
             None => {}
@@ -680,8 +665,8 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
         ),
         ServiceError::MlsApprovalShortfall(_) => unreachable!("frozen Problem was rendered above"),
         ServiceError::UnsupportedEventKind(_) => (
-            crate::error::error_http_status(ErrorCode::UnsupportedEventKind),
-            ErrorCode::UNSUPPORTED_EVENT_KIND,
+            crate::error::error_http_status(ErrorCode::Unsupported),
+            arkret_wire::ReasonCode::UNSUPPORTED_EVENT_KIND,
         ),
         ServiceError::Database(_) | ServiceError::Internal(_) => {
             (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
@@ -743,11 +728,6 @@ pub(crate) async fn submit_self(req: &mut Request, depot: &Depot, res: &mut Resp
             return crate::error::render_error_code(ErrorCode::InternalError, res, &error);
         }
     };
-    if let Ok(control) = depot
-        .get_typed::<crate::routing::identity::realm_actor_control::VerifiedRealmActorControl>(
-    ) {
-        return submit_applet_control(app_state, req, control, res).await;
-    }
     if let Ok(device) = depot
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>(
     ) {
@@ -916,8 +896,8 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
         if !matches!(
             event.kind,
             arkret_wire::EventKind::RealmActorCreate
-                | arkret_wire::EventKind::RealmActorRecoveryBegin
-                | arkret_wire::EventKind::RealmActorControlReset
+                | arkret_wire::EventKind::RealmActorUpdate
+                | arkret_wire::EventKind::RealmActorStatusSet
         ) || event.actor_id != arkret_wire::ActorId::service(service.service_id.clone())
             || event.executed_by.is_some()
             || service.expires_at <= arkret_canonical::Timestamp::now()
@@ -931,28 +911,7 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                 .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?,
         )
         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-        let recovery = matches!(
-            event.kind,
-            arkret_wire::EventKind::RealmActorRecoveryBegin
-                | arkret_wire::EventKind::RealmActorControlReset
-        );
-        if recovery && submission.approval_signatures.is_some() {
-            return Err(ServiceError::SchemaViolation(
-                "recovery uses its registered maintenance authority".into(),
-            ));
-        }
-        let replay = if recovery {
-            state
-                .authority_commits()
-                .realm_actor_recovery_replay(event, &digest, &state.service_core_id())
-                .await?
-                .map(
-                    |commit| arkret_wire::AuthoritySubmitResponseBody::Accepted {
-                        status: arkret_wire::AuthorityCommitStatus::Duplicate,
-                        commit,
-                    },
-                )
-        } else {
+        let replay = {
             let replay = state
                 .authority_commits()
                 .realm_actor_creation_replay(event, &digest, &state.service_core_id())
@@ -965,16 +924,6 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                     .await?;
             }
             let replay = replay?;
-            if replay.is_none() {
-                let candidate: arkret_models_applet::RealmActorCreatePayload =
-                    serde_json::from_value(serde_json::json!(event.payload))
-                        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-                if arkret_canonical::Timestamp::now() >= candidate.expires_at {
-                    return Err(ServiceError::Conflict(
-                        "failed_precondition: Realm actor candidate expired".into(),
-                    ));
-                }
-            }
             replay
         };
         let outcome = if let Some(outcome) = replay {
@@ -1002,70 +951,56 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                 ),
             )
             .map_err(|e| ServiceError::Internal(e.to_string()))?;
-            if recovery {
-                use coland_services::identity::DidResolverPort as _;
-                let publication = if event.kind == arkret_wire::EventKind::RealmActorControlReset {
-                    let payload: arkret_models_applet::RealmActorControlResetPayload =
-                        serde_json::from_value(serde_json::json!(event.payload))
-                            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-                    let (_, entries, _) =
-                        payload.published_method_history_evidence.webvh_material();
-                    let did = entries
-                        .last()
-                        .and_then(|entry| entry.get("state"))
-                        .and_then(|state| state.get("id"))
-                        .and_then(serde_json::Value::as_str)
-                        .ok_or_else(|| {
-                            ServiceError::SchemaViolation("published recovery DID absent".into())
-                        })?;
-                    let did = arkret_wire::Did::new(did.to_owned())
+            let successor = if event.kind == arkret_wire::EventKind::RealmActorUpdate {
+                let update: arkret_models_applet::RealmActorUpdatePayload =
+                    serde_json::from_value(serde_json::json!(event.payload))
                         .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-                    let resolver =
-                        crate::state::did_resolver_chain::build_coland_did_resolver(state.config());
-                    let current = resolver
-                        .resolve_current_external_webvh_state(&did)
-                        .await
-                        .map_err(|e| {
-                            ServiceError::Conflict(format!(
-                                "temporarily_unavailable: recovery publication unavailable: {e}"
-                            ))
-                        })?;
-                    Some(arkret_models_identity::ResolutionCommitment {
-                        did: current.did,
-                        version_id: current.version_id,
-                        method_history_head: current.log_head_digest.to_string(),
-                    })
+                if let arkret_models_applet::RealmActorUpdatePayload::Transfer {
+                    new_service_acceptance_signature: signature,
+                    new_service_id,
+                    ..
+                } = update
+                {
+                    let did = arkret_identifiers::Did::new(
+                        signature
+                            .verification_method
+                            .as_str()
+                            .split('#')
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    )
+                    .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+                    if arkret_wire::project_did_to_core_id(&did).ok().as_ref()
+                        != Some(&new_service_id)
+                    {
+                        return Err(ServiceError::Conflict("successor Service differs".into()));
+                    }
+                    Some(
+                        crate::jws_verify::resolve_did_document_async(state, &did)
+                            .await
+                            .map_err(ServiceError::Conflict)?,
+                    )
                 } else {
                     None
-                };
-                state
-                    .authority_commits()
-                    .admit_realm_actor_recovery(
-                        event,
-                        &producer,
-                        publication.as_ref(),
-                        &state.service_core_id(),
-                        method,
-                        state.station_signing_key().as_ref(),
-                        at,
-                        &digest,
-                    )
-                    .await?
+                }
             } else {
-                state
-                    .authority_commits()
-                    .admit_realm_actor_creation(
-                        event,
-                        &producer,
-                        &state.service_core_id(),
-                        method,
-                        state.station_signing_key().as_ref(),
-                        at,
-                        approvals.as_ref(),
-                        &digest,
-                    )
-                    .await?
-            }
+                None
+            };
+            state
+                .authority_commits()
+                .admit_realm_actor_creation(
+                    event,
+                    &producer,
+                    successor.as_ref(),
+                    &state.service_core_id(),
+                    method,
+                    state.station_signing_key().as_ref(),
+                    at,
+                    approvals.as_ref(),
+                    &digest,
+                )
+                .await?
         };
         let outcome =
             arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
@@ -1081,226 +1016,6 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
     render_result(res, result);
 }
 
-async fn submit_applet_control(
-    app_state: &AppState,
-    req: &mut Request,
-    control: &crate::routing::identity::realm_actor_control::VerifiedRealmActorControl,
-    res: &mut Response,
-) {
-    let source = &control.carrier;
-    let Some((request, _)) = parse_self_submission(req, res).await else {
-        return;
-    };
-    let result = async {
-        let SelfAuthoritySubmitRequestBody::Event(submission) = &request else {
-            return Err(ServiceError::SchemaViolation(
-                "Realm control ingress requires one original Event submission".into(),
-            ));
-        };
-        if control.operation != arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1
-            || control.expires_at <= arkret_canonical::Timestamp::now()
-            || submission.event.actor_id != source.actor_id
-            || !matches!(
-                submission.event.kind,
-                arkret_wire::EventKind::DeviceAuthorize
-                    | arkret_wire::EventKind::DeviceRevoke
-                    | arkret_wire::EventKind::RealmActorStatusSet
-                    | arkret_wire::EventKind::RealmActorDevicesReset
-                    | arkret_wire::EventKind::RealmActorControlUpdate
-                    | arkret_wire::EventKind::RealmActorManagerChange
-                    | arkret_wire::EventKind::ActorProfileCreate
-                    | arkret_wire::EventKind::ActorProfileUpdate
-            )
-            || (!matches!(
-                submission.event.kind,
-                arkret_wire::EventKind::ActorProfileCreate
-                    | arkret_wire::EventKind::ActorProfileUpdate
-                    | arkret_wire::EventKind::RealmActorManagerChange
-            ) && submission.approval_signatures.is_some())
-        {
-            return Err(ServiceError::SchemaViolation(
-                "this control command does not match the authenticated subject".into(),
-            ));
-        }
-        let method = arkret_wire::DidUrl::new(
-            crate::routing::federation::federation_service_signature_key_id(
-                app_state.service_did().as_str(),
-            ),
-        )
-        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
-        let request_digest = arkret_wire::Hash::new(
-            arkret_canonical::canonical_sha256(&request)
-                .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?,
-        )
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        let replay = app_state
-            .authority_commits()
-            .realm_actor_control_replay(&submission.event, source, &request_digest)
-            .await?;
-        let outcome = if let Some(commit) = replay {
-            arkret_wire::AuthoritySubmitResponseBody::Accepted {
-                status: arkret_wire::AuthorityCommitStatus::Duplicate,
-                commit,
-            }
-        } else if matches!(
-            submission.event.kind,
-            arkret_wire::EventKind::ActorProfileCreate | arkret_wire::EventKind::ActorProfileUpdate
-        ) {
-            let at =
-                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-            let prepared =
-                crate::approval_admission::prepare_event_approvals(app_state, submission, at)
-                    .await?;
-            app_state
-                .authority_commits()
-                .admit_realm_actor_profile(
-                    &submission.event,
-                    source,
-                    &app_state.service_core_id(),
-                    method,
-                    app_state.station_signing_key().as_ref(),
-                    at,
-                    prepared.as_ref(),
-                    &request_digest,
-                )
-                .await?
-        } else if matches!(
-            submission.event.kind,
-            arkret_wire::EventKind::RealmActorStatusSet
-                | arkret_wire::EventKind::RealmActorDevicesReset
-                | arkret_wire::EventKind::RealmActorControlUpdate
-                | arkret_wire::EventKind::RealmActorManagerChange
-                | arkret_wire::EventKind::DeviceRevoke
-        ) {
-            let publication = if matches!(
-                submission.event.kind,
-                arkret_wire::EventKind::RealmActorControlUpdate
-                    | arkret_wire::EventKind::RealmActorManagerChange
-            ) {
-                use coland_services::identity::DidResolverPort as _;
-                let next_resolution =
-                    if submission.event.kind == arkret_wire::EventKind::RealmActorManagerChange {
-                        serde_json::from_value::<
-                            arkret_models_applet::RealmActorManagerChangePayload,
-                        >(serde_json::json!(submission.event.payload))
-                        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?
-                        .next_resolution
-                    } else {
-                        serde_json::from_value::<
-                            arkret_models_applet::RealmActorControlUpdatePayload,
-                        >(serde_json::json!(submission.event.payload))
-                        .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?
-                        .next_resolution
-                    };
-                let resolver =
-                    crate::state::did_resolver_chain::build_coland_did_resolver(app_state.config());
-                let current = resolver
-                    .resolve_current_external_webvh_state(&next_resolution.did)
-                    .await
-                    .map_err(|e| {
-                        ServiceError::Conflict(format!(
-                            "temporarily_unavailable: control publication unavailable: {e}"
-                        ))
-                    })?;
-                Some(arkret_models_identity::ResolutionCommitment {
-                    did: current.did,
-                    version_id: current.version_id,
-                    method_history_head: current.log_head_digest.to_string(),
-                })
-            } else {
-                None
-            };
-            let at =
-                arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-            let (manager, prepared) = if submission.event.kind
-                == arkret_wire::EventKind::RealmActorManagerChange
-            {
-                let current = crate::routing::extensions::applet_bridge::prepare_event_current(
-                    app_state,
-                    &submission.event,
-                )
-                .await?
-                .ok_or_else(|| {
-                    ServiceError::Conflict("receiving Service document unavailable".into())
-                })?;
-                let prepared =
-                    crate::approval_admission::prepare_event_approvals(app_state, submission, at)
-                        .await?;
-                (
-                    Some(coland_storage::AppletEventProducerGuard {
-                        capture_host: None,
-                        service_did_document: current.service_did_document,
-                    }),
-                    prepared,
-                )
-            } else {
-                (None, None)
-            };
-            app_state
-                .authority_commits()
-                .admit_realm_actor_owner_control(
-                    &submission.event,
-                    source,
-                    publication.as_ref(),
-                    manager.as_ref(),
-                    prepared.as_ref(),
-                    &app_state.service_core_id(),
-                    method,
-                    app_state.station_signing_key().as_ref(),
-                    at,
-                    &request_digest,
-                )
-                .await?
-        } else {
-            let outcome = app_state
-                .authority_commits()
-                .admit_applet_managed_device_authorization(
-                    &submission.event,
-                    source,
-                    &app_state.service_core_id(),
-                    method,
-                    app_state.station_signing_key().as_ref(),
-                    &request_digest,
-                )
-                .await?;
-            use coland_services::authority_commit::AuthorityEventAdmissionOutcome;
-
-            match outcome {
-                AuthorityEventAdmissionOutcome::Committed(commit) => {
-                    arkret_wire::AuthoritySubmitResponseBody::Accepted {
-                        status: arkret_wire::AuthorityCommitStatus::Committed,
-                        commit,
-                    }
-                }
-                AuthorityEventAdmissionOutcome::Duplicate(commit) => {
-                    arkret_wire::AuthoritySubmitResponseBody::Accepted {
-                        status: arkret_wire::AuthorityCommitStatus::Duplicate,
-                        commit,
-                    }
-                }
-                AuthorityEventAdmissionOutcome::NotCurrentAuthority => {
-                    return Err(ServiceError::Conflict(
-                        "stale_realm_authority: subject Realm is not governed here".into(),
-                    ));
-                }
-            }
-        };
-        let outcome =
-            arkret_models_kernel::authority_commit::SelfAuthoritySubmitResponseBody::Ordinary(
-                outcome,
-            );
-        outcome
-            .validate_for_request(&request)
-            .map_err(invalid_application_output)?;
-        Ok(outcome)
-    }
-    .await;
-    if let Err(error @ (ServiceError::Database(_) | ServiceError::Internal(_))) = &result {
-        tracing::error!(error = %error, "Realm control submission failed internally");
-    }
-    render_result(res, result);
-}
-
 #[handler]
 async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
     let mut signatures = None;
@@ -1312,7 +1027,7 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
             || !matches!(value.as_ref(), "true" | "false")
         {
             return crate::error::render_error_code(
-                ErrorCode::ParamInvalid,
+                ErrorCode::InvalidRequest,
                 res,
                 "invalid stream scan query",
             );
@@ -1559,7 +1274,7 @@ impl ProjectSnapshotDelivery {
         let denied = || crate::error::AppError::capability_denied("project history is unavailable");
         let unavailable = || {
             crate::app_error!(
-                RealmStateSnapshotUnavailable,
+                TemporarilyUnavailable,
                 "the archived project generation is unavailable",
             )
         };
@@ -1633,9 +1348,17 @@ pub(crate) async fn project_snapshot_guard(
     snapshot: &arkret_wire::RealmStateSnapshot,
 ) -> Result<Box<dyn coland_storage::AccountContentDeliveryGuard>, crate::error::AppError> {
     let denied = || crate::error::AppError::capability_denied("project history is unavailable");
-    let basis = snapshot.history_basis.as_ref().ok_or_else(denied)?;
-    if basis.account_id != *account
-        || !matches!(basis.stream_ref, arkret_wire::StreamRef::Realm { .. })
+    snapshot.validate_coverage().map_err(|_| denied())?;
+    let stream_ref = arkret_wire::StreamRef::Realm {
+        realm_id: snapshot.realm_id.clone(),
+    };
+    if snapshot
+        .active_realm_member_revision(&arkret_wire::ActorId::account(account.clone()))
+        .is_none()
+        || !snapshot
+            .visible_stream_heads
+            .iter()
+            .any(|head| head.stream_ref == stream_ref)
     {
         return Err(denied());
     }
@@ -1660,7 +1383,7 @@ pub(crate) async fn project_snapshot_guard(
         input,
         snapshot: snapshot.clone(),
         scan: StreamScanRequestBody {
-            stream_ref: basis.stream_ref.clone(),
+            stream_ref,
             direction: arkret_wire::StreamScanDirection::Before(None),
             limit: 1,
         },
@@ -2508,7 +2231,7 @@ mod tests {
         for (code, status, wire_code, reason_code) in [
             (
                 ConflictCode::UnsupportedFeature,
-                crate::error::error_http_status(arkret_wire::ErrorCode::UnsupportedFeature),
+                crate::error::error_http_status(arkret_wire::ErrorCode::Unsupported),
                 "unsupported_feature",
                 None,
             ),
@@ -2552,12 +2275,6 @@ mod tests {
                 ConflictCode::RevisionStale,
                 StatusCode::CONFLICT,
                 "revision_stale",
-                None,
-            ),
-            (
-                ConflictCode::MembershipCompensationConflict,
-                StatusCode::CONFLICT,
-                "membership_compensation_conflict",
                 None,
             ),
             (
@@ -2753,7 +2470,7 @@ mod tests {
         assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
         let body: serde_json::Value = response.take_json().await.expect("problem body");
         assert_eq!(
-            body["type"], "https://arkret.org/problems/json_invalid",
+            body["type"], "https://arkret.org/problems/invalid_request",
             "{body}"
         );
 
@@ -2805,8 +2522,9 @@ mod tests {
         let problem: serde_json::Value = response.take_json().await.unwrap();
         assert_eq!(
             problem["type"],
-            "https://arkret.org/problems/http_signature_required"
+            "https://arkret.org/problems/unauthenticated"
         );
+        assert_eq!(problem["reason_code"], "http_signature_required");
 
         // Sign the actual handoff path using the Station's registered WebVH assertion key.
         let target = format!(
@@ -2884,8 +2602,9 @@ mod tests {
         let problem: serde_json::Value = response.take_json().await.unwrap();
         assert_eq!(
             problem["type"],
-            "https://arkret.org/problems/http_signature_invalid"
+            "https://arkret.org/problems/signature_invalid"
         );
+        assert_eq!(problem["reason_code"], "http_signature_invalid");
 
         // With all original signed headers present the request reaches the
         // closed body decoder. A missing handoff is rejected before dispatch.

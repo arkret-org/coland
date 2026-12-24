@@ -44,12 +44,6 @@ pub(crate) async fn commit_mimi_event(
         .ok_or_else(|| denied("missing remote Account Device producer authority"))?;
         AdmittedProducer::Forwarded(Box::new(verified))
     } else if source != &state.service_core_id() {
-        if request.content_backup_source.is_some() {
-            return Err(ServiceError::protocol(
-                ErrorCode::DependencyMissing,
-                "registered Agent evidence has no signed MIMI request digest",
-            ));
-        }
         let authority = request
             .producer_agent_evidence
             .as_ref()
@@ -180,12 +174,6 @@ pub(crate) async fn commit_mimi_event(
         producer,
         SelfEventUnitEffects {
             mimi_mapping: Some(mapping),
-            content_backup_source: request.content_backup_source.clone().map(|source| {
-                coland_storage::BoundContentBackupSource {
-                    source,
-                    service_resolutions: request.service_resolutions.clone(),
-                }
-            }),
             ..Default::default()
         },
     )
@@ -204,7 +192,7 @@ async fn required_bundle(
             .await
             .map_err(|_| {
                 ServiceError::protocol(
-                    ErrorCode::DependencyMissing,
+                    ErrorCode::StreamResyncRequired,
                     "MIMI user endpoint bundle is not cached",
                 )
             }),

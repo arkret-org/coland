@@ -22,7 +22,6 @@ use crate::capability_grant_current_states::{
 mod blob_presign;
 mod handoff_current;
 mod handoff_replica;
-pub(crate) mod membership_compensation;
 mod mimi_blob_delivery;
 pub(crate) mod replica;
 
@@ -842,20 +841,12 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
                 current_commit_id, current_stream_position, value \
            FROM realm_bootstrap_current_states WHERE realm_id = $1 \
          UNION ALL \
-         SELECT 'scope_read_receipt_policy'::text AS selector_kind, NULL::jsonb AS selector_subject, \
-                current_commit_id, current_stream_position, value \
-           FROM scope_read_receipt_policy_current_states WHERE realm_id = $1 \
-         UNION ALL \
          SELECT 'realm_authority_root'::text AS selector_kind, NULL::jsonb AS selector_subject, \
                 current_commit_id, current_stream_position, \
                 jsonb_build_object('controller_actor_id',controller_actor_id, \
                     'controller_epoch',controller_epoch,'authority_generation',authority_generation::text, \
                     'authority_event_id',authority_event_ref) AS value \
            FROM realm_authority_root_current_states WHERE realm_id = $1 \
-         UNION ALL \
-         SELECT 'realm_policy_bundle'::text AS selector_kind, NULL::jsonb AS selector_subject, \
-                current_commit_id, current_stream_position, value \
-           FROM realm_policy_bundle_current_states WHERE realm_id = $1 \
          UNION ALL \
          SELECT 'schema_definition'::text AS selector_kind, to_jsonb(schema_id) AS selector_subject, \
                 current_commit_id, current_stream_position, value \
@@ -904,10 +895,6 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
                 current_commit_id,current_stream_position,value \
            FROM call_component_current_states WHERE realm_id=$1 \
          UNION ALL \
-         SELECT 'realm_media_service'::text AS selector_kind,NULL::jsonb AS selector_subject, \
-                current_commit_id,current_stream_position,value \
-           FROM realm_media_service_current_states WHERE realm_id=$1 \
-         UNION ALL \
          SELECT 'strand'::text AS selector_kind, to_jsonb(strand_id) AS selector_subject, \
                 current_commit_id, current_stream_position, value \
            FROM strand_current_states WHERE realm_id = $1 \
@@ -939,10 +926,6 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
          SELECT 'space_parent'::text AS selector_kind, to_jsonb(space_id) AS selector_subject, \
                 current_commit_id, current_stream_position, value \
            FROM space_parent_current_states WHERE realm_id = $1 \
-         UNION ALL \
-         SELECT 'realm_set_default_strand'::text AS selector_kind, NULL::jsonb AS selector_subject, \
-                current_commit_id, current_stream_position, value \
-           FROM realm_set_default_strand_current_states WHERE realm_id = $1 \
          UNION ALL \
          SELECT 'mls_group'::text AS selector_kind, value->'effective_scope' AS selector_subject, \
                 current_commit_id, current_stream_position, value \
@@ -1003,14 +986,6 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
          SELECT 'agent_key'::text AS selector_kind, jsonb_build_object('agent_id',agent_id,'agent_key_id',agent_key_id) AS selector_subject, \
                 current_commit_id, current_stream_position, value \
            FROM agent_key_current_states WHERE realm_id = $1 \
-         UNION ALL \
-         SELECT 'realm_schema'::text AS selector_kind, NULL::jsonb AS selector_subject, \
-                current_commit_id, current_stream_position, value \
-           FROM realm_schema_current_states WHERE realm_id = $1 \
-         UNION ALL \
-         SELECT 'realm_search_policy'::text AS selector_kind, NULL::jsonb AS selector_subject, \
-                current_commit_id, current_stream_position, value \
-           FROM realm_search_policy_current_states WHERE realm_id = $1 \
          UNION ALL \
          SELECT 'actor_profile_realm_override'::text AS selector_kind, to_jsonb(actor_profile_id) AS selector_subject, \
                 current_commit_id, current_stream_position, value \
@@ -1116,13 +1091,10 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
             let selector = match (row.selector_kind.as_str(), row.selector_subject) {
                 ("realm_genesis", None) => arkret_wire::CurrentSelector::RealmGenesis,
                 ("realm_tombstone", None) => arkret_wire::CurrentSelector::RealmTombstone,
-                ("realm_archive", None) => arkret_wire::CurrentSelector::RealmArchive,
-                ("realm_freeze", None) => arkret_wire::CurrentSelector::RealmFreeze,
+                ("realm_lifecycle", None) => arkret_wire::CurrentSelector::RealmLifecycle,
+                ("realm_settings", None) => arkret_wire::CurrentSelector::RealmSettings,
                 ("realm_authority_root", None) => arkret_wire::CurrentSelector::RealmAuthorityRoot,
                 ("realm_profile", None) => arkret_wire::CurrentSelector::RealmProfile,
-                ("realm_preview_policy", None) => arkret_wire::CurrentSelector::RealmPreviewPolicy,
-                ("realm_asset_privacy_policy", None) => arkret_wire::CurrentSelector::RealmAssetPrivacyPolicy,
-                ("realm_policy_bundle", None) => arkret_wire::CurrentSelector::RealmPolicyBundle,
                 ("schema_definition", Some(schema_id)) => arkret_wire::CurrentSelector::SchemaDefinition {
                     schema_id: serde_json::from_value(schema_id).map_err(PersistenceError::database)?,
                 },
@@ -1141,17 +1113,7 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
                 },
                 ("policy_action", Some(subject)) => serde_json::from_value(subject).map_err(PersistenceError::database)?,
                 ("sidecar_context" | "sidecar_exchange_controls", Some(selector)) => serde_json::from_value(selector).map_err(PersistenceError::database)?,
-                ("realm_join_rule", None) => arkret_wire::CurrentSelector::RealmJoinRule,
-                ("realm_history_access", None) => arkret_wire::CurrentSelector::RealmHistoryAccess,
-                ("scope_read_receipt_policy", None) => arkret_wire::CurrentSelector::ScopeReadReceiptPolicy,
-                ("realm_discovery", None) => arkret_wire::CurrentSelector::RealmDiscovery,
                 ("realm_alias", None) => arkret_wire::CurrentSelector::RealmAlias,
-                ("realm_plaintext_visible_services", None) => {
-                    arkret_wire::CurrentSelector::RealmPlaintextVisibleServices
-                }
-                ("realm_set_default_strand", None) => {
-                    arkret_wire::CurrentSelector::RealmSetDefaultStrand
-                }
                 ("member_state", Some(actor_id)) => arkret_wire::CurrentSelector::MemberState {
                     actor_id: serde_json::from_value(actor_id).map_err(|error| {
                         PersistenceError::Internal(format!(
@@ -1171,7 +1133,6 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
                 ("actor_profile", Some(id)) => arkret_wire::CurrentSelector::ActorProfile {actor_profile_id:serde_json::from_value(id).map_err(PersistenceError::database)?},
                 ("applet_registration", Some(selector)) => serde_json::from_value::<arkret_wire::CurrentSelector>(selector).map_err(PersistenceError::database)?,
                 ("call_focus"|"call_roster"|"call_moderation"|"call_recording_state"|"call_recording_artifact"|"call_transcript_state"|"call_transcript_artifact",Some(selector)) => serde_json::from_value::<arkret_wire::CurrentSelector>(selector).map_err(PersistenceError::database)?,
-                ("realm_media_service",None)=>arkret_wire::CurrentSelector::RealmMediaService,
                 ("call_state", Some(call_id)) => arkret_wire::CurrentSelector::CallState {
                     call_id: serde_json::from_value(call_id).map_err(PersistenceError::database)?,
                 },
@@ -1336,8 +1297,6 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
                         ))
                     })?
                 }
-                ("realm_schema", None) => arkret_wire::CurrentSelector::RealmSchema,
-                ("realm_search_policy", None) => arkret_wire::CurrentSelector::RealmSearchPolicy,
                 ("identity_resolution", None) => {
                     arkret_wire::CurrentSelector::IdentityResolution
                 }
@@ -1493,10 +1452,10 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
         .iter()
         .find_map(|entry| match entry {
             arkret_wire::CurrentState::Value {
-                selector: arkret_wire::CurrentSelector::RealmHistoryAccess,
+                selector: arkret_wire::CurrentSelector::RealmSettings,
                 value,
                 ..
-            } => Some(value),
+            } => value.get("history_access"),
             _ => None,
         })
         .map(|value| {
@@ -1507,7 +1466,7 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
             })
         })
         .transpose()?
-        .unwrap_or(arkret_wire::HistoryAccess::AllHistoryForCurrentMembers);
+        .unwrap_or(arkret_wire::HistoryAccess::SinceJoin);
     let stream_floors = heads
         .iter()
         .map(|head| arkret_wire::StreamHistoryFloor {
@@ -1516,8 +1475,6 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
         })
         .collect();
     Ok(Some(coland_storage::RealmStateSnapshotMaterial {
-        purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
-        history_basis: None,
         realm_id: realm_id.clone(),
         governance_generation: authority.generation,
         visible_stream_heads: heads,
@@ -1880,33 +1837,6 @@ pub(crate) async fn commit_owner_transfer_in_connection(
     .await
 }
 
-/// The native scope Profile unit is the only ordinary writer of these kinds.
-pub(crate) async fn commit_managed_scope_profile_in_connection(
-    conn: &mut AsyncPgConnection,
-    transaction: &AuthorityCommitTransaction,
-    prepared: Option<&coland_storage::EventApprovalCommit>,
-    admission: &crate::applet_scope_profiles::Admission,
-) -> Result<AuthorityCommitWriteOutcome, PgTransactionError> {
-    if !admission.applies_to(&transaction.event) {
-        return Err(
-            PersistenceError::Conflict("scope Profile unit original changed".into()).into(),
-        );
-    }
-    let result = commit_transaction_in_connection_with_device_guard(
-        conn,
-        transaction,
-        VerifiedPcrUnit::ManagedScopeProfile,
-        prepared,
-    )
-    .await?;
-    if matches!(result, AuthorityCommitWriteOutcome::Committed) {
-        admission
-            .write(conn, &transaction.event, &transaction.commit)
-            .await?;
-    }
-    Ok(result)
-}
-
 /// Only the registered PCR genesis, recovery and accepted-device UoWs may
 /// call this after they validate the Event/Commit and its authority proof.
 pub(crate) async fn commit_verified_pcr_device_transaction_in_connection(
@@ -1922,16 +1852,16 @@ pub(crate) async fn commit_verified_pcr_device_transaction_in_connection(
     .await
 }
 
-/// Only the SecurityRotation proposal unit may call this after rechecking the
+/// Only the verified revocation unit may call this after rechecking the
 /// authorizing device against the typed PCR current cut under authority lock.
-pub(crate) async fn commit_verified_pcr_revoke_proposal_in_connection(
+pub(crate) async fn commit_verified_pcr_revoke_in_connection(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
 ) -> Result<AuthorityCommitWriteOutcome, PgTransactionError> {
     commit_transaction_in_connection_with_device_guard(
         conn,
         transaction,
-        VerifiedPcrUnit::RevokeProposal,
+        VerifiedPcrUnit::DeviceRevoke,
         None,
     )
     .await
@@ -1948,21 +1878,6 @@ pub(crate) async fn commit_verified_key_backup_pointer_in_connection(
         conn,
         transaction,
         VerifiedPcrUnit::KeyBackupPointer,
-        None,
-    )
-    .await
-}
-
-/// Only the native manager-series transaction may append after its locked
-/// registration, manager, scope, original refs, signatures and pointer CAS checks.
-pub(crate) async fn commit_verified_realm_actor_backup_series_in_connection(
-    conn: &mut AsyncPgConnection,
-    transaction: &AuthorityCommitTransaction,
-) -> Result<AuthorityCommitWriteOutcome, PgTransactionError> {
-    commit_transaction_in_connection_with_device_guard(
-        conn,
-        transaction,
-        VerifiedPcrUnit::RealmActorBackupSeries,
         None,
     )
     .await
@@ -2072,18 +1987,16 @@ pub(crate) async fn commit_verified_pcr_typed_current_in_connection(
 enum VerifiedPcrUnit {
     RealmActorCreation,
     RealmGhostCreation,
-    RealmActorDevice,
-    RealmActorRecovery,
+
     RealmActorOwner,
     RealmActorGovernance,
     None,
     Device,
-    RevokeProposal,
+    DeviceRevoke,
     KeyBackupPointer,
-    RealmActorBackupSeries,
     RecoveryPolicy,
     ProfileOrAccountability,
-    ManagedScopeProfile,
+
     ContentHistoryRequest,
     ContentHistoryGrant,
     ContentHistoryRecovery,
@@ -2203,36 +2116,6 @@ async fn commit_transaction_with_device_guard_inner(
     owner_transfer_source: Option<&coland_storage::OwnerTransferSuccessorSource>,
     agent_custody: Option<&crate::agent_control::ProfileRootCustody>,
 ) -> Result<AuthorityCommitWriteOutcome, PgTransactionError> {
-    if verified_unit == VerifiedPcrUnit::RealmActorBackupSeries
-        && (transaction.event.kind != arkret_wire::EventKind::KeyBackupActiveSeries
-            || transaction.event.scope_ref
-                != (arkret_wire::ScopeRef::RealmControl {
-                    realm_id: transaction
-                        .event
-                        .require_realm_id()
-                        .map_err(coland_storage::PersistenceError::wire_validation)?,
-                })
-            || *transaction
-                .commit
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?
-                != transaction
-                    .event
-                    .require_realm_id()
-                    .map_err(coland_storage::PersistenceError::wire_validation)?
-            || transaction.commit.stream_ref
-                != (arkret_wire::StreamRef::RealmControl {
-                    realm_id: transaction
-                        .event
-                        .require_realm_id()
-                        .map_err(coland_storage::PersistenceError::wire_validation)?,
-                }))
-    {
-        return Err(PersistenceError::Conflict(
-            "realm_actor_backup_series_unit_scope_mismatch".into(),
-        )
-        .into());
-    }
     if (transaction.event.kind == arkret_wire::EventKind::MlsHistoryRecovery
         && verified_unit
             != if transaction.event.executed_by.is_some() {
@@ -2269,12 +2152,10 @@ async fn commit_transaction_with_device_guard_inner(
         verified_unit,
         VerifiedPcrUnit::RealmActorCreation
             | VerifiedPcrUnit::RealmGhostCreation
-            | VerifiedPcrUnit::RealmActorDevice
-            | VerifiedPcrUnit::RealmActorRecovery
+
             | VerifiedPcrUnit::RealmActorOwner
             | VerifiedPcrUnit::RealmActorGovernance
-            | VerifiedPcrUnit::ManagedScopeProfile
-            | VerifiedPcrUnit::RealmActorBackupSeries
+
     ) {
         return Err(PersistenceError::Conflict("realm_control_atomic_unit_required".into()).into());
     }
@@ -2286,14 +2167,8 @@ async fn commit_transaction_with_device_guard_inner(
         )
         .into());
     }
-    let verified_pcr_device_unit = verified_unit == VerifiedPcrUnit::Device
-        || (verified_unit == VerifiedPcrUnit::RealmActorDevice
-            && transaction.event.kind == arkret_wire::EventKind::DeviceAuthorize
-            && transaction.event.actor_id.as_realm_actor_id().is_some());
-    let verified_pcr_revoke_unit = verified_unit == VerifiedPcrUnit::RevokeProposal
-        || (verified_unit == VerifiedPcrUnit::RealmActorOwner
-            && transaction.event.kind == arkret_wire::EventKind::DeviceRevoke
-            && transaction.event.actor_id.as_realm_actor_id().is_some());
+    let verified_pcr_device_unit = verified_unit == VerifiedPcrUnit::Device;
+    let verified_pcr_revoke_unit = verified_unit == VerifiedPcrUnit::DeviceRevoke;
     if matches!(
         transaction.event.kind,
         arkret_wire::EventKind::ConsentReplace
@@ -2308,7 +2183,7 @@ async fn commit_transaction_with_device_guard_inner(
     if transaction.event.kind == arkret_wire::EventKind::KeyBackupActiveSeries
         && !matches!(
             verified_unit,
-            VerifiedPcrUnit::KeyBackupPointer | VerifiedPcrUnit::RealmActorBackupSeries
+            VerifiedPcrUnit::KeyBackupPointer
         )
         && !(verified_unit == VerifiedPcrUnit::AgentControl
             && crate::agent_control::is_agent_control_event(&transaction.event))
@@ -2339,7 +2214,7 @@ async fn commit_transaction_with_device_guard_inner(
         verified_unit,
         VerifiedPcrUnit::ProfileOrAccountability
             | VerifiedPcrUnit::Applet
-            | VerifiedPcrUnit::ManagedScopeProfile
+
     ) && !(verified_unit == VerifiedPcrUnit::AgentControl
         && crate::agent_control::is_agent_control_event(&transaction.event))
     {
@@ -2388,9 +2263,6 @@ async fn commit_transaction_with_device_guard_inner(
             PersistenceError::Conflict("agent_provision_atomic_unit_required".to_owned()).into(),
         );
     }
-    // No registered atomic revoke UoW yet writes the immutable proposal dot
-    // and covering command result. Do not accept an Event that read-side
-    // device status cannot fold at the same authority cut.
     if transaction.event.kind == arkret_wire::EventKind::DeviceRevoke && !verified_pcr_revoke_unit {
         return Err(PersistenceError::Conflict(
             "pcr_device_revocation_current_authority_unavailable".to_owned(),
@@ -3183,11 +3055,6 @@ impl PgAuthorityCommitStore {
                             conn, &transaction.event, &transaction.commit, prepared,
                         )
                     ).await?,
-                    arkret_wire::EventKind::RealmDefaultStrandSet => Box::pin(
-                        crate::realm_default_strand_current_states::commit_realm_default_strand_current_state_in_connection(
-                            conn, &transaction.event, &transaction.commit,
-                        )
-                    ).await?,
                     arkret_wire::EventKind::MlsGenesis => {
                         let mut missing = None;
                         crate::mls_group_current_states::commit_mls_group_current_state_in_connection(
@@ -3581,9 +3448,9 @@ impl PgAuthorityCommitStore {
         handoff: &arkret_wire::RealmAuthorityHandoff,
         final_stream_heads: &[arkret_wire::CommitStreamHead],
         snapshot: &arkret_wire::RealmStateSnapshot,
-        management: &arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest,
+        management: &arkret_models_kernel::authority_commit::PrivateHandoffManifest,
     ) -> PersistenceResult<()> {
-        snapshot.require_full_recovery().map_err(invalid)?;
+        snapshot.validate_coverage().map_err(invalid)?;
         management.validate_handoff(handoff).map_err(invalid)?;
         handoff.validate_shape().map_err(invalid)?;
         verify_snapshot_content_id(snapshot)?;
@@ -3831,54 +3698,6 @@ pub(crate) async fn commit_realm_ghost_creation_in_connection(
     Ok(outcome)
 }
 
-/// Called only after the Realm Device unit has checked the original control
-/// signature, possession proof, full current CAS and scope authorization.
-pub(crate) async fn commit_verified_realm_device_in_connection(
-    conn: &mut AsyncPgConnection,
-    transaction: &AuthorityCommitTransaction,
-) -> Result<AuthorityCommitWriteOutcome, PgTransactionError> {
-    if transaction.event.kind != arkret_wire::EventKind::DeviceAuthorize
-        || transaction.event.actor_id.as_realm_actor_id().is_none()
-        || !matches!(
-            transaction.event.scope_ref,
-            arkret_wire::ScopeRef::RealmControl { .. }
-        )
-    {
-        return Err(invalid("Realm Device unit requires its exact private authorization").into());
-    }
-    commit_transaction_in_connection_with_device_guard(
-        conn,
-        transaction,
-        VerifiedPcrUnit::RealmActorDevice,
-        None,
-    )
-    .await
-}
-
-/// The dedicated recovery unit has checked native proof, locked CAS and fences.
-pub(crate) async fn commit_verified_realm_recovery_in_connection(
-    conn: &mut AsyncPgConnection,
-    transaction: &AuthorityCommitTransaction,
-) -> Result<AuthorityCommitWriteOutcome, PgTransactionError> {
-    if !matches!(
-        transaction.event.kind,
-        arkret_wire::EventKind::RealmActorRecoveryBegin
-            | arkret_wire::EventKind::RealmActorControlReset
-    ) || !matches!(
-        transaction.event.scope_ref,
-        arkret_wire::ScopeRef::RealmControl { .. }
-    ) {
-        return Err(invalid("Realm recovery unit requires its exact private Event").into());
-    }
-    commit_transaction_in_connection_with_device_guard(
-        conn,
-        transaction,
-        VerifiedPcrUnit::RealmActorRecovery,
-        None,
-    )
-    .await
-}
-
 /// Only the owner-control unit can publish these private state transitions.
 pub(crate) async fn commit_verified_realm_owner_in_connection(
     conn: &mut AsyncPgConnection,
@@ -3888,11 +3707,8 @@ pub(crate) async fn commit_verified_realm_owner_in_connection(
     if !matches!(
         transaction.event.kind,
         arkret_wire::EventKind::RealmActorStatusSet
-            | arkret_wire::EventKind::RealmActorDevicesReset
-            | arkret_wire::EventKind::RealmActorControlUpdate
-            | arkret_wire::EventKind::RealmActorManagerChange
-            | arkret_wire::EventKind::DeviceRevoke
-    ) || transaction.event.actor_id.as_realm_actor_id().is_none()
+            | arkret_wire::EventKind::RealmActorUpdate
+    ) || transaction.event.applet_id.is_none()
         || !matches!(
             transaction.event.scope_ref,
             arkret_wire::ScopeRef::RealmControl { .. }
@@ -3940,9 +3756,6 @@ pub(crate) async fn commit_realm_actor_governance_in_connection(
     .await
 }
 
-#[cfg(test)]
-#[path = "authority_commit/native_series_unit_tests.rs"]
-mod native_series_unit_tests;
 
 const MIMI_BINDING_CURRENT_SQL: &str = "SELECT b.mimi_room_uri,b.realm_id,b.current_commit_id,b.current_stream_position,b.current_event_id,b.value,c.stream_ref AS source_stream_ref \
              FROM mimi_room_binding_current_states b LEFT JOIN stream_commits c \

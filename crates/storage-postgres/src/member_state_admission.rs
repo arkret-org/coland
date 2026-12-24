@@ -378,8 +378,8 @@ async fn check_self_entry(
     to: &str,
     has_gate_proofs: bool,
 ) -> PersistenceResult<()> {
-    let rule = realm_current_value(conn, realm_id, "realm_join_rule")
-        .await?
+    let rule = realm_current_value(conn, realm_id, "realm_settings")
+        .await?.and_then(|settings| settings.get("join_rule").cloned())
         .ok_or_else(gate_check_failed)?;
     let rule = rule.as_str().ok_or_else(gate_check_failed)?;
     if to == "knock" && matches!(rule, "knock" | "knock_restricted") && !has_gate_proofs {
@@ -912,7 +912,7 @@ pub(crate) async fn require_invitation_entry(
         .map_err(coland_storage::PersistenceError::wire_validation)?;
     let absent = || PersistenceError::NotFound("Realm invite link not found".into());
     require_ordinary_member(conn, &event_realm_id, &event.actor_id).await?;
-    let rule = realm_current_value(conn, &event_realm_id, "realm_join_rule").await?;
+    let rule = realm_current_value(conn, &event_realm_id, "realm_settings").await?.and_then(|settings| settings.get("join_rule").cloned());
     let current = locked_membership(conn, &event_realm_id, &event.actor_id).await?;
     if !invitation_entry_open(rule.as_ref().and_then(Value::as_str), &current) {
         return Err(absent());

@@ -1,25 +1,18 @@
-//! The PCR proposal boundary of SecurityRotation. The producer and authority
-//! signatures are verified by the admission service before constructing the
-//! unit; this transaction rechecks their exact durable current dependencies.
-
+//! Sole PCR write for an approved device revocation.
 use arkret_models_kernel::events_payloads::device_identity::{
     DeviceOrPrincipalRef, DeviceRevokePayload,
 };
 use arkret_wire::StreamCommit;
 use coland_storage::{
-    AuthorityCommitWriteOutcome, ConflictCode, PersistenceError, RevokeCommandTerminalWrite,
-    RevokeProposalCommitWrite, SecurityTransactionRecord,
+    AuthorityCommitWriteOutcome, ConflictCode, DeviceRevokeWrite, PersistenceError,
 };
-use diesel::sql_types::{Jsonb, Text};
+use diesel::sql_types::{Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
 use horme::{OptionalExtension, RunQueryDsl};
 
-use super::{
-    AsyncPgConnection, PgTransactionError, StepAttemptSource, accept_step_in_transaction, ids,
-    load_one, load_step_outcome, update_mutable_fields,
-};
+use super::{AsyncPgConnection, PgTransactionError};
 use crate::authority_commit::{
-    commit_verified_pcr_revoke_proposal_in_connection, queue_event_in_connection,
+    commit_verified_pcr_revoke_in_connection, queue_event_in_connection,
 };
 use crate::pcr_device_status_fold::PcrDeviceLifecycle;
 use crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection;
@@ -31,17 +24,11 @@ struct RealmLockRow {
 }
 
 #[derive(QueryableByName)]
-struct AcceptedProposalRow {
+struct AcceptedRevocationRow {
     #[diesel(sql_type = Jsonb)]
     commit_json: serde_json::Value,
     #[diesel(sql_type = Jsonb)]
     envelope: serde_json::Value,
-}
-
-#[derive(QueryableByName)]
-struct ProposalDotRow {
-    #[diesel(sql_type = Text)]
-    commit_id: String,
 }
 
 /// Every refusal carries a registered [`ConflictCode`] prefix so the serving
@@ -50,213 +37,14 @@ fn rejected(code: ConflictCode, reason: &str) -> PgTransactionError {
     PersistenceError::Conflict(format!("{code}: {reason}")).into()
 }
 
-pub(super) async fn require_current_pair(
+pub(super) async fn commit_device_revoke_in_connection(
     conn: &mut AsyncPgConnection,
-    record: &SecurityTransactionRecord,
-) -> Result<(), PgTransactionError> {
-    let rotation = record.rotation()?;
-    let event = &rotation.prepared_plan.revoke_unit.request.event;
-    let payload: DeviceRevokePayload = serde_json::from_value(
-        serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
-    )
-    .map_err(|_| {
-        rejected(
-            ConflictCode::SchemaViolation,
-            "invalid rotation revoke payload",
-        )
-    })?;
-    let actor = &rotation.authorizing_device_id;
-    if event.kind != arkret_wire::EventKind::DeviceRevoke
-        || event.actor_id.as_account_id() != Some(&rotation.account_id)
-        || event.executed_by.is_some()
-        || !matches!(&payload.revoked_by,DeviceOrPrincipalRef::DeviceId(id) if id==actor)
-        || &payload.device_id == actor
-    {
-        return Err(rejected(
-            ConflictCode::CapabilityDenied,
-            "unauthorized rotation producer or target",
-        ));
-    }
-    let now = arkret_canonical::Timestamp::now();
-    let realm = event
-        .require_realm_id()
-        .map_err(PersistenceError::wire_validation)?;
-    for device in [actor, &payload.device_id] {
-        let current =
-            confirmed_pcr_device_status_cut_in_connection(conn, &rotation.account_id, device, now)
-                .await?
-                .ok_or_else(|| {
-                    rejected(
-                        ConflictCode::CapabilityDenied,
-                        "missing current rotation device",
-                    )
-                })?;
-        if current.authority.realm_id != realm
-            || current.lifecycle != PcrDeviceLifecycle::Active
-            || current.authority.authorization.is_none()
-        {
-            return Err(rejected(
-                ConflictCode::CapabilityDenied,
-                "rotation device is not active",
-            ));
-        }
-    }
-    crate::endpoint_authority::require_rotation_devices(
-        conn,
-        &rotation.account_id,
-        actor,
-        &payload.device_id,
-        now,
-    )
-    .await?;
-    Ok(())
-}
-
-fn authorizer_status_code(lifecycle: PcrDeviceLifecycle) -> ConflictCode {
-    match lifecycle {
-        PcrDeviceLifecycle::Revoked => ConflictCode::DeviceRevoked,
-        PcrDeviceLifecycle::RevocationPending => ConflictCode::DeviceRevocationPending,
-        PcrDeviceLifecycle::Active
-        | PcrDeviceLifecycle::GenerationFenced
-        | PcrDeviceLifecycle::Expired
-        | PcrDeviceLifecycle::NotYetEffective => ConflictCode::FailedPrecondition,
-    }
-}
-
-pub(super) async fn commit_revoke_command_terminal_in_connection(
-    conn: &mut AsyncPgConnection,
-    write: RevokeCommandTerminalWrite,
-) -> Result<SecurityTransactionRecord, PgTransactionError> {
-    use arkret_models_crypto::{SecurityRotationRevokeCommandDecision, SecurityTransactionStep};
-
-    write.validate()?;
-    let resource = write.transaction.rotation()?;
-    let proposal = resource.revoke_proposal.as_ref().expect("validated");
-    let outcome = resource.revoke_command_outcome.as_ref().expect("validated");
-    let existing = load_one(conn, resource.transaction_id.as_str(), true)
-        .await?
-        .ok_or_else(|| {
-            rejected(
-                ConflictCode::FailedPrecondition,
-                "rotation transaction is absent",
-            )
-        })?;
-    if existing.canonical_request != write.transaction.canonical_request {
-        return Err(rejected(
-            ConflictCode::DuplicateConflict,
-            "rotation terminal changed its original canonical request",
-        ));
-    }
-    let accepted = sql_query(
-        "SELECT c.commit_json,e.envelope FROM stream_commits c \
-         JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1",
-    )
-    .bind::<Text, _>(proposal.covering_commit_id.as_str())
-    .get_result::<AcceptedProposalRow>(&mut *conn)
-    .await
-    .optional()?
-    .ok_or_else(|| {
-        rejected(
-            ConflictCode::DependencyMissing,
-            "rotation terminal has no accepted proposal Event/Commit",
-        )
-    })?;
-    let dot = sql_query("SELECT commit_id FROM pcr_device_revocation_proposals WHERE event_id=$1")
-        .bind::<Text, _>(proposal.proposal_event_id.as_str())
-        .get_result::<ProposalDotRow>(&mut *conn)
-        .await
-        .optional()?
-        .ok_or_else(|| {
-            rejected(
-                ConflictCode::DependencyMissing,
-                "rotation terminal has no immutable proposal dot",
-            )
-        })?;
-    let plan = &resource.prepared_plan;
-    if dot.commit_id != proposal.covering_commit_id.as_str()
-        || accepted.commit_json["commit_id"].as_str() != Some(proposal.covering_commit_id.as_str())
-        || accepted.commit_json["event_id"].as_str() != Some(proposal.proposal_event_id.as_str())
-        || accepted.envelope
-            != serde_json::to_value(&plan.revoke_unit.request.event)
-                .map_err(PersistenceError::database)?
-    {
-        return Err(rejected(
-            ConflictCode::DuplicateConflict,
-            "rotation terminal differs from its accepted proposal",
-        ));
-    }
-    if existing.rotation()? == resource {
-        let durable = load_step_outcome(
-            conn,
-            resource.transaction_id.as_str(),
-            SecurityTransactionStep::Revoke,
-        )
-        .await?;
-        match (
-            outcome.outcome,
-            write.step_outcome.as_ref(),
-            durable.as_ref(),
-        ) {
-            (SecurityRotationRevokeCommandDecision::Accepted, Some(presented), Some(stored))
-                if presented.canonical_request == stored.canonical_request
-                    && presented.response == stored.response
-                    && presented.participant_outcome == stored.participant_outcome => {}
-            (SecurityRotationRevokeCommandDecision::Rejected, None, None) => {}
-            _ => {
-                return Err(rejected(
-                    ConflictCode::DuplicateConflict,
-                    "rotation terminal exact replay changed its outcome",
-                ));
-            }
-        }
-        return Ok(existing);
-    }
-    let mut initial = resource.clone();
-    initial.revoke_command_outcome = None;
-    initial.accepted_steps.clear();
-    initial.terminal_outcome = None;
-    if *existing.rotation()? != initial {
-        return Err(rejected(
-            ConflictCode::DuplicateConflict,
-            "rotation terminal changed its accepted proposal or first result",
-        ));
-    }
-    match outcome.outcome {
-        SecurityRotationRevokeCommandDecision::Accepted => {
-            accept_step_in_transaction(
-                conn,
-                write.transaction.clone(),
-                write.step_outcome.expect("validated"),
-                StepAttemptSource::CoCommittedWithOutcome,
-            )
-            .await?;
-            crate::pcr_device_current_states::publish_device_list_change_in_connection(
-                conn,
-                &resource.account_id,
-            )
-            .await?;
-        }
-        SecurityRotationRevokeCommandDecision::Rejected => {
-            coland_storage::validate_security_transaction_update(&existing, &write.transaction)?;
-            update_mutable_fields(conn, &write.transaction).await?;
-        }
-    }
-    load_one(conn, resource.transaction_id.as_str(), false)
-        .await?
-        .ok_or_else(|| {
-            rejected(
-                ConflictCode::FailedPrecondition,
-                "rotation terminal vanished after write",
-            )
-        })
-}
-
-pub(super) async fn commit_revoke_proposal_in_connection(
-    conn: &mut AsyncPgConnection,
-    write: RevokeProposalCommitWrite,
+    write: DeviceRevokeWrite,
 ) -> Result<StreamCommit, PgTransactionError> {
-    write.validate()?;
-    let resource = write.transaction.rotation()?;
+    let resource = &write.approval;
+    resource
+        .validate_structural()
+        .map_err(PersistenceError::wire_validation)?;
     let event = &write.commit.event;
     let commit = &write.commit.commit;
     let authorizer = &resource.authorizing_device_id;
@@ -275,7 +63,7 @@ pub(super) async fn commit_revoke_proposal_in_connection(
     if !matches!(&payload.revoked_by, DeviceOrPrincipalRef::DeviceId(id) if id == authorizer) {
         return Err(rejected(
             ConflictCode::FailedPrecondition,
-            "revoke producer differs from the rotation authorizing device",
+            "revoke producer differs from the authorizing device",
         ));
     }
     let actor = event.actor_id.as_account_id().ok_or_else(|| {
@@ -299,7 +87,7 @@ pub(super) async fn commit_revoke_proposal_in_connection(
 
     // Every accepted PCR writer takes this row lock before changing its head.
     // Reading device status after it prevents a stale authorization from being
-    // used while this proposal advances the same Realm stream.
+    // used while this revocation advances the same Realm stream.
     let lock = sql_query("SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR UPDATE")
         .bind::<Text, _>(
             event
@@ -322,90 +110,84 @@ pub(super) async fn commit_revoke_proposal_in_connection(
             "PCR authority lock differs from Event Realm",
         ));
     }
-    let transaction_id = resource.transaction_id.as_str();
-    let existing = load_one(conn, transaction_id, true).await?.ok_or_else(|| {
-        rejected(
-            ConflictCode::FailedPrecondition,
-            "rotation transaction is absent",
-        )
-    })?;
-    let mut proposal_state = existing.rotation()?.clone();
-    proposal_state.revoke_command_outcome = None;
-    proposal_state.accepted_steps.clear();
-    proposal_state.terminal_outcome = None;
-    if proposal_state == *resource
-        && existing.canonical_request == write.transaction.canonical_request
-    {
-        let accepted = sql_query(
-            "SELECT c.commit_json,e.envelope FROM stream_commits c \
-             JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1",
-        )
-        .bind::<Text, _>(commit.commit_id.as_str())
-        .get_result::<AcceptedProposalRow>(&mut *conn)
-        .await
-        .optional()?
-        .ok_or_else(|| {
-            rejected(
-                ConflictCode::DependencyMissing,
-                "rotation proposal retry has no accepted Event/Commit",
-            )
-        })?;
-        let dot =
-            sql_query("SELECT commit_id FROM pcr_device_revocation_proposals WHERE event_id=$1")
-                .bind::<Text, _>(event.event_id.as_str())
-                .get_result::<ProposalDotRow>(&mut *conn)
-                .await
-                .optional()?
-                .ok_or_else(|| {
-                    rejected(
-                        ConflictCode::DependencyMissing,
-                        "rotation proposal retry has no immutable dot",
-                    )
-                })?;
-        if accepted.commit_json
-            != serde_json::to_value(commit).map_err(PersistenceError::database)?
-            || accepted.envelope
-                != serde_json::to_value(event).map_err(PersistenceError::database)?
-            || dot.commit_id != commit.commit_id.as_str()
-        {
+    let accepted = sql_query("SELECT c.commit_json, e.envelope FROM stream_commits c
+        JOIN canonical_events e ON e.pk=c.event_pk JOIN device_revoke_approvals a ON a.event_id=e.envelope->>'event_id'
+        WHERE a.event_id=$1 AND a.approval=$2")
+        .bind::<Text,_>(event.event_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(resource).map_err(PersistenceError::database)?)
+        .get_result::<AcceptedRevocationRow>(&mut *conn).await.optional()?;
+    if let Some(accepted) = accepted {
+        if accepted.envelope != serde_json::to_value(event).map_err(PersistenceError::database)? {
             return Err(rejected(
                 ConflictCode::DuplicateConflict,
-                "rotation proposal exact replay differs",
+                "changed revoke event",
             ));
         }
-        return Ok(commit.clone());
+        return serde_json::from_value(accepted.commit_json)
+            .map_err(|e| PersistenceError::database(e).into());
     }
-    // An accepted proposal makes its target pending. Resolve conflicting
-    // retries against the locked original before checking live eligibility.
-    let mut initial = resource.clone();
-    initial.revoke_proposal = None;
-    if *existing.rotation()? != initial
-        || existing.canonical_request != write.transaction.canonical_request
+    let now = arkret_canonical::Timestamp::now();
+    if resource.revoke_event_id != event.event_id
+        || resource.expires_at <= now
+        || resource.issued_at > now + jiff::SignedDuration::from_secs(30)
+        || resource.station_id != actor.station_id
+        || authorizer == &payload.device_id
+        || !proof
+            .verification_method
+            .binds_device(&actor.principal_id, authorizer)
     {
         return Err(rejected(
-            ConflictCode::DuplicateConflict,
-            "rotation proposal changed the prepared transaction",
+            ConflictCode::CapabilityDenied,
+            "device revoke approval is expired or mismatched",
         ));
     }
-
-    require_current_pair(conn, &write.transaction).await?;
-    let status = confirmed_pcr_device_status_cut_in_connection(
+    crate::pcr_private_authority::require_active_account_owner(conn, actor).await?;
+    crate::endpoint_authority::require_revoke_devices(
         conn,
-        &resource.account_id,
+        actor,
         authorizer,
-        commit.committed_at,
+        &payload.device_id,
+        now,
+    )
+    .await?;
+    let target =
+        confirmed_pcr_device_status_cut_in_connection(conn, actor, &payload.device_id, now)
+            .await?
+            .ok_or_else(|| {
+                rejected(
+                    ConflictCode::FailedPrecondition,
+                    "missing target authorization",
+                )
+            })?;
+    if target.lifecycle != PcrDeviceLifecycle::Active
+        || target.authority.current_generation != Some(resource.device_generation)
+    {
+        return Err(rejected(
+            ConflictCode::FailedPrecondition,
+            "stale target authorization",
+        ));
+    }
+    let selector = crate::device_revocations::current_device_binding_in_transaction(
+        conn,
+        &actor.principal_id,
+        &actor.station_id,
+        payload.device_id.as_str(),
     )
     .await?
-    .ok_or_else(|| {
-        rejected(
-            ConflictCode::FailedPrecondition,
-            "rotation authorizing device has no confirmed PCR cut",
-        )
-    })?;
+    .ok_or_else(|| rejected(ConflictCode::FailedPrecondition, "missing target binding"))?;
+    crate::device_revocations::lock_artifact_devices_in_transaction(conn, &[&selector]).await?;
+    let status =
+        confirmed_pcr_device_status_cut_in_connection(conn, &resource.account_id, authorizer, now)
+            .await?
+            .ok_or_else(|| {
+                rejected(
+                    ConflictCode::FailedPrecondition,
+                    "authorizing device has no confirmed PCR cut",
+                )
+            })?;
     let authorization = status.authority.authorization.as_ref().ok_or_else(|| {
         rejected(
             ConflictCode::FailedPrecondition,
-            "rotation authorizing device has no authorization",
+            "authorizing device has no authorization",
         )
     })?;
     if status.authority.realm_id
@@ -413,10 +195,11 @@ pub(super) async fn commit_revoke_proposal_in_connection(
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?
         || status.lifecycle != PcrDeviceLifecycle::Active
+        || status.authority.current_generation != Some(resource.device_generation)
     {
         return Err(rejected(
-            authorizer_status_code(status.lifecycle),
-            "rotation authorizing device is not active at this PCR cut",
+            ConflictCode::FailedPrecondition,
+            "authorizing device is not active at this PCR cut",
         ));
     }
     let did_key = authorization
@@ -462,41 +245,132 @@ pub(super) async fn commit_revoke_proposal_in_connection(
     })?;
 
     queue_event_in_connection(conn, event, write.queued_at).await?;
-    match commit_verified_pcr_revoke_proposal_in_connection(conn, &write.commit).await? {
+    match commit_verified_pcr_revoke_in_connection(conn, &write.commit).await? {
         AuthorityCommitWriteOutcome::Committed => {}
         AuthorityCommitWriteOutcome::Duplicate => {
             return Err(rejected(
                 ConflictCode::DuplicateConflict,
-                "revoke Event was committed outside this proposal unit",
+                "revoke Event was committed outside this revocation unit",
             ));
         }
         AuthorityCommitWriteOutcome::StaleAuthority(_) => {
             return Err(rejected(
                 ConflictCode::CasConflict,
-                "PCR authority changed before revoke proposal commit",
+                "PCR authority changed before revoke commit",
             ));
         }
     }
-    crate::pcr_device_revocation_proposals::project_revoke_proposal_in_connection(
-        conn, event, commit,
+    crate::pcr_device_revocations::project_device_revoke_in_connection(conn, event, commit).await?;
+    let transition = coland_storage::DeviceRevocationTransition {
+        selector,
+        committed_at: commit.committed_at,
+        revoke_ref: arkret_wire::CommittedEventRef {
+            event_id: event.event_id.clone(),
+            commit_id: commit.commit_id.clone(),
+            stream_position: commit.stream_position,
+            stream_ref: commit.stream_ref.clone(),
+        },
+    };
+    crate::device_revocations::commit_revocation_in_connection(conn, &transition).await?;
+    sql_query(
+        "INSERT INTO device_revoke_approvals(event_id,approval,realm_id,commit_id)
+       VALUES($1,$2,$3,$4)",
     )
-    .await?;
-    let proposal = serde_json::to_value(resource.revoke_proposal.as_ref().expect("validated"))
-        .map_err(PersistenceError::database)?;
-    let affected = sql_query(
-        "UPDATE security_transactions SET revoke_proposal=$2 WHERE id=$1 \
-         AND revoke_proposal IS NULL AND revoke_command_outcome IS NULL \
-         AND accepted_steps='[]'::jsonb AND terminal_outcome IS NULL",
-    )
-    .bind::<diesel::sql_types::Uuid, _>(ids::typed_uuid_part_expect_internal(transaction_id))
-    .bind::<Jsonb, _>(&proposal)
+    .bind::<Text, _>(event.event_id.as_str())
+    .bind::<Jsonb, _>(serde_json::to_value(resource).map_err(PersistenceError::database)?)
+    .bind::<Text, _>(&lock.realm_id)
+    .bind::<Text, _>(commit.commit_id.as_str())
     .execute(&mut *conn)
     .await?;
-    if affected != 1 {
+    sql_query("UPDATE sessions s SET revoked_at=$4,updated_at=GREATEST(s.updated_at,$4) FROM accounts a WHERE s.account_pk=a.pk AND a.principal_id=$1 AND a.station_id=$2 AND s.actor_id=$1 AND s.device_id=$3 AND s.revoked_at IS NULL")
+        .bind::<Text,_>(actor.principal_id.as_str()).bind::<Text,_>(actor.station_id.as_str()).bind::<Text,_>(payload.device_id.as_str()).bind::<Timestamptz,_>(now).execute(&mut *conn).await?;
+    sql_query("UPDATE devices SET revoked_at=$4,updated_at=GREATEST(updated_at,$4) WHERE actor_id=$1 AND station_id=$2 AND device_id=$3 AND revoked_at IS NULL")
+        .bind::<Text,_>(actor.principal_id.as_str()).bind::<Text,_>(actor.station_id.as_str()).bind::<Text,_>(payload.device_id.as_str()).bind::<Timestamptz,_>(now).execute(&mut *conn).await?;
+    sql_query("UPDATE mls_key_packages SET claimed_by_mls_group_id='revoked',claimed_at=NULL,claim_expires_at_unix_ms=NULL WHERE owner_actor_id=$1 AND device_id=$2 AND consumed_at IS NULL")
+        .bind::<Jsonb,_>(serde_json::to_value(&event.actor_id).map_err(PersistenceError::database)?).bind::<Text,_>(payload.device_id.as_str()).execute(&mut *conn).await?;
+    sql_query("INSERT INTO secret_storage_rotation_needed(realm_id,revoke_commit_id)
+        VALUES ($1,$2) ON CONFLICT(realm_id) DO UPDATE SET revoke_commit_id=EXCLUDED.revoke_commit_id, switch_commit_id=NULL")
+        .bind::<Text,_>(&lock.realm_id).bind::<Text,_>(commit.commit_id.as_str()).execute(&mut *conn).await?;
+    crate::pcr_device_current_states::publish_device_list_change_in_connection(conn, actor).await?;
+    Ok(commit.clone())
+}
+
+pub(super) async fn erase_superseded_series(
+    conn: &mut AsyncPgConnection,
+    write: coland_storage::SeriesEraseWrite,
+) -> Result<(), PgTransactionError> {
+    let account = &write.account;
+    crate::pcr_private_authority::require_active_account_owner(conn, account).await?;
+    let realm = sql_query("SELECT a.realm_id FROM realm_authorities a JOIN principal_resolutions p
+        ON a.realm_id=p.pcr_realm_id WHERE p.principal_id=$1 AND p.station_id=$2 AND a.service_id=$2 FOR UPDATE OF a")
+        .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
+        .get_result::<RealmLockRow>(&mut *conn).await.optional()?
+        .ok_or_else(|| rejected(ConflictCode::CapabilityDenied,"missing local PCR authority"))?.realm_id;
+    let actor = arkret_wire::ActorId::account(account.clone());
+    crate::key_backup::lock_backup_series_in_connection(conn, &actor).await?;
+    let live = confirmed_pcr_device_status_cut_in_connection(
+        conn,
+        account,
+        &write.device,
+        arkret_canonical::Timestamp::now(),
+    )
+    .await?
+    .ok_or_else(|| rejected(ConflictCode::CapabilityDenied, "missing device"))?;
+    if live.lifecycle != PcrDeviceLifecycle::Active || live.authority.realm_id.as_str() != realm {
+        return Err(rejected(ConflictCode::CapabilityDenied, "inactive device"));
+    }
+    let receipt = sql_query("SELECT to_jsonb(request_digest) AS payload FROM secret_storage_erase_receipts WHERE realm_id=$1 AND request_id=$2")
+        .bind::<Text,_>(&realm).bind::<Text,_>(write.request.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?;
+    if let Some(receipt) = receipt {
+        if receipt.payload == write.digest {
+            return Ok(());
+        }
         return Err(rejected(
-            ConflictCode::CasConflict,
-            "rotation proposal first write lost its transaction CAS",
+            ConflictCode::DuplicateConflict,
+            "series erase request changed",
         ));
     }
-    Ok(commit.clone())
+    let subject = serde_json::to_value(&actor).map_err(PersistenceError::database)?;
+    let changed = sql_query("UPDATE superseded_secret_storage s SET erased_at=COALESCE(erased_at,now())
+        FROM key_backup_active_series_current_states c
+        WHERE c.realm_id=s.realm_id AND c.actor_id=$3 AND c.backup_kind='secret_storage'
+        AND c.value->>'active_series_id'<>s.series_id AND s.realm_id=$1 AND s.series_id=$2
+        AND EXISTS(SELECT 1 FROM key_backups b WHERE b.payload->'actor_id'=$3 AND b.backup_kind='secret_storage'
+                   AND b.series_id=c.value->>'active_series_id')")
+        .bind::<Text,_>(&realm).bind::<Text,_>(write.series.as_str()).bind::<Jsonb,_>(&subject)
+        .execute(&mut *conn).await?;
+    if changed != 1 {
+        return Err(rejected(
+            ConflictCode::FailedPrecondition,
+            "series is not a superseded secret storage series",
+        ));
+    }
+    let rows = sql_query("SELECT payload FROM key_backups WHERE actor_id=$1 AND series_id=$2 AND backup_kind='secret_storage' FOR UPDATE")
+        .bind::<Text,_>(actor.to_string()).bind::<Text,_>(write.series.as_str()).load::<crate::JsonPayloadRow>(&mut *conn).await?;
+    for row in &rows {
+        let packet: arkret_models_crypto::KeyBackup =
+            serde_json::from_value(row.payload.clone()).map_err(PersistenceError::database)?;
+        if packet.actor_id != actor
+            || packet.backup_kind != arkret_models_crypto::BackupKind::SecretStorage
+            || packet.series_id != write.series
+        {
+            return Err(rejected(
+                ConflictCode::FailedPrecondition,
+                "inconsistent old series",
+            ));
+        }
+        crate::key_backup::core_keys::guard_delete(conn, &packet).await?;
+        crate::content_dependencies::guard_delete_in_connection(conn, &packet).await?;
+    }
+    let count = sql_query("DELETE FROM key_backups WHERE actor_id=$1 AND series_id=$2 AND backup_kind='secret_storage'")
+        .bind::<Text,_>(actor.to_string()).bind::<Text,_>(write.series.as_str()).execute(&mut *conn).await?;
+    if count != rows.len() {
+        return Err(rejected(ConflictCode::CasConflict, "series changed"));
+    }
+    sql_query("INSERT INTO secret_storage_erase_receipts(realm_id, request_id, request_digest) VALUES ($1,$2,$3)")
+        .bind::<Text,_>(&realm).bind::<Text,_>(write.request.as_str()).bind::<Text,_>(&write.digest).execute(&mut *conn).await?;
+    sql_query("DELETE FROM secret_storage_rotation_needed n WHERE realm_id=$1 AND switch_commit_id IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM superseded_secret_storage s WHERE s.realm_id=n.realm_id AND s.erased_at IS NULL)")
+        .bind::<Text,_>(&realm).execute(&mut *conn).await?;
+    Ok(())
 }

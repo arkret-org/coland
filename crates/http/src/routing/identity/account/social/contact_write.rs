@@ -321,7 +321,7 @@ async fn validate_request_acceptance_receipt(
     validate_request_receipt_cryptography(state, receipt, "request_receipt")?;
 
     // The exact request holder determines source authority. The pair row's
-    // peer route is a delivery hint and can change orientation during glare.
+    // A peer route is a delivery hint only.
     let expected_issuer = receipt.core.holder.delivery_station_id().as_str();
     if receipt.core.issuer_id.as_str() != expected_issuer {
         return Err(crate::app_error!(
@@ -800,23 +800,16 @@ fn advance_contact_operation_cursor(
         arkret_wire::EventKind::ContactAccepted => {
             if record.conflicting_contact_request_choice(&event.actor_id, &request_ref()?) {
                 return Err(AppError::conflict(
-                    "outgoing or glare-selected request cannot become normal",
+                    "Contact response candidate is not current",
                 ));
             }
             Some(Choice::Normal {
                 request_event_ref: request_ref()?,
             })
         }
-        arkret_wire::EventKind::ContactRejected => {
-            if matches!(prior_choice, Some(Choice::Glare { .. }))
-                && record.conflicting_contact_request_choice(&event.actor_id, &request_ref()?)
-            {
-                return Err(AppError::conflict("glare choice is durable"));
-            }
-            Some(Choice::Rejected {
-                request_event_ref: request_ref()?,
-            })
-        }
+        arkret_wire::EventKind::ContactRejected => Some(Choice::Rejected {
+            request_event_ref: request_ref()?,
+        }),
         _ => prior_choice,
     };
     let next = ContactRequestSlotState {
@@ -1401,9 +1394,6 @@ fn plan_contact_commit<'a>(
                         "Contact request changes fixed first identity",
                     ));
                 }
-                private_state
-                    .local_glare_attestations
-                    .retain(|a| a.subject_id != holder);
                 private_state.round_basis = None;
                 private_state.round_events.clear();
                 for direction in &mut private_state.directions {
@@ -1497,36 +1487,13 @@ fn plan_contact_commit<'a>(
                 .await?;
                 require_request_current(state, &record, &command.holder, request_receipt).await?;
                 validate_normal_response_slot(&record, &command.holder, request_receipt)?;
-                let (contact_round, expected_contact_round_id) = normal_basis(request_receipt)?;
+                let (_, expected_contact_round_id) = normal_basis(request_receipt)?;
                 if &expected_contact_round_id != contact_round_id {
                     return Err(AppError::conflict(
                         "Contact response contact_round does not match the accepted request receipt",
                     ));
                 }
                 let expected_updated_at = record.updated_at;
-                let sorted_pair_member_ids = match &contact_round {
-                    ContactRound::Normal {
-                        sorted_pair_member_ids,
-                        ..
-                    } => sorted_pair_member_ids.clone(),
-                    ContactRound::Glare { .. } => unreachable!("normal basis returned glare"),
-                };
-                let (version, predecessor_event_ref) =
-                    next_request_slot_coordinates(&record.request_slot_states, &holder, &peer)?;
-                let absence = OutgoingSlotAbsenceTranscript {
-                    trust_domain_id: state.config().trust_domain.clone(),
-                    sorted_pair_member_ids,
-                    request_slot_owner: holder.clone(),
-                    contact_round_id: contact_round_id.clone(),
-                    request_event_ref: request_receipt.core.request_event_ref.clone(),
-                    revision: version,
-                    predecessor_event_ref,
-                    observed_at: accepted_at,
-                    outgoing_request_state: OutgoingRequestState::Absent,
-                };
-                absence
-                    .validate_shape()
-                    .map_err(|e| AppError::internal(e.to_string()))?;
                 record.status = "accepted".to_owned();
                 record.request_receipts.clear();
                 record.request_mirror_receipts.clear();
@@ -1545,7 +1512,6 @@ fn plan_contact_commit<'a>(
                 });
                 ContactCompletionAction::Response {
                     request_receipt: Box::new(request_receipt.clone()),
-                    absence: Box::new(absence),
                 }
             }
             ContactAction::Reject {
@@ -2028,17 +1994,13 @@ fn validate_normal_response_slot(
             "Contact request slot is already consumed",
         ));
     }
-    // contact_any returns the same pair row in either lookup direction. The
-    // retained receipt set, not the direction of that lookup, records whether
-    // a reverse outgoing request coexists. Check again at commit; the row CAS
-    // prevents a concurrent request from invalidating this absence proof.
     if record.requester_id != request_receipt.core.holder.contact_actor_id()
         || record.target_id != responder.contact_actor_id()
         || request_receipt.core.peer != *responder
         || record.request_receipts.len() != 1
     {
         return Err(AppError::conflict(
-            "normal Contact response requires one incoming request and no outgoing request slot",
+            "Contact response requires one verified incoming candidate",
         ));
     }
     if canonical_contact_digest(&record.request_receipts[0])?
@@ -2329,7 +2291,7 @@ mod device_authorization_account_tests {
                 "ak:event:AQYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
             )
             .unwrap();
-            let mut glare = record.clone();
+            let mut ambiguous = record.clone();
             assert!(
                 retained_incoming_receipt(
                     &record,
@@ -2339,17 +2301,17 @@ mod device_authorization_account_tests {
                 )
                 .is_err()
             );
-            glare.request_receipts.push(reverse);
+            ambiguous.request_receipts.push(reverse);
             assert!(
                 retained_incoming_receipt(
-                    &glare,
+                    &ambiguous,
                     responder,
                     &receipt.core.holder,
                     &receipt.core.request_event_ref
                 )
                 .is_err()
             );
-            assert!(validate_normal_response_slot(&glare, responder, &receipt).is_err());
+            assert!(validate_normal_response_slot(&ambiguous, responder, &receipt).is_err());
 
             let mut changed = record.clone();
             changed.request_receipts[0].signature.signature =

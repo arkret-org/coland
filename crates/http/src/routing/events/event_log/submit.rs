@@ -324,10 +324,10 @@ impl SubmitOneError {
         } else {
             let mapped = match status {
                 StatusCode::PRECONDITION_FAILED => ErrorCode::FailedPrecondition,
-                StatusCode::CONFLICT => ErrorCode::Conflict,
+                StatusCode::CONFLICT => ErrorCode::FailedPrecondition,
                 StatusCode::FORBIDDEN => ErrorCode::CapabilityDenied,
                 StatusCode::UNAUTHORIZED => ErrorCode::Unauthenticated,
-                StatusCode::BAD_REQUEST => ErrorCode::ParamInvalid,
+                StatusCode::BAD_REQUEST => ErrorCode::InvalidRequest,
                 StatusCode::UNPROCESSABLE_ENTITY => ErrorCode::SchemaViolation,
                 _ => ErrorCode::InternalError,
             };
@@ -488,10 +488,10 @@ pub(in crate::routing) fn submit_one_error_to_app_error(
     }
     let mapped = match status {
         StatusCode::PRECONDITION_FAILED => ErrorCode::FailedPrecondition,
-        StatusCode::CONFLICT => ErrorCode::Conflict,
+        StatusCode::CONFLICT => ErrorCode::FailedPrecondition,
         StatusCode::FORBIDDEN => ErrorCode::CapabilityDenied,
         StatusCode::UNAUTHORIZED => ErrorCode::Unauthenticated,
-        StatusCode::BAD_REQUEST => ErrorCode::ParamInvalid,
+        StatusCode::BAD_REQUEST => ErrorCode::InvalidRequest,
         StatusCode::UNPROCESSABLE_ENTITY => ErrorCode::SchemaViolation,
         _ => ErrorCode::InternalError,
     };

@@ -458,7 +458,7 @@ async fn current_recovery_root_authority(
         .ok_or_else(|| recovery_proof_authority_error("accepted principal resolution missing"))?;
     if proof_submission && !authority.projection.did.as_str().starts_with("did:webvh:") {
         return Err(crate::app_error!(
-            RecoveryProofKindUnimplemented,
+            Unsupported,
             "this DID method has no native recovery verifier",
         ));
     }

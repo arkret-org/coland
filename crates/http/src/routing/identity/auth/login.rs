@@ -49,25 +49,25 @@ pub(crate) fn account_new_session_tuple(
     match state.local_account_lifecycle_state(actor).as_str() {
         "locked" => Some((
             StatusCode::FORBIDDEN,
-            ErrorCode::AccountLocked.as_str(),
+            ErrorCode::AccountStateBlocked.as_str(),
             "account_status=locked",
             "account is locked",
         )),
         "suspended" => Some((
             StatusCode::FORBIDDEN,
-            ErrorCode::AccountSuspended.as_str(),
+            ErrorCode::AccountStateBlocked.as_str(),
             "account_status=suspended",
             "account is suspended",
         )),
         "deactivated" => Some((
             StatusCode::FORBIDDEN,
-            ErrorCode::AccountDeactivated.as_str(),
+            ErrorCode::AccountStateBlocked.as_str(),
             "account_status=deactivated",
             "account has been deactivated",
         )),
         "erasure_pending" => Some((
             StatusCode::UNAUTHORIZED,
-            ErrorCode::AccountErased.as_str(),
+            ErrorCode::AccountStateBlocked.as_str(),
             "account_status=erasure_pending",
             "account erasure is pending",
         )),
@@ -87,22 +87,22 @@ pub(crate) fn account_existing_session_error(
     match state.local_account_lifecycle_state(actor).as_str() {
         "soft_logged_out" => Some((
             StatusCode::UNAUTHORIZED,
-            ErrorCode::SoftLoggedOut.as_str(),
+            ErrorCode::Unauthenticated.as_str(),
             "account session is logged out",
         )),
         "locked" => Some((
             StatusCode::UNAUTHORIZED,
-            ErrorCode::AccountLocked.as_str(),
+            ErrorCode::AccountStateBlocked.as_str(),
             "account is locked",
         )),
         "deactivated" => Some((
             StatusCode::UNAUTHORIZED,
-            ErrorCode::AccountDeactivated.as_str(),
+            ErrorCode::AccountStateBlocked.as_str(),
             "account has been deactivated",
         )),
         "erasure_pending" => Some((
             StatusCode::UNAUTHORIZED,
-            ErrorCode::AccountErased.as_str(),
+            ErrorCode::AccountStateBlocked.as_str(),
             "account erasure is pending",
         )),
         _ => None,

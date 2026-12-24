@@ -156,7 +156,7 @@ pub(crate) fn commit_in_connection<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PersistenceResult<()>> + Send + 'a>> {
     if !matches!(
         event.kind,
-        EventKind::RealmMediaService
+        EventKind::RealmSettingsUpdate
             | EventKind::CallState
             | EventKind::CallRecordingStart
             | EventKind::CallCreate
@@ -191,24 +191,25 @@ async fn commit_in_connection_inner(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    if event.kind == EventKind::RealmMediaService {
-        crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
-            conn, event, commit, prepared,
-        )
-        .await?;
-        let payload: arkret_models_kernel::events_payloads::realm::RealmMediaServicePayload =
-            serde_json::from_value(
-                serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
-            )
-            .map_err(PersistenceError::database)?;
-        payload
-            .value
-            .validate()
-            .map_err(|e| invalid(&e.to_string()))?;
+    use arkret_event_draft::EventPayloadExt as _;
+    if event.kind == EventKind::RealmSettingsUpdate {
+        let Some(payload) = event
+            .as_realm_settings_update()
+            .map_err(PersistenceError::database)?
+            .settings
+            .media_service
+        else {
+            sql_query("DELETE FROM realm_media_service_current_states WHERE realm_id=$1")
+                .bind::<Text, _>(event_realm_id.as_str())
+                .execute(conn)
+                .await
+                .map_err(PersistenceError::database)?;
+            return Ok(());
+        };
         sql_query("INSERT INTO realm_media_service_current_states(realm_id,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(realm_id) DO UPDATE SET source_stream_ref=EXCLUDED.source_stream_ref,current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at")
             .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(&commit.stream_ref).map_err(PersistenceError::database)?)
             .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(commit.stream_position as i64)
-            .bind::<Jsonb,_>(serde_json::to_value(payload.value).map_err(PersistenceError::database)?)
+            .bind::<Jsonb,_>(serde_json::to_value(payload).map_err(PersistenceError::database)?)
             .bind::<Timestamptz,_>(commit.committed_at).execute(conn).await.map_err(PersistenceError::database)?;
         return Ok(());
     }
@@ -422,7 +423,7 @@ pub(crate) async fn media_plaintext_service_authorized_in_connection(
     }
     let Some(row) = sql_query(
         "SELECT value FROM realm_bootstrap_current_states \
-         WHERE realm_id=$1 AND state_family='realm_plaintext_visible_services' FOR SHARE",
+         WHERE realm_id=$1 AND state_family='realm_settings' FOR SHARE",
     )
     .bind::<Text, _>(realm.as_str())
     .get_result::<PolicyRow>(&mut *conn)
@@ -432,9 +433,11 @@ pub(crate) async fn media_plaintext_service_authorized_in_connection(
     else {
         return Ok(false);
     };
-    let payload: arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
-        serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-    Ok(payload.services.iter().any(|svc| {
+    let payload: Vec<
+        arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleService,
+    > = serde_json::from_value(row.value["plaintext_visible_services"].clone())
+        .map_err(PersistenceError::database)?;
+    Ok(payload.iter().any(|svc| {
         service_id.is_none_or(|expected| &svc.service_id == expected)
             && svc
                 .data_classes

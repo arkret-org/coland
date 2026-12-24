@@ -83,12 +83,6 @@ pub trait ProducerPort: Send + Sync {
         Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     >;
 
-    async fn realm_actor_control_replay(
-        &self,
-        event: &Event,
-        carrier: &AppletControlCarrier,
-        request_digest: &arkret_wire::Hash,
-    ) -> PersistenceResult<Option<StreamCommit>>;
 
     async fn read_realm_actor_material(
         &self,
@@ -137,24 +131,8 @@ pub trait ProducerPort: Send + Sync {
         service: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<arkret_models_applet::AppletRegistrationPayload>;
 
-    async fn realm_actor_control_carrier(
-        &self,
-        metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
-        governor: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<AppletControlCarrier>;
 
-    async fn recheck_realm_actor_control(
-        &self,
-        expected: &AppletControlCarrier,
-        metadata: &arkret_models_applet::RealmActorControlHttpMetadata,
-        signature_expires_at: Timestamp,
-    ) -> PersistenceResult<()>;
 
-    async fn prepare_realm_actor_control_signer_fact(
-        &self,
-        event: &Event,
-        at: Timestamp,
-    ) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>;
 
     /// Validate every authenticated delivery item at one read-only source cut.
     /// Accepted originals use their retained signer; fresh items use current

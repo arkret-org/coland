@@ -412,7 +412,7 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
     let changed_query: arkret_wire::Problem = serde_json::from_value(changed_query).unwrap();
     assert_eq!(
         changed_query.error_code(),
-        Some(arkret_wire::ErrorCode::CursorIntegrityInvalid)
+        Some(arkret_wire::ErrorCode::StreamResyncRequired)
     );
     let (status, second) = session
         .request_path("GET", &continuation("1"), operation, None)
@@ -451,7 +451,7 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
     let missing_handle: arkret_wire::Problem = serde_json::from_value(missing_handle).unwrap();
     assert_eq!(
         missing_handle.error_code(),
-        Some(arkret_wire::ErrorCode::CursorIntegrityInvalid)
+        Some(arkret_wire::ErrorCode::StreamResyncRequired)
     );
 
     // Restore only the original binding to isolate loss of the underlying cut.
@@ -463,7 +463,7 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
     let missing_cut: arkret_wire::Problem = serde_json::from_value(missing_cut).unwrap();
     assert_eq!(
         missing_cut.error_code(),
-        Some(arkret_wire::ErrorCode::CursorExpired)
+        Some(arkret_wire::ErrorCode::StreamResyncRequired)
     );
     let (status, restarted) = session
         .request_path("GET", "/_arkret/self/account-data?limit=1", operation, None)
@@ -489,7 +489,7 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
     let forbidden_filter: arkret_wire::Problem = serde_json::from_value(forbidden_filter).unwrap();
     assert_eq!(
         forbidden_filter.error_code(),
-        Some(arkret_wire::ErrorCode::ParamInvalid)
+        Some(arkret_wire::ErrorCode::InvalidRequest)
     );
 }
 

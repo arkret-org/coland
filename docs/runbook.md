@@ -404,7 +404,7 @@ Focus-binding troubleshooting matrix:
 
 | Error | What to check |
 |---|---|
-| `focus_mismatch` | `ak.realm.media_service.foci[]` shape; the focus_id the client picked must be in the realm's current focus set. |
+| `focus_mismatch` | `settings.media_service.foci[]` shape; the focus_id the client picked must be in the realm's current focus set. |
 | `unknown_focus_type` | A backend the realm advertises but the client doesn't profile — confirm `ak.profile.media_service_binding.<backend>.v1` is in the client's declared profile set. |
 | `token_issuer_unauthorised` | The `issuer_kid` decoded to an issuer not bound to this realm — usually a stale coland instance returning tokens for a realm it no longer hosts. |
 | `participant_binding_invalid` | Canonical bytes / signature mismatch. Capture the raw `participant_binding` and re-verify locally; suspect a serializer bug on the issuer. |

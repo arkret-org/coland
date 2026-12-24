@@ -43,7 +43,7 @@ pub(crate) fn map_persistence_error(error: PersistenceError) -> AppError {
             } else if let Some(rest) = message.strip_prefix("temporarily_unavailable:") {
                 AppError::new(ErrorCode::TemporarilyUnavailable, rest.trim())
             } else if let Some(rest) = message.strip_prefix("dependency_missing:") {
-                AppError::new(ErrorCode::DependencyMissing, rest.trim())
+                AppError::new(ErrorCode::StreamResyncRequired, rest.trim())
             } else if let Some(rest) = message.strip_prefix("cas_conflict:") {
                 AppError::new(ErrorCode::CasConflict, rest.trim())
             } else {

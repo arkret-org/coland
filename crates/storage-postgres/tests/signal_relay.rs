@@ -48,7 +48,6 @@ fn record() -> SignalRelayRecord {
 
             domain: None,
             audience: None,
-            jws: None,
         },
     };
     envelope.validate_structural().unwrap();

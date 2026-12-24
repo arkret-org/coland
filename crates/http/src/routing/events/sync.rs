@@ -271,13 +271,13 @@ async fn content_delivery_guard_inner(
                 )
             {
                 return crate::app_error!(
-                    RevisionUnavailable,
+                    TemporarilyUnavailable,
                     "the governing exact current delivery cut cannot be confirmed",
                 );
             }
             if input.remote_watch_read.is_some() && !error.is_not_found() {
                 return crate::app_error!(
-                    RevisionUnavailable,
+                    TemporarilyUnavailable,
                     "the remote Watch current delivery cut cannot be confirmed",
                 );
             }
@@ -470,15 +470,6 @@ async fn account_frame_delivery_guard(
             return Err(denied());
         };
         let frozen = publication.ok_or_else(denied)?;
-        let projected = frozen
-            .audience_state
-            .clone()
-            .map(|s| s.into_authenticated_view(&state.service_core_id()))
-            .transpose()
-            .map_err(|_| denied())?;
-        if entry.audience_state != projected {
-            return Err(denied());
-        }
         if frame.realms_page.is_some()
             || frame.to_device.is_some()
             || frame.device_lists.is_some()
@@ -488,7 +479,6 @@ async fn account_frame_delivery_guard(
             || frame.realm_list_changes.is_some()
             || frame.baseline.is_some()
             || frame.realm_invalidations.is_some()
-            || frame.sidecar_admissions.is_some()
         {
             return Err(denied());
         }
@@ -539,7 +529,6 @@ pub(super) fn account_frame_input(
                 "unexpected Agent subscription channel",
             ));
         }
-        input.sidecar_admissions = frame.sidecar_admissions.clone().unwrap_or_default();
         input.agent_membership_list = Some(
             frame
                 .realm_list

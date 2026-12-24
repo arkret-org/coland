@@ -228,7 +228,6 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_STATION_SIGNING_KEY` | unset | Base64 (standard or url-safe-no-pad) 32-byte Station signing seed. Required outside development mode unless a durable `COLAND_KEYSTORE_BACKEND` is configured; an ephemeral signing key breaks the authority signature chain across restarts. |
 | `COLAND_OBJECT_STORAGE_S3_SESSION_TOKEN` | unset | Optional S3 session token for temporary credentials. |
 | `COLAND_OBJECT_STORAGE_S3_SKIP_SIGNATURE` | `false` | Skip S3 request signing for test-only object stores; do not enable for production S3. |
-| `COLAND_SECURITY_ROTATION_WORKER_INTERVAL_SECONDS` | `5` | Durable SecurityRotation worker sweep interval, an integer in `1..=3600` seconds. An invalid value fails startup. |
 | `COLAND_TRUSTED_PUSH_GATEWAYS` | empty registry | Closed JSON array of entries containing `canonical_origin`, `service_did`, `receipt_verification_method`, and `receipt_public_key_multibase`. Each explicitly onboarded HTTPS origin binds its Gateway DID and canonical Ed25519 receipt key; malformed or duplicate bindings fail startup. Federation peers and user-supplied Gateway URLs do not establish this trust. |
 | `COLAND_WEBSOCKET_MAX_LIFETIME_SECS` | `600` | Physical WebSocket lifetime before bounded drain. Must parse as an unsigned integer and is restricted to `1..=600` seconds; malformed values fail startup. |
 | `COLAND_RECEIVE_POLICY_*` | unset | Optional ServiceDescribe receive-policy constraints. See `.env.example` for exact names and accepted values. |
@@ -877,7 +876,7 @@ Do not treat a policy pause as termination or compare positions across
 the two Realms. If the baseline differs elsewhere, validate the upgrade
 on a restored copy first.
 
-### `ak.realm.media_service.foci[]` shape
+### `settings.media_service.foci[]` shape
 
 R3 uses a `foci[]` array so that a realm can advertise multiple
 media foci (e.g. one LiveKit pool and one Mediasoup pool, or

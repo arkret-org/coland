@@ -169,22 +169,22 @@ fn parse_code_arg(text: &str, start: usize) -> CodeArg {
 /// is chained onto, if it is statically visible in the same statement.
 fn base_code(prefix: &str) -> Option<ErrorCode> {
     const CONVENIENCE: &[(&str, ErrorCode)] = &[
-        ("AppError::json_invalid(", ErrorCode::JsonInvalid),
-        ("AppError::param_missing(", ErrorCode::ParamMissing),
-        ("AppError::param_invalid(", ErrorCode::ParamInvalid),
+        ("AppError::json_invalid(", ErrorCode::InvalidRequest),
+        ("AppError::param_missing(", ErrorCode::InvalidRequest),
+        ("AppError::param_invalid(", ErrorCode::InvalidRequest),
         ("AppError::schema_violation(", ErrorCode::SchemaViolation),
         ("AppError::unauthenticated(", ErrorCode::Unauthenticated),
         ("AppError::capability_denied(", ErrorCode::CapabilityDenied),
         ("AppError::not_found(", ErrorCode::NotFound),
-        ("AppError::conflict(", ErrorCode::Conflict),
+        ("AppError::conflict(", ErrorCode::FailedPrecondition),
         ("AppError::internal(", ErrorCode::InternalError),
         (
             "AppError::unsupported_feature(",
-            ErrorCode::UnsupportedFeature,
+            ErrorCode::Unsupported,
         ),
         (
             "AppError::unsupported_content_encoding(",
-            ErrorCode::UnsupportedContentEncoding,
+            ErrorCode::InvalidRequest,
         ),
     ];
     let window_start = prefix.len().saturating_sub(1500);

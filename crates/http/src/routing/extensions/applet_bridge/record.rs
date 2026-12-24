@@ -215,7 +215,7 @@ pub(super) async fn fence_applet_record(
 
 pub(super) fn ensure_not_revoked(record: &AppletRecord) -> Result<(), AppError> {
     if record.revoked_at.is_some() || record.status == "revoked" {
-        return Err(crate::app_error!(AppletRevoked, "applet has been revoked"));
+        return Err(crate::app_error!(CapabilityDenied, "applet has been revoked"));
     }
     Ok(())
 }
@@ -248,23 +248,15 @@ async fn load_realm_actors(state: &AppState, record: &mut AppletRecord) -> Resul
         .await
         .map_err(|e| AppError::internal(e.to_string()))?;
     for full in originals {
-        let candidate: arkret_models_applet::RealmActorCreatePayload =
-            serde_json::from_value(serde_json::json!(full.event.payload))
-                .map_err(|e| AppError::internal(e.to_string()))?;
+        let bot_actor_id = arkret_wire::ActorId::realm(arkret_wire::RealmActorId::from_creation(
+            full.event.require_realm_id().map_err(|e|AppError::internal(e.to_string()))?, &full.event.event_id));
         let creation_ref = arkret_wire::CommittedEventRef {
             event_id: full.event.event_id,
             commit_id: full.commit.commit_id,
             stream_ref: full.commit.stream_ref,
             stream_position: full.commit.stream_position,
         };
-        match candidate.actor_role {
-            arkret_models_applet::RealmActorCreatePayloadActorRole::Bot => {
-                record.bots.push(super::types::BotActorRecord {
-                    bot_actor_id: candidate.actor_id,
-                    creation_ref,
-                })
-            }
-        }
+        record.bots.push(super::types::BotActorRecord {bot_actor_id,creation_ref});
     }
     Ok(())
 }

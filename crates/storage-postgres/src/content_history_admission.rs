@@ -464,12 +464,11 @@ async fn require_closed_epoch(
                 epoch,
                 group_state_ref,
                 root_ref,
-                protection,
                 ..
             } = slot.envelope.encryption_context;
             if epoch == context.epoch && group_state_ref == context.group_state_ref {
                 protected = true;
-                referenced |= root_ref == *root || protection.root_refs.contains(root);
+                referenced |= root_ref == *root;
             }
         }
         for (path, block) in arkret_event_draft::event_plain_content_blocks(&source.event)

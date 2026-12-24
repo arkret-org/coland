@@ -109,7 +109,7 @@ pub(crate) async fn read(
         ..
     } = request
     {
-        Some(sql_query("SELECT jsonb_build_object('requester',o.requester_actor_id,'outcome',COALESCE(r.outcome,o.outcome)) AS value FROM realm_actor_operation_outcomes o LEFT JOIN realm_actor_recovery_intents r ON r.realm_id=o.realm_id AND r.actor_id=o.actor_id AND r.begin_event_id=o.event_id WHERE o.realm_id=$1 AND o.actor_id=$2 AND o.request_digest=$3 FOR SHARE OF o")
+        Some(sql_query("SELECT jsonb_build_object('requester',o.requester_actor_id,'outcome',o.outcome) AS value FROM realm_actor_operation_outcomes o WHERE o.realm_id=$1 AND o.actor_id=$2 AND o.request_digest=$3 FOR SHARE OF o")
             .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Text,_>(target_request_digest.as_str())
             .get_result::<Row>(&mut *conn).await.optional().map_err(PersistenceError::database)?)
     } else {
@@ -134,8 +134,7 @@ pub(crate) async fn read(
                 .bind::<Jsonb,_>(json!(creation_ref)).bind::<Text,_>(service_id.as_str())
                 .get_result::<Row>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
             let task = task.ok_or_else(hidden)?;
-            let (original, _) =
-                crate::realm_actor_control_source::original(conn, creation_ref).await?;
+            let (original, _) = crate::realm_actor_control::original(conn, creation_ref).await?;
             let creation = crate::realm_actor_control::creation(&original)?.ok_or_else(hidden)?;
             if &creation.actor_id != actor
                 || &creation.applet_id != applet_id
@@ -157,7 +156,7 @@ pub(crate) async fn read(
             let (manager, _) = crate::realm_actor_control::current_source(
                 conn,
                 actor,
-                json!({"kind":"realm_actor_manager","actor_id":actor}),
+                json!({"kind":"realm_actor_state","actor_id":actor}),
             )
             .await?;
             if manager["service_id"] != json!(service_id) {
@@ -175,21 +174,6 @@ pub(crate) async fn read(
             let requester = ActorId::account(account_id.clone());
             let permitted_until = require_account_audit(conn, actor, &requester, at).await?;
             (requester, std::cmp::min(*expires_at, permitted_until))
-        }
-        RealmActorMaterialCaller::Control {
-            authority: expected,
-            expires_at,
-        } => {
-            if &expected.actor_id != actor {
-                return Err(hidden());
-            }
-            let actual =
-                crate::realm_actor_control_transport::current_carrier(conn, actor, governor, at)
-                    .await?;
-            if &actual != expected {
-                return Err(hidden());
-            }
-            (actor.clone(), *expires_at)
         }
         RealmActorMaterialCaller::Service {
             service_id,
@@ -229,7 +213,7 @@ pub(crate) async fn read(
                 let (manager, _) = crate::realm_actor_control::current_source(
                     conn,
                     actor,
-                    json!({"kind":"realm_actor_manager","actor_id":actor}),
+                    json!({"kind":"realm_actor_state","actor_id":actor}),
                 )
                 .await
                 .map_err(|_| hidden())?;
@@ -246,16 +230,8 @@ pub(crate) async fn read(
             match request {
                 RealmActorMaterialRequestBody::Event { target, .. }
                     if target == &guard.authority.authorization_ref => {}
-                RealmActorMaterialRequestBody::Current { selectors, .. }
-                    if selectors.len() == 2
-                        && selectors.iter().filter(|selector|matches!(selector,
-                            CurrentSelector::RealmActorRecovery { actor_id } if actor_id == actor
-                        )).count() == 1
-                        && selectors.iter().filter(|selector|matches!(selector,
-                            CurrentSelector::RealmActorKeyBackupActiveSeries {
-                                actor_id,effective_scope,..
-                            } if actor_id == actor && effective_scope == &guard.effective_scope
-                        )).count() == 1 => {}
+                RealmActorMaterialRequestBody::Current { selectors, .. } if matches!(selectors.as_slice(),[CurrentSelector::RealmActorState {actor_id}] if actor_id == actor) =>
+                    {}
                 _ => return Err(hidden()),
             }
             let current = crate::realm_actor_device_authority::current_in_connection(
@@ -317,9 +293,10 @@ pub(crate) async fn read(
                 .await
                 .map_err(|_| unavailable("private current source unavailable"))?;
                 if let Some((value, source)) = current {
-                    let (original, _) = crate::realm_actor_control_source::original(conn, &source)
-                        .await
-                        .map_err(|_| unavailable("private current original unavailable"))?;
+                    let (original, _) =
+                        crate::realm_actor_control::original(conn, &source)
+                            .await
+                            .map_err(|_| unavailable("private current original unavailable"))?;
                     validate_realm_actor_current_writer(selector, &original).map_err(|_| {
                         unavailable("private current writer does not produce this selector")
                     })?;
@@ -336,82 +313,31 @@ pub(crate) async fn read(
                         source_ref: source,
                     });
                 } else {
-                    if let CurrentSelector::RealmActorKeyBackupActiveSeries {
-                        effective_scope,
-                        ..
-                    } = selector
-                    {
-                        let exists=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.state='committed' AND e.kind=$3 AND e.envelope#>'{payload,actor_id}'=$4 AND e.envelope#>'{payload,effective_scope}'=$5)) AS value")
-                            .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(stream))
-                            .bind::<Text,_>(arkret_wire::event_kind_str::KEY_BACKUP_ACTIVE_SERIES).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(effective_scope))
-                            .get_result::<Row>(&mut *conn).await.map_err(PersistenceError::database)?;
-                        if exists.value != json!(false) {
-                            return Err(unavailable(
-                                "written native scoped series lost its current",
-                            ));
-                        }
-                        entries.push(RealmActorMaterialCurrentEntry::NeverWritten {
-                            selector: selector.clone(),
-                        });
-                        continue;
-                    }
-                    let (kind, device) = match selector {
-                        CurrentSelector::RealmActorDeviceAuthorization { device_id, .. } => (
-                            arkret_wire::event_kind_str::DEVICE_AUTHORIZE,
-                            Some(device_id.as_str()),
-                        ),
-                        CurrentSelector::RealmActorDeviceRevocationProposals {
-                            device_id, ..
-                        } => (
-                            arkret_wire::event_kind_str::DEVICE_REVOKE,
-                            Some(device_id.as_str()),
-                        ),
-                        CurrentSelector::RealmActorProfile { .. } => {
-                            (arkret_wire::event_kind_str::ACTOR_PROFILE_CREATE, None)
-                        }
-                        _ => return Err(unavailable("mandatory private current is absent")),
-                    };
-                    let exists = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND c.stream_ref=$2 AND e.state='committed' AND e.kind=$3 AND e.envelope->'actor_id'=$4 AND ($5::text IS NULL OR e.envelope#>>'{payload,device_id}'=$5))) AS value")
-                        .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(stream)).bind::<Text,_>(kind).bind::<Jsonb,_>(json!(actor))
-                        .bind::<diesel::sql_types::Nullable<Text>,_>(device).get_result::<Row>(&mut *conn).await.map_err(PersistenceError::database)?;
-                    if exists.value != json!(false) {
-                        return Err(unavailable("written private selector lost its current"));
-                    }
-                    entries.push(RealmActorMaterialCurrentEntry::NeverWritten {
-                        selector: selector.clone(),
-                    });
+                    return Err(hidden());
                 }
             }
             (
                 RealmActorMaterialPurpose::Current,
-                RealmActorMaterial::Current {
-                    entries,
-                    next_prepare_input: if let RealmActorMaterialCaller::Device { guard, .. } =
-                        caller
-                    {
-                        Some(
-                            crate::realm_actor_content_backup::prepare_input_in_connection(
-                                conn,
-                                &guard.authority,
-                                &guard.effective_scope,
-                            )
-                            .await?
-                            .input,
-                        )
-                    } else {
-                        None
-                    },
-                },
+                RealmActorMaterial::Current { entries },
             )
         }
         RealmActorMaterialRequestBody::Event { target, .. } => {
-            let (event, commit) = crate::realm_actor_control_source::original(conn, target).await?;
-            let target_actor = if event.kind == arkret_wire::EventKind::RealmActorCreate {
-                event.payload.get("actor_id")
-            } else {
-                event.payload.get("target_actor_id")
+            let (event, commit) = crate::realm_actor_control::original(conn, target).await?;
+            let matches_actor = match event.kind {
+                arkret_wire::EventKind::RealmActorCreate => {
+                    crate::realm_actor_control::creation(&event)?
+                        .is_some_and(|row| &row.actor_id == actor)
+                }
+                arkret_wire::EventKind::RealmActorStatusSet => {
+                    event.payload.get("target_actor_id") == Some(&json!(actor))
+                }
+                arkret_wire::EventKind::RealmActorUpdate => {
+                    event.require_realm_id().map_err(unavailable)? == subject.realm_id
+                        && event.payload.get("bot_id") == Some(&json!(subject.bot_id))
+                }
+                _ => false,
             };
-            if target_actor.map_or(event.actor_id != *actor, |value| value != &json!(actor)) {
+            if !matches_actor {
                 return Err(hidden());
             }
             let producer_signer_fact =
@@ -433,29 +359,12 @@ pub(crate) async fn read(
             target_request_digest,
             ..
         } => {
-            let mut outcome = match outcome_row.flatten() {
+            let outcome = match outcome_row.flatten() {
                 Some(row) => decode(row.value["outcome"].clone())?,
                 None => RealmActorRequestStatus::Status {
                     status: RealmActorOperationStatus::Unknown,
                 },
             };
-            if let RealmActorRequestStatus::Submitted(
-                arkret_wire::AuthoritySubmitResponseBody::Accepted { commit, .. },
-            ) = &outcome
-            {
-                let proposal = arkret_wire::CommittedEventRef {
-                    event_id: commit.event_ref.clone(),
-                    commit_id: commit.commit_id.clone(),
-                    stream_ref: commit.stream_ref.clone(),
-                    stream_position: commit.stream_position,
-                };
-                let (event, _) =
-                    crate::realm_actor_control_source::original(conn, &proposal).await?;
-                if event.kind == arkret_wire::EventKind::DeviceRevoke {
-                    outcome =
-                        crate::realm_actor_device_revoke::read(conn, actor, &proposal).await?;
-                }
-            }
             (
                 RealmActorMaterialPurpose::RequestStatus,
                 RealmActorMaterial::RequestStatus {

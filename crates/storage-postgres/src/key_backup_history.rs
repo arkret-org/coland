@@ -242,68 +242,34 @@ pub(crate) async fn qualify(
     {
         return Err(denied("original coordinates"));
     }
-    let coverage = sql_query("SELECT jsonb_build_object('coverage',coverage,'backup_source',backup_source) AS payload FROM content_originals WHERE event_id=$1 AND commit_id=$2 FOR SHARE")
+    let coverage = sql_query("SELECT coverage AS payload FROM content_originals WHERE event_id=$1 AND commit_id=$2 FOR SHARE")
         .bind::<Text,_>(history.source.event_id.as_str()).bind::<Text,_>(history.source.commit_id.as_str())
         .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| denied("retained coverage unavailable"))?;
-    // A forwarded source was required only for a foreign human original.
-    // Verify it at the retained Commit, independently of today's read grant.
-    if !coverage.payload["backup_source"].is_null() {
-        let bound: coland_storage::BoundContentBackupSource =
-            serde_json::from_value(coverage.payload["backup_source"].clone()).map_err(denied)?;
-        let attestation = &bound.source.attestation;
-        if !arkret_wire::ProtocolTimeToleranceScenario::ContentBackupReplay.accepts_window(
-            attestation.attested_at,
-            attestation.expires_at,
-            original.commit.committed_at,
-        ) {
-            return Err(denied(
-                "original backup source did not cover the retained Commit",
-            ));
-        }
-        bound
-            .source
-            .validate_submission_binding(
-                &original.event,
-                &attestation.producer,
-                &attestation.destination_service_id,
-                &original
-                    .event
-                    .event_content_protections_digest()
-                    .map_err(denied)?,
-                &bound.service_resolutions,
-            )
-            .map_err(denied)?;
-        arkret_identity::content_backup_source::verify_content_backup_source_signature(
-            &bound.source,
-            &bound.service_resolutions,
-        )
-        .map_err(denied)?;
-    }
     let coverage: crate::content_dependencies::StoredContentCoverage =
-        serde_json::from_value(coverage.payload["coverage"].clone())
-            .map_err(PersistenceError::database)?;
+        serde_json::from_value(coverage.payload).map_err(PersistenceError::database)?;
     let carriers = original.event.event_content_envelopes().map_err(denied)?;
     if coverage.source != history.source
         || history.root_refs.iter().any(|root| {
             !coverage.root_refs.contains(root)
                 || !carriers.iter().any(|carrier| {
-                    let EncryptedEnvelopeEncryptionContext::EpochContent { protection, .. } =
+                    let EncryptedEnvelopeEncryptionContext::EpochContent { root_ref, .. } =
                         &carrier.envelope.encryption_context;
-                    protection.root_refs.contains(root)
+                    root_ref == root
                 })
         })
     {
-        return Err(denied("selection is outside original signed protection"));
+        return Err(denied(
+            "selection is outside original signed root references",
+        ));
     }
     // Mapping is derived from both immutable signed indices and the original
-    // Event protection. The caller's alternate backup ID alone grants nothing.
+    // Event root references. The caller's alternate backup ID alone grants nothing.
     crate::pcr_recovery_policy_unit::current_policy(conn, &reader.account_id)
         .await
         .map_err(crate::PgTransactionError::into_persistence)?;
-    let (subject, custodian) =
-        crate::content_root_packages::subjects_in_connection(conn, backup_id).await?;
-    if subject != actor || custodian != actor {
+    let subject = crate::content_root_packages::subject_in_connection(conn, backup_id).await?;
+    if subject != actor {
         return Err(denied("wrong backup custodian"));
     }
     crate::key_backup::lock_backup_series_in_connection(conn, &subject).await?;
@@ -316,7 +282,6 @@ pub(crate) async fn qualify(
         .await
         .map_err(crate::PgTransactionError::into_persistence)?;
     if packet.actor != actor
-        || packet.recipient_subject != actor
         || history.root_refs.iter().any(|root| {
             !packet.roots.iter().any(|(r, context)| {
                 r == root && context.effective_scope == original.event.scope_ref
@@ -325,36 +290,14 @@ pub(crate) async fn qualify(
     {
         return Err(denied("package does not cover the original roots"));
     }
-    let mut replacement = false;
     for (root, context) in &packet.roots {
-        let accepted = sql_query("SELECT root_context AS payload FROM content_original_roots WHERE event_id=$1 AND root_ref=$2 AND backup_actor_id=$3 FOR SHARE")
+        let accepted = sql_query("SELECT root_context AS payload FROM content_original_roots WHERE event_id=$1 AND root_ref=$2 FOR SHARE")
             .bind::<Text,_>(history.source.event_id.as_str()).bind::<Text,_>(root.as_str())
-            .bind::<Text,_>(packet.actor.to_string()).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+            .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
             .ok_or_else(|| denied("original root context unavailable"))?;
         if accepted.payload != serde_json::to_value(context).map_err(PersistenceError::database)? {
             return Err(denied("original root context changed"));
         }
-        let original_ids = carriers
-            .iter()
-            .filter_map(|carrier| {
-                let EncryptedEnvelopeEncryptionContext::EpochContent { protection, .. } =
-                    &carrier.envelope.encryption_context;
-                protection
-                    .root_refs
-                    .contains(root)
-                    .then_some(protection.backup_refs.iter().cloned())
-            })
-            .flatten()
-            .collect::<Vec<_>>();
-        replacement |= !original_ids.contains(backup_id);
-        crate::content_root_packages::require_original_binding(
-            conn,
-            &original_ids,
-            &packet.actor,
-            root,
-            context,
-        )
-        .await?;
     }
     let backup = crate::content_root_packages::read_retained_envelope(conn, backup_id).await?;
     if backup.backup_id != *backup_id {
@@ -364,7 +307,7 @@ pub(crate) async fn qualify(
         return Err(denied("backup must belong to the current Account"));
     }
     // Only secret storage participates in the active series.
-    if replacement && backup.backup_kind == arkret_models_crypto::BackupKind::SecretStorage {
+    if backup.backup_kind == arkret_models_crypto::BackupKind::SecretStorage {
         let active = crate::key_backup_current_states::confirmed_key_backup_pointer_for_active_device_in_connection(
             conn, &reader.account_id, &reader.device_id, arkret_canonical::Timestamp::now(),
         )

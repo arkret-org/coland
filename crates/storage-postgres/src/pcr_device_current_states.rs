@@ -348,7 +348,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn device_cut_reads_authorization_generation_and_proposals_at_one_head() {
+    async fn device_cut_reads_authorization_generation_and_revocations_at_one_head() {
         let database = crate::test_database::TestDatabase::lease().await;
         let pool = database.pool();
         let fixture = crate::pcr_genesis::PcrGenesisFixture::new(
@@ -372,12 +372,11 @@ mod tests {
         let authorize = &fixture.unit.transactions[1].event;
         let authorize_commit = &fixture.unit.transactions[1].commit;
         let mut conn = pg_conn(&pool).await.unwrap();
-        let cut = crate::pcr_device_revocation_proposals::confirmed_pcr_device_cut(
-            &pool, &account, &device_id,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let cut =
+            crate::pcr_device_revocations::confirmed_pcr_device_cut(&pool, &account, &device_id)
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(cut.realm_id, realm_id);
         assert_eq!(cut.authority_commit_id, authorize_commit.commit_id);
         assert_eq!(cut.current_generation, Some(1));
@@ -386,7 +385,7 @@ mod tests {
         assert_eq!(authorization.event_id, authorize.event_id);
         assert_eq!(authorization.payload.device_id, device_id);
         assert_eq!(authorization.payload.authorized_device_generation, 1);
-        assert!(cut.proposals.is_empty());
+        assert!(cut.revocations.is_empty());
         let now = "2026-09-24T00:00:00Z"
             .parse::<arkret_canonical::Timestamp>()
             .unwrap();
@@ -415,11 +414,9 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            crate::pcr_device_revocation_proposals::confirmed_pcr_device_cut(
-                &pool, &account, &device_id
-            )
-            .await
-            .is_err(),
+            crate::pcr_device_revocations::confirmed_pcr_device_cut(&pool, &account, &device_id)
+                .await
+                .is_err(),
             "a current row changed after its accepted Event must be unavailable"
         );
     }
@@ -491,7 +488,6 @@ mod tests {
                 event: revoke.clone(),
                 commit: self::commit(&revoke),
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,
@@ -546,7 +542,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Use an admitted Human PCR for the independent revoke-proposal cut.
+        // Use an admitted Human PCR for the independent revoke-revocation cut.
         let fixture = crate::pcr_genesis::PcrGenesisFixture::new(
             arkret_wire::Did::new("did:web:station.example").unwrap(),
         );
@@ -566,7 +562,7 @@ mod tests {
         let realm_id = fixture.unit.submission.pcr_realm_id.clone();
         let device_id = fixture.history.founding_device_id.clone();
         let commit = &fixture.unit.transactions[1].commit;
-        let proposal = arkret_wire::test_support::raw_event(
+        let revocation = arkret_wire::test_support::raw_event(
             EventKind::DeviceRevoke.as_str(),
             arkret_wire::ScopeRef::Realm {
                 realm_id: realm_id.clone(),
@@ -577,48 +573,45 @@ mod tests {
                 "revoked_at":"2026-09-24T00:00:00.000Z","reason":"device_lost"}),
         )
         .unwrap();
-        let mut proposal_commit = self::commit(&proposal);
-        proposal_commit.commit_id = arkret_wire::StreamCommitId::from_digest([78; 32]);
-        proposal_commit.stream_position = commit.stream_position + 1;
-        proposal_commit.previous_commit_ref = Some(commit.commit_id.clone());
-        proposal_commit.authority_ref = commit.authority_ref.clone();
-        let before = crate::pcr_device_revocation_proposals::confirmed_revocation_proposals(
-            &pool, &account, &device_id,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let mut revocation_commit = self::commit(&revocation);
+        revocation_commit.commit_id = arkret_wire::StreamCommitId::from_digest([78; 32]);
+        revocation_commit.stream_position = commit.stream_position + 1;
+        revocation_commit.previous_commit_ref = Some(commit.commit_id.clone());
+        revocation_commit.authority_ref = commit.authority_ref.clone();
+        let before =
+            crate::pcr_device_revocations::confirmed_revocations(&pool, &account, &device_id)
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(before.authority_commit_id, commit.commit_id);
-        assert!(before.proposals.is_empty());
+        assert!(before.revocations.is_empty());
         let rollback = conn
             .transaction::<(), PgTransactionError, _>(async |conn| {
-                insert_accepted(conn, &proposal, &proposal_commit).await;
-                crate::pcr_device_revocation_proposals::project_revoke_proposal_in_connection(
+                insert_accepted(conn, &revocation, &revocation_commit).await;
+                crate::pcr_device_revocations::project_device_revoke_in_connection(
                     conn,
-                    &proposal,
-                    &proposal_commit,
+                    &revocation,
+                    &revocation_commit,
                 )
                 .await?;
-                Err(PersistenceError::Conflict("abort proposal transaction".to_owned()).into())
+                Err(PersistenceError::Conflict("abort revocation transaction".to_owned()).into())
             })
             .await;
         assert!(rollback.is_err());
         assert!(
-            crate::pcr_device_revocation_proposals::confirmed_revocation_proposals(
-                &pool, &account, &device_id
-            )
-            .await
-            .unwrap()
-            .unwrap()
-            .proposals
-            .is_empty()
+            crate::pcr_device_revocations::confirmed_revocations(&pool, &account, &device_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .revocations
+                .is_empty()
         );
         conn.transaction::<(), PgTransactionError, _>(async |conn| {
-            insert_accepted(conn, &proposal, &proposal_commit).await;
-            crate::pcr_device_revocation_proposals::project_revoke_proposal_in_connection(
+            insert_accepted(conn, &revocation, &revocation_commit).await;
+            crate::pcr_device_revocations::project_device_revoke_in_connection(
                 conn,
-                &proposal,
-                &proposal_commit,
+                &revocation,
+                &revocation_commit,
             )
             .await?;
             Ok(())
@@ -626,24 +619,23 @@ mod tests {
         .await
         .map_err(PgTransactionError::into_persistence)
         .unwrap();
-        crate::pcr_device_revocation_proposals::project_revoke_proposal_in_connection(
+        crate::pcr_device_revocations::project_device_revoke_in_connection(
             &mut conn,
-            &proposal,
-            &proposal_commit,
+            &revocation,
+            &revocation_commit,
         )
         .await
         .unwrap();
-        let after = crate::pcr_device_revocation_proposals::confirmed_revocation_proposals(
-            &pool, &account, &device_id,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(after.authority_commit_id, proposal_commit.commit_id);
-        assert_eq!(after.proposals.len(), 1);
+        let after =
+            crate::pcr_device_revocations::confirmed_revocations(&pool, &account, &device_id)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(after.authority_commit_id, revocation_commit.commit_id);
+        assert_eq!(after.revocations.len(), 1);
         assert_eq!(
-            after.proposals[0].tag_id,
-            format!("{}:0", proposal.event_id)
+            after.revocations[0].tag_id,
+            format!("{}:0", revocation.event_id)
         );
         let later = arkret_wire::test_support::raw_event(
             EventKind::DeviceRevoke.as_str(),
@@ -658,17 +650,15 @@ mod tests {
         .unwrap();
         let mut later_commit = self::commit(&later);
         later_commit.commit_id = arkret_wire::StreamCommitId::from_digest([79; 32]);
-        later_commit.stream_position = proposal_commit.stream_position + 1;
-        later_commit.previous_commit_ref = Some(proposal_commit.commit_id.clone());
+        later_commit.stream_position = revocation_commit.stream_position + 1;
+        later_commit.previous_commit_ref = Some(revocation_commit.commit_id.clone());
         later_commit.authority_ref = commit.authority_ref.clone();
         insert_accepted(&mut conn, &later, &later_commit).await;
         assert!(
-            crate::pcr_device_revocation_proposals::confirmed_revocation_proposals(
-                &pool, &account, &device_id
-            )
-            .await
-            .is_err(),
-            "missing accepted proposal must make the same-snapshot read unavailable"
+            crate::pcr_device_revocations::confirmed_revocations(&pool, &account, &device_id)
+                .await
+                .is_err(),
+            "missing accepted revocation must make the same-snapshot read unavailable"
         );
     }
 }

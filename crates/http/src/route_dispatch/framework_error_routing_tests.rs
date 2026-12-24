@@ -70,7 +70,7 @@ async fn wait_carriers_are_closed_and_duplicates_are_rejected() {
     let problem: arkret_wire::problem_details::Problem = malformed.take_json().await.unwrap();
     assert_eq!(
         problem.error_code(),
-        Some(arkret_wire::ErrorCode::CursorInvalid)
+        Some(arkret_wire::ErrorCode::InvalidRequest)
     );
 }
 

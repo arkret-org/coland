@@ -83,7 +83,7 @@ async fn resolve_once<T: DeserializeOwned>(
     check(&cursor, &stored).await?;
     let position = record.positions;
     let position = serde_json::from_value(position)
-        .map_err(|_| crate::app_error!(CursorIntegrityInvalid, "invalid collection position"))?;
+        .map_err(|_| crate::app_error!(StreamResyncRequired, "invalid collection position"))?;
     Ok((position, cursor.expires_at.as_millisecond()))
 }
 
@@ -165,17 +165,17 @@ async fn check_revocation(
     .await
     .map_err(super::events::sync::cursor_revoke_error)?
     {
-        return Err(crate::app_error!(CursorExpired, "cursor has expired"));
+        return Err(crate::app_error!(StreamResyncRequired, "cursor has expired"));
     }
     Ok(())
 }
 
 pub(super) fn cursor_error(error: CursorAuthorityError) -> AppError {
     match error {
-        CursorAuthorityError::ParamInvalid(message) => crate::app_error!(CursorInvalid, message),
-        CursorAuthorityError::Expired => crate::app_error!(CursorExpired, "cursor has expired"),
+        CursorAuthorityError::ParamInvalid(message) => crate::app_error!(InvalidRequest, message),
+        CursorAuthorityError::Expired => crate::app_error!(StreamResyncRequired, "cursor has expired"),
         CursorAuthorityError::IntegrityInvalid => {
-            crate::app_error!(CursorIntegrityInvalid, "cursor does not bind this query")
+            crate::app_error!(StreamResyncRequired, "cursor does not bind this query")
         }
     }
 }
@@ -227,7 +227,7 @@ mod tests {
                     checks += 1;
                     assert_eq!(owner.session_id.as_deref(), Some("session"));
                     if revoked {
-                        return Err(crate::app_error!(CursorExpired, "revoked"));
+                        return Err(crate::app_error!(StreamResyncRequired, "revoked"));
                     }
                     Ok(())
                 },

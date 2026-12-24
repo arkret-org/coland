@@ -30,18 +30,7 @@ pub(super) async fn published_epoch<'a>(
         .unwrap()
         .unwrap()
         .value;
-    publish_human_root(pool, principal, group, &current).await;
-    use coland_storage::KeyBackupStore as _;
-    let backups = coland_storage_postgres::PgKeyBackupStore { pool: pool.clone() }
-        .snapshot_all()
-        .await
-        .unwrap()
-        .into_iter()
-        .filter_map(|wire| serde_json::from_value(wire).ok())
-        .collect::<Vec<_>>();
-    // Publishing the recovery recipient can advance the controller PCR.
-    // Admission must observe that revision even when the private head has
-    // not moved since the earlier MLS Commit.
+    let context = epoch_context(pool, group, &current).await;
     let admission_at = arkret_canonical::normalize_timestamp_canonical(
         arkret_canonical::Timestamp::now().max(head.commit.committed_at),
     );
@@ -59,13 +48,9 @@ pub(super) async fn published_epoch<'a>(
             admission_at,
         );
         original.semantic_refs = after;
-        let material = coland_test_support::mls_content::retained_material(
-            group,
-            &original,
-            &current.current_mls_commit_event_ref,
-            &backups,
-        )
-        .expect("Sidecar control waits for its native root publication");
+        let material =
+            coland_test_support::mls_content::material(group, &original, context.clone())
+                .expect("derive sidecar control material without prior backup");
         let header = arkret_models_crypto::EventContentPreEncryptionHeader::reconstruct(
             "1.0",
             content_type,
@@ -298,10 +283,7 @@ pub(super) async fn assert_current(
         arkret_models_collaboration::events_payloads::sidecar::SidecarExchangeControlPayload {
             // Source context belongs to the project. Controls belong to the private Strand.
             strand_id: target_strand.clone(),
-            audience_revision: None,
-            participant_authority_digest: None,
-            encrypted_payload: Some(envelope),
-            plaintext_control: None,
+            encrypted_payload: envelope,
         };
     let accepted = make(
         &request.authority_commit,
@@ -418,25 +400,12 @@ pub(super) async fn assert_current(
     }
 }
 
-async fn publish_human_root(
+async fn epoch_context(
     pool: &PgPool,
-    principal: &pcr_genesis::PcrGenesisFixture,
     group: &arkret_mls::ArkretMlsGroup,
     current: &arkret_wire::MlsGroupValue,
-) {
-    use arkret_crypto::content_history::{ContentRootBackupAuthor, ContentRootBackupDraft};
+) -> arkret_models_crypto::ContentRootContext {
     use arkret_event_draft::EventPayloadExt as _;
-    use arkret_models_crypto::*;
-    use coland_storage::{DeviceRevocationStore as _, KeyBackupStore as _};
-    use ed25519_dalek::Signer as _;
-
-    let (head, recipient) =
-        super::sidecar_agent::controller_recovery_recipient(pool, principal).await;
-    let generation = coland_storage_postgres::PgDeviceRevocationStore { pool: pool.clone() }
-        .pcr_device_generation(&principal.history.account)
-        .await
-        .unwrap()
-        .unwrap();
     let store = PgAuthorityCommitStore { pool: pool.clone() };
     let creation = store
         .committed_event(&group.scope().require_realm_id().unwrap().event_id())
@@ -445,7 +414,7 @@ async fn publish_human_root(
         .unwrap();
     let create = creation.event.as_realm_create().unwrap();
     assert_ne!(creation.event.event_id, current.genesis_event_ref);
-    let context = ContentRootContext {
+    arkret_models_crypto::ContentRootContext {
         effective_scope: group.scope().clone(),
         genesis_event_ref: current.genesis_event_ref.clone(),
         epoch: current.epoch,
@@ -453,66 +422,5 @@ async fn publish_human_root(
         cipher_suite: group.group_ciphersuite_canonical_id().unwrap().to_owned(),
         encryption_backup_strategy: create.object.initial_encryption_backup_strategy,
         backup_strategy_ref: creation.event.event_id,
-    };
-    let root = group.export_content_root(&context).unwrap();
-    let recovery =
-        arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
-    let signer =
-        ed25519_dalek::SigningKey::from_bytes(&principal.history.founding_device_signing_seed);
-    let packet = ContentRootBackupDraft {
-        backup_id: arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7()))
-            .unwrap(),
-        actor_id: ActorId::account(principal.history.account.clone()),
-        created_at: arkret_canonical::normalize_timestamp_canonical(
-            arkret_canonical::Timestamp::now().max(head.committed_at),
-        ),
-        expires_at: None,
-        author: ContentRootBackupAuthor::Device {
-            binding: arkret_crypto::backup::KeyBackupAuthorizationBinding {
-                device_id: principal.history.founding_device_id.clone(),
-                verification_method: principal.history.device_verification_method.clone(),
-                signature_algorithm: KeyBackupSignatureAlgorithm::Ed25519,
-                device_authorize_event_id: principal.history.events[1].event_id.clone(),
-            },
-            source: KeyBackupSourceCommitRef {
-                stream_commit_id: head.commit_id,
-                device_generation_ref: generation.current_device_generation,
-            },
-        },
-        recipient_key_ref: recipient.recipient_key_ref.to_string(),
-        recovery_policy_ref: recipient.recovery_policy_ref,
-        domain_separation: KeyBackupDomainSeparation {
-            subdomain: "key_backup".into(),
-            aead_aad_extensions: Default::default(),
-        },
-        series_id: arkret_wire::BackupSeriesId::new(format!(
-            "ak:backup_series:{}",
-            uuid::Uuid::now_v7()
-        ))
-        .unwrap(),
-        series_sequence: 0,
-        supersedes: None,
     }
-    .seal(
-        vec![ContentRootBackupEntry {
-            item_kind: ContentRootItemKind::ContentEpochRoot,
-            secret_id: "sidecar_current_epoch_root".into(),
-            root_ref: arkret_crypto::content_history::content_root_ref(&root, &context).unwrap(),
-            root_context: context,
-            root_base64url: root,
-        }],
-        &recovery.backup_hpke_public_key,
-        |bytes| Ok(signer.sign(bytes).to_bytes().to_vec()),
-    )
-    .unwrap();
-    let backups = coland_storage_postgres::PgKeyBackupStore { pool: pool.clone() };
-    let body = serde_json::to_value(&packet).unwrap();
-    backups
-        .put(packet.backup_id.to_string(), body.clone())
-        .await
-        .unwrap();
-    assert_eq!(
-        backups.get(packet.backup_id.as_str()).await.unwrap(),
-        Some(body)
-    );
 }

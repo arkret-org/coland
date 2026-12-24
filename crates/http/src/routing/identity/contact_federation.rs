@@ -1,4 +1,4 @@
-//! Exact Contact originals, bounded current recovery and durable glare choice.
+//! Exact Contact originals, bounded current recovery and deterministic request priority.
 use arkret_canonical as canonical;
 use arkret_identifiers::Hash;
 use arkret_models_collaboration::contact_operations::*;
@@ -130,9 +130,6 @@ fn peer_contact_delivery_address(delivery: &PeerContactSubmitRequestBody) -> &Pe
             contact_address, ..
         }
         | PeerContactSubmitRequestBody::CurrentRefresh {
-            contact_address, ..
-        }
-        | PeerContactSubmitRequestBody::GlareFinalize {
             contact_address, ..
         } => contact_address,
     }
@@ -382,21 +379,6 @@ fn validate_contact_introduction_evidence_digest(
     Ok(())
 }
 
-fn derive_glare_basis(
-    request_receipts: &[RequestAcceptanceReceipt; 2],
-) -> Result<(Hash, ContactRound, [Hash; 2]), AppError> {
-    let contact_round = ContactRound::glare_from_request_receipts(request_receipts)
-        .map_err(|error| super::super::events::peer::schema_violation(error.to_string()))?;
-    let ContactRound::Glare { requests, .. } = &contact_round else {
-        unreachable!("glare constructor returns the glare branch")
-    };
-    let receipt_digests = requests
-        .each_ref()
-        .map(|request| request.request_acceptance_receipt_digest.clone());
-    let contact_round_id = contact_round_id(&contact_round)?;
-    Ok((contact_round_id, contact_round, receipt_digests))
-}
-
 fn contact_round_id(contact_round: &ContactRound) -> Result<Hash, AppError> {
     contact_round.validate_canonical_order().map_err(|error| {
         super::super::events::peer::schema_violation(format!("Contact round order: {error}"))
@@ -440,7 +422,6 @@ pub(crate) async fn reenqueue_deferred_contact_control(
     peer_id: &str,
 ) -> Result<(), AppError> {
     let expected_kind = match request {
-        PeerContactSubmitRequestBody::GlareFinalize { .. } => PeerContactControlKind::GlareFinalize,
         PeerContactSubmitRequestBody::CurrentRefresh { .. } => {
             PeerContactControlKind::CurrentRefresh
         }
@@ -693,21 +674,6 @@ pub(crate) async fn verify_round_originals(
             },
         ))
         .await?;
-    }
-    if let Some(attestations) = &basis.glare_concurrency_attestations {
-        for attestation in attestations {
-            cache_assertion_at(state, &attestation.signature, attestation.observed_at).await?;
-            verify_contact_evidence_signature(
-                state,
-                attestation.issuer_id.as_str(),
-                &attestation.signature,
-                &attestation
-                    .canonical_signing_bytes()
-                    .map_err(contact_error)?,
-                "glare durable choice",
-            )?;
-            validate_glare_checkpoint(attestation)?;
-        }
     }
     Ok(())
 }
@@ -1003,18 +969,15 @@ fn control_result_digest(
     request: &PeerContactSubmitRequestBody,
     kind: &str,
     material: Option<&ContactCurrentMaterial>,
-    attestation: Option<&GlareConcurrencyAttestation>,
     proof: Option<&ContactCurrentProof>,
 ) -> Result<Hash, AppError> {
     let kind = match kind {
         "current_refresh" => PeerContactControlKind::CurrentRefresh,
-        "glare_finalize" => PeerContactControlKind::GlareFinalize,
         _ => return Err(contact_error("unknown Contact control result kind")),
     };
     peer_contact_control_result_digest(
         &contact_control_request_digest(request)?,
         kind,
-        attestation,
         proof,
         material,
     )
@@ -1142,7 +1105,7 @@ async fn handle_current_refresh(
         .map_err(|e| AppError::internal(e.to_string()))?;
     if historical_intervals.len() > 5 {
         return Err(crate::app_error!(
-            LimitExceeded,
+            PayloadTooLarge,
             "Contact material exceeds response budget"
         ));
     }
@@ -1189,7 +1152,7 @@ async fn handle_current_refresh(
         current_proof: proof.clone(),
     };
     material.validate_shape().map_err(contact_error)?;
-    let digest = control_result_digest(request, "current_refresh", Some(&material), None, None)?;
+    let digest = control_result_digest(request, "current_refresh", Some(&material), None)?;
     let result = PeerContactSubmitResponseBody::Control(
         PeerContactControlSubmitResponseBody::CurrentRefresh {
             status: PeerContactAdmissionAttemptOutcome::Accepted,
@@ -1507,20 +1470,6 @@ pub(crate) async fn cache_contact_outcome_assertion_history(
             signatures.push(&control_receipt.signature);
             signatures.push(&material.current_proof.signature);
         }
-        PeerContactSubmitResponseBody::Control(
-            PeerContactControlSubmitResponseBody::GlareFinalize {
-                control_receipt,
-                glare_concurrency_attestation,
-                current_proof,
-                ..
-            },
-        ) => {
-            signatures.push(&control_receipt.signature);
-            signatures.push(&glare_concurrency_attestation.signature);
-            if let Some(proof) = current_proof {
-                signatures.push(&proof.signature);
-            }
-        }
         PeerContactSubmitResponseBody::ControlDeferred(outcome) => {
             signatures.push(&outcome.control_receipt.signature)
         }
@@ -1564,7 +1513,6 @@ pub(crate) async fn accept_outbound_contact_control_outcome(
                     request,
                     "current_refresh",
                     Some(material),
-                    None,
                     None,
                 )?),
             )?;
@@ -1633,47 +1581,6 @@ pub(crate) async fn accept_outbound_contact_control_outcome(
             }
             Box::pin(install_current_response(state, request, material)).await
         }
-        (
-            PeerContactSubmitRequestBody::GlareFinalize { .. },
-            PeerContactSubmitResponseBody::Control(
-                PeerContactControlSubmitResponseBody::GlareFinalize {
-                    status,
-                    control_receipt,
-                    glare_concurrency_attestation,
-                    current_proof,
-                },
-            ),
-        ) => {
-            if !matches!(
-                status,
-                PeerContactAdmissionAttemptOutcome::Accepted
-                    | PeerContactAdmissionAttemptOutcome::Duplicate
-            ) || control_receipt.outcome != *status
-            {
-                return Err(contact_error("glare result status invalid"));
-            }
-            verify_control_result(
-                state,
-                request,
-                control_receipt,
-                peer_id,
-                PeerContactControlKind::GlareFinalize,
-                Some(control_result_digest(
-                    request,
-                    "glare_finalize",
-                    None,
-                    Some(glare_concurrency_attestation),
-                    current_proof.as_ref(),
-                )?),
-            )?;
-            Box::pin(install_glare_response(
-                state,
-                request,
-                glare_concurrency_attestation,
-                current_proof.as_ref(),
-            ))
-            .await
-        }
         (_, PeerContactSubmitResponseBody::ControlDeferred(deferred)) => {
             reenqueue_deferred_contact_control(previous_key, state, request, deferred, peer_id)
                 .await
@@ -1682,396 +1589,6 @@ pub(crate) async fn accept_outbound_contact_control_outcome(
             "Contact control response branch differs from request",
         )),
     }
-}
-fn validate_glare_checkpoint(attestation: &GlareConcurrencyAttestation) -> Result<(), AppError> {
-    attestation
-        .validate_slot_commitment()
-        .map_err(contact_error)
-}
-async fn ensure_local_glare_choice(
-    state: &AppState,
-    record: &mut ContactRecord,
-    holder: &ContactPeer,
-    receipts: &[RequestAcceptanceReceipt; 2],
-) -> Result<GlareConcurrencyAttestation, AppError> {
-    use coland_domain::identity::ContactRequestChoice;
-    let (round, _, digests) = derive_glare_basis(receipts)?;
-    let own = receipts
-        .iter()
-        .find(|r| r.core.holder == *holder)
-        .ok_or_else(|| contact_error("glare own request missing"))?;
-    if let Some(prior) = record
-        .current_state
-        .local_glare_attestations
-        .iter()
-        .find(|a| a.subject_id == holder.contact_actor_id())
-        && prior.contact_round_id == round
-    {
-        if prior.request_event_ref != own.core.request_event_ref
-            || prior.revision != own.core.revision
-            || prior.request_receipt_digests != digests
-        {
-            return Err(contact_error("glare retry changes fixed original requests"));
-        }
-        return Ok(prior.clone());
-    }
-    let peer_request = receipts
-        .iter()
-        .find(|r| r.core.peer == *holder)
-        .ok_or_else(|| contact_error("glare opposite request missing"))?;
-    let slot = record
-        .request_slot_states
-        .iter_mut()
-        .find(|s| s.owner_id == holder.contact_actor_id())
-        .ok_or_else(|| contact_error("glare source operation cursor absent"))?;
-    if slot.head_event_ref != own.core.request_event_ref
-        || slot.version != own.core.revision
-        || !matches!(&slot.request_choice,Some(ContactRequestChoice::Open{request_event_ref}) if request_event_ref==&own.core.request_event_ref)
-    {
-        return Err(contact_error(
-            "request already consumed by another durable choice",
-        ));
-    }
-    let at = now();
-    let (method, key) = super::account::contact_assertion_signer(state, at).await?;
-    let attestation = GlareConcurrencyAttestation::sign_with(
-        own.core.trust_domain_id.clone(),
-        own.core.initial_contact_round_id.clone(),
-        round,
-        own.core.revision,
-        own.core.request_event_ref.clone(),
-        holder.contact_actor_id(),
-        state.service_core_id(),
-        own.core.peer.contact_actor_id(),
-        digests,
-        at,
-        |bytes| {
-            Ok(DetachedObjectSignature {
-                verification_method: method,
-                created_at: at,
-                signature: super::account::contact_transcript_signature(&key, bytes)
-                    .map_err(|e| arkret_wire::WireError::Protocol(e.to_string()))?,
-            })
-        },
-    )
-    .map_err(contact_error)?;
-    slot.request_choice = Some(ContactRequestChoice::Glare {
-        request_event_ref: own.core.request_event_ref.clone(),
-        counterpart_event_ref: peer_request.core.request_event_ref.clone(),
-    });
-    record
-        .current_state
-        .local_glare_attestations
-        .retain(|a| a.subject_id != holder.contact_actor_id());
-    record
-        .current_state
-        .local_glare_attestations
-        .push(attestation.clone());
-    if record.current_state.local_glare_attestations.len() > 2 {
-        return Err(contact_error(
-            "local glare subjects exceed exact pair bound",
-        ));
-    }
-    let expected = record.updated_at;
-    advance_contact_revision(record, expected);
-    Box::pin(save_contact_cas(state.contacts(), expected, record.clone())).await?;
-    Ok(attestation)
-}
-async fn verify_glare_attestation(
-    state: &AppState,
-    attestation: &GlareConcurrencyAttestation,
-    receipts: &[RequestAcceptanceReceipt; 2],
-) -> Result<(), AppError> {
-    let (round, _, digests) = derive_glare_basis(receipts)?;
-    let own = receipts
-        .iter()
-        .find(|r| r.core.holder.contact_actor_id() == attestation.subject_id)
-        .ok_or_else(|| contact_error("glare subject outside exact pair"))?;
-    let cut = now();
-    if attestation.trust_domain_id != own.core.trust_domain_id
-        || attestation.initial_contact_round_id != own.core.initial_contact_round_id
-        || attestation.contact_round_id != round
-        || attestation.revision != own.core.revision
-        || attestation.request_event_ref != own.core.request_event_ref
-        || attestation.peer_id != own.core.peer.contact_actor_id()
-        || attestation.issuer_id != own.core.issuer_id
-        || attestation.request_receipt_digests != digests
-        || !arkret_wire::ProtocolTimeToleranceScenario::GlareConcurrency
-            .accepts_at(attestation.observed_at, cut)
-        || !arkret_wire::ProtocolTimeToleranceScenario::GlareSignature
-            .accepts_at(attestation.signature.created_at, cut)
-        || attestation.signature.created_at != attestation.observed_at
-    {
-        return Err(contact_error(
-            "glare attestation does not bind exact pending origins",
-        ));
-    }
-    validate_glare_checkpoint(attestation)?;
-    cache_assertion_at(state, &attestation.signature, attestation.observed_at).await?;
-    verify_contact_evidence_signature(
-        state,
-        attestation.issuer_id.as_str(),
-        &attestation.signature,
-        &attestation
-            .canonical_signing_bytes()
-            .map_err(contact_error)?,
-        "glare choice",
-    )
-}
-async fn establish_glare(
-    state: &AppState,
-    record: &mut ContactRecord,
-    receipts: &[RequestAcceptanceReceipt; 2],
-    local: &GlareConcurrencyAttestation,
-    remote: &GlareConcurrencyAttestation,
-) -> Result<ContactCurrentProof, AppError> {
-    verify_glare_attestation(state, local, receipts).await?;
-    verify_glare_attestation(state, remote, receipts).await?;
-    if local.subject_id == remote.subject_id {
-        return Err(contact_error(
-            "glare needs both independent durable choices",
-        ));
-    }
-    let (round, core, _) = derive_glare_basis(receipts)?;
-    // Opposite finalize carriers may list the same original requests in
-    // opposite order. Persist their evidence in the round's wire-byte order.
-    let mut ordered_receipts = receipts.clone();
-    ordered_receipts.sort_by(|a, b| {
-        arkret_models_collaboration::contact_operations::compare_contact_request_event_refs(
-            &a.core.request_event_ref,
-            &b.core.request_event_ref,
-        )
-    });
-    let mut events = Vec::new();
-    for receipt in &ordered_receipts {
-        let original = record
-            .current_state
-            .directions
-            .iter()
-            .find(|d| d.head_operation.event().event_id == receipt.core.request_event_ref)
-            .ok_or_else(|| {
-                crate::app_error!(TemporarilyUnavailable, "glare original request unavailable")
-            })?
-            .head_operation
-            .clone();
-        Box::pin(verify_original_contact_operation(state, &original)).await?;
-        events.push(original.event().clone());
-    }
-    let mut attestations = [local.clone(), remote.clone()];
-    attestations.sort_by_key(|a| a.subject_id.clone());
-    record
-        .current_state
-        .establish(
-            ContactRoundBasis {
-                contact_round_id: round.clone(),
-                contact_round: core,
-                request_receipts: ordered_receipts.to_vec(),
-                normal_response_receipt: None,
-                glare_concurrency_attestations: Some(attestations),
-            },
-            events,
-        )
-        .map_err(contact_error)?;
-    let holder = receipts
-        .iter()
-        .find(|r| r.core.holder.contact_actor_id() == local.subject_id)
-        .ok_or_else(|| contact_error("local glare direction missing"))?
-        .core
-        .holder
-        .clone();
-    let proof = Box::pin(sign_direction_proof(state, &record.current_state, &holder)).await?;
-    replace_direction_proof(&mut record.current_state, proof.clone())?;
-    record.status = "accepted".into();
-    record.contact_round_id = Some(round);
-    sync_contact_summary(record);
-    Ok(proof)
-}
-async fn handle_glare_finalize(
-    wire_key: &str,
-    state: &AppState,
-    request: &PeerContactSubmitRequestBody,
-    source_id: &str,
-) -> Result<PeerContactSubmitResponseBody, AppError> {
-    let PeerContactSubmitRequestBody::GlareFinalize {
-        contact_round_id,
-        contact_round,
-        request_receipts,
-        remote_mirror_receipt,
-        glare_concurrency_attestation: remote,
-        contact_address,
-        ..
-    } = request
-    else {
-        return Err(contact_error("not glare_finalize"));
-    };
-    let requester = &request_receipts
-        .iter()
-        .find(|r| r.core.holder.contact_actor_id() == remote.subject_id)
-        .ok_or_else(|| contact_error("remote glare participant missing"))?
-        .core
-        .holder;
-    if requester.delivery_station_id().as_str() != source_id
-        || remote.issuer_id.as_str() != source_id
-        || contact_address.recipient
-            != request_receipts
-                .iter()
-                .find(|r| r.core.peer == *requester)
-                .ok_or_else(|| contact_error("glare opposite request absent"))?
-                .core
-                .holder
-    {
-        return Err(contact_error(
-            "glare transport does not bind exact opposite pair",
-        ));
-    }
-    if let Some(result) = Box::pin(read_exact_control(wire_key, state, request, requester)).await? {
-        return Ok(result);
-    }
-    let (round, core, _) = derive_glare_basis(request_receipts)?;
-    if &round != contact_round_id || &core != contact_round {
-        return Err(contact_error("glare round core mismatch"));
-    }
-    cache_contact_assertion_signatures(state, vec![&remote_mirror_receipt.signature]).await?;
-    validate_mirror_receipt_cryptography(
-        state,
-        remote_mirror_receipt,
-        state.service_id(),
-        "glare request mirror",
-    )?;
-    if remote_mirror_receipt.signed_event_ref
-        != request_receipts
-            .iter()
-            .find(|r| r.core.holder == *requester)
-            .ok_or_else(|| contact_error("glare request missing"))?
-            .core
-            .request_event_ref
-    {
-        return Err(contact_error("glare mirror names another request"));
-    }
-    verify_glare_attestation(state, remote, request_receipts).await?;
-    let holder = &contact_address.recipient;
-    let mut record = state
-        .contacts()
-        .contact_any(&holder.contact_actor_id(), &requester.contact_actor_id())
-        .await
-        .map_err(|e| AppError::internal(e.to_string()))?
-        .ok_or_else(|| {
-            crate::app_error!(TemporarilyUnavailable, "glare request material unavailable")
-        })?;
-    let local = Box::pin(ensure_local_glare_choice(
-        state,
-        &mut record,
-        holder,
-        request_receipts,
-    ))
-    .await?;
-    let proof = Box::pin(establish_glare(
-        state,
-        &mut record,
-        request_receipts,
-        &local,
-        remote,
-    ))
-    .await?;
-    let result = PeerContactSubmitResponseBody::Control(
-        PeerContactControlSubmitResponseBody::GlareFinalize {
-            status: PeerContactAdmissionAttemptOutcome::Accepted,
-            control_receipt: sign_contact_control_receipt(
-                state,
-                request,
-                PeerContactControlKind::GlareFinalize,
-                PeerContactAdmissionAttemptOutcome::Accepted,
-                Some(control_result_digest(
-                    request,
-                    "glare_finalize",
-                    None,
-                    Some(&local),
-                    Some(&proof),
-                )?),
-            )?,
-            glare_concurrency_attestation: local,
-            current_proof: Some(proof),
-        },
-    );
-    let expected = record.updated_at;
-    advance_contact_revision(&mut record, expected);
-    if !state
-        .contacts()
-        .save_contact_with_result(
-            expected,
-            record,
-            frozen_control_record(wire_key, request, requester, &result)?,
-        )
-        .await
-        .map_err(|e| AppError::internal(e.to_string()))?
-    {
-        return Err(crate::app_error!(
-            TemporarilyUnavailable,
-            "glare state changed before result freeze"
-        ));
-    }
-    Ok(result)
-}
-async fn install_glare_response(
-    state: &AppState,
-    request: &PeerContactSubmitRequestBody,
-    remote: &GlareConcurrencyAttestation,
-    remote_proof: Option<&ContactCurrentProof>,
-) -> Result<(), AppError> {
-    let PeerContactSubmitRequestBody::GlareFinalize {
-        request_receipts,
-        glare_concurrency_attestation: local,
-        ..
-    } = request
-    else {
-        return Err(contact_error("not glare_finalize"));
-    };
-    let holder = &request_receipts
-        .iter()
-        .find(|r| r.core.holder.contact_actor_id() == local.subject_id)
-        .ok_or_else(|| contact_error("local glare request missing"))?
-        .core
-        .holder;
-    let peer = &request_receipts
-        .iter()
-        .find(|r| r.core.holder.contact_actor_id() == remote.subject_id)
-        .ok_or_else(|| contact_error("remote glare request missing"))?
-        .core
-        .holder;
-    let mut record = state
-        .contacts()
-        .contact_any(&holder.contact_actor_id(), &peer.contact_actor_id())
-        .await
-        .map_err(|e| AppError::internal(e.to_string()))?
-        .ok_or_else(|| crate::app_error!(TemporarilyUnavailable, "glare current unavailable"))?;
-    if !record
-        .current_state
-        .local_glare_attestations
-        .contains(local)
-    {
-        return Err(contact_error("glare response changes durable local choice"));
-    }
-    let expected = record.updated_at;
-    Box::pin(establish_glare(
-        state,
-        &mut record,
-        request_receipts,
-        local,
-        remote,
-    ))
-    .await?;
-    if let Some(proof) = remote_proof {
-        Box::pin(verify_current_proof(state, proof)).await?;
-        if proof.holder != *peer || proof.peer != *holder || proof.cache_expires_at <= now() {
-            return Err(contact_error(
-                "glare response current direction or freshness mismatch",
-            ));
-        }
-        replace_direction_proof(&mut record.current_state, proof.clone())?;
-    }
-    sync_contact_summary(&mut record);
-    advance_contact_revision(&mut record, expected);
-    Box::pin(save_contact_cas(state.contacts(), expected, record)).await
 }
 async fn queue_current_refresh(
     state: &AppState,
@@ -2167,115 +1684,6 @@ pub(crate) async fn persist_request_mirror_receipt(
     }
     advance_contact_revision(&mut record, expected);
     Box::pin(save_contact_cas(state.contacts(), expected, record)).await
-}
-pub(crate) async fn enqueue_glare_finalize_if_ready(
-    state: &AppState,
-    holder: &ActorId,
-    peer: &ActorId,
-) -> Result<(), AppError> {
-    let Some(mut record) = state
-        .contacts()
-        .contact_any(holder, peer)
-        .await
-        .map_err(|e| AppError::internal(e.to_string()))?
-    else {
-        return Ok(());
-    };
-    let Ok(receipts) = <[RequestAcceptanceReceipt; 2]>::try_from(record.request_receipts.clone())
-    else {
-        return Ok(());
-    };
-    let Some(own) = receipts.iter().find(|r| {
-        r.core.holder.contact_actor_id() == *holder
-            && r.core.holder.delivery_station_id().as_str() == state.service_id()
-    }) else {
-        return Ok(());
-    };
-    if own.core.peer.delivery_station_id().as_str() == state.service_id() {
-        if record.status == "accepted" {
-            return Ok(());
-        }
-        let own = own.clone();
-        let local = Box::pin(ensure_local_glare_choice(
-            state,
-            &mut record,
-            &own.core.holder,
-            &receipts,
-        ))
-        .await?;
-        let remote = Box::pin(ensure_local_glare_choice(
-            state,
-            &mut record,
-            &own.core.peer,
-            &receipts,
-        ))
-        .await?;
-        Box::pin(establish_glare(
-            state,
-            &mut record,
-            &receipts,
-            &local,
-            &remote,
-        ))
-        .await?;
-        let proof = Box::pin(sign_direction_proof(
-            state,
-            &record.current_state,
-            &own.core.peer,
-        ))
-        .await?;
-        replace_direction_proof(&mut record.current_state, proof)?;
-        sync_contact_summary(&mut record);
-        let expected = record.updated_at;
-        advance_contact_revision(&mut record, expected);
-        return Box::pin(save_contact_cas(state.contacts(), expected, record)).await;
-    }
-    let Some(mirror) = record
-        .request_mirror_receipts
-        .iter()
-        .find(|m| {
-            m.signed_event_ref == own.core.request_event_ref
-                && m.issuer_id == *own.core.peer.delivery_station_id()
-        })
-        .cloned()
-    else {
-        return Ok(());
-    };
-    let own = own.clone();
-    let local = Box::pin(ensure_local_glare_choice(
-        state,
-        &mut record,
-        &own.core.holder,
-        &receipts,
-    ))
-    .await?;
-    let (round, core, _) = derive_glare_basis(&receipts)?;
-    let Some(address) =
-        super::account::contact_delivery_address(state, &own.core.peer, None).await?
-    else {
-        return Ok(());
-    };
-    let carrier_key = IdempotencyKey::new(format!(
-        "glare-finalize:{round}:{}",
-        own.core.request_event_ref
-    ))
-    .map_err(contact_error)?;
-    let request = PeerContactSubmitRequestBody::GlareFinalize {
-        contact_round_id: round,
-        contact_round: core,
-        request_receipts: receipts,
-        remote_mirror_receipt: mirror,
-        glare_concurrency_attestation: local,
-        contact_address: address,
-    };
-    enqueue_peer_contact_carrier(
-        carrier_key.as_str(),
-        state,
-        own.core.peer.delivery_station_id().as_str(),
-        &request,
-    )
-    .await?;
-    Ok(())
 }
 async fn apply_delivered_operation(
     wire_key: &str,
@@ -2452,6 +1860,20 @@ async fn apply_delivered_operation(
         if record.status == "accepted" {
             return Err(contact_error("active Contact cannot open another round"));
         }
+        if record.status == "pending" && record.requester_id == peer.contact_actor_id()
+            && record.request_slot_states.iter().any(|slot| slot.owner_id == peer.contact_actor_id() && matches!(&slot.request_choice,Some(coland_domain::identity::ContactRequestChoice::Open { request_event_ref }) if Some(request_event_ref)==record.request_event_ref.as_ref())) {
+            if arkret_models_collaboration::contact_operations::contact_outgoing_has_priority(&peer.contact_actor_id(), &holder.contact_actor_id()).map_err(contact_error)? {
+                return Err(AppError::conflict(format!("outgoing_higher_priority_request_active: {}",operation.event().event_id)).with_wire_code("cas_conflict"));
+            }
+            // Keep the local outgoing head as the next operation's predecessor.
+            // Only the verified incoming original becomes the response candidate.
+            record.request_receipts.clear();
+            record.request_mirror_receipts.clear();
+            record.requester_id = holder.contact_actor_id();
+            record.target_id = peer.contact_actor_id();
+            record.request_event_ref = Some(operation.event().event_id.clone());
+            record.response_event_ref = None;
+        }
         if record.status != "pending" {
             record.request_receipts.clear();
             record.request_mirror_receipts.clear();
@@ -2463,15 +1885,25 @@ async fn apply_delivered_operation(
         }
         record.current_state.round_basis = None;
         record.current_state.round_events.clear();
-        record
-            .current_state
-            .local_glare_attestations
-            .retain(|a| a.subject_id != holder.contact_actor_id());
         for direction in &mut record.current_state.directions {
             direction.scope_instances.clear();
             direction.scope_grants.clear();
             direction.current_proof = None;
         }
+    }
+    let consumed = match operation {
+        ContactOperationEvidence::Response {
+            response_receipt, ..
+        } => Some(&response_receipt.request_receipt.core.request_event_ref),
+        ContactOperationEvidence::Reject { reject_receipt, .. } => {
+            Some(&reject_receipt.request_receipt.core.request_event_ref)
+        }
+        _ => None,
+    };
+    if let Some(id) = consumed && (record.status != "pending" || record.request_event_ref.as_ref()!=Some(id) ||
+        !record.request_slot_states.iter().any(|slot|slot.owner_id==peer.contact_actor_id() && slot.head_event_ref==*id &&
+            matches!(&slot.request_choice,Some(coland_domain::identity::ContactRequestChoice::Open {request_event_ref}) if request_event_ref==id))) {
+        return Err(AppError::conflict("Contact request is no longer current").with_wire_code("cas_conflict"));
     }
     if operation.revision() >= prior_version {
         record
@@ -2590,7 +2022,6 @@ async fn apply_delivered_operation(
                             contact_round: core,
                             request_receipts: vec![response_receipt.request_receipt.clone()],
                             normal_response_receipt: Some(response_receipt.clone()),
-                            glare_concurrency_attestations: None,
                         },
                         vec![request, signed_event.clone()],
                     )
@@ -2719,14 +2150,6 @@ async fn peer_contacts_submit_inner(
         PeerContactSubmitRequestBody::CurrentRefresh { .. } => {
             return json_ok(
                 Box::pin(handle_current_refresh(
-                    wire_key, state, &delivery, &source_id,
-                ))
-                .await?,
-            );
-        }
-        PeerContactSubmitRequestBody::GlareFinalize { .. } => {
-            return json_ok(
-                Box::pin(handle_glare_finalize(
                     wire_key, state, &delivery, &source_id,
                 ))
                 .await?,
@@ -2923,12 +2346,6 @@ async fn peer_contacts_submit_inner(
             ))
             .await?;
         }
-        Box::pin(enqueue_glare_finalize_if_ready(
-            state,
-            &operation.peer().contact_actor_id(),
-            &operation.holder().contact_actor_id(),
-        ))
-        .await?;
     }
     // Recovery of the opposite current is a separate bounded read. The
     // transport acknowledgement never fabricates a local holder operation.
@@ -3047,12 +2464,6 @@ pub(crate) async fn accept_outbound_contact_event_outcome(
             &holder.contact_actor_id(),
             &peer.contact_actor_id(),
             &outcome.mirror_receipt,
-        ))
-        .await?;
-        Box::pin(enqueue_glare_finalize_if_ready(
-            state,
-            &holder.contact_actor_id(),
-            &peer.contact_actor_id(),
         ))
         .await?;
     }

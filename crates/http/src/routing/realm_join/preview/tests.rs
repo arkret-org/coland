@@ -71,6 +71,8 @@ struct GovernedRealm {
     authority: CurrentRealmAuthority,
     method: arkret_wire::DidUrl,
     head: StreamCommit,
+    settings_commit: StreamCommit,
+    settings: serde_json::Value,
     founder: AccountId,
     founder_method: arkret_wire::DidUrl,
 }
@@ -110,7 +112,6 @@ async fn realm_transaction(
             signature: commit_signature(method, at),
         },
         producer_signer_fact,
-        content_backup_source: None,
         mls_state: None,
         welcomes: Vec::new(),
         recipient_queue_capacity: 0,
@@ -264,20 +265,13 @@ impl GovernedRealm {
                 serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Preview Realm"}),
             ),
             (
-                EventKind::RealmPolicyBundle,
-                serde_json::json!({"policy_revision":1,"federation_policy":"closed"}),
-            ),
-            (
-                EventKind::RealmJoinRule,
-                serde_json::json!({"value":"invite"}),
-            ),
-            (
-                EventKind::RealmHistoryAccess,
-                serde_json::json!({"from":null,"to":"since_join"}),
-            ),
-            (
-                EventKind::RealmDiscovery,
-                serde_json::json!({"value":{"discoverability":"invite_only"}}),
+                EventKind::RealmSettingsUpdate,
+                serde_json::json!({"expected_commit_id":null,"settings":{"join_rule":"invite","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}}}),
             ),
             (
                 EventKind::MemberState,
@@ -318,6 +312,8 @@ impl GovernedRealm {
             realm_id,
             authority,
             method,
+            settings_commit: transactions[2].commit.clone(),
+            settings: transactions[2].event.payload["settings"].clone(),
             head: transactions.last().unwrap().commit.clone(),
             founder,
             founder_method,
@@ -461,14 +457,15 @@ async fn set_preview_policy(
     let value = policy.unwrap_or_else(
         || serde_json::json!({"preview_kind":"none","audiences":["anonymous"],"fields":["title"]}),
     );
+    realm.settings["preview_policy"] = value;
     let event = fixture_event(
-        EventKind::RealmPreviewPolicy,
+        EventKind::RealmSettingsUpdate,
         ScopeRef::Realm {
             realm_id: realm.realm_id.clone(),
         },
         &realm.founder,
         &realm.founder_method,
-        serde_json::json!({"value":value,"reason":"preview policy fixture"}),
+        serde_json::json!({"expected_commit_id":realm.settings_commit.commit_id,"settings":realm.settings}),
         at(),
     );
     let transaction = realm_transaction(
@@ -481,6 +478,7 @@ async fn set_preview_policy(
     )
     .await;
     commit_projected_invite(store, transaction.clone()).await;
+    realm.settings_commit = transaction.commit.clone();
     realm.head = transaction.commit;
 }
 
@@ -794,10 +792,22 @@ fn disclose_requires_the_committed_required_members() {
         },
         value,
     };
-    let join_rule = current(CurrentSelector::RealmJoinRule, serde_json::json!("knock"));
+    let join_rule = current(
+        CurrentSelector::RealmSettings,
+        serde_json::json!({"join_rule":"knock"}),
+    );
     let history = current(
-        CurrentSelector::RealmHistoryAccess,
-        serde_json::json!("since_join"),
+        CurrentSelector::RealmSettings,
+        serde_json::json!({"history_access":"since_join"}),
+    );
+    let complete = current(
+        CurrentSelector::RealmSettings,
+        serde_json::json!({"join_rule":"knock","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}}),
     );
     let long_title = current(
         CurrentSelector::RealmProfile,
@@ -823,14 +833,8 @@ fn disclose_requires_the_committed_required_members() {
         )
         .is_none()
     );
-    let preview = disclose(
-        &policy,
-        audience,
-        &realm_id,
-        3,
-        &[join_rule, history, long_title],
-    )
-    .expect("required members are present");
+    let preview = disclose(&policy, audience, &realm_id, 3, &[complete, long_title])
+        .expect("required members are present");
     assert_eq!(preview.join_rule, JoinRule::Knock);
     assert_eq!(preview.governance_generation, 3);
     assert_eq!(

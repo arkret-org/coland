@@ -350,30 +350,6 @@ impl PersistenceHandle {
 
 #[async_trait::async_trait]
 impl coland_storage::DeviceRevocationStore for PersistenceHandle {
-    async fn native_backup_put_device_credential(
-        &self,
-        actor: &arkret_wire::ActorId,
-        device_id: &arkret_wire::DeviceId,
-        now: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<Option<coland_storage::AppletManagedDeviceAuthority>> {
-        self.persistence
-            .device_revocations()
-            .native_backup_put_device_credential(actor, device_id, now)
-            .await
-    }
-
-    async fn recheck_native_backup_put_device(
-        &self,
-        expected: &coland_storage::AppletManagedDeviceAuthority,
-        metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-        signature_expires_at: arkret_canonical::Timestamp,
-    ) -> PersistenceResult<coland_storage::AppletManagedDeviceAuthority> {
-        self.persistence
-            .device_revocations()
-            .recheck_native_backup_put_device(expected, metadata, signature_expires_at)
-            .await
-    }
-
     async fn applet_managed_event_producer(
         &self,
         event: &arkret_wire::Event,

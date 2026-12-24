@@ -101,11 +101,14 @@ async fn admitted_owner(
         .unit
         .transactions
         .iter()
-        .position(|tx| tx.event.kind == EventKind::RealmPlaintextVisibleServices)
+        .position(|tx| tx.event.kind == EventKind::RealmSettingsUpdate)
         .unwrap();
-    let mut disclosure: arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
-        serde_json::from_value(serde_json::to_value(&owner.unit.transactions[index].event.payload).unwrap()).unwrap();
-    disclosure.services.push(
+    let mut disclosure: arkret_models_collaboration::events_payloads::RealmSettingsUpdatePayload =
+        serde_json::from_value(
+            serde_json::to_value(&owner.unit.transactions[index].event.payload).unwrap(),
+        )
+        .unwrap();
+    disclosure.settings.plaintext_visible_services.push(
         serde_json::from_value(serde_json::json!({
             "service_id": receiver.state.service_core_id(), "service_kind":"station",
             "data_classes":["message_content"], "purposes":["terminal fanout acceptance"],
@@ -116,8 +119,8 @@ async fn admitted_owner(
     owner.unit.transactions[index].event = historical_human::signed_ordinary_event(
         &owner,
         &owner.unit.transactions[index - 1],
-        EventKind::RealmPlaintextVisibleServices,
-        disclosure.to_value().unwrap(),
+        EventKind::RealmSettingsUpdate,
+        serde_json::to_value(disclosure).unwrap(),
         owner.unit.transactions[index].commit.committed_at,
     );
     let store = PgAuthorityCommitStore {

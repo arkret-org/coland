@@ -579,7 +579,7 @@ async fn agent_direct_authorization_basis(
     }
     let unavailable = |detail| {
         direct_resolve_precondition(
-            arkret_wire::ErrorCode::DIRECT_CONVERSATION_UNAVAILABLE,
+            arkret_wire::ReasonCode::DIRECT_CONVERSATION_UNAVAILABLE,
             "direct conversation is unavailable",
         )
         .with_private_detail(detail)
@@ -924,7 +924,7 @@ pub(crate) fn profile_admission_error(
             crate::app_error!(FailedPrecondition, detail)
         }
         Some(ConflictCode::TemporarilyUnavailable | ConflictCode::CasConflict) => {
-            crate::app_error!(RevisionUnavailable, detail)
+            crate::app_error!(TemporarilyUnavailable, detail)
         }
         Some(ConflictCode::DuplicateConflict | ConflictCode::EventHashCollision) => {
             crate::app_error!(DuplicateConflict, detail)
@@ -936,16 +936,13 @@ pub(crate) fn profile_admission_error(
             AppError::schema_violation(detail)
         }
         Some(ConflictCode::DeviceRevoked) => {
-            crate::app_error!(DeviceRevoked, detail)
-        }
-        Some(ConflictCode::DeviceRevocationPending) => {
-            crate::app_error!(DeviceRevocationPending, detail)
+            crate::app_error!(EndpointRevokedOrFenced, detail)
         }
         Some(ConflictCode::DeviceGenerationFenced) => {
-            crate::app_error!(DeviceGenerationFenced, detail)
+            crate::app_error!(EndpointRevokedOrFenced, detail)
         }
         Some(ConflictCode::DeviceUnauthorized) => {
-            crate::app_error!(DeviceUnauthorized, detail)
+            crate::app_error!(EndpointRevokedOrFenced, detail)
         }
         _ => AppError::internal(detail),
     }
@@ -1410,7 +1407,7 @@ async fn resolve_direct_peer(
             != Some(controller_account_id.principal_id.as_str())
         {
             return Err(direct_resolve_precondition(
-                arkret_wire::ErrorCode::DIRECT_CONVERSATION_UNAVAILABLE,
+                arkret_wire::ReasonCode::DIRECT_CONVERSATION_UNAVAILABLE,
                 "direct conversation Agent controller binding is unavailable",
             ));
         }
@@ -1453,7 +1450,7 @@ async fn resolve_direct_peer(
             .map(Box::new);
         if contact.is_none() {
             return Err(direct_resolve_precondition(
-                arkret_wire::ErrorCode::DIRECT_CONVERSATION_UNAVAILABLE,
+                arkret_wire::ReasonCode::DIRECT_CONVERSATION_UNAVAILABLE,
                 "direct conversation is unavailable",
             )
             .with_private_detail(format!(
@@ -1496,7 +1493,9 @@ async fn resolve_direct_peer(
         {
             // The first pair Commit may already be signed at G while this replica still has only
             // its founding prefix.
-            let requester = actor.as_account_id().ok_or_else(|| AppError::internal("direct peer session has no account"))?;
+            let requester = actor
+                .as_account_id()
+                .ok_or_else(|| AppError::internal("direct peer session has no account"))?;
             if crate::boxed_future(|| {
                 crate::state::refresh_account_snapshot(state, &realm, requester)
             })
@@ -2000,7 +1999,6 @@ async fn put_account_device_placeholder(
 struct DeviceStatusFoldInputs {
     revoked: bool,
     generation_fenced: bool,
-    revocation_pending: bool,
     expired: bool,
 }
 
@@ -2011,8 +2009,6 @@ fn fold_device_summary_status(inputs: DeviceStatusFoldInputs) -> DeviceSummarySt
         DeviceSummaryStatus::Revoked
     } else if inputs.generation_fenced {
         DeviceSummaryStatus::GenerationFenced
-    } else if inputs.revocation_pending {
-        DeviceSummaryStatus::RevocationPending
     } else if inputs.expired {
         DeviceSummaryStatus::Expired
     } else {
@@ -2050,7 +2046,7 @@ async fn account_device_summaries(
 
 async fn account_device_summary(
     state: &AppState,
-    _actor: &str,
+    actor: &str,
     device: DeviceIdentity,
     current_generation: Option<&super::device_generation::DeviceGenerationView>,
 ) -> Result<AccountDeviceSummary, AppError> {
@@ -2105,12 +2101,67 @@ async fn account_device_summary(
         .and_then(Value::as_str)
         .and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
         .is_some_and(|value| value <= now());
-    // Coland does not read the `device_revocation_proposals` keyed set here
-    // yet, so that input is false rather than derived from gate rows.
+    let revocation_states = if device.revoked_at.is_some() {
+        let auth = &accepted
+            .as_ref()
+            .ok_or_else(|| AppError::internal("revoked device has no accepted authorization"))?
+            .commit;
+        let selector = coland_storage::DeviceRevocationGateSelector {
+            principal_id: arkret_wire::DidCoreId::new(actor.to_owned())
+                .map_err(|e| AppError::internal(e.to_string()))?,
+            station_id: state.service_core_id(),
+            device_id: device_id.to_string(),
+            authorization_ref: arkret_wire::CommittedEventRef {
+                event_id: auth.event_ref.clone(),
+                commit_id: auth.commit_id.clone(),
+                stream_ref: auth.stream_ref.clone(),
+                stream_position: auth.stream_position,
+            },
+        };
+        let generation = device
+            .payload
+            .get("authorized_device_generation")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| AppError::internal("missing revoked generation"))?;
+        let mut targets = state
+            .device_credentials()
+            .device_revocation_targets(&selector)
+            .await
+            .map_err(|e| AppError::internal(e.to_string()))?;
+        targets.sort_by(|a, b| {
+            (a.revoke_ref.stream_position, a.revoke_ref.event_id.as_str())
+                .cmp(&(b.revoke_ref.stream_position, b.revoke_ref.event_id.as_str()))
+        });
+        Some(
+            targets
+                .into_iter()
+                .map(|target| {
+                    arkret_wire::AccountDeviceRevocationGateRecord::Revoked(
+                        arkret_wire::AccountDeviceRevokedState {
+                            schema: arkret_wire::DeviceRevocationStateSchema::V1,
+                            account_id: arkret_wire::AccountId::new(
+                                selector.principal_id.clone(),
+                                selector.station_id.clone(),
+                            ),
+                            target_device_authorize_event_id: auth.event_ref.clone(),
+                            target_device_generation_ref: generation,
+                            revoke_event_id: target.revoke_ref.event_id,
+                            accepted_at: target.committed_at,
+                            acceptance_sequence: target.revoke_ref.stream_position,
+                            device_id: device_id.clone(),
+                            status: arkret_wire::DeviceRevokedStatus::Revoked,
+                            committed_at: target.committed_at,
+                        },
+                    )
+                })
+                .collect(),
+        )
+    } else {
+        None
+    };
     let status = fold_device_summary_status(DeviceStatusFoldInputs {
         revoked: device.revoked_at.is_some(),
         generation_fenced,
-        revocation_pending: false,
         expired,
     });
     let (verification_state, verification_source) =
@@ -2147,10 +2198,7 @@ async fn account_device_summary(
         authorized_at: accepted.as_ref().map(|record| record.commit.committed_at),
         last_seen_at: None,
         revoked_at: device.revoked_at,
-        // A revoke target contains only the committed tombstone and cannot
-        // reconstruct the typed pending/revoked current result's acceptance
-        // sequence. `validate` below fails closed for revoked devices.
-        revocation_states: None,
+        revocation_states,
     };
     summary
         .validate()
@@ -2204,22 +2252,17 @@ mod tests {
 
     #[test]
     fn device_status_fold_takes_the_first_condition_in_registered_precedence() {
-        for mask in 0u8..16 {
+        for mask in 0u8..8 {
             let inputs = DeviceStatusFoldInputs {
                 revoked: mask & 1 != 0,
                 generation_fenced: mask & 2 != 0,
-                revocation_pending: mask & 4 != 0,
-                expired: mask & 8 != 0,
+                expired: mask & 4 != 0,
             };
             let expected = [
                 (inputs.revoked, DeviceSummaryStatus::Revoked),
                 (
                     inputs.generation_fenced,
                     DeviceSummaryStatus::GenerationFenced,
-                ),
-                (
-                    inputs.revocation_pending,
-                    DeviceSummaryStatus::RevocationPending,
                 ),
                 (inputs.expired, DeviceSummaryStatus::Expired),
             ]
@@ -2235,7 +2278,6 @@ mod tests {
         let status = fold_device_summary_status(DeviceStatusFoldInputs {
             revoked: false,
             generation_fenced: true,
-            revocation_pending: false,
             expired: true,
         });
         assert_eq!(status, DeviceSummaryStatus::GenerationFenced);

@@ -569,7 +569,7 @@ async fn complete_database_digest(pool: &PgPool) -> serde_json::Value {
 #[tokio::test]
 async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effects() {
     use arkret_models_kernel::authority_commit::{
-        ManagementPrivateHandoffManifest, PeerAuthorityForwardEventRequestBody,
+        PrivateHandoffManifest, PeerAuthorityForwardEventRequestBody,
     };
     use arkret_wire::{
         CommitStreamHead, DetachedSignatureContext, Hash, RealmAuthorityHandoff,
@@ -634,7 +634,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         replay_receipt: None,
     };
     let forward =
-        PeerAuthorityForwardEventRequestBody::new(submission, None, None, None, Vec::new())
+        PeerAuthorityForwardEventRequestBody::new(submission, None, None, Vec::new())
             .unwrap();
     let error = super::super::authority_pcr::admit_forwarded(&f.state, &peer, &forward)
         .await
@@ -675,7 +675,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         "principal_resolution_events",
         "pcr_device_generation_current_states",
         "pcr_device_authorization_current_states",
-        "pcr_device_revocation_proposals",
+        "pcr_device_revocations",
         "actor_profile_current_states",
         "actor_profile_result_versions",
         "consent_current_states",
@@ -697,7 +697,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     tables["canonical_events"] = serde_json::json!([{"envelope":f.genesis}]);
     let archive = serde_json::json!({"format":"postgres-native-v1","holder_account_id":f.agent,"realm_id":f.genesis.require_realm_id().unwrap(),"tables":tables});
     let bytes = arkret_canonical::canonical_json_bytes(&archive).unwrap();
-    let manifest = ManagementPrivateHandoffManifest {
+    let manifest = PrivateHandoffManifest {
         realm_id: f.genesis.require_realm_id().unwrap().clone(),
         governance_generation: 0,
         final_stream_heads_digest: Hash::new(
@@ -738,7 +738,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     )
     .unwrap();
     let heads = material.visible_stream_heads.clone();
-    let management = ManagementPrivateHandoffManifest {
+    let management = PrivateHandoffManifest {
         realm_id: f.genesis.require_realm_id().unwrap().clone(),
         governance_generation: 0,
         final_stream_heads_digest: Hash::new(arkret_canonical::canonical_sha256(&heads).unwrap())

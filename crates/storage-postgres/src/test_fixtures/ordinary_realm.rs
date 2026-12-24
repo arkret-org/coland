@@ -5,7 +5,7 @@
 //! confirmed joined member, and a Message names an active discussion Strand.
 //! A storage fixture that needs such an Event therefore builds that cut the
 //! way production does -- the bootstrap unit, then `ak.strand.create` and
-//! `ak.realm.default_strand.set` through the Event unit of work -- instead of
+//! `ak.realm.settings.update` through the Event unit of work -- instead of
 //! seeding current rows by hand.
 //!
 //! Signatures are structural-only; these fixtures exercise the storage
@@ -105,7 +105,6 @@ pub fn event_for_actor(
         signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &digest,
         )),
-        jws: None,
     });
     event
 }
@@ -266,30 +265,17 @@ fn bootstrap_unit_with_join_rule_for_station(
             serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Fixture Realm"}),
         ),
         (
-            arkret_wire::EventKind::RealmPolicyBundle,
-            serde_json::json!({"policy_revision":1,"federation_policy":"closed"}),
-        ),
-        (
-            arkret_wire::EventKind::RealmJoinRule,
-            serde_json::json!({"value":join_rule}),
-        ),
-        (
-            arkret_wire::EventKind::RealmHistoryAccess,
-            serde_json::json!({"from":null,"to":history_access}),
-        ),
-        (
-            arkret_wire::EventKind::RealmDiscovery,
-            serde_json::json!({"value":{"discoverability":"invite_only"}}),
-        ),
-        (
-            arkret_wire::EventKind::RealmPlaintextVisibleServices,
-            serde_json::json!({"services":[{
-                "service_id":station,
-                "service_kind":"station",
-                "data_classes":["message_content"],
-                "purposes":["test"],
-                "visibility":"private_plaintext"
-            }]}),
+            arkret_wire::EventKind::RealmSettingsUpdate,
+            serde_json::json!({"expected_commit_id":null,"settings":{
+                "join_rule":join_rule,"discoverability":{"discoverability":"invite_only"},"history_access":history_access,
+                "schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+                "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+                "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+                "read_receipt_policy":{"disclosure":"disabled"},
+                "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+                "plaintext_visible_services":[{"service_id":station,"service_kind":"station","data_classes":["message_content"],"purposes":["test"],"visibility":"private_plaintext"}],
+                "media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}
+            }}),
         ),
         (
             arkret_wire::EventKind::MemberState,
@@ -336,7 +322,6 @@ fn bootstrap_unit_with_join_rule_for_station(
                         .map_or_else(|| signature(&station, at), |did| signature_for_did(did, at)),
                 },
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,
@@ -370,6 +355,67 @@ fn bootstrap_unit_with_join_rule_for_station(
 ///
 /// `previous` is either the last bootstrap transaction or the last request
 /// this fixture built; both name the stream head the new Event extends.
+pub async fn root_revision(
+    pool: &PgPool,
+    realm: &arkret_wire::RealmId,
+) -> arkret_wire::StreamCommitId {
+    use diesel::sql_types::Text;
+    use diesel_async::RunQueryDsl;
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type=Text)]
+        current_commit_id: String,
+    }
+    diesel::sql_query(
+        "SELECT current_commit_id FROM realm_authority_root_current_states WHERE realm_id=$1",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .get_result::<Row>(&mut *pool.get().await.unwrap())
+    .await
+    .unwrap()
+    .current_commit_id
+    .parse()
+    .unwrap()
+}
+
+/// Read the exact settings revision when intervening events advanced the stream.
+pub async fn current_settings_update(
+    pool: &PgPool,
+    previous: &AuthorityCommitTransaction,
+    field: &str,
+    value: serde_json::Value,
+) -> serde_json::Value {
+    use diesel::sql_types::{Jsonb, Text};
+    use diesel_async::RunQueryDsl;
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type=Text)]
+        current_commit_id: String,
+        #[diesel(sql_type=Jsonb)]
+        value: serde_json::Value,
+    }
+    let realm = previous.event.require_realm_id().unwrap();
+    let row=diesel::sql_query("SELECT current_commit_id,value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings'").bind::<Text,_>(realm.as_str()).get_result::<Row>(&mut *pool.get().await.unwrap()).await.unwrap();
+    let mut settings = row.value;
+    assert!(settings.get(field).is_some());
+    settings[field] = value;
+    serde_json::json!({"expected_commit_id":row.current_commit_id,"settings":settings})
+}
+
+pub fn settings_update(
+    previous: &AuthorityCommitTransaction,
+    field: &str,
+    value: serde_json::Value,
+) -> serde_json::Value {
+    let mut settings = previous.event.payload["settings"].clone();
+    assert!(
+        settings.get(field).is_some(),
+        "missing settings field {field}"
+    );
+    settings[field] = value;
+    serde_json::json!({"expected_commit_id":previous.commit.commit_id,"settings":settings})
+}
+
 pub fn next_request(
     previous: &AuthorityCommitTransaction,
     kind: arkret_wire::EventKind,
@@ -466,7 +512,6 @@ pub fn reseal(event: &mut arkret_wire::Event) {
     proof.signature = Some(arkret_wire::test_support::structural_only_event_signature(
         &digest,
     ));
-    proof.jws = None;
 }
 
 /// The unit of work request committing the exact `event` on the Realm stream
@@ -548,7 +593,6 @@ pub fn request_for_event(
             event,
             commit,
             producer_signer_fact: fact,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -858,16 +902,13 @@ async fn open_discussion_unit_inner(
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = next_request(
         &strand.authority_commit,
-        arkret_wire::EventKind::RealmDefaultStrandSet,
+        arkret_wire::EventKind::RealmSettingsUpdate,
         creator.signing_principal_id().unwrap(),
-        serde_json::to_value(
-            arkret_models_collaboration::events_payloads::strand::RealmSetDefaultStrandPayload {
-                strand_id: Some(strand_id.clone()),
-                expected_default_strand_id: Some(None),
-                reason: None,
-            },
-        )
-        .unwrap(),
+        {
+            let mut settings = unit.transactions[2].event.payload["settings"].clone();
+            settings["default_strand_id"] = serde_json::json!(strand_id);
+            serde_json::json!({"expected_commit_id":unit.transactions[2].commit.commit_id,"settings":settings})
+        },
         at,
     );
     let default = Box::pin(source_request(pool, default)).await;
@@ -942,7 +983,6 @@ pub async fn private_create(
           "governance_station_id":owner.station_id,"initial_join_rule":"closed",
           "initial_history_access":"since_join","initial_discoverability":"invite_only",
           "source_realm_id": project.event.require_realm_id().unwrap(),
-          "encryption_mode":"mls_required",
           "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1"
         }}),
         at,
@@ -1060,6 +1100,20 @@ pub async fn ensure_private(
     create: &EventCommitRequest,
     _strand_id: &arkret_wire::StrandId,
 ) -> EventCommitRequest {
+    Box::pin(ensure_private_unit(pool, create, _strand_id))
+        .await
+        .genesis
+}
+pub struct PrivateUnit {
+    pub main: EventCommitRequest,
+    pub genesis: EventCommitRequest,
+    pub group: arkret_mls::ArkretMlsGroup,
+}
+pub async fn ensure_private_unit(
+    pool: &PgPool,
+    create: &EventCommitRequest,
+    _strand_id: &arkret_wire::StrandId,
+) -> PrivateUnit {
     use coland_storage::SidecarEnsureReceipt;
     let event = &create.authority_commit.event;
     let realm_id = arkret_wire::RealmId::from_event_id(&event.event_id);
@@ -1077,12 +1131,14 @@ pub async fn ensure_private(
     );
     let main = request_for_event(&create.authority_commit, main, at);
     let main = Box::pin(source_pcr_request(pool, main)).await;
-    let outcome = Box::pin(submit_ensure(pool, create, &main))
-        .await
-        .unwrap()
-        .unwrap();
+    let (outcome, genesis, group) = Box::pin(submit_ensure(pool, create, &main)).await.unwrap();
+    let outcome = outcome.unwrap();
     assert!(matches!(outcome, SidecarEnsureReceipt::Committed { .. }));
-    main
+    PrivateUnit {
+        main,
+        genesis,
+        group,
+    }
 }
 
 pub async fn submit_private(
@@ -1099,7 +1155,86 @@ pub async fn submit_ensure(
     pool: &PgPool,
     create: &EventCommitRequest,
     main: &EventCommitRequest,
-) -> coland_storage::PersistenceResult<Option<coland_storage::SidecarEnsureReceipt>> {
+) -> coland_storage::PersistenceResult<(
+    Option<coland_storage::SidecarEnsureReceipt>,
+    EventCommitRequest,
+    arkret_mls::ArkretMlsGroup,
+)> {
+    use coland_storage::EndpointAuthorityStore;
+    let head = &main.authority_commit;
+    let source = head
+        .producer_signer_fact
+        .as_ref()
+        .unwrap()
+        .as_account_device()
+        .unwrap();
+    let actor = &head.event.actor_id;
+    let scope = &head.event.scope_ref;
+    let binding = arkret_models_crypto::MlsGovernanceBindingPayload::realm(
+        head.event.require_realm_id().unwrap(),
+        None,
+        0,
+        0,
+        0,
+    )
+    .unwrap();
+    let key = ed25519_dalek::SigningKey::from_bytes(&human_profile::fixture_signing_seed(actor));
+    let at = head.commit.committed_at;
+    let authorization = &source.key.authorization_ref.event_id;
+    let bundle = coland_storage_postgres::PgPersistenceStore::new(pool.clone())
+        .endpoint_auth_bundle(actor.as_account_id().unwrap(), authorization, at)
+        .await?;
+    let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
+        actor.clone(),
+        source.device_id.clone(),
+        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(key.clone()),
+    )
+    .unwrap()
+    .with_endpoint_auth_bundle(bundle)
+    .unwrap();
+    let group = identity
+        .create_group_with_governance_binding(scope, &binding)
+        .unwrap();
+    let (info, tree) = group.public_group_state_bytes().unwrap();
+    let tracker = arkret_mls::MlsPublicGroupTracker::from_external(
+        &info,
+        &tree,
+        group.group_id().as_str(),
+        0,
+    )
+    .unwrap();
+    let event = event_for_actor(
+        arkret_wire::EventKind::MlsGenesis,
+        scope.clone(),
+        actor.clone(),
+        serde_json::json!({
+            "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
+            "group_info_ref":arkret_wire::BlobRef::from_bytes(&info),"ratchet_tree_ref":arkret_wire::BlobRef::from_bytes(&tree),
+            "creator_leaf_authority":{
+                "leaf_signature_key_base64url":arkret_canonical::base64url_encode(key.verifying_key().as_bytes()),
+                "endpoint":{"kind":"device","device_id":source.device_id},
+                "authorization_event_id":authorization},
+            "governance_binding":binding
+        }),
+        at,
+    );
+    let mut genesis = Box::pin(source_pcr_request(pool, request_for_event(head, event, at))).await;
+    genesis.authority_commit.mls_state = Some(coland_storage::MlsStateInstallation {
+        recovery_source: None,
+        effective_scope: scope.clone(),
+        base: None,
+        epoch: 0,
+        public_state: tracker.export_state().unwrap(),
+        member_principals: [actor.clone()].into_iter().collect(),
+        consumed_proposals: vec![],
+        public_blobs: [&info, &tree]
+            .into_iter()
+            .map(|bytes| coland_storage::MlsPublicBlob {
+                blob_ref: arkret_wire::BlobRef::from_bytes(bytes),
+                bytes: bytes.to_vec(),
+            })
+            .collect(),
+    });
     use arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry;
     let body = SidecarEnsureJournalEntry {
         idempotency_key: arkret_wire::IdempotencyKey::new(uuid::Uuid::now_v7().to_string())
@@ -1108,11 +1243,23 @@ pub async fn submit_ensure(
         body: arkret_models_collaboration::sidecar_operations::SidecarEnsureHttpBody {
             create_event: Some(create.authority_commit.event.clone()),
             main_strand_event: Some(main.authority_commit.event.clone()),
+            mls_genesis_submission: Some(
+                arkret_models_collaboration::sidecar_operations::SidecarMlsGenesisSubmission {
+                    event: genesis.authority_commit.event.clone(),
+                    mls_group_state_material: arkret_wire::MlsGroupStateMaterial::from_bytes(
+                        &info, &tree,
+                    ),
+                },
+            ),
             ..Default::default()
         },
     };
     body.validate_shape().unwrap();
-    let positions = [private_position(create), private_position(main)];
+    let positions = [
+        private_position(create),
+        private_position(main),
+        private_position(&genesis),
+    ];
     let outcome = PgAuthorityCommitStore { pool: pool.clone() }
         .commit_sidecar_ensure(&body, &positions)
         .await?;
@@ -1129,5 +1276,5 @@ pub async fn submit_ensure(
             assert_eq!(reference.event_id, position.commit.event_ref);
         }
     }
-    Ok(outcome)
+    Ok((outcome, genesis, group))
 }

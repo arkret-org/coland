@@ -213,13 +213,13 @@ struct EventsQueryParts {
 pub(super) fn events_query_cursor_error(error: SyncCursorError) -> coland_http::error::AppError {
     match error {
         SyncCursorError::Unavailable(message) => crate::app_error!(TemporarilyUnavailable, message),
-        SyncCursorError::Expired => crate::app_error!(CursorExpired, "cursor has expired",),
-        SyncCursorError::Invalid(message) => crate::app_error!(CursorInvalid, message),
+        SyncCursorError::Expired => crate::app_error!(StreamResyncRequired, "cursor has expired",),
+        SyncCursorError::Invalid(message) => crate::app_error!(InvalidRequest, message),
         SyncCursorError::Mismatch(message) | SyncCursorError::Integrity(message) => {
-            crate::app_error!(CursorIntegrityInvalid, message,)
+            crate::app_error!(StreamResyncRequired, message,)
         }
         SyncCursorError::Revoked => {
-            crate::app_error!(CursorExpired, "cursor has expired",)
+            crate::app_error!(StreamResyncRequired, "cursor has expired",)
         }
     }
 }
@@ -247,7 +247,7 @@ fn canonical_query_page(
     let position = |id: &str| {
         ids.iter()
             .position(|value| *value == id)
-            .ok_or_else(|| crate::app_error!(CursorInvalid, "cursor position unavailable"))
+            .ok_or_else(|| crate::app_error!(InvalidRequest, "cursor position unavailable"))
     };
     let start = after
         .map(position)
@@ -256,7 +256,7 @@ fn canonical_query_page(
     let end = before.map(position).transpose()?.unwrap_or(ids.len());
     if end < start {
         return Err(crate::app_error!(
-            CursorInvalid,
+            InvalidRequest,
             "cursor bounds are reversed"
         ));
     }
@@ -526,7 +526,7 @@ async fn issued_snapshot_stream(
         .issued_snapshot_stream(actor, id)
         .await
         .map_err(|err| coland_http::error::AppError::internal(err.to_string()))?
-        .ok_or_else(|| crate::app_error!(RealmStateSnapshotUnavailable, "snapshot unavailable",))
+        .ok_or_else(|| crate::app_error!(TemporarilyUnavailable, "snapshot unavailable",))
 }
 
 #[test]
@@ -630,7 +630,7 @@ pub(super) async fn realm_state_snapshot_head(
             ) {
                 error
             } else {
-                crate::app_error!(RealmStateSnapshotUnavailable, error.message,)
+                crate::app_error!(TemporarilyUnavailable, error.message,)
             }
         })?;
     crate::routing::realm_state_snapshot::require_visible_stream(&manifest, &stream)?;

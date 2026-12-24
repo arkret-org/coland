@@ -1,9 +1,8 @@
 //! Realm Device authority read from one accepted private control cut.
-use arkret_models_applet::{
-    RealmActorDeviceAuthorizationValue, RealmActorManagerValue, RealmActorRecoveryValue,
+use arkret_models_applet::{RealmActorStateValue, RealmActorStatusSetPayloadState};
+use arkret_models_kernel::events_payloads::device_identity::{
+    AppletManagedDeviceScope, AppletManagedDeviceScopes,
 };
-use arkret_models_crypto::DeviceGenerationState;
-use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use arkret_wire::{ActorId, CommittedEventRef, DeviceId, Event, StreamCommit};
 use coland_storage::{AppletManagedDeviceAuthority, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Jsonb, Text};
@@ -20,11 +19,6 @@ struct JsonRow {
     value: Value,
 }
 
-#[derive(Clone, Copy)]
-enum DeviceCredentialGate {
-    ActiveBusiness,
-    NativeBackupPutOutcome,
-}
 fn invalid(message: impl std::fmt::Display) -> PgTransactionError {
     PersistenceError::SchemaViolation(message.to_string()).into()
 }
@@ -138,218 +132,122 @@ pub(crate) fn current_in_connection<'a>(
 ) -> impl std::future::Future<Output = Result<Option<AppletManagedDeviceAuthority>, PgTransactionError>>
 + Send
 + 'a {
-    current_with_gate_in_connection(
-        conn,
-        actor,
-        device,
-        now,
-        DeviceCredentialGate::ActiveBusiness,
-    )
-}
-
-pub(crate) fn backup_put_credential_in_connection<'a>(
-    conn: &'a mut AsyncPgConnection,
-    actor: &'a ActorId,
-    device: &'a DeviceId,
-    now: arkret_canonical::Timestamp,
-) -> impl std::future::Future<Output = Result<Option<AppletManagedDeviceAuthority>, PgTransactionError>>
-+ Send
-+ 'a {
-    current_with_gate_in_connection(
-        conn,
-        actor,
-        device,
-        now,
-        DeviceCredentialGate::NativeBackupPutOutcome,
-    )
-}
-
-pub(crate) async fn backup_put_credential(
-    pool: &PgPool,
-    actor: &ActorId,
-    device: &DeviceId,
-    now: arkret_canonical::Timestamp,
-) -> PersistenceResult<Option<AppletManagedDeviceAuthority>> {
-    let mut conn = pg_conn(pool).await?;
-    conn.transaction::<_, PgTransactionError, _>(async |conn| {
-        sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *conn)
-            .await?;
-        backup_put_credential_in_connection(conn, actor, device, now).await
-    })
-    .await
-    .map_err(PgTransactionError::into_persistence)
-}
-
-async fn current_with_gate_in_connection(
-    conn: &mut AsyncPgConnection,
-    actor: &ActorId,
-    device: &DeviceId,
-    now: arkret_canonical::Timestamp,
-    gate: DeviceCredentialGate,
-) -> Result<Option<AppletManagedDeviceAuthority>, PgTransactionError> {
-    let Some(subject) = actor.as_realm_actor_id() else {
-        return Ok(None);
-    };
-    use crate::realm_actor_control::{current_source, optional_current_source};
-    let Some((value, source)) = optional_current_source(
-        conn,
-        actor,
-        json!(
-            arkret_wire::CurrentSelector::RealmActorDeviceAuthorization {
-                actor_id: actor.clone(),
-                device_id: device.clone()
-            }
-        ),
-    )
-    .await?
-    else {
-        return Ok(None);
-    };
-    let authorization: RealmActorDeviceAuthorizationValue = decode(value)?;
-    let creation = crate::realm_actor_control::creation_source(conn, actor).await?;
-    let control = crate::realm_actor_control_source::current(conn, actor)
-        .await?
-        .value;
-    let (value, _) = current_source(
-        conn,
-        actor,
-        json!(arkret_wire::CurrentSelector::RealmActorManager {
-            actor_id: actor.clone()
-        }),
-    )
-    .await?;
-    let manager: RealmActorManagerValue = decode(value)?;
-    let (value, _) = current_source(
-        conn,
-        actor,
-        json!(arkret_wire::CurrentSelector::RealmActorRecovery {
-            actor_id: actor.clone()
-        }),
-    )
-    .await?;
-    let recovery: RealmActorRecoveryValue = decode(value)?;
-    let (value, _) = current_source(
-        conn,
-        actor,
-        json!(arkret_wire::CurrentSelector::RealmActorDeviceGeneration {
-            actor_id: actor.clone()
-        }),
-    )
-    .await?;
-    let generation: DeviceGenerationState = decode(value)?;
-    for status_gate in [
-        arkret_wire::RealmActorStatusGate::Owner,
-        arkret_wire::RealmActorStatusGate::Governance,
-    ] {
-        let (value, _) = current_source(
+    async move {
+        let Some(subject) = actor.as_realm_actor_id() else {
+            return Ok(None);
+        };
+        let Some((value, source)) = crate::realm_actor_control::optional_current_source(
             conn,
             actor,
-            json!(arkret_wire::CurrentSelector::RealmActorStatus {
+            json!({"kind":"realm_actor_state","actor_id":actor}),
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        let state: RealmActorStateValue = decode(value)?;
+        if state.owner_status != RealmActorStatusSetPayloadState::Active
+            || state.governance_status != RealmActorStatusSetPayloadState::Active
+        {
+            return Ok(None);
+        }
+        let Some(authorization) = state
+            .active_endpoint_keys
+            .iter()
+            .find(|key| &key.device_id == device)
+        else {
+            return Ok(None);
+        };
+        let (original, commit) = crate::realm_actor_control::original(conn, &source).await?;
+        arkret_models_applet::validate_realm_actor_current_writer(
+            &arkret_wire::CurrentSelector::RealmActorState {
                 actor_id: actor.clone(),
-                gate: status_gate
-            }),
+            },
+            &original,
+        )
+        .map_err(invalid)?;
+        if now < commit.committed_at {
+            return Ok(None);
+        }
+        // Profile and status writes advance CAS but do not replace endpoint keys.
+        let row=sql_query("SELECT c.commit_json AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
+            WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position <= $3
+            AND ((e.kind='ak.realm.actor.create' AND e.envelope->>'event_id'=$4)
+             OR (e.kind='ak.realm.actor.update' AND e.envelope#>>'{payload,bot_id}'=$5))
+            AND jsonb_typeof(e.envelope#>'{payload,active_endpoint_keys}')='array'
+            ORDER BY c.stream_position DESC LIMIT 1")
+            .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(source.stream_ref))
+            .bind::<diesel::sql_types::BigInt,_>(i64::try_from(source.stream_position).map_err(invalid)?)
+            .bind::<Text,_>(subject.bot_id.event_id().as_str()).bind::<Text,_>(subject.bot_id.as_str())
+            .get_result::<JsonRow>(&mut *conn).await.optional()?.ok_or_else(||denied("Bot endpoint writer absent"))?;
+        let source = exact_ref(decode(row.value)?);
+        let (writer, commit) = crate::realm_actor_control::original(conn, &source).await?;
+        if writer.payload.get("active_endpoint_keys") != Some(&json!(state.active_endpoint_keys))
+            || writer.actor_id != ActorId::service(state.service_id.clone())
+        {
+            return Err(denied("Bot key roster differs from its accepted source"));
+        }
+        // Read-only callers operate on a repeatable snapshot. Accepting
+        // transactions additionally hold the registration through commit.
+        let read_only = diesel::select(diesel::dsl::sql::<diesel::sql_types::Bool>(
+            "current_setting('transaction_read_only')::boolean",
+        ))
+        .get_result::<bool>(&mut *conn)
+        .await?;
+        let registration = crate::managed_message_actor::registration_for_scope_read(
+            conn,
+            &subject.realm_id,
+            &state.applet_id,
+            &state.service_id,
+            !read_only,
         )
         .await?;
-        if value != "active" && matches!(gate, DeviceCredentialGate::ActiveBusiness) {
-            return Err(denied("Realm actor status gate is not active"));
-        }
+        // The installed scope is only a ceiling. Business writes still require
+        // the specific live parent and child grant, checked at their write cut.
+        let mut actions: Vec<arkret_wire::CapabilityActionId> = registration
+            .requested_scopes
+            .into_iter()
+            .map(|action| decode(json!(action)))
+            .collect::<Result<_, _>>()?;
+        actions.sort_by_key(|action| action.as_str());
+        actions.dedup();
+        let scopes = AppletManagedDeviceScopes::new(vec![AppletManagedDeviceScope {
+            effective_scope: arkret_wire::ScopeRef::realm(subject.realm_id.clone()),
+            actions,
+        }])
+        .map_err(invalid)?;
+        crate::realm_management_archive::require_unfrozen(conn, &subject.realm_id).await?;
+        let current =
+            sql_query("SELECT to_jsonb(a) AS value FROM realm_authorities a WHERE realm_id=$1")
+                .bind::<Text, _>(subject.realm_id.as_str())
+                .get_result::<JsonRow>(&mut *conn)
+                .await?;
+        let key = authorization
+            .device_public_key_did
+            .strip_prefix("did:key:")
+            .ok_or_else(|| invalid("Realm Device has no did:key"))?;
+        let public_key = arkret_canonical::decode_ed25519_multibase(key).map_err(invalid)?;
+        Ok(Some(AppletManagedDeviceAuthority {
+            actor_id: actor.clone(),
+            device_id: device.clone(),
+            authorization_ref: source.clone(),
+            applet_id: state.applet_id,
+            source_service_id: state.service_id,
+            native_did: arkret_wire::Did::new(authorization.device_public_key_did.clone())
+                .map_err(invalid)?,
+            realm_id: subject.realm_id.clone(),
+            current_device_generation: source
+                .stream_position
+                .checked_add(1)
+                .ok_or_else(|| invalid("Bot endpoint generation exhausted"))?,
+            public_key,
+            scopes,
+            not_before: commit.committed_at,
+            expires_at: arkret_canonical::Timestamp::MAX,
+            governance_service_id: decode(current.value["service_id"].clone())?,
+            governance_generation: decode(current.value["generation"].clone())?,
+        }))
     }
-    if recovery.pending.is_some()
-        || generation.current_device_generation != authorization.authorized_device_generation
-        || now < authorization.not_before
-        || now >= authorization.expires_at
-        || authorization.applet_id != creation.applet_id
-        || authorization.authorized_by != subject.principal_id
-        || source.event_id != authorization.device_authorize_event_id
-    {
-        return Err(denied(
-            "Realm Device is fenced, outside its window or has changed owner",
-        ));
-    }
-    let row=sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND e.state='committed'")
-  .bind::<Text,_>(source.commit_id.as_str()).get_result::<JsonRow>(&mut *conn).await?;
-    let original: Event = decode(row.value["event"].clone())?;
-    let commit: StreamCommit = decode(row.value["commit"].clone())?;
-    arkret_wire::CommittedEventFullView {
-        event: original.clone(),
-        commit: commit.clone(),
-    }
-    .validate_shape()
-    .map_err(invalid)?;
-    let actual = CommittedEventRef {
-        event_id: original.event_id.clone(),
-        commit_id: commit.commit_id,
-        stream_ref: commit.stream_ref,
-        stream_position: commit.stream_position,
-    };
-    let payload: DeviceAuthorizePayload = decode(json!(original.payload))?;
-    if actual != source
-        || original.actor_id != *actor
-        || payload.device_id != *device
-        || RealmActorDeviceAuthorizationValue::from_event(&original).map_err(invalid)?
-            != authorization
-    {
-        return Err(invalid(
-            "Realm Device current differs from its original authorization",
-        ));
-    }
-    arkret_signatures::verify_realm_device_authorize_possession(&payload, actor).map_err(denied)?;
-    // Each proposal has an independent durable result; rejecting one never clears
-    // another pending proposal. A missing ledger is unavailable, never pending.
-    let proposals=sql_query("SELECT jsonb_build_object('result',r.command_result,'event',e.envelope,'commit',c.commit_json) AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk LEFT JOIN realm_actor_device_revoke_results r ON r.proposal_commit_id=c.commit_id WHERE c.realm_id=$1 AND e.state='committed' AND e.kind='ak.device.revoke' AND e.envelope->'actor_id'=$2 AND e.envelope#>>'{payload,device_id}'=$3")
-  .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Text,_>(device.as_str()).load::<JsonRow>(&mut *conn).await?;
-    for proposal in proposals {
-        let commit: StreamCommit = decode(proposal.value["commit"].clone())?;
-        let reference = CommittedEventRef {
-            event_id: commit.event_ref,
-            commit_id: commit.commit_id,
-            stream_ref: commit.stream_ref,
-            stream_position: commit.stream_position,
-        };
-        match crate::realm_actor_device_revoke::read(conn, actor, &reference).await? {
-            arkret_models_applet::RealmActorRequestStatus::DeviceRevoke { state, .. } => {
-                use arkret_models_applet::RealmActorDeviceRevocationState;
-                match state {
-                    RealmActorDeviceRevocationState::Rejected => {}
-                    RealmActorDeviceRevocationState::Accepted => {
-                        return Err(denied("Realm Device permanently revoked"));
-                    }
-                    RealmActorDeviceRevocationState::Pending => {
-                        return Err(denied("Realm Device revocation pending"));
-                    }
-                }
-            }
-            _ => return Err(invalid("invalid Realm Device command result")),
-        }
-    }
-    crate::realm_management_archive::require_unfrozen(conn, &subject.realm_id).await?;
-    let current =
-        sql_query("SELECT to_jsonb(a) AS value FROM realm_authorities a WHERE realm_id=$1")
-            .bind::<Text, _>(subject.realm_id.as_str())
-            .get_result::<JsonRow>(&mut *conn)
-            .await?;
-    let key = authorization
-        .device_public_key_did
-        .strip_prefix("did:key:")
-        .ok_or_else(|| invalid("Realm Device has no did:key"))?;
-    let public_key = arkret_canonical::decode_ed25519_multibase(key).map_err(invalid)?;
-    Ok(Some(AppletManagedDeviceAuthority {
-        actor_id: actor.clone(),
-        device_id: device.clone(),
-        authorization_ref: source,
-        applet_id: creation.applet_id,
-        source_service_id: manager.service_id,
-        native_did: control.resolution.did,
-        realm_id: subject.realm_id.clone(),
-        current_device_generation: generation.current_device_generation,
-        public_key,
-        scopes: authorization.scopes,
-        not_before: authorization.not_before,
-        expires_at: authorization.expires_at,
-        governance_service_id: decode(current.value["service_id"].clone())?,
-        governance_generation: decode(current.value["generation"].clone())?,
-    }))
 }
 
 pub(crate) async fn recheck_current(
@@ -357,39 +255,6 @@ pub(crate) async fn recheck_current(
     expected: &AppletManagedDeviceAuthority,
     metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
     signature_expires_at: arkret_canonical::Timestamp,
-) -> PersistenceResult<AppletManagedDeviceAuthority> {
-    recheck_with_gate(
-        pool,
-        expected,
-        metadata,
-        signature_expires_at,
-        DeviceCredentialGate::ActiveBusiness,
-    )
-    .await
-}
-
-pub(crate) async fn recheck_backup_put(
-    pool: &PgPool,
-    expected: &AppletManagedDeviceAuthority,
-    metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-    signature_expires_at: arkret_canonical::Timestamp,
-) -> PersistenceResult<AppletManagedDeviceAuthority> {
-    recheck_with_gate(
-        pool,
-        expected,
-        metadata,
-        signature_expires_at,
-        DeviceCredentialGate::NativeBackupPutOutcome,
-    )
-    .await
-}
-
-async fn recheck_with_gate(
-    pool: &PgPool,
-    expected: &AppletManagedDeviceAuthority,
-    metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-    signature_expires_at: arkret_canonical::Timestamp,
-    gate: DeviceCredentialGate,
 ) -> PersistenceResult<AppletManagedDeviceAuthority> {
     metadata
         .validate()
@@ -416,15 +281,9 @@ async fn recheck_with_gate(
         {
             return Err(denied("Device signature window is not current"));
         }
-        let current = current_with_gate_in_connection(
-            conn,
-            &expected.actor_id,
-            &expected.device_id,
-            now,
-            gate,
-        )
-        .await?
-        .ok_or_else(|| denied("Realm Device disappeared"))?;
+        let current = current_in_connection(conn, &expected.actor_id, &expected.device_id, now)
+            .await?
+            .ok_or_else(|| denied("Realm Device disappeared"))?;
         if &current != expected
             || metadata.actor_id != current.actor_id
             || metadata.device_id != current.device_id
@@ -465,7 +324,6 @@ async fn managed_evidence(
 > {
     use arkret_wire::{
         AppletAdmission, AppletAdmissionRole, CurrentSelector, GhostBinding, GrantId,
-        RealmActorStatusGate,
     };
 
     use crate::realm_actor_control::current_source;
@@ -509,34 +367,12 @@ async fn managed_evidence(
     let (_, manager_commit_ref) = current_source(
         conn,
         actor,
-        json!(CurrentSelector::RealmActorManager {
+        json!(CurrentSelector::RealmActorState {
             actor_id: actor.clone()
         }),
     )
     .await?;
-    let mut actor_status_commit_ref = None;
-    for gate in [
-        RealmActorStatusGate::Owner,
-        RealmActorStatusGate::Governance,
-    ] {
-        let (_, status) = current_source(
-            conn,
-            actor,
-            json!(CurrentSelector::RealmActorStatus {
-                actor_id: actor.clone(),
-                gate
-            }),
-        )
-        .await?;
-        if actor_status_commit_ref
-            .as_ref()
-            .is_none_or(|previous: &CommittedEventRef| {
-                status.stream_position > previous.stream_position
-            })
-        {
-            actor_status_commit_ref = Some(status);
-        }
-    }
+    let actor_status_commit_ref = manager_commit_ref.clone();
     let ghost_binding = if let Some(ghost) = event.actor_id.as_realm_ghost_id() {
         let row = sql_query("SELECT jsonb_build_object('creation',a.commit_json,'status',b.commit_json,'protocol',g.protocol,'instance_id',g.instance_id) AS value
            FROM realm_ghost_current_states g JOIN stream_commits b ON b.commit_id=g.current_commit_id
@@ -566,8 +402,7 @@ async fn managed_evidence(
             actor_role: AppletAdmissionRole::Bot,
             actor_create_commit_ref: exact_ref(decode(row["creation"].clone())?),
             manager_commit_ref,
-            actor_status_commit_ref: actor_status_commit_ref
-                .ok_or_else(|| denied("actor status missing"))?,
+            actor_status_commit_ref,
             device_authorize_commit_ref: authority.authorization_ref.clone(),
             // Business admission independently proves uniqueness before commitment.
             unique_scope_gateway: ghost_binding.is_some(),

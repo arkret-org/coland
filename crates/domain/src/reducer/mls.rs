@@ -208,7 +208,7 @@ pub fn apply_keypackage_claim_projection(
     if row.device_authorize_event_id != projection.trust_binding.device_authorize_event_id
         || row.agent_key_authorize_event_id != projection.trust_binding.agent_key_authorize_event_id
     {
-        return reject(arkret_wire::ErrorCode::DEVICE_GENERATION_FENCED);
+        return reject(arkret_wire::ReasonCode::DEVICE_GENERATION_FENCED);
     }
     let intended_realm_id = projection
         .intended_realm_id
@@ -301,7 +301,7 @@ impl KeyPackageTrustBinding {
         match (device_authorize_event_id, agent_key_authorize_event_id) {
             (Some(event_id), None) => Ok(Self::device_authorize(event_id)),
             (None, Some(event_id)) => Ok(Self::agent_key_authorize(event_id)),
-            _ => Err(arkret_wire::ErrorCode::DEVICE_GENERATION_FENCED),
+            _ => Err(arkret_wire::ReasonCode::DEVICE_GENERATION_FENCED),
         }
     }
 }

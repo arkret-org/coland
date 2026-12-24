@@ -19,19 +19,9 @@ pub struct ContactRequestSlotState {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "choice", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ContactRequestChoice {
-    Open {
-        request_event_ref: EventId,
-    },
-    Normal {
-        request_event_ref: EventId,
-    },
-    Rejected {
-        request_event_ref: EventId,
-    },
-    Glare {
-        request_event_ref: EventId,
-        counterpart_event_ref: EventId,
-    },
+    Open { request_event_ref: EventId },
+    Normal { request_event_ref: EventId },
+    Rejected { request_event_ref: EventId },
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -78,17 +68,14 @@ impl ContactRecord {
         };
         match &slot.request_choice {
             Some(ContactRequestChoice::Open { request_event_ref }) => {
-                (&self.requester_id == owner
-                    && self.request_event_ref.as_ref() == Some(request_event_ref))
+                self.request_event_ref.as_ref() != Some(incoming)
+                    || (&self.requester_id == owner
+                        && self.request_event_ref.as_ref() == Some(request_event_ref))
                     || self.request_receipts.iter().any(|r| {
                         r.core.holder.contact_actor_id() == *owner
                             && &r.core.request_event_ref == request_event_ref
                     })
             }
-            Some(ContactRequestChoice::Glare {
-                request_event_ref,
-                counterpart_event_ref,
-            }) => request_event_ref == incoming || counterpart_event_ref == incoming,
             _ => false,
         }
     }

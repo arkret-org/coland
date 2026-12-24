@@ -226,11 +226,10 @@ impl AuthorityCommitApplication {
         controller: &arkret_wire::AccountId,
         realm: Option<&arkret_wire::RealmId>,
         device: &arkret_wire::DeviceId,
-        sign: coland_storage::SidecarAudienceSigner<'_>,
     ) -> ServiceResult<Vec<arkret_models_collaboration::agent_operations::SidecarView>> {
         Ok(self
             .store()
-            .sidecar_views_for_controller(controller, realm, device, sign)
+            .sidecar_views_for_controller(controller, realm, device)
             .await?)
     }
 
@@ -291,17 +290,6 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
-    pub async fn owner_sidecar_audience(
-        &self,
-        reader: &coland_storage::OwnerSidecarHistoryReader,
-        stream: &arkret_wire::StreamRef,
-        issuer: &arkret_wire::DidCoreId,
-    ) -> ServiceResult<Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>> {
-        Ok(self
-            .store()
-            .owner_sidecar_audience(reader, stream, issuer)
-            .await?)
-    }
 
     pub async fn owner_sidecar_visible_heads(
         &self,
@@ -328,15 +316,6 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
-    pub async fn sidecar_admissions(
-        &self,
-        account: &arkret_wire::AccountId,
-        known: &std::collections::BTreeMap<String, u64>,
-    ) -> ServiceResult<
-        Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
-    > {
-        Ok(self.store().sidecar_admissions(account, known).await?)
-    }
 
     pub async fn private_sidecar_stream_listing(
         &self,

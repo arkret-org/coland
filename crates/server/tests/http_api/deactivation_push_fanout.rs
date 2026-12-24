@@ -384,7 +384,6 @@ impl ReceiptGateway {
                                 &SigningKey::from_bytes(&[91; 32]),
                                 &response.receipt.proof_binding_bytes().unwrap(),
                             ));
-                        response.receipt.proof.jws = None;
                     }
                     (
                         "200 OK",
@@ -442,7 +441,6 @@ fn gateway_receipt(
             audience: Some(arkret_wire::Audience::Single(source.to_string())),
             proof_purpose: None,
             signature: Some(arkret_canonical::base64url_encode([0_u8; 64])),
-            jws: None,
         },
     };
     receipt.proof.payload_digest = Some(receipt.expected_payload_digest().unwrap());
@@ -450,7 +448,6 @@ fn gateway_receipt(
         key,
         &receipt.proof_binding_bytes().unwrap(),
     ));
-    receipt.proof.jws = None;
     arkret_signatures::push_registration_receipt::verify_push_registration_installation_receipt(
         &receipt,
         request,

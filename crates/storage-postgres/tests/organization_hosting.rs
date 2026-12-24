@@ -672,7 +672,6 @@ impl DeviceFixture {
             arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody::new(
                 original.clone(),
                 None,
-                None,
                 Some(evidence),
                 vec![self.service_resolution.clone()],
             )
@@ -918,14 +917,6 @@ async fn wrong_host_extra_siblings_or_duplicate_status_cannot_install_an_origina
         )
         .is_err(),
         "a real other Service signature cannot replace the G selected by finite root votes"
-    );
-    let mut extra = fixture.base.native.write.request.clone();
-    extra.content_backup_sources = Some(vec![]);
-    assert!(
-        coland_http::state::organization_hosting::read_request(
-            &serde_json::to_vec(&extra).unwrap()
-        )
-        .is_err()
     );
     assert!(
         fixture

@@ -16,7 +16,7 @@ mod facets;
 // Per-kind product projection helpers (additional `impl ProjectionState`
 // blocks) split out of this file.
 mod apply_capability;
-mod apply_history_access;
+
 mod apply_identity_resolution;
 mod apply_messages;
 mod apply_moderation;
@@ -44,7 +44,7 @@ mod projections;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use apply_objects::DeferredParentMembershipAdmission;
-pub use apply_realm_lifecycle::matches_default_strand_expectation;
+
 pub use apply_realm_policy::{
     join_policy_declares_an_automatic_gate, join_rule_requires_an_automatic_gate,
 };

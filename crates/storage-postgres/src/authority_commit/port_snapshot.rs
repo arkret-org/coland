@@ -244,26 +244,7 @@ impl SnapshotPort for PgAuthorityCommitStore {
         .await
     }
 
-    async fn issue_stream_history_snapshot_for_account(
-        &self,
-        realm_id: &arkret_wire::RealmId,
-        account: &arkret_wire::AccountId,
-        issuer: &arkret_wire::DidCoreId,
-        stream: &arkret_wire::StreamRef,
-        expected_membership: Option<&arkret_wire::StreamCommitId>,
-        sign: coland_storage::RealmStateSnapshotSigner<'_>,
-    ) -> PersistenceResult<Option<arkret_wire::RealmStateSnapshot>> {
-        crate::issued_realm_snapshots::issue_stream_history_snapshot(
-            &self.pool,
-            realm_id,
-            account,
-            issuer,
-            stream,
-            expected_membership,
-            sign,
-        )
-        .await
-    }
+
 
     async fn issue_realm_state_snapshot_for_applet_device(
         &self,
@@ -384,28 +365,7 @@ impl SnapshotPort for PgAuthorityCommitStore {
         crate::issued_realm_snapshots::freeze_account_realm_window(&self.pool, request, sign).await
     }
 
-    async fn account_window_basis(
-        &self,
-        realm_id: &arkret_wire::RealmId,
-        account: &arkret_wire::AccountId,
-        window_cursor: &str,
-        stream_ref: &arkret_wire::StreamRef,
-        issuer: &arkret_wire::DidCoreId,
-        now_ms: i64,
-    ) -> PersistenceResult<
-        Option<arkret_models_collaboration::sync_frames::account_sync::StreamWindowStartBasis>,
-    > {
-        crate::issued_realm_snapshots::account_window_basis(
-            &self.pool,
-            realm_id,
-            account,
-            window_cursor,
-            stream_ref,
-            issuer,
-            now_ms,
-        )
-        .await
-    }
+
 
     async fn latest_snapshot(
         &self,

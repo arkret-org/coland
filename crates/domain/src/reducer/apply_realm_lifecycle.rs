@@ -1,18 +1,5 @@
 use super::*;
 
-/// Compare a confirmed prior pointer against the signed expectation.
-/// Omission is stricter than explicit null. Resolve missing or stale history
-/// before calling this predicate (strand-and-message, default pointer).
-pub fn matches_default_strand_expectation(
-    current: Option<Option<&str>>,
-    expected: Option<Option<&str>>,
-) -> bool {
-    match expected {
-        None => current.is_none(),
-        Some(value) => current.flatten() == value,
-    }
-}
-
 fn principal_genesis_resolution_value(
     operation: &Operation,
     payload_object: Option<&serde_json::Map<String, Value>>,
@@ -150,28 +137,6 @@ impl ProjectionState {
                 };
             }
         };
-        // Both authority-root transitions compare-and-swap against the exact
-        // current state digest carried in their signature; the target Realm is
-        // carried on the enclosing Event `scope_ref` (`operation_realm`).
-        let expected_digest = match arkret_canonical::canonical_sha256(&root_value) {
-            Ok(digest) => digest,
-            Err(_) => {
-                return ProjectionEffect::Rejected {
-                    reason: "realm_authority_root_conflict".to_owned(),
-                };
-            }
-        };
-        if operation
-            .payload
-            .get("expected_state_digest")
-            .and_then(Value::as_str)
-            != Some(expected_digest.as_str())
-        {
-            return ProjectionEffect::Rejected {
-                reason: "realm_authority_root_conflict".to_owned(),
-            };
-        }
-
         match &kind {
             arkret_wire::EventKind::RealmOwnerTransfer => {
                 let typed =
@@ -586,104 +551,12 @@ impl ProjectionState {
         }
     }
 
-    /// COT-06-004 — apply `ak.realm.default_strand.set`. Points the Realm's
-    /// `default_strand_id` at `payload.strand_id`. The named Strand MUST already be
-    /// projected in this Realm (else `failed_precondition` — no dangling
-    /// pointer). The signed expectation distinguishes a confirmed first
-    /// write from a caller that observed a null default pointer.
-    ///
-    /// Authorization (actor holds `ak.realm.default_strand.set` / `ak.realm.admin`
-    /// on the Realm, or owns it) is enforced at ingest in
-    /// `routing::events::operations::policy::validate_set_default_strand_policy`,
-    /// mirroring the ban / moderation capability gates. The reducer does the
-    /// structural acceptance check only.
-    pub(crate) fn apply_realm_set_default_strand(
-        &mut self,
-        operation: &Operation,
-        now: arkret_canonical::Timestamp,
-    ) -> ProjectionEffect {
-        let Ok(operation_realm) = operation.require_realm_id() else {
-            return ProjectionEffect::Rejected {
-                reason: "realm_scope_required".to_owned(),
-            };
-        };
-
-        let realm_id = operation_realm.to_string();
-        let target_strand_id = match operation.payload.get("strand_id") {
-            Some(Value::Null) => None,
-            Some(Value::String(value)) if !value.trim().is_empty() => Some(value.to_owned()),
-            _ => {
-                return ProjectionEffect::Rejected {
-                    reason: "set_default_strand_strand_id_missing".to_owned(),
-                };
-            }
-        };
-
-        let current_expected: Option<Option<&str>> = self
-            .realm_states
-            .get(&realm_id)
-            .filter(|realm| realm.default_strand_written)
-            .map(|realm| realm.default_strand_id.as_deref());
-        let payload_expected: Option<Option<&str>> =
-            match operation.payload.get("expected_default_strand_id") {
-                None => None,
-                Some(Value::Null) => Some(None),
-                Some(Value::String(value)) => Some(Some(value.as_str())),
-                Some(_) => {
-                    return ProjectionEffect::Rejected {
-                        reason: "failed_precondition".to_owned(),
-                    };
-                }
-            };
-        if !matches_default_strand_expectation(current_expected, payload_expected) {
-            return ProjectionEffect::Rejected {
-                reason: "failed_precondition".to_owned(),
-            };
-        }
-        if let Some(strand_id) = &target_strand_id
-            && !self.strands.get(strand_id).is_some_and(|strand| {
-                strand.realm_id == realm_id && strand.state == ObjectLifecycleState::Active
-            })
-        {
-            return ProjectionEffect::Rejected {
-                reason: "failed_precondition".to_owned(),
-            };
-        }
-
-        // Structured cache: set or clear the Realm default-Strand pointer.
-        let realm = self
-            .realm_states
-            .entry(realm_id.clone())
-            .or_insert_with(|| ColandRealmState {
-                realm_id: realm_id.clone(),
-                owner: None,
-                title: None,
-                deleted: false,
-
-                created_at: now,
-                updated_at: now,
-                trust_domain: None,
-                terminal_state: None,
-                successor_realm_id: None,
-                default_strand_id: None,
-                default_strand_written: false,
-            });
-        realm.default_strand_written = true;
-        realm.default_strand_id = target_strand_id.clone();
-        realm.updated_at = now;
-
-        ProjectionEffect::RealmDefaultStrandSet {
-            realm_id,
-            strand_id: target_strand_id,
-        }
-    }
-
     /// Apply display and lifecycle caches from accepted Realm Events.
     /// Protocol conflict and current selection remain bound to StreamCommit.
     /// Apply a `ak.realm.*` lifecycle event. Stream-F (Wave 1B) rewrite
     /// of the former Realm lifecycle reducer: the function is now
     /// restricted to the canonical Realm lifecycle kinds
-    /// (`ak.realm.create`, `ak.realm.profile`, `ak.realm.archive`,
+/// (`ak.realm.create`, `ak.realm.profile`, `ak.realm.lifecycle.set`,
     /// `ak.realm.tombstone`). Space-container lifecycle
     /// (`ak.space.create` / `update` / `parent` / `archive` / `restore`
     /// / `tombstone`) is handled by `apply_space_container_*`
@@ -715,10 +588,7 @@ impl ProjectionState {
                 &kind,
                 arkret_wire::EventKind::RealmCreate
                     | arkret_wire::EventKind::RealmProfile
-                    | arkret_wire::EventKind::RealmArchive
-                    | arkret_wire::EventKind::RealmRestore
-                    | arkret_wire::EventKind::RealmFreeze
-                    | arkret_wire::EventKind::RealmUnfreeze
+                    | arkret_wire::EventKind::RealmLifecycleSet
                     | arkret_wire::EventKind::RealmTombstone
             ),
             "apply_realm_lifecycle dispatched with non-realm kind: {kind}",
@@ -730,8 +600,7 @@ impl ProjectionState {
         // writes a distinct cell family with its own state model:
         //   ak.realm.create     → ak.component.realm.create.v1  (genesis singleton)
         //   ak.realm.profile    → ak.component.realm.profile.v1 (registered state model, singleton)
-        //   ak.realm.archive    → ak.component.realm.archive.v1 (registered state model, singleton)
-        //   ak.realm.freeze     → ak.component.realm.freeze.v1 (registered state model, singleton)
+//   ak.realm.lifecycle.set → archive and freeze flags in one revision
         //   ak.realm.tombstone  → ak.component.realm.tombstone.v1 (terminal singleton)
         let payload_object = operation.payload.get("object").and_then(Value::as_object);
         let realm_id = operation_realm.to_string();
@@ -1018,19 +887,16 @@ impl ProjectionState {
             arkret_wire::EventKind::RealmProfile => {
                 self.set_realm_facet(&realm_id, facet::REALM_PROFILE, operation.payload.clone());
             }
-            arkret_wire::EventKind::RealmArchive | arkret_wire::EventKind::RealmRestore => {
-                self.set_realm_facet(
-                    &realm_id,
-                    facet::REALM_ARCHIVE,
-                    Value::Bool(kind == arkret_wire::EventKind::RealmArchive),
-                );
-            }
-            arkret_wire::EventKind::RealmFreeze | arkret_wire::EventKind::RealmUnfreeze => {
-                self.set_realm_facet(
-                    &realm_id,
-                    facet::REALM_FREEZE,
-                    Value::Bool(kind == arkret_wire::EventKind::RealmFreeze),
-                );
+            arkret_wire::EventKind::RealmLifecycleSet => {
+                let Ok(body) =
+                    operation.typed_payload::<arkret_wire::event_spec::RealmLifecycleSet>()
+                else {
+                    return ProjectionEffect::Rejected {
+                        reason: "schema_violation".into(),
+                    };
+                };
+                self.set_realm_facet(&realm_id, facet::REALM_ARCHIVE, Value::Bool(body.archived));
+                self.set_realm_facet(&realm_id, facet::REALM_FREEZE, Value::Bool(body.frozen));
             }
             arkret_wire::EventKind::RealmTombstone => {
                 // Preserve the successor when restoring from facets alone.

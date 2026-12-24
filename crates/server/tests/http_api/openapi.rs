@@ -329,8 +329,9 @@ async fn artifact_only_path_is_not_treated_as_a_registered_route_body() {
     assert_eq!(response["status"], 404);
     assert_eq!(
         response["type"],
-        "https://arkret.org/problems/unrecognized_endpoint"
+        "https://arkret.org/problems/not_found"
     );
+        assert_eq!(response["reason_code"],"unrecognized_endpoint");
 }
 
 /// Framework-level 404 and 405 responses carry the Arkret problem envelope.

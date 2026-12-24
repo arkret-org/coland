@@ -384,20 +384,15 @@ pub(super) async fn verify_key_backup_unlock_proof(
 pub(super) async fn issue_key_backup_unlock_challenge(
     aa: AuthArgs,
     backup_id: PathParam<String>,
-    body: JsonBody<arkret_models_crypto::KeysBackupsIssueUnlockChallengeBody>,
+    body: JsonBody<arkret_models_crypto::KeysBackupsIssueUnlockChallengeRequestBody>,
     depot: &mut Depot,
     req: &mut Request,
     res: &mut Response,
-) -> JsonResult<arkret_models_crypto::KeysBackupsIssueUnlockChallengeResponseBody> {
+) -> JsonResult<arkret_models_crypto::KeysBackupsUnlockChallenge> {
     crate::routing::authority_commit::no_store(res);
     use rand::RngExt as _;
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let request = match body.into_inner() {
-        arkret_models_crypto::KeysBackupsIssueUnlockChallengeBody::Account(request) => request,
-        arkret_models_crypto::KeysBackupsIssueUnlockChallengeBody::Native(request) => {
-            return super::native::issue_unlock(depot, req, backup_id.into_inner(), request).await;
-        }
-    };
+    let request=body.into_inner();
     request
         .validate()
         .map_err(|error| schema_error(error.to_string()))?;
@@ -478,9 +473,7 @@ pub(super) async fn issue_key_backup_unlock_challenge(
             .await
             .map_err(history_unlock_error)?;
         return json_ok(
-            arkret_models_crypto::KeysBackupsIssueUnlockChallengeResponseBody::Account(Box::new(
-                stored,
-            )),
+            stored,
         );
     }
     let stored = state
@@ -501,10 +494,7 @@ pub(super) async fn issue_key_backup_unlock_challenge(
             _ => AppError::internal(error.to_string()),
         })?;
     json_ok(
-        arkret_models_crypto::KeysBackupsIssueUnlockChallengeResponseBody::Account(
-            serde_json::from_value(stored)
-                .map_err(|error| AppError::internal(error.to_string()))?,
-        ),
+        serde_json::from_value(stored).map_err(|error| AppError::internal(error.to_string()))?,
     )
 }
 

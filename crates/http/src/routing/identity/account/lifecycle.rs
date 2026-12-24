@@ -64,7 +64,7 @@ pub async fn set_account_lifecycle_state(
     if previous_state == "erasure_pending" {
         return Err(
             AppError::conflict("accounts pending erasure cannot transition state")
-                .with_internal_reason(arkret_wire::ErrorCode::ACCOUNT_ERASED),
+                .with_internal_reason(arkret_wire::ReasonCode::ACCOUNT_ERASED),
         );
     }
     if previous_state == "deactivated" && next_state == "active" {
@@ -75,7 +75,7 @@ pub async fn set_account_lifecycle_state(
         return Err(AppError::conflict(
             "deactivated accounts cannot be reactivated through the local admin surface",
         )
-        .with_internal_reason(arkret_wire::ErrorCode::ACCOUNT_DEACTIVATED));
+        .with_internal_reason(arkret_wire::ReasonCode::ACCOUNT_DEACTIVATED));
     }
 
     let changed_at = now();

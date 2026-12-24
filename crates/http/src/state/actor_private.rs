@@ -150,7 +150,6 @@ pub(crate) fn actor_private_refusal(error: ServiceError) -> AppError {
                 | ConflictCode::AccountDeactivated
                 | ConflictCode::AccountErased
                 | ConflictCode::DeviceRevoked
-                | ConflictCode::DeviceRevocationPending
                 | ConflictCode::DeviceGenerationFenced
                 | ConflictCode::DeviceUnauthorized
                 | ConflictCode::SignatureInvalid
@@ -179,7 +178,7 @@ pub(crate) fn actor_private_refusal(error: ServiceError) -> AppError {
         }
         ServiceError::NotFound(detail) => AppError::capability_denied(detail.clone()),
         ServiceError::UnsupportedEventKind(detail) => {
-            crate::app_error!(UnsupportedEventKind, "{detail}")
+            crate::app_error!(Unsupported, "{detail}")
         }
         ServiceError::Database(_) | ServiceError::Internal(_) => {
             AppError::internal(error.to_string())

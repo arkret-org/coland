@@ -19,7 +19,7 @@ use diesel::sql_types::Text;
 use horme::{OptionalExtension as _, RunQueryDsl as _};
 
 mod segment;
-use arkret_models_crypto::realm_actor_content_backup::SidecarCapturePrepareQuery;
+use arkret_models_crypto::account_content_backup::SidecarCapturePrepareQuery;
 pub(crate) use segment::prepare_capture;
 
 use crate::account_content_delivery::DeliveryGuard;
@@ -389,10 +389,6 @@ pub(crate) async fn sidecar_context(
     {
         return Err(denied());
     }
-    // For an initially plaintext Sidecar the installed group must still
-    // trace to the accepted activation in this same private stream.
-    if creation.object.encryption_mode
-        == Some(arkret_models_kernel::sidecar_types::SidecarEncryptionMode::PlaintextAllowed)
     {
         let activation = crate::committed_disclosure::accepted_full_event_in_connection(
             conn,
@@ -400,7 +396,7 @@ pub(crate) async fn sidecar_context(
         )
         .await?
         .ok_or_else(denied)?;
-        if activation.event.scope_ref != scope
+        if activation.commit.stream_position != 2 || activation.event.scope_ref != scope
             || activation.commit.stream_ref != create.commit.stream_ref
             || activation.commit.event_ref != group.genesis_event_ref
             || activation.event.as_mls_genesis().is_err()

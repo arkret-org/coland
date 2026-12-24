@@ -32,46 +32,6 @@ impl ProjectionState {
         let authorized_event_ref = operation.context.accepted_event_id.to_string();
         let active = self
             .agent_authorized_keys
-            .get(&agent_id)
-            .cloned()
-            .unwrap_or_default();
-        let supersedes = match operation.payload.get("supersedes") {
-            None => Vec::new(),
-            Some(Value::Array(values)) if !values.is_empty() && values.len() <= 256 => {
-                let mut parsed = Vec::with_capacity(values.len());
-                for value in values {
-                    let Some(key_id) = value.get("key_id").and_then(Value::as_str) else {
-                        return ProjectionEffect::Rejected {
-                            reason: "agent_key_supersedes_invalid".to_owned(),
-                        };
-                    };
-                    let Some(event_ref) = value.get("authorized_event_id").and_then(Value::as_str)
-                    else {
-                        return ProjectionEffect::Rejected {
-                            reason: "agent_key_supersedes_invalid".to_owned(),
-                        };
-                    };
-                    parsed.push((key_id.to_owned(), event_ref.to_owned()));
-                }
-                parsed
-            }
-            Some(_) => {
-                return ProjectionEffect::Rejected {
-                    reason: "agent_key_supersedes_invalid".to_owned(),
-                };
-            }
-        };
-        if supersedes
-            .iter()
-            .map(|(id, event)| (id, event))
-            .ne(active.iter())
-        {
-            return ProjectionEffect::Rejected {
-                reason: "agent_key_supersedes_state_mismatch".to_owned(),
-            };
-        }
-        let active = self
-            .agent_authorized_keys
             .entry(agent_id.clone())
             .or_default();
         active.clear();

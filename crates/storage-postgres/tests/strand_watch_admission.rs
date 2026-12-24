@@ -38,7 +38,7 @@ async fn a_valid_owner_cannot_write_another_full_actors_watch_preferences() {
         &discussion.head.authority_commit,
         arkret_wire::EventKind::StrandWatchSet,
         discussion.head.authority_commit.event.actor_id.clone(),
-        json!({"strand_id":discussion.strand_id,"watcher_actor_id":other,"level":"all"}),
+        json!({"strand_id":discussion.strand_id,"watcher_actor_id":other,"level":"all","expected_commit_id":null}),
         discussion.committed_at() + jiff::SignedDuration::from_secs(1),
     );
     let request = Box::pin(ordinary_realm::source_request(&pool, request)).await;
@@ -59,16 +59,14 @@ async fn write(
     previous: &coland_storage::AuthorityCommitTransaction,
     level: Value,
     public: Option<bool>,
-    expected: Option<Value>,
+    expected: Option<arkret_wire::StreamCommitId>,
     offset: i64,
 ) -> EventCommitRequest {
     let mut payload = json!({"strand_id":discussion.strand_id,"level":level});
     if let Some(public) = public {
         payload["level_public"] = json!(public);
     }
-    if let Some(expected) = expected {
-        payload["expected_value"] = expected;
-    }
+    payload["expected_commit_id"] = json!(expected);
     let request = ordinary_realm::next_request(
         previous,
         arkret_wire::EventKind::StrandWatchSet,
@@ -221,7 +219,7 @@ async fn realm_watch_current_remains_provable_after_private_sidecar_history() {
         previous,
         arkret_wire::EventKind::StrandWatchSet,
         previous.event.actor_id.signing_principal_id().unwrap(),
-        json!({"strand_id":discussion.strand_id,"level":"all"}),
+        json!({"strand_id":discussion.strand_id,"level":"all","expected_commit_id":null}),
         discussion.committed_at() + jiff::SignedDuration::from_secs(30),
     );
     let watch = Box::pin(ordinary_realm::source_request(&pool, watch)).await;
@@ -265,8 +263,8 @@ async fn current_read_distinguishes_never_written_cleared_and_complete_cas() {
     );
     for expected in [
         None,
-        Some(json!({"level":"all"})),
-        Some(json!({"level":"all","level_public":false})),
+        Some(discussion.head.authority_commit.commit.commit_id.clone()),
+        Some(arkret_wire::StreamCommitId::from_digest([43; 32])),
     ] {
         let refused = write(
             &pool,
@@ -281,7 +279,7 @@ async fn current_read_distinguishes_never_written_cleared_and_complete_cas() {
         let error = uow.commit_event(refused).await.unwrap_err();
         assert_eq!(
             error.conflict_code(),
-            Some(coland_storage::ConflictCode::FailedPrecondition)
+            Some(coland_storage::ConflictCode::CasConflict)
         );
         assert_eq!(footprint(&pool).await, baseline);
     }
@@ -291,7 +289,7 @@ async fn current_read_distinguishes_never_written_cleared_and_complete_cas() {
         &first.authority_commit,
         Value::Null,
         None,
-        Some(json!({"level":"all","level_public":true})),
+        Some(first.authority_commit.commit.commit_id.clone()),
         32,
     )
     .await;
@@ -332,7 +330,7 @@ async fn current_read_distinguishes_never_written_cleared_and_complete_cas() {
         &clear.authority_commit,
         json!("participating"),
         None,
-        Some(Value::Null),
+        Some(clear.authority_commit.commit.commit_id.clone()),
         34,
     )
     .await;
@@ -386,7 +384,7 @@ async fn current_read_distinguishes_never_written_cleared_and_complete_cas() {
     assert_eq!(
         footprint(&pool).await,
         baseline,
-        "a producer cannot bypass lost current by omitting its CAS"
+        "a producer cannot bypass lost current by claiming the row was never written"
     );
 }
 
@@ -465,7 +463,7 @@ async fn watch_projection_fault_rolls_back_event_commit_and_outbox() {
 }
 
 #[tokio::test]
-async fn original_author_does_not_replace_the_full_watcher_selector_when_current_is_lost() {
+async fn uncovered_watch_source_blocks_only_the_exact_watcher_actor() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let discussion = Box::pin(ordinary_realm::open_human_discussion(&pool, "watch-source")).await;
@@ -473,35 +471,48 @@ async fn original_author_does_not_replace_the_full_watcher_selector_when_current
         arkret_wire::DidCoreId::new("ak:did_core:web:imported-watch-writer.example").unwrap(),
         ordinary_realm::station(),
     ));
-    let event = ordinary_realm::event_for_actor(
-        arkret_wire::EventKind::StrandWatchSet,
-        arkret_wire::ScopeRef::Realm {
-            realm_id: discussion.realm_id(),
-        },
-        author,
-        json!({"strand_id":discussion.strand_id,"level":"all"}),
-        discussion.committed_at() + jiff::SignedDuration::from_secs(30),
-    );
-    let store = PgAuthorityCommitStore { pool: pool.clone() };
-    store
-        .queue_event(&event, discussion.committed_at())
-        .await
-        .unwrap();
-    // Fault injection models imported history without a covering Commit or
-    // current. It never claims an accepted .others production positive.
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query(
+    for (watcher, own) in [
+        (author, false),
+        (
+            discussion.head.authority_commit.event.actor_id.clone(),
+            true,
+        ),
+    ] {
+        let event = ordinary_realm::event_for_actor(
+            arkret_wire::EventKind::StrandWatchSet,
+            arkret_wire::ScopeRef::Realm {
+                realm_id: discussion.realm_id(),
+            },
+            watcher,
+            json!({"strand_id":discussion.strand_id,"level":"all","expected_commit_id":null}),
+            discussion.committed_at() + jiff::SignedDuration::from_secs(30),
+        );
+        let store = PgAuthorityCommitStore { pool: pool.clone() };
+        store
+            .queue_event(&event, discussion.committed_at())
+            .await
+            .unwrap();
+        // Fault injection models imported history without a covering Commit or
+        // current. It never claims an accepted .others production positive.
+        let mut conn = pool.get().await.unwrap();
+        diesel::sql_query(
         "UPDATE canonical_events SET state='committed',committed_at=now() WHERE envelope->>'event_id'=$1",
     )
     .bind::<Text, _>(event.event_id.as_str())
     .execute(&mut *conn)
     .await
     .unwrap();
-    drop(conn);
-    assert!(matches!(
-        read(&pool, &discussion).await,
-        SelfExactCurrentRead::Unresolved(_)
-    ));
+        drop(conn);
+        let outcome = read(&pool, &discussion).await;
+        if own {
+            assert!(matches!(outcome, SelfExactCurrentRead::Unresolved(_)));
+        } else {
+            assert!(matches!(
+                outcome,
+                SelfExactCurrentRead::Answer(WatchCellRead::NeverWritten { .. })
+            ));
+        }
+    }
 }
 
 #[tokio::test]

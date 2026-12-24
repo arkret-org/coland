@@ -176,10 +176,12 @@ fn history_scenario<'a>(
             &state,
             &pool,
             &strand.authority_commit,
-            EventKind::RealmDefaultStrandSet,
-            json!({
-                "realm_id":realm_id, "strand_id":strand_id, "expected_default_strand_id":null,
-            }),
+            EventKind::RealmSettingsUpdate,
+            coland_storage_postgres::test_fixtures::ordinary_realm::settings_update(
+                &unit.transactions[2],
+                "default_strand_id",
+                json!(strand_id),
+            ),
             &human,
         )
         .await;

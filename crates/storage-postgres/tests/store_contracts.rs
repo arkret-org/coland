@@ -667,7 +667,6 @@ impl FixtureCommitStream {
             },
             event: event.clone(),
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -758,7 +757,6 @@ fn signed_event_request(
         signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &event_digest,
         )),
-        jws: None,
     });
     let canonical_bytes =
         arkret_canonical::canonical_json_bytes(&event.digest_payload().unwrap()).unwrap();

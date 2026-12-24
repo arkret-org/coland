@@ -26,7 +26,7 @@ pub fn terminal_realm_check(
     None
 }
 
-/// Reject ordinary writes on a Realm with the reversible `ak.realm.freeze`
+/// Reject ordinary writes on a Realm with the reversible `ak.realm.lifecycle.set`
 /// facet set. Lifecycle/admin escape hatches remain admissible so an
 /// authorized actor can unfreeze or tombstone the Realm.
 pub fn frozen_realm_check(realm_frozen: bool, kind: &str, payload: &Value) -> Option<&'static str> {
@@ -40,7 +40,7 @@ pub fn frozen_realm_check(realm_frozen: bool, kind: &str, payload: &Value) -> Op
     None
 }
 
-/// Validate a `ak.realm.policy_bundle` payload against the current media
+/// Validate `settings.policy_components` against the current media
 /// plaintext authorization dependency.
 ///
 /// When `media_service_decryption_allowed=true`, the service must be explicitly
@@ -54,7 +54,7 @@ pub fn realm_policy_bundle_check(
             |reason| {
                 (
                     ErrorCode::SchemaViolation,
-                    format!("ak.realm.policy_bundle payload path join_policy invalid: {reason}"),
+                    format!("settings.policy_components.join_policy invalid: {reason}"),
                 )
             },
         )?;

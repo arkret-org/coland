@@ -170,7 +170,7 @@ async fn effective_grants(
         &context,
     )
     .await?;
-    let invalid = || crate::app_error!(CursorInvalid, "grant selection has changed");
+    let invalid = || crate::app_error!(InvalidRequest, "grant selection has changed");
     let (evaluated_at, start, expected, expiry) = match marker {
         Some(((at, digest, start), expiry)) => (
             at.parse().map_err(|_| invalid())?,

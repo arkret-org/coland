@@ -67,24 +67,6 @@ pub(crate) async fn build_publishable_sync_snapshot(
                 return Err(account_unavailable());
             }
         };
-        let actor = session_actor(state, session).ok_or_else(account_unavailable)?;
-        let account = actor.as_account_id().ok_or_else(account_unavailable)?;
-        let mut known: BTreeMap<String, u64> = after_cursor
-            .global_baseline
-            .as_ref()
-            .and_then(|v| v.get("sidecar_admissions"))
-            .map(|v| serde_json::from_value(v.clone()))
-            .transpose()
-            .map_err(|_| account_unavailable())?
-            .unwrap_or_default();
-        let hints = state
-            .authority_commits()
-            .sidecar_admissions(account, &known)
-            .await
-            .map_err(|_| account_unavailable())?;
-        for row in &hints {
-            known.insert(row.realm_id.to_string(), row.admission_generation);
-        }
         let filter = sync_filter_value(body.filter.as_ref());
         let token = cursor::sync_token_for_account_positions(
             state,
@@ -95,7 +77,7 @@ pub(crate) async fn build_publishable_sync_snapshot(
             0,
             delta.position,
             0,
-            Some(json!({"agent_memberships":delta.agent_disclosures,"sidecar_admissions":known})),
+        Some(json!({"agent_memberships":delta.agent_disclosures})),
             after_cursor.detail_positions.clone(),
             false,
             after_cursor.detail_next_realm.clone(),
@@ -106,7 +88,6 @@ pub(crate) async fn build_publishable_sync_snapshot(
         .map_err(cursor::issuance_problem)?;
         let mut frame = account_checkpoint_frame(Some(token));
         frame.kind = arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrameKind::Delta;
-        frame.sidecar_admissions = (!hints.is_empty()).then_some(hints);
         frame.realm_list = delta.page;
         frame.realm_list_changes = delta.changes;
         return Ok(frame);
@@ -349,7 +330,7 @@ async fn build_global_sync_snapshot(
         }
     };
     let response = arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeFrame {
-        sidecar_windows:None,sidecar_admissions:None,realm_list: summary_delta.as_ref().and_then(|delta| delta.page.clone()),
+        sidecar_windows:None,realm_list: summary_delta.as_ref().and_then(|delta| delta.page.clone()),
         realm_list_changes: summary_delta.as_ref().and_then(|delta| delta.changes.clone()),
         realm_invalidations: summary_delta.and_then(|delta| delta.invalidations),
         baseline: global.baseline,
@@ -421,10 +402,9 @@ pub(crate) async fn projection_record_visible_to_session(
         // name the binding `governance_binding` (`mls_governance_binding` is a
         // profile / reason-code prefix, never a payload field).
         _ => crate::routing::mls::payload_fields::governance_binding(&event.payload)
-            .filter(|binding| binding.get("participant_authority_digest").is_some())
             .and_then(|binding| binding.pointer("/effective_scope/realm_id"))
             .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+            .filter(|id|projection.sidecars.contains_key(*id)).map(ToOwned::to_owned),
     };
     if let Some(sidecar_id) = sidecar_id {
         return session.is_some_and(|session| {

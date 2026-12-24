@@ -148,7 +148,6 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
                 event,
                 commit: commit.clone(),
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,
@@ -165,8 +164,8 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
         .unwrap();
         assert!(cut.desired_agents.is_empty());
         assert_eq!(
-            cut.participant_authority_digest,
-            initial_cut.participant_authority_digest
+            cut.desired_agents,
+            initial_cut.desired_agents
         );
         assert_eq!(cut.visible_stream_heads, initial_cut.visible_stream_heads);
     }

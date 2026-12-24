@@ -27,7 +27,6 @@ mod history_root_unlock_tests;
 
 mod history_forward_intent_tests;
 
-mod content_backup_source_tests;
 mod directory_relationship_tests;
 mod history_grant_tests;
 
@@ -712,13 +711,11 @@ async fn mismatched_sidecar_creator(
     pool: &PgPool,
     fixture: &RootFixture,
     head: &coland_storage::AuthorityCommitTransaction,
-    authority_digest: arkret_wire::Hash,
     wrong_creator: &str,
 ) -> EventCommitRequest {
     let scope = head.event.scope_ref.clone();
     let sidecar_id = scope.require_realm_id().unwrap().clone();
-    let binding =
-        MlsGovernanceBindingPayload::sidecar(sidecar_id, None, 0, 0, 0, authority_digest).unwrap();
+    let binding = MlsGovernanceBindingPayload::realm(sidecar_id, None, 0, 0, 0).unwrap();
     let actor = ActorId::account(fixture.pcr.history.account.clone());
     let identity = certified_identity(
         pool,
@@ -836,21 +833,11 @@ async fn sidecar_mls_genesis_refuses_mismatched_current_creator_without_membersh
         &discussion.strand_id,
     ))
     .await;
-    let authority_digest =
-        arkret_models_collaboration::sidecar::sidecar_participant_authority_digest(
-            &arkret_wire::RealmId::from_event_id(&create.authority_commit.event.event_id),
-            &discussion.realm_id(),
-            controller,
-            &discussion.unit.transactions.last().unwrap().event.event_id,
-            &[],
-        )
-        .unwrap();
     for case in ["device", "authorization"] {
         let request = Box::pin(mismatched_sidecar_creator(
             &pool,
             &fixture,
             &head.authority_commit,
-            authority_digest.clone(),
             case,
         ))
         .await;
@@ -889,7 +876,7 @@ async fn sidecar_mls_genesis_refuses_mismatched_current_creator_without_membersh
 }
 
 #[tokio::test]
-async fn realm_message_requires_native_root_before_accepting_exact_encrypted_original() {
+async fn realm_message_precedes_native_root_recovery_with_unresolved_claim() {
     Box::pin(recover_encrypted_message(true)).await;
 }
 
@@ -919,7 +906,7 @@ async fn recover_encrypted_message(unresolved_claim: bool) {
     ))
     .await;
     let mut conn = pool.get().await.unwrap();
-    let history=diesel::sql_query("SELECT value AS payload FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_history_access'")
+    let history=diesel::sql_query("SELECT value->'history_access' AS payload FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings'")
         .bind::<Text,_>(fixture.pcr.history.events[0].require_realm_id().expect("fixture Realm").as_str()).get_result::<BindingRow>(&mut *conn).await.unwrap();
     assert_eq!(history.payload, json!("since_join"));
     drop(conn);
@@ -955,7 +942,6 @@ async fn recover_encrypted_message(unresolved_claim: bool) {
         genesis,
         &context,
         &root,
-        &package,
         &fresh_content_key_salt().unwrap(),
         body,
     );
@@ -966,28 +952,15 @@ async fn recover_encrypted_message(unresolved_claim: bool) {
     assert!(transaction.producer_signer_fact.is_some());
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let store = PgAuthorityCommitStore { pool: pool.clone() };
-    let before = store
-        .stream_head(&transaction.commit.stream_ref)
-        .await
-        .unwrap();
-    let missing = uow.commit_event(write.clone()).await.unwrap_err();
-    assert!(
-        matches!(&missing,coland_storage::PersistenceError::Conflict(message) if message == "failed_precondition: original root admission unavailable"),
-        "{missing}"
-    );
-    assert!(
+    uow.commit_event(write.clone()).await.unwrap();
+    assert_eq!(
         store
             .committed_event(&event.event_id)
             .await
             .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        store
-            .stream_head(&transaction.commit.stream_ref)
-            .await
-            .unwrap(),
-        before
+            .unwrap()
+            .event,
+        event
     );
     let backups = key_backup_tests::service(pool.clone());
     key_backup_tests::put(&backups, &package).await.unwrap();
@@ -1088,33 +1061,11 @@ fn encrypted_message(
     previous: &coland_storage::AuthorityCommitTransaction,
     context: &arkret_models_crypto::ContentRootContext,
     root: &arkret_models_crypto::ContentRootSecret,
-    package: &arkret_models_crypto::KeyBackup,
     salt: &str,
     text: &str,
 ) -> arkret_wire::Event {
-    encrypted_message_with_blob_refs(
-        prepared,
-        previous,
-        context,
-        root,
-        package,
-        (salt, text),
-        vec![],
-    )
-}
-
-fn encrypted_message_with_blob_refs(
-    prepared: &PreparedGroup,
-    previous: &coland_storage::AuthorityCommitTransaction,
-    context: &arkret_models_crypto::ContentRootContext,
-    root: &arkret_models_crypto::ContentRootSecret,
-    package: &arkret_models_crypto::KeyBackup,
-    plaintext: (&str, &str),
-    blob_refs: Vec<BlobRef>,
-) -> arkret_wire::Event {
     use arkret_crypto::content_history::*;
     use arkret_models_crypto::*;
-    let (salt, text) = plaintext;
     let mut event = ordinary_realm::next_request(
         previous,
         EventKind::MessageCreate,
@@ -1136,11 +1087,6 @@ fn encrypted_message_with_blob_refs(
     .unwrap();
     let key = derive_content_key(root, &content).unwrap();
     let commitment = content_key_commitment(&content, &key).unwrap();
-    let protection = ContentProtection {
-        root_refs: vec![content.root_ref.clone()],
-        blob_refs,
-        backup_refs: vec![package.backup_id.clone()],
-    };
     let mut outer = serde_json::to_value(&event).unwrap();
     for member in ["event_id", "payload", "producer_proof", "unsigned"] {
         outer.as_object_mut().unwrap().remove(member);
@@ -1158,7 +1104,6 @@ fn encrypted_message_with_blob_refs(
         EventContentMaterial {
             content_context: content.clone(),
             outer_event: outer,
-            protection: protection.clone(),
             key_commitment: commitment.clone(),
         },
     )
@@ -1176,7 +1121,6 @@ fn encrypted_message_with_blob_refs(
             content_key_salt: salt.into(),
             root_ref: content.root_ref.clone(),
             key_commitment: commitment,
-            protection,
             routing_context: None,
         },
         ciphertext,
@@ -1190,7 +1134,7 @@ fn encrypted_message_with_blob_refs(
 }
 
 #[tokio::test]
-async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_key_domain() {
+async fn encrypted_original_precedes_root_deposit_and_binds_one_immutable_key_domain() {
     let database = TestDatabase::lease().await;
     database.bind_device_inventory_station("ak:did_core:web:backup-test.example");
     let pool = database.pool();
@@ -1220,7 +1164,6 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
         &prepared.request.authority_commit,
         &context,
         &root,
-        &package,
         &salt,
         "first protected original",
     );
@@ -1231,107 +1174,13 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
     );
     let request = ordinary_realm::source_request(&pool, request).await;
     let store = PgAuthorityCommitStore { pool: pool.clone() };
-    let before = store
-        .stream_head(&request.authority_commit.commit.stream_ref)
-        .await
-        .unwrap();
-    let issuer = fixture.pcr.history.account.station_id.clone();
-    let destination = arkret_wire::DidCoreId::new("ak:did_core:web:governor.example").unwrap();
-    let service_method = arkret_wire::DidUrl::new("did:web:backup-test.example#authority").unwrap();
-    assert!(
-        store
-            .prepare_content_backup_source(&event, &issuer, &destination, &service_method, None)
-            .await
-            .is_err()
-    );
-    assert!(store.queued_event(&event.event_id).await.unwrap().is_none());
-    let absent_root = uow.commit_event(request.clone()).await.unwrap_err();
-    assert!(
-        matches!(&absent_root, coland_storage::PersistenceError::Conflict(message)
-            if message == "failed_precondition: original root admission unavailable"),
-        "unexpected refusal: {absent_root:?}"
-    );
-    assert!(
-        store
-            .committed_event(&event.event_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        store
-            .stream_head(&request.authority_commit.commit.stream_ref)
-            .await
-            .unwrap(),
-        before
-    );
+    uow.commit_event(request.clone()).await.unwrap();
     let backups = key_backup_tests::service(pool.clone());
     key_backup_tests::put(&backups, &package).await.unwrap();
     fixture.package = fixture.rewrap(pool.clone(), &package).await;
     let replacement = sealed_root_package(&fixture, &context, &root);
     assert_ne!(replacement.encryption.aead.enc, package.encryption.aead.enc);
     key_backup_tests::put(&backups, &replacement).await.unwrap();
-    let mut unknown = package.clone();
-    unknown.backup_id =
-        arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7())).unwrap();
-    let unknown_event = encrypted_message(
-        &prepared,
-        &prepared.request.authority_commit,
-        &context,
-        &root,
-        &unknown,
-        &arkret_crypto::content_history::fresh_content_key_salt().unwrap(),
-        "unadmitted backup reference cannot borrow a matching replacement",
-    );
-    let unknown_request = ordinary_realm::source_request(
-        &pool,
-        ordinary_realm::request_for_event(
-            &prepared.request.authority_commit,
-            unknown_event.clone(),
-            prepared.request.authority_commit.commit.committed_at,
-        ),
-    )
-    .await;
-    assert!(
-        store
-            .prepare_content_backup_source(
-                &unknown_event,
-                &issuer,
-                &destination,
-                &service_method,
-                None
-            )
-            .await
-            .is_err()
-    );
-    assert!(
-        store
-            .queued_event(&unknown_event.event_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let error = uow.commit_event(unknown_request).await.unwrap_err();
-    assert!(
-        matches!(&error, coland_storage::PersistenceError::Conflict(message)
-            if message == "failed_precondition: original root admission unavailable"),
-        "{error}"
-    );
-    assert!(
-        store
-            .committed_event(&unknown_event.event_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        store
-            .stream_head(&request.authority_commit.commit.stream_ref)
-            .await
-            .unwrap(),
-        before
-    );
-
     assert!(
         backups
             .delete_backup(package.backup_id.as_str())
@@ -1345,49 +1194,6 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
             .unwrap()
             .is_none()
     );
-    let source = store
-        .prepare_content_backup_source(&event, &issuer, &destination, &service_method, None)
-        .await
-        .unwrap();
-    assert_eq!(source.event_ref, event.event_id);
-    assert_eq!(source.producer, prepared.endpoint);
-    let proof = event.producer_proof.as_ref().unwrap();
-    assert_eq!(
-        source.producer_verification_method,
-        proof.verification_method
-    );
-    assert_eq!(
-        source.producer_signature.as_str(),
-        proof.ed25519_signature().unwrap()
-    );
-    assert!(source.expires_at <= package_expires);
-    assert!(source.expires_at > source.attested_at);
-    assert!(store.queued_event(&event.event_id).await.unwrap().is_some());
-    assert!(
-        store
-            .committed_event(&event.event_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        store
-            .stream_head(&request.authority_commit.commit.stream_ref)
-            .await
-            .unwrap(),
-        before
-    );
-    assert!(
-        store
-            .prepare_content_backup_source(&event, &issuer, &issuer, &service_method, None)
-            .await
-            .is_err()
-    );
-    // The frozen original still names the deleted first package. The current
-    // sufficient package is a native mapping, never a rewritten Event.
-    // Refresh the Device signer evidence after the policy Commit advanced the PCR.
-    let request = ordinary_realm::source_request(&pool, request).await;
-    assert_eq!(request.authority_commit.event, event);
     uow.commit_event(request.clone()).await.unwrap();
     uow.commit_event(request.clone()).await.unwrap();
     assert_eq!(
@@ -1425,7 +1231,6 @@ async fn encrypted_original_requires_real_root_backup_and_binds_one_immutable_ke
         &request.authority_commit,
         &context,
         &root,
-        &package,
         &salt,
         "different protected original",
     );

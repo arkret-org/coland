@@ -56,12 +56,7 @@ fn excludes_policy(selector: &CurrentSelector) -> bool {
         selector,
         CurrentSelector::RealmGenesis
             | CurrentSelector::RealmProfile
-            | CurrentSelector::RealmPolicyBundle
-            | CurrentSelector::RealmJoinRule
-            | CurrentSelector::RealmHistoryAccess
-            | CurrentSelector::RealmDiscovery
-            | CurrentSelector::RealmPlaintextVisibleServices
-            | CurrentSelector::RealmSetDefaultStrand
+            | CurrentSelector::RealmSettings
             | CurrentSelector::MemberState { .. }
             | CurrentSelector::Strand { .. }
     )
@@ -141,7 +136,7 @@ async fn covers_policy_history(
             .map_err(PersistenceError::database)?;
     let head = u64::try_from(selected.head_pos).map_err(PersistenceError::database)?;
     let snapshot_pos = u64::try_from(selected.snapshot_pos).map_err(PersistenceError::database)?;
-    if snapshot.require_full_recovery().is_err()
+    if snapshot.validate_coverage().is_err()
         || &snapshot.realm_id != realm
         || snapshot.snapshot_id.as_str() != selected.snapshot_id
         || crate::issued_realm_snapshots::derived_snapshot_id(&snapshot)? != snapshot.snapshot_id

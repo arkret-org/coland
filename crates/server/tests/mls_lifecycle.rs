@@ -375,17 +375,13 @@ fn bootstrap(
             json!({"schema":"ak.schema.realm_profile.v1","title":"MLS lifecycle"}),
         ),
         (
-            EventKind::RealmPolicyBundle,
-            json!({"policy_revision":1,"federation_policy":"closed"}),
-        ),
-        (EventKind::RealmJoinRule, json!({"value":"public"})),
-        (
-            EventKind::RealmHistoryAccess,
-            json!({"from":null,"to":"since_join"}),
-        ),
-        (
-            EventKind::RealmDiscovery,
-            json!({"value":{"discoverability":"invite_only"}}),
+            EventKind::RealmSettingsUpdate,
+            json!({"expected_commit_id":null,"settings":{"join_rule":"public","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}}}),
         ),
         (
             EventKind::MemberState,
@@ -430,7 +426,6 @@ fn bootstrap(
                     signature: commit_signature(station_did, at),
                 },
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,

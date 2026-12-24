@@ -613,7 +613,7 @@ pub(crate) async fn read(
                     "Ghost current state does not match its mapping or control stream",
                 ));
             }
-            let (original, _) = crate::realm_actor_control_source::original(conn, &source)
+            let (original, _) = crate::realm_actor_control::original(conn, &source)
                 .await
                 .map_err(unavailable)?;
             if ghost_event_subject(&original)
@@ -632,7 +632,7 @@ pub(crate) async fn read(
                     stream_position: origin.stream_position,
                     stream_ref: origin.stream_ref,
                 };
-                crate::realm_actor_control_source::original(conn, &creation_source)
+                crate::realm_actor_control::original(conn, &creation_source)
                     .await
                     .map_err(unavailable)?
                     .0
@@ -681,7 +681,7 @@ pub(crate) async fn read(
             if ghost_event_subject(&event).map_err(unavailable)?.as_ref() != Some(ghost) {
                 return Err(hidden());
             }
-            let (event, commit) = crate::realm_actor_control_source::original(conn, target)
+            let (event, commit) = crate::realm_actor_control::original(conn, target)
                 .await
                 .map_err(unavailable)?;
             let producer_signer_fact =

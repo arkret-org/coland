@@ -81,6 +81,6 @@ async fn applet_transaction_requires_signature_before_typed_body_validation() {
     let error: Value = response.take_json().await.unwrap();
     assert_eq!(
         error["type"],
-        json!("https://arkret.org/problems/http_signature_required")
+        json!("https://arkret.org/problems/unauthenticated")
     );
 }

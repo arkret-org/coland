@@ -232,7 +232,7 @@ pub(super) fn service_error(error: coland_services::ServiceError) -> AppError {
         coland_services::ServiceError::Conflict(detail) => {
             let code = coland_storage::ConflictCode::from_detail(&detail)
                 .and_then(|code| arkret_wire::ErrorCode::from_wire(code.as_str()))
-                .unwrap_or(arkret_wire::ErrorCode::Conflict);
+                .unwrap_or(arkret_wire::ErrorCode::FailedPrecondition);
             AppError::from_rejection(
                 code,
                 "KeyPackage operation refused by its current authority",

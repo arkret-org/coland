@@ -37,17 +37,36 @@ pub(crate) async fn require_current_governor(
     Ok(())
 }
 
-pub(crate) fn creation(event: &Event) -> PersistenceResult<Option<RealmActorCreatePayload>> {
+/// A server-local index. Only the unmodified signed payload is serialized.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(transparent)]
+pub(crate) struct Creation {
+    #[serde(skip)]
+    pub(crate) actor_id: ActorId,
+    pub(crate) payload: RealmActorCreatePayload,
+}
+impl std::ops::Deref for Creation {
+    type Target = RealmActorCreatePayload;
+    fn deref(&self) -> &Self::Target {
+        &self.payload
+    }
+}
+
+pub(crate) fn creation(event: &Event) -> PersistenceResult<Option<Creation>> {
     if event.kind != EventKind::RealmActorCreate {
         return Ok(None);
     }
     let candidate: RealmActorCreatePayload =
         serde_json::from_value(json!(event.payload)).map_err(denied)?;
     candidate.validate().map_err(denied)?;
-    let actor = candidate
-        .actor_id
-        .as_realm_actor_id()
-        .ok_or_else(|| denied("creation subject is not Realm-owned"))?;
+    let actor = arkret_wire::RealmActorId::from_creation(
+        candidate
+            .creation_scope
+            .require_realm_id()
+            .map_err(denied)?
+            .clone(),
+        &event.event_id,
+    );
     if event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?
@@ -56,7 +75,6 @@ pub(crate) fn creation(event: &Event) -> PersistenceResult<Option<RealmActorCrea
             != (ScopeRef::RealmControl {
                 realm_id: actor.realm_id.clone(),
             })
-        || candidate.control_signature.created_at > event.created_at
         || event.actor_id != ActorId::service(candidate.service_id.clone())
         || event.applet_id.as_ref() != Some(&candidate.applet_id)
         || event.authorization_ref.as_deref() != Some(candidate.creation_authorization_ref.as_str())
@@ -66,11 +84,17 @@ pub(crate) fn creation(event: &Event) -> PersistenceResult<Option<RealmActorCrea
             "creation envelope does not bind the exact candidate",
         ));
     }
-    Ok(Some(candidate))
+    Ok(Some(Creation {
+        actor_id: ActorId::realm(actor),
+        payload: candidate,
+    }))
 }
 
 pub(crate) fn effective_scope(event: &Event) -> PersistenceResult<ScopeRef> {
-    if event.kind == EventKind::RealmGhostCreate {
+    if matches!(
+        event.kind,
+        EventKind::RealmGhostCreate | EventKind::RealmActorUpdate | EventKind::RealmActorStatusSet
+    ) {
         return Ok(ScopeRef::realm(
             event
                 .require_realm_id()
@@ -79,14 +103,14 @@ pub(crate) fn effective_scope(event: &Event) -> PersistenceResult<ScopeRef> {
     }
     Ok(creation(event)?.map_or_else(
         || event.scope_ref.clone(),
-        |candidate| candidate.creation_scope,
+        |candidate| candidate.payload.creation_scope,
     ))
 }
 
 pub(crate) async fn creation_source(
     conn: &mut AsyncPgConnection,
     actor: &ActorId,
-) -> PersistenceResult<RealmActorCreatePayload> {
+) -> PersistenceResult<Creation> {
     let subject = actor
         .as_realm_actor_id()
         .ok_or_else(|| denied("Realm actor required"))?;
@@ -168,156 +192,10 @@ pub(crate) async fn optional_current_source(
     )))
 }
 
-/// Prepare only the immutable signer evidence. The control unit must separately
-/// verify native recovery, all CAS predicates and atomic fence/current effects.
-pub(crate) async fn recovery_service_fact(
-    conn: &mut AsyncPgConnection,
-    event: &Event,
-    guard: &coland_storage::AppletEventProducerGuard,
-    at: arkret_canonical::Timestamp,
-) -> PersistenceResult<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact> {
-    let event_realm_id = event
-        .require_realm_id()
-        .map_err(coland_storage::PersistenceError::wire_validation)?;
-    use arkret_models_kernel::authority_commit::{
-        HistoricalProducerSignerFact, RealmRecoveryServiceHistoricalSignerFact,
-        RealmRecoveryServiceHistoricalSignerFactKind,
-    };
-    let target: ActorId = match event.kind {
-        EventKind::RealmActorRecoveryBegin => {
-            serde_json::from_value::<arkret_models_applet::RealmActorRecoveryBeginPayload>(json!(
-                event.payload
-            ))
-            .map_err(denied)?
-            .target_actor_id
-        }
-        EventKind::RealmActorControlReset => {
-            serde_json::from_value::<arkret_models_applet::RealmActorControlResetPayload>(json!(
-                event.payload
-            ))
-            .map_err(denied)?
-            .target_actor_id
-        }
-        EventKind::KeyBackupActiveSeries => {
-            let record: arkret_models_kernel::events_payloads::key_backup::KeyBackupActiveSeries =
-                serde_json::from_value(json!(event.payload)).map_err(denied)?;
-            arkret_models_kernel::events_payloads::key_backup::validate_key_backup_active_series_record(
-                &record,
-            )
-            .map_err(denied)?;
-            if record.actor_id.as_realm_actor_id().is_none()
-                || event.authorization_ref.is_some()
-                || event.executed_by.is_some()
-            {
-                return Err(denied(
-                    "native series signer requires its exact maintenance branch",
-                ));
-            }
-            record.actor_id
-        }
-        _ => return Err(denied("recovery signer fact requires a recovery Event")),
-    };
-    let registration = crate::managed_message_actor::registration(conn, event).await?;
-    if event.actor_id != ActorId::service(registration.service_id.clone())
-        || event.executed_by.is_some()
-    {
-        return Err(denied(
-            "recovery must be signed by the registered Service itself",
-        ));
-    }
-    registration
-        .manifest
-        .registration_epoch_evidence
-        .validate_against_did_document(&guard.service_did_document)
-        .map_err(denied)?;
-    let (manager, manager_ref) = current_source(
-        conn,
-        &target,
-        json!({"kind":"realm_actor_manager","actor_id":target}),
-    )
-    .await?;
-    let (recovery, recovery_ref) = current_source(
-        conn,
-        &target,
-        json!({"kind":"realm_actor_recovery","actor_id":target}),
-    )
-    .await?;
-    if manager["service_id"] != json!(registration.service_id)
-        || (event.kind != EventKind::KeyBackupActiveSeries && recovery["enabled"] != true)
-        || recovery["kind"] != "manager_native"
-    {
-        return Err(denied(
-            "Service no longer holds enabled native recovery authority",
-        ));
-    }
-    let identity=sql_query("SELECT to_jsonb(c) AS value FROM realm_actor_creations c WHERE realm_id=$1 AND actor_id=$2 AND applet_id=$3")
-        .bind::<Text,_>(event_realm_id.as_str()).bind::<Jsonb,_>(json!(target)).bind::<Text,_>(registration.applet_id.as_str())
-        .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    if identity.is_none() {
-        return Err(denied(
-            "recovery Applet does not own the target Realm identity",
-        ));
-    }
-    let registered=sql_query("SELECT c.commit_json AS value FROM applet_registration_current_states r JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref JOIN stream_commits c ON c.commit_id=a.accepted_commit_id JOIN canonical_events e ON e.pk=c.event_pk WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND e.state='committed'")
-        .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(registration.applet_id.as_str()).bind::<Text,_>(registration.service_id.as_str()).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    let registration_commit: StreamCommit =
-        serde_json::from_value(registered.value).map_err(denied)?;
-    let proof = event
-        .producer_proof
-        .as_ref()
-        .ok_or_else(|| denied("recovery Service producer proof is absent"))?;
-    if proof.verification_method != registration.webhook_signature_policy.key_ref {
-        return Err(denied("recovery method differs from current registration"));
-    }
-    arkret_identity::validate_verification_method_relationship(
-        &guard.service_did_document,
-        &proof.verification_method,
-        &guard.service_did_document.id,
-        arkret_identity::DidVerificationRelationship::AssertionMethod,
-    )
-    .map_err(denied)?;
-    let key = arkret_identity::public_key_material_from_document(
-        &guard.service_did_document,
-        &proof.verification_method,
-    )
-    .map_err(denied)?;
-    let fact = HistoricalProducerSignerFact::RealmRecoveryService(
-        RealmRecoveryServiceHistoricalSignerFact {
-            kind: RealmRecoveryServiceHistoricalSignerFactKind::RealmRecoveryService,
-            event_id: event.event_id.clone(),
-            actor_id: event.actor_id.clone(),
-            target_actor_id: target,
-            verification_method: proof.verification_method.clone(),
-            public_key_base64url: arkret_wire::Base64UrlString::new(
-                arkret_canonical::base64url_encode(key.ed25519_bytes().map_err(denied)?),
-            )
-            .map_err(denied)?,
-            accepted_at: arkret_canonical::normalize_timestamp_canonical(at),
-            applet_id: registration.applet_id,
-            registration_epoch: registration.registration_epoch,
-            registration_ref: arkret_wire::CommittedEventRef {
-                event_id: registration_commit.event_ref,
-                commit_id: registration_commit.commit_id,
-                stream_ref: registration_commit.stream_ref,
-                stream_position: registration_commit.stream_position,
-            },
-            manager_ref,
-            recovery_ref,
-        },
-    );
-    arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
-        event,
-        &fact,
-        event_realm_id.digest_suite_code().digest_suite(),
-    )
-    .map_err(denied)?;
-    Ok(fact)
-}
-
 pub(crate) async fn require_free_creation_key(
     conn: &mut AsyncPgConnection,
     event: &Event,
-    candidate: &RealmActorCreatePayload,
+    candidate: &Creation,
 ) -> PersistenceResult<()> {
     let realm = event
         .require_realm_id()
@@ -358,11 +236,15 @@ pub(crate) async fn admit_creation(
     crate::agent_management_review::applet::require_creation_preview(
         conn,
         &candidate,
-        candidate.control_signature.created_at,
+        event.created_at,
     )
     .await?;
-    arkret_identity::verify_realm_actor_initial_resolution(&candidate, commit.committed_at)
-        .map_err(denied)?;
+    arkret_identity::verify_realm_actor_creation_identity(
+        &candidate,
+        event.created_at,
+        commit.committed_at,
+    )
+    .map_err(denied)?;
     let genesis = sql_query("SELECT e.envelope->'payload'->'object' AS value FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk WHERE c.realm_id=$1 AND e.kind='ak.realm.create' AND e.state='committed' ORDER BY c.stream_position LIMIT 1")
         .bind::<Text,_>(event_realm_id.as_str()).get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
         .ok_or_else(|| denied("creation requires the accepted collaboration Realm genesis"))?;
@@ -372,10 +254,7 @@ pub(crate) async fn admit_creation(
         ));
     }
     let registration = crate::managed_message_actor::registration(conn, event).await?;
-    if registration.service_id != candidate.service_id
-        || candidate.actor_id.require_signing_principal_id()?
-            == &registration.controller_principal_id
-    {
+    if registration.service_id != candidate.service_id {
         return Err(denied("creation manager differs from active registration"));
     }
     let registered = sql_query("SELECT to_jsonb(a) AS value FROM applet_registration_current_states r JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref WHERE r.realm_id=$1 AND r.applet_id=$2 AND a.registration_event_ref=$3")
@@ -409,7 +288,6 @@ pub(crate) async fn commit_creation(
         .bind::<Binary,_>(arkret_canonical::canonical_json_bytes(&candidate).map_err(denied)?)
         .bind::<Text,_>(event.event_id.as_str()).bind::<Text,_>(commit.commit_id.as_str())
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-    crate::realm_actor_content_backup::initialize_namespace(conn, &candidate.actor_id).await?;
     for CurrentState::Value {
         selector,
         revision,
@@ -451,6 +329,29 @@ pub(crate) async fn write_current(
     {
         return Err(denied("private current writer identity or stream differs"));
     }
+    // Clear only affected live endpoint bindings while the previous roster
+    // and new state are both available. A later resume cannot rebind a leaf.
+    // The covering MLS Commit must remove every unbound managed leaf before
+    // the next application write. Keep private control coordinates private.
+    sql_query("WITH removed AS (
+       UPDATE mls_endpoint_current_bindings b SET binding=NULL
+       FROM realm_actor_current_states a, mls_group_current_states g
+       WHERE a.realm_id=$1 AND a.actor_id=$2 AND a.selector->>'kind'='realm_actor_state'
+         AND b.actor_id=a.actor_id AND b.scope_key=g.scope_key AND g.realm_id=a.realm_id
+         AND b.epoch=(g.value->>'epoch')::bigint AND b.binding IS NOT NULL
+         AND ($3->>'owner_status'<>'active' OR $3->>'governance_status'<>'active'
+              OR a.value->>'service_id'<>$3->>'service_id'
+              OR NOT EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(a.value->'active_endpoint_keys') old_key
+                 CROSS JOIN LATERAL jsonb_array_elements($3->'active_endpoint_keys') next_key
+                 WHERE old_key->>'device_id'=b.binding#>>'{endpoint,device_id}'
+                   AND old_key-'possession_signature'=next_key-'possession_signature'))
+       RETURNING b.scope_key)
+       UPDATE mls_group_current_states g SET value=jsonb_set(g.value,'{current_key_access_revision}',
+           to_jsonb((((g.value->>'current_key_access_revision')::numeric+1)::text)))
+       WHERE g.scope_key IN (SELECT scope_key FROM removed)")
+       .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(actor))
+       .bind::<Jsonb,_>(&value).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     let written=sql_query("INSERT INTO realm_actor_current_states(realm_id,actor_id,selector,source_stream_ref,current_commit_id,current_stream_position,value) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(realm_id,selector) DO UPDATE SET source_stream_ref=EXCLUDED.source_stream_ref,current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value WHERE realm_actor_current_states.actor_id=EXCLUDED.actor_id AND realm_actor_current_states.source_stream_ref=EXCLUDED.source_stream_ref AND realm_actor_current_states.current_stream_position<EXCLUDED.current_stream_position")
         .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(selector))
         .bind::<Jsonb,_>(json!(commit.stream_ref)).bind::<Text,_>(commit.commit_id.as_str())
@@ -462,4 +363,41 @@ pub(crate) async fn write_current(
         ));
     }
     Ok(())
+}
+
+pub(crate) async fn original(
+    conn: &mut AsyncPgConnection,
+    source: &arkret_wire::CommittedEventRef,
+) -> PersistenceResult<(Event, StreamCommit)> {
+    let row = sql_query("SELECT jsonb_build_object('event',e.envelope,'commit',c.commit_json) AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.commit_id=$1 AND e.state='committed'")
+        .bind::<Text,_>(source.commit_id.as_str()).get_result::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let event: Event = serde_json::from_value(row.value["event"].clone()).map_err(denied)?;
+    let commit: StreamCommit =
+        serde_json::from_value(row.value["commit"].clone()).map_err(denied)?;
+    arkret_wire::CommittedEventFullView {
+        event: event.clone(),
+        commit: commit.clone(),
+    }
+    .validate_shape()
+    .map_err(denied)?;
+    if source.commit_id != commit.commit_id
+        || source.event_id != event.event_id
+        || source.stream_ref != commit.stream_ref
+        || source.stream_position != commit.stream_position
+    {
+        return Err(denied(
+            "private current writer does not match its full source coordinate",
+        ));
+    }
+    // This also checks the immutable fact digest and the original producer's
+    // cryptographic signature. Historical acceptance never reauthorizes today.
+    if crate::producer_signer_keys::producer_source_for_commit_in_connection(conn, &event, &commit)
+        .await?
+        .is_none()
+    {
+        return Err(denied(
+            "private current writer has no retained original signing fact",
+        ));
+    }
+    Ok((event, commit))
 }

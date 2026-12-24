@@ -35,7 +35,7 @@ pub(super) fn service_error(error: coland_services::ServiceError) -> AppError {
         ServiceError::NotFound(_) => ErrorCode::NotFound,
         ServiceError::SchemaViolation(_) => ErrorCode::SchemaViolation,
         ServiceError::MlsApprovalShortfall(_) => ErrorCode::ClaimRequired,
-        ServiceError::UnsupportedEventKind(_) => ErrorCode::UnsupportedEventKind,
+        ServiceError::UnsupportedEventKind(_) => ErrorCode::Unsupported,
         ServiceError::Conflict(_) => error
             .conflict_code()
             .and_then(|code| ErrorCode::from_wire(code.as_str()))
@@ -512,6 +512,7 @@ async fn govern(
                     capture_host: None,
                     service_did_document: producer.service_did_document,
                 },
+                None,
                 &governor,
                 method,
                 state.station_signing_key().as_ref(),

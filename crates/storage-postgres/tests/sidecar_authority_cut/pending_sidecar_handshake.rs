@@ -43,7 +43,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         controller,
     ))
     .await;
-    let initial_attach = Box::pin(ordinary_realm::ensure_private(
+    let initial_attach = Box::pin(ordinary_realm::ensure_private_unit(
         &pool,
         &create,
         &source_strand,
@@ -100,7 +100,6 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
                 event: key_event.clone(),
                 commit: key_commit.clone(),
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,
@@ -122,8 +121,8 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         .unwrap();
     assert!(not_joined.desired_agents.is_empty());
     assert_eq!(
-        not_joined.participant_authority_digest,
-        no_key.participant_authority_digest
+        not_joined.desired_agents,
+        no_key.desired_agents
     );
     let join = project_agent_change(
         &pool,
@@ -159,7 +158,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     Box::pin(pending_agent_handshake_reads(
         &pool,
         &principal,
-        &initial_attach.authority_commit,
+        initial_attach,
         parent,
         &source_strand,
         &create.authority_commit.event.event_id,
@@ -171,16 +170,16 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         return;
     }
     let renewed_at = key_commit.committed_at + jiff::SignedDuration::from_secs(2);
-    let mut renewed_authorization = sidecar_agent::runtime_key_authorization(
+    let renewed_authorization = sidecar_agent::runtime_key_authorization(
         &agent_did,
         controller,
         &key_commit.commit_id,
         renewed_at,
     );
-    renewed_authorization["supersedes"] = serde_json::json!([{
-        "key_id":key_event.payload["key_id"],
-        "authorized_event_id":key_event.event_id,
-    }]);
+    assert_eq!(
+        renewed_authorization["expected_control_commit_id"],
+        serde_json::json!(key_commit.commit_id)
+    );
     let renewal = sidecar_agent::agent_control_event(
         &principal.history,
         &agent,
@@ -199,7 +198,6 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
                 event: renewal,
                 commit: renewal_commit.clone(),
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,

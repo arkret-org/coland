@@ -81,7 +81,6 @@ use arkret_models_collaboration::authority_commit::{
     DirectConversationFoundingFederationSubmission, PeerAuthoritySubmitRequestBody,
     PeerRegisteredAtomicUnit, PeerRegisteredAtomicUnitRequestBody,
 };
-use arkret_models_collaboration::contact_operations::{ContactRound, GlareConcurrencyAttestation};
 use arkret_models_collaboration::objects::direct_conversation::{
     DirectConversationAuthorizationBasis, DirectConversationFoundingAuthorityEvidence,
 };
@@ -1052,63 +1051,15 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
     .map_err(PgTransactionError::into_persistence)
 }
 
-fn sort_distinct_glare_attestations(attestations: &mut [GlareConcurrencyAttestation; 2]) -> bool {
-    if attestations[0].subject_id == attestations[1].subject_id
-        || attestations[0].peer_id != attestations[1].subject_id
-        || attestations[1].peer_id != attestations[0].subject_id
-        || attestations.iter().any(|a| {
-            a.subject_id
-                .as_account_id()
-                .is_none_or(|account| account.station_id != a.issuer_id)
-        })
-    {
-        return false;
-    }
-    attestations.sort_by_key(|a| a.subject_id.clone());
-    true
-}
-
-fn same_distinct_glare_attestations(
-    local: &mut [GlareConcurrencyAttestation; 2],
-    source: &mut [GlareConcurrencyAttestation; 2],
-) -> bool {
-    sort_distinct_glare_attestations(local)
-        && sort_distinct_glare_attestations(source)
-        && local == source
-}
-
 /// Preserve exact signed participant originals and directional current facts.
 /// Unordered carrier collections and independently verified proof renewals do
-/// not choose another fixed identity. Glare requests retain their wire order.
+/// not choose another fixed identity.
 fn same_peer_founding_evidence(
     local: &DirectConversationFoundingAuthorityEvidence,
     source: &DirectConversationFoundingAuthorityEvidence,
 ) -> bool {
     let mut local = local.clone();
     let mut source = source.clone();
-    if let (
-        DirectConversationFoundingAuthorityEvidence::Human {
-            contact_round_evidence: local_round,
-            ..
-        },
-        DirectConversationFoundingAuthorityEvidence::Human {
-            contact_round_evidence: source_round,
-            ..
-        },
-    ) = (&mut local, &mut source)
-        && matches!(local_round.contact_round, ContactRound::Glare { .. })
-        && matches!(source_round.contact_round, ContactRound::Glare { .. })
-    {
-        let (Some(local_attestations), Some(source_attestations)) = (
-            &mut local_round.glare_concurrency_attestations,
-            &mut source_round.glare_concurrency_attestations,
-        ) else {
-            return false;
-        };
-        if !same_distinct_glare_attestations(local_attestations, source_attestations) {
-            return false;
-        }
-    }
     if let (
         DirectConversationFoundingAuthorityEvidence::Human {
             contact_round_evidence: a,
@@ -1343,108 +1294,4 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
     })
     .await
     .map_err(PgTransactionError::into_persistence)
-}
-
-#[cfg(test)]
-mod tests {
-    use arkret_models_collaboration::contact_operations::GlareConcurrencyAttestation;
-    use arkret_wire::{
-        AccountId, ActorId, DetachedObjectSignature, DidCoreId, DidUrl, EventId, Hash,
-    };
-
-    use super::same_distinct_glare_attestations;
-
-    fn attestation(
-        issuer: DidCoreId,
-        subject: ActorId,
-        peer: ActorId,
-    ) -> GlareConcurrencyAttestation {
-        let observed_at = arkret_canonical::Timestamp::now();
-        let hash = Hash::new(format!("sha256:{}", "a".repeat(64))).unwrap();
-        GlareConcurrencyAttestation::sign_with(
-            arkret_wire::TrustDomainId::new("ak:trust_domain:contact.test").unwrap(),
-            None,
-            hash.clone(),
-            1,
-            EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [3; 32]),
-            subject,
-            issuer,
-            peer,
-            [
-                hash,
-                Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap(),
-            ],
-            observed_at,
-            |bytes| {
-                Ok(DetachedObjectSignature {
-                    verification_method: DidUrl::new("did:web:station.example#key").unwrap(),
-                    created_at: observed_at,
-                    signature: arkret_wire::Base64UrlString::new(
-                        arkret_canonical::base64url_encode(
-                            ed25519_dalek::Signer::sign(
-                                &ed25519_dalek::SigningKey::from_bytes(&[37; 32]),
-                                bytes,
-                            )
-                            .to_bytes(),
-                        ),
-                    )
-                    .unwrap(),
-                })
-            },
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn glare_attestations_match_by_full_subject_without_ignoring_signed_bytes() {
-        let first_station: DidCoreId = "ak:did_core:web:first.example".parse().unwrap();
-        let second_station: DidCoreId = "ak:did_core:web:second.example".parse().unwrap();
-        let first = ActorId::account(AccountId::new(
-            "ak:did_core:web:first-account.example".parse().unwrap(),
-            first_station.clone(),
-        ));
-        let second = ActorId::account(AccountId::new(
-            "ak:did_core:web:second-account.example".parse().unwrap(),
-            second_station.clone(),
-        ));
-        let first_attestation = attestation(first_station, first.clone(), second.clone());
-        let second_attestation = attestation(second_station, second, first);
-
-        let mut local = [first_attestation.clone(), second_attestation.clone()];
-        let mut source = [second_attestation.clone(), first_attestation.clone()];
-        assert!(same_distinct_glare_attestations(&mut local, &mut source));
-
-        let mut altered = [second_attestation.clone(), first_attestation.clone()];
-        altered[0].signature.signature =
-            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([1; 64])).unwrap();
-        assert!(!same_distinct_glare_attestations(
-            &mut [first_attestation.clone(), second_attestation.clone()],
-            &mut altered,
-        ));
-
-        let mut duplicate_issuer = [first_attestation.clone(), second_attestation];
-        duplicate_issuer[1].issuer_id = duplicate_issuer[0].issuer_id.clone();
-        assert!(!same_distinct_glare_attestations(
-            &mut [first_attestation.clone(), first_attestation],
-            &mut duplicate_issuer,
-        ));
-    }
-    #[test]
-    fn glare_keeps_two_accounts_at_the_same_station_distinct() {
-        let station: DidCoreId = "ak:did_core:web:station.example".parse().unwrap();
-        let a = ActorId::account(AccountId::new(
-            "ak:did_core:web:a.example".parse().unwrap(),
-            station.clone(),
-        ));
-        let b = ActorId::account(AccountId::new(
-            "ak:did_core:web:b.example".parse().unwrap(),
-            station.clone(),
-        ));
-        let first = attestation(station.clone(), a.clone(), b.clone());
-        let second = attestation(station, b, a);
-        assert!(same_distinct_glare_attestations(
-            &mut [first.clone(), second.clone()],
-            &mut [second, first]
-        ));
-    }
 }

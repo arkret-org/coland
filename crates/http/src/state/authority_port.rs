@@ -76,35 +76,24 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::MlsHistoryGrant
         | EventKind::MlsHistoryRecovery
         | EventKind::RealmActorStatusSet
-        | EventKind::RealmActorRecoverySet
         | EventKind::RealmGhostProfileUpdate
         | EventKind::RealmGhostStatusSet
         | EventKind::AppletBridgeError
-        | EventKind::SidecarSoloBegin
-        | EventKind::SidecarAudienceConfirm
         | EventKind::SidecarPermissionSet
-        | EventKind::SidecarEndpointConfirm
         | EventKind::SidecarContextAttach
         | EventKind::SidecarExchangeControl
         | EventKind::RealmOrganization
         | EventKind::RealmOwnerTransfer
         | EventKind::RealmAuthorityReset
         | EventKind::RealmLink
-        | EventKind::RealmJoinRule
-        | EventKind::RealmHistoryAccess
-        | EventKind::RealmDiscovery
+        | EventKind::RealmSettingsUpdate
         | EventKind::RealmAlias
-        | EventKind::RealmSchema
-        | EventKind::RealmSearchPolicy
         | EventKind::ActorProfileRealmOverride
         | EventKind::Redaction
         | EventKind::StrandCreate
         | EventKind::RealmProfile
         | EventKind::RealmTombstone
-        | EventKind::RealmArchive
-        | EventKind::RealmRestore
-        | EventKind::RealmFreeze
-        | EventKind::RealmUnfreeze
+        | EventKind::RealmLifecycleSet
         | EventKind::RealmGovernanceStationChange
         | EventKind::StrandUpdate
         | EventKind::StrandTracksUpdate
@@ -123,19 +112,12 @@ fn self_event_route(kind: &arkret_wire::EventKind) -> ServiceResult<SelfEventRou
         | EventKind::SpaceParent
         | EventKind::SpaceTombstone
         | EventKind::SchemaDefine
-        | EventKind::RealmPolicyBundle
         | EventKind::PolicySet
         | EventKind::PolicyAction
-        | EventKind::RealmDefaultStrandSet
-        | EventKind::ScopeReadReceiptPolicy
-        | EventKind::RealmPlaintextVisibleServices
-        | EventKind::RealmPreviewPolicy
-        | EventKind::RealmAssetPrivacyPolicy
         | EventKind::MemberIdentityUpdate
         | EventKind::CallCreate
         | EventKind::CallState
         | EventKind::CallRecordingStart
-        | EventKind::RealmMediaService
         | EventKind::MessageCreate
         | EventKind::MemberState
         | EventKind::CapabilityGrant
@@ -257,7 +239,6 @@ pub(super) fn require_guarded_unit_event(request: &EventAdmissionSubmission) -> 
             && matches!(
                 event.kind,
                 arkret_wire::EventKind::RealmActorStatusSet
-                    | arkret_wire::EventKind::RealmActorRecoverySet
                     | arkret_wire::EventKind::RealmGhostProfileUpdate
                     | arkret_wire::EventKind::RealmGhostStatusSet
             ))
@@ -307,17 +288,6 @@ impl AuthorityProtocolPort for AppState {
             self, peer, request,
         ))
         .await
-    }
-
-    async fn submit_peer_membership_compensation(
-        &self,
-        peer: &AuthenticatedPeerContext,
-        request: arkret_models_kernel::authority_commit::MembershipCompensationFederationSubmission,
-        bundles: &[arkret_wire::EndpointAuthBundleEntry],
-    ) -> ServiceResult<
-        arkret_models_kernel::authority_commit::MembershipCompensationAcceptanceOutcome,
-    > {
-        super::committed_replication::receive_compensation(self, peer, request, bundles).await
     }
 
     async fn submit_call_founder(
@@ -720,8 +690,7 @@ impl AppState {
         {
             let guard = super::verify_self_event_producer(self, session, event).await?;
             if let (
-                arkret_wire::EventKind::MessageCreate
-                | arkret_wire::EventKind::SidecarEndpointConfirm,
+                arkret_wire::EventKind::MessageCreate,
                 arkret_wire::ScopeRef::Realm { .. },
                 Some(sidecar_id),
                 Some(agent),
@@ -771,13 +740,7 @@ impl AppState {
                 let operation = coland_storage::AuthorizationOperation {
                     actor: event.actual_signer(),
                     target: &target,
-                    // A runtime establishes its plaintext read floor before
-                    // it can be granted any private reply capability.
-                    actions: if event.kind == arkret_wire::EventKind::SidecarEndpointConfirm {
-                        &[arkret_wire::CapabilityActionId::EVENT_READ]
-                    } else {
-                        &[arkret_wire::CapabilityActionId::SIDECAR_WRITE]
-                    },
+                    actions: &[arkret_wire::CapabilityActionId::SIDECAR_WRITE],
                     facts: &facts,
                     at: arkret_canonical::Timestamp::now(),
                 };
@@ -1214,12 +1177,10 @@ mod tests {
             EventKind::PinRemove,
             EventKind::PinReorder,
             EventKind::MimiRoomBinding,
-            EventKind::SidecarSoloBegin,
             EventKind::SidecarContextAttach,
             EventKind::SidecarExchangeControl,
             EventKind::SpaceUpdate,
             EventKind::SchemaDefine,
-            EventKind::RealmPolicyBundle,
             EventKind::RealmGovernanceStationChange,
             EventKind::PolicySet,
             EventKind::PolicyAction,
@@ -1229,19 +1190,11 @@ mod tests {
             EventKind::RealmOwnerTransfer,
             EventKind::RealmAuthorityReset,
             EventKind::RealmLink,
-            EventKind::RealmJoinRule,
-            EventKind::RealmHistoryAccess,
+            EventKind::RealmSettingsUpdate,
             EventKind::StrandCreate,
             EventKind::RealmProfile,
-            EventKind::ScopeReadReceiptPolicy,
-            EventKind::RealmPlaintextVisibleServices,
-            EventKind::RealmPreviewPolicy,
-            EventKind::RealmAssetPrivacyPolicy,
             EventKind::RealmTombstone,
-            EventKind::RealmArchive,
-            EventKind::RealmRestore,
-            EventKind::RealmFreeze,
-            EventKind::RealmUnfreeze,
+            EventKind::RealmLifecycleSet,
             EventKind::StrandUpdate,
             EventKind::StrandTracksUpdate,
             EventKind::RsvpSet,
@@ -1256,11 +1209,9 @@ mod tests {
             EventKind::SpaceCreate,
             EventKind::SpaceParent,
             EventKind::SpaceTombstone,
-            EventKind::RealmDefaultStrandSet,
             EventKind::CallCreate,
             EventKind::CallState,
             EventKind::CallRecordingStart,
-            EventKind::RealmMediaService,
             EventKind::MessageCreate,
             EventKind::MemberState,
             EventKind::CapabilityGrant,
@@ -1302,7 +1253,6 @@ mod tests {
             EventKind::MlsHistoryGrant,
             EventKind::MlsHistoryRecovery,
             EventKind::RealmActorStatusSet,
-            EventKind::RealmActorRecoverySet,
             EventKind::RealmGhostProfileUpdate,
             EventKind::RealmGhostStatusSet,
             EventKind::AppletBridgeError,
@@ -1316,19 +1266,11 @@ mod tests {
             EventKind::RealmOwnerTransfer,
             EventKind::RealmAuthorityReset,
             EventKind::RealmLink,
-            EventKind::RealmJoinRule,
-            EventKind::RealmHistoryAccess,
+            EventKind::RealmSettingsUpdate,
             EventKind::StrandCreate,
             EventKind::RealmProfile,
-            EventKind::ScopeReadReceiptPolicy,
-            EventKind::RealmPlaintextVisibleServices,
-            EventKind::RealmPreviewPolicy,
-            EventKind::RealmAssetPrivacyPolicy,
             EventKind::RealmTombstone,
-            EventKind::RealmArchive,
-            EventKind::RealmRestore,
-            EventKind::RealmFreeze,
-            EventKind::RealmUnfreeze,
+            EventKind::RealmLifecycleSet,
             EventKind::StrandUpdate,
             EventKind::StrandTracksUpdate,
             EventKind::RsvpSet,
@@ -1343,11 +1285,9 @@ mod tests {
             EventKind::SpaceCreate,
             EventKind::SpaceParent,
             EventKind::SpaceTombstone,
-            EventKind::RealmDefaultStrandSet,
             EventKind::CallCreate,
             EventKind::CallState,
             EventKind::CallRecordingStart,
-            EventKind::RealmMediaService,
             EventKind::MessageCreate,
             EventKind::MemberState,
             EventKind::CapabilityGrant,
@@ -1377,7 +1317,6 @@ mod tests {
             EventKind::PinAdd,
             EventKind::PinRemove,
             EventKind::PinReorder,
-            EventKind::RealmPolicyBundle,
             EventKind::RealmGovernanceStationChange,
             EventKind::PolicySet,
             EventKind::PolicyAction,
@@ -1385,17 +1324,11 @@ mod tests {
             EventKind::SchemaDefine,
             EventKind::SidecarContextAttach,
             EventKind::SidecarExchangeControl,
-            EventKind::SidecarSoloBegin,
-            EventKind::SidecarAudienceConfirm,
             EventKind::SidecarPermissionSet,
-            EventKind::SidecarEndpointConfirm,
             EventKind::SpaceUpdate,
             EventKind::ActorProfileRealmOverride,
             EventKind::PollClose,
             EventKind::RealmAlias,
-            EventKind::RealmDiscovery,
-            EventKind::RealmSchema,
-            EventKind::RealmSearchPolicy,
             EventKind::Redaction,
         ];
         let unique_routed: std::collections::BTreeSet<_> =

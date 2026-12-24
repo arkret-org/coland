@@ -343,7 +343,7 @@ async fn contact_peer_endpoint(
     use arkret_models_collaboration::contact_operations::ContactPeerEndpoint;
     let account = peer.as_account_id()?;
     // The selector is historical provenance, independent of the two
-    // current proofs required for a new authorization decision. A glare
+    // current proofs required for a new authorization decision. A
     // responder can hold the accepted originals before current refresh.
     let bundle = record.current_state.round_basis.as_ref()?;
     if record.contact_round_id.as_ref() != Some(&bundle.contact_round_id)
@@ -394,12 +394,6 @@ async fn contact_peer_endpoint(
                         request_event_ref,
                         ..
                     } => *request_event_ref == receipt.core.request_event_ref,
-                    arkret_models_collaboration::contact_operations::ContactRound::Glare {
-                        requests,
-                        ..
-                    } => requests
-                        .iter()
-                        .any(|request| request.request_event_ref == receipt.core.request_event_ref),
                 }
         })
         .collect::<Vec<_>>();
@@ -735,11 +729,8 @@ fn directional_contact_state(
 fn contact_state_rank(state: &ContactState) -> u8 {
     match state {
         ContactState::Accepted => 5,
-        // During incomplete glare the holder's own outstanding proposal is
-        // still the only authorable slot.  Never replace it with the mirrored
-        // incoming request merely because both directional rows are present.
-        ContactState::PendingOutgoing => 4,
-        ContactState::PendingIncoming => 3,
+        ContactState::PendingOutgoing => 3,
+        ContactState::PendingIncoming => 4,
         ContactState::Rejected => 2,
         ContactState::Expired => 2,
         ContactState::Tombstoned => 1,
@@ -826,17 +817,6 @@ pub(super) fn contact_has_scope_for_both(contact: &ContactRecord, scope: &str) -
 }
 
 pub(super) fn accepted_contact_has_fact_refs(contact: &ContactRecord) -> bool {
-    if let Some(bundle) = contact.contact_round_evidence.as_ref()
-        && matches!(
-            &bundle.contact_round,
-            arkret_models_collaboration::contact_operations::ContactRound::Glare { .. }
-        )
-    {
-        return bundle.request_receipts.len() == 2
-            && bundle.glare_concurrency_attestations.is_some()
-            && bundle.current_proofs.len() == 2
-            && contact.tombstone_event_ref.is_none();
-    }
     contact
         .request_event_ref
         .as_ref()

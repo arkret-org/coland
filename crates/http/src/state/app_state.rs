@@ -1759,7 +1759,7 @@ impl AppState {
 
         // MID-1..6 — rebuild the in-memory member-identity registry from the
         // durable store so a restart does not reset the R3.2 effective-set
-        // digests (`expected_state_digest` guard) or the roster projection.
+        // revisions or the roster projection.
         {
             let store = self.persistence.member_identity_store();
             match store.snapshot_events().await {
@@ -2119,10 +2119,10 @@ mod committed_event_hydration_tests {
         let expected_policy = unit
             .transactions
             .iter()
-            .find(|transaction| transaction.event.kind == arkret_wire::EventKind::RealmPolicyBundle)
+            .find(|transaction| transaction.event.kind == arkret_wire::EventKind::RealmSettingsUpdate)
             .unwrap()
             .event
-            .payload
+            .payload["settings"]["policy_components"]
             .clone();
         // A new projection wrapper has no policy cache. Hydration must read
         // the accepted Event log, with the same result on a second reopen.

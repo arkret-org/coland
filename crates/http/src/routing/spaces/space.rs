@@ -380,7 +380,7 @@ pub async fn realm_allows_plaintext_service_for_data_class_id(
     };
     let now = now();
     let station = state.service_core_id();
-    declared.services.iter().any(|service| {
+    declared.iter().any(|service| {
         service.service_id == station
             && service.data_classes.contains(&data_class)
             && service.expires_at.is_none_or(|expires_at| expires_at > now)

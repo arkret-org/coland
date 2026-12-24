@@ -80,7 +80,6 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
         branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(event.clone()),
         mls_group_state_material: None,
-        content_backup_sources: None,
         producer_device_evidence: None,
         service_resolutions: vec![resolution.clone()],
         producer_agent_evidence: None,
@@ -225,7 +224,6 @@ fn relayed_governance_refusals_keep_their_registered_codes() {
     let request = forwarded_request(0x41);
     for code in [
         "device_revoked",
-        "device_revocation_pending",
         "device_generation_fenced",
         "device_unauthorized",
         "signature_invalid",

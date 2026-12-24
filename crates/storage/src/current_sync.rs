@@ -4,28 +4,6 @@
 use arkret_wire::{CommitStreamHead, Cursor};
 use serde::{Deserialize, Serialize};
 
-/// Stable audience coordinates. A freshly issued signature is not a change.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SidecarAudienceCut {
-    pub participant_authority_digest: arkret_wire::Hash,
-    #[serde(with = "arkret_canonical::serde_helpers::uint64_decimal")]
-    pub audience_revision: u64,
-    pub encryption_mode: arkret_models_kernel::sidecar_types::SidecarEncryptionMode,
-    pub confirmation_pending: bool,
-}
-
-impl From<&arkret_models_collaboration::sidecar::SidecarAudienceUnsigned> for SidecarAudienceCut {
-    fn from(value: &arkret_models_collaboration::sidecar::SidecarAudienceUnsigned) -> Self {
-        Self {
-            participant_authority_digest: value.participant_authority_digest.clone(),
-            audience_revision: value.audience_revision,
-            encryption_mode: value.encryption_mode,
-            confirmation_pending: value.confirmation_pending,
-        }
-    }
-}
-
 /// Progress of one Realm's frozen Account stream window.
 ///
 /// `window_cursor` is the window identity the frame repeats as
@@ -39,8 +17,6 @@ impl From<&arkret_models_collaboration::sidecar::SidecarAudienceUnsigned> for Si
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountDetailProgress {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sidecar_audience: Option<SidecarAudienceCut>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sidecar_refresh_pending: bool,
     pub window_cursor: Cursor,

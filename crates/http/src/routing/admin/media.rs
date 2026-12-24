@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use arkret_identifiers::RealmId;
-use arkret_models_kernel::events_payloads::realm::RealmMediaServicePayload;
+use arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue;
 use coland_contracts::admin::{
     AdminMediaBucket, AdminMediaByActorList, AdminMediaStatistics, AdminMediaUsageView,
     AdminRealmMediaService,
@@ -46,10 +46,10 @@ fn response_from_media_cell(
         });
     };
     let payload =
-        serde_json::from_value::<RealmMediaServicePayload>(value.clone()).map_err(|error| {
+        serde_json::from_value::<RealmMediaServiceValue>(value.clone()).map_err(|error| {
             AppError::internal(format!("invalid media_service projection: {error}"))
         })?;
-    let descriptor = payload.value;
+    let descriptor = payload;
     descriptor.validate().map_err(|error| {
         AppError::internal(format!("invalid media_service projection: {error}"))
     })?;

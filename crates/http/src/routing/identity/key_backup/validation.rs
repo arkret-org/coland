@@ -41,8 +41,8 @@ pub(super) fn validate_key_backup_body_typed(
     backup: &KeyBackup,
 ) -> Result<(), AppError> {
     backup.validate().map_err(|error| {
-        if error.error_code() == Some(arkret_wire::ErrorCode::UnsupportedHpkeSuite) {
-            return crate::app_error!(UnsupportedHpkeSuite, error.to_string());
+        if error.error_code() == Some(arkret_wire::ErrorCode::Unsupported) {
+            return crate::app_error!(Unsupported, error.to_string());
         }
         schema_error(format!("invalid key backup: {error}"))
     })?;
@@ -119,9 +119,6 @@ pub(super) fn validate_key_backup_encryption_typed(backup: &KeyBackup) -> Result
             .with_reason_code(reason)
         })?;
     match backup.encryption.recipient_method {
-        KeyBackupRecipientMethod::RealmActorRecovery => Err(schema_error(
-            "realm_actor_recovery key backups require native Device authentication",
-        )),
         KeyBackupRecipientMethod::PassphraseKdf => {
             validate_key_backup_kdf_typed(backup)?;
             let nonce_salt = backup
@@ -318,14 +315,14 @@ pub(super) fn validate_key_backup_auth_data_typed(backup: &KeyBackup) -> Result<
 pub(super) fn validate_series_genesis_shape_typed(backup: &KeyBackup) -> Result<(), AppError> {
     if backup.supersedes_id.is_some() {
         return Err(crate::app_error!(
-            Conflict,
+            FailedPrecondition,
             "series_chain_broken: genesis envelope (series_sequence=0) must not carry `supersedes_id`",
         )
         .with_reason_code(arkret_wire::ReasonCode::SERIES_CHAIN_BROKEN));
     }
     if backup.supersedes_digest.is_some() {
         return Err(crate::app_error!(
-            Conflict,
+            FailedPrecondition,
             "series_chain_broken: genesis envelope (series_sequence=0) must not carry `supersedes_digest`",
         )
         .with_reason_code(arkret_wire::ReasonCode::SERIES_CHAIN_BROKEN));
@@ -374,10 +371,10 @@ pub(super) async fn validate_current_recovery_recipient(
     backup
         .validate_recovery_recipient(&policy, evaluated_at)
         .map_err(|error| {
-            if error.error_code() == Some(arkret_wire::ErrorCode::UnsupportedHpkeSuite) {
-                return crate::app_error!(UnsupportedHpkeSuite, error.to_string());
+            if error.error_code() == Some(arkret_wire::ErrorCode::Unsupported) {
+                return crate::app_error!(Unsupported, error.to_string());
             }
-            crate::app_error!(RecoveryPolicyMismatch, error.to_string())
+            crate::app_error!(FailedPrecondition, error.to_string())
         })
 }
 

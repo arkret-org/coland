@@ -486,9 +486,15 @@ async fn all_history_positions_are_admitted_until_policy_tightens_without_rewrit
         &pool,
         ordinary_realm::next_request(
             &joined.authority_commit,
-            arkret_wire::EventKind::RealmHistoryAccess,
+            arkret_wire::EventKind::RealmSettingsUpdate,
             founder,
-            serde_json::json!({"from":"all_history_for_current_members","to":"since_join"}),
+            coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
+                &pool,
+                &joined.authority_commit,
+                "history_access",
+                serde_json::json!("since_join"),
+            )
+            .await,
             at + jiff::SignedDuration::from_millis(1),
         ),
     ))

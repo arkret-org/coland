@@ -27,8 +27,7 @@ use arkret_identity::principal_control::{
 use arkret_models_crypto::{
     BackupActiveSeriesPointer, HighRiskAuthorityProof, HighRiskDeviceQuorumSignature,
     HighRiskTrustedRecoveryServiceProofBody, KeysBackupsDeleteChallenge,
-    KeysBackupsDeleteRequestBody, KeysBackupsIssueDeleteChallengeRequestBody, RecoveryMethod,
-    RecoveryPolicy,
+    KeysBackupsIssueDeleteChallengeRequestBody, RecoveryMethod, RecoveryPolicy,
 };
 use arkret_signatures::{PublicKeyMaterial, verify_ed25519_raw_transcript_signature};
 use arkret_wire::{
@@ -175,6 +174,7 @@ pub(super) async fn issue_key_backup_delete_challenge(
         active_series_id,
         series_pointer_revision,
         series_tail_mutation_revision,
+        ..
     } = basis.state.secret_storage
     else {
         return Err(super::unlock::backup_revision_stale(
@@ -271,11 +271,11 @@ async fn require_owned_backup(
 /// `HighRiskAuthorityProof` is closed over the four registered online branches
 /// (`recovery_unlock`, `device_quorum`, `did_root`, `trusted_recovery_service`);
 /// an ordinary single current-device proof is never accepted here.
-pub(super) fn require_high_risk_delete_proof(
-    body: &KeysBackupsDeleteRequestBody,
-) -> Result<(), AppError> {
-    body.validate()
-        .map_err(|error| AppError::schema_violation(error.to_string()))
+pub(super) struct PackageErase {
+    pub request_id: arkret_wire::RequestId,
+    pub challenge_token: Base64UrlString,
+    pub reason: Option<arkret_wire::AuditReasonText>,
+    pub proof: HighRiskAuthorityProof,
 }
 
 /// The verified challenge an erase command is authorized against.
@@ -293,7 +293,7 @@ pub(super) struct AuthorizedKeyBackupDelete {
 /// not burn the challenge. See [`consume_key_backup_delete_challenge`].
 pub(super) async fn authorize_key_backup_delete(
     state: &AppState,
-    body: &KeysBackupsDeleteRequestBody,
+    body: &PackageErase,
     backup_id: &str,
     actor_id: &str,
     initiating_session_device_id: &str,
@@ -364,13 +364,10 @@ pub(super) async fn authorize_key_backup_delete(
         .ok_or_else(|| {
             super::unlock::backup_revision_stale("confirmed PCR pointer basis is absent")
         })?;
-    let frozen_pointer = BackupActiveSeriesPointer::Active {
-        active_series_id: challenge.active_series_id.clone(),
-        series_pointer_revision: challenge.series_pointer_revision,
-        series_tail_mutation_revision: challenge.series_tail_mutation_revision,
-    };
+    let frozen_pointer = current_basis.state.secret_storage;
     if current_basis.committed_ref.commit_id != challenge.root_authority_commit_ref
-        || current_basis.state.secret_storage != frozen_pointer
+        || !matches!(&frozen_pointer, BackupActiveSeriesPointer::Active {active_series_id, series_pointer_revision,series_tail_mutation_revision,..}
+ if active_series_id==&challenge.active_series_id && *series_pointer_revision==challenge.series_pointer_revision && *series_tail_mutation_revision==challenge.series_tail_mutation_revision)
     {
         return Err(super::unlock::backup_revision_stale(
             "backup pointer or series tail changed",
@@ -445,7 +442,7 @@ pub(super) async fn consume_key_backup_delete_challenge(
 /// path/tail binding, audience, and service identity.
 async fn load_valid_challenge(
     state: &AppState,
-    body: &KeysBackupsDeleteRequestBody,
+    body: &PackageErase,
     backup_id: &str,
     actor_id: &str,
     now: Timestamp,
@@ -523,11 +520,6 @@ fn verify_delete_leaf_proof(
     proof: &PayloadProof,
     verifying_key: &VerifyingKey,
 ) -> Result<(), AppError> {
-    if proof.jws.is_some() {
-        return Err(AppError::schema_violation(
-            "Ed25519 key backup delete proof must carry bare signature without jws",
-        ));
-    }
     let Some(signature) = proof.signature.as_deref() else {
         return Err(AppError::schema_violation(
             "key backup delete proof signature is missing",
@@ -1334,7 +1326,6 @@ mod high_risk_online_delete_tests {
             audience: None,
             proof_purpose: None,
             signature: Some(signature),
-            jws: None,
         }
     }
 
@@ -1423,7 +1414,6 @@ mod high_risk_online_delete_tests {
                     audience: None,
                     proof_purpose: None,
                     signature: Some(arkret_canonical::base64url_encode([0u8; 64])),
-                    jws: None,
                 },
             });
         let transcript =

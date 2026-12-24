@@ -67,7 +67,6 @@ pub fn read_request(bytes: &[u8]) -> ServiceResult<EventAdmissionSubmission> {
         .map_err(invalid)?
         != arkret_wire::GenesisGovernance::Organization
         || request.mls_group_state_material.is_some()
-        || request.content_backup_sources.is_some()
         || request.producer_agent_evidence.is_some()
         || request.successor_device_evidence.is_some()
     {
@@ -178,7 +177,6 @@ pub async fn fresh_request(
     };
     let mut request = PeerAuthorityForwardEventRequestBody::new(
         original.clone(),
-        None,
         None,
         evidence,
         service_resolutions,

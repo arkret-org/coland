@@ -349,7 +349,6 @@ fn forward_with_material(
         branch: AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(event.clone()),
         mls_group_state_material: material,
-        content_backup_sources: None,
         service_resolutions: Vec::new(),
         producer_device_evidence: None,
         producer_agent_evidence: None,
@@ -940,7 +939,7 @@ fn forwarding_device_refusal_precedes_the_local_queue_write() {
 
         // The route-level forwarding function must run the PCR device gate
         // before it queues the Event. This unknown generation exercises the
-        // same preflight boundary used by revoked, pending and fenced devices.
+        // same preflight boundary used by revoked and fenced devices.
         let refused = coland_http::test_forward_self_event(
             &forwarder,
             &DidCoreId::new("ak:did_core:web:governance.example").unwrap(),
@@ -1479,7 +1478,6 @@ fn governance_admit_authority_forward_verifies_producer_agent_evidence_before_re
             branch: AuthorityForwardBranch::AuthorityForward,
             event_submission: EventAdmissionSubmission::new(event.clone()),
             mls_group_state_material: None,
-            content_backup_sources: None,
             service_resolutions: Vec::new(),
             producer_device_evidence: None,
             producer_agent_evidence: Some(evidence),

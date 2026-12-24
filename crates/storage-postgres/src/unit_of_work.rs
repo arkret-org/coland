@@ -68,8 +68,7 @@ impl CapacityChange {
         let text = |key: &str| event.payload.get(key).and_then(|v| v.as_str());
         self.ordinary_growth |= !matches!(
             event.kind,
-            K::RealmArchive
-                | K::RealmFreeze
+            K::RealmLifecycleSet
                 | K::Redaction
                 | K::MessageRedact
                 | K::RelationTombstone
@@ -178,7 +177,7 @@ fn measured_weight(
             return Err(conflict("state_entry_limit_exceeded"));
         }
         match selector {
-            S::RealmArchive | S::RealmFreeze | S::RealmTombstone if !private => continue,
+            S::RealmLifecycle | S::RealmTombstone if !private => continue,
             S::CallState { call_id }
             | S::CallModeration { call_id }
             | S::CallRoster { call_id }
@@ -245,8 +244,6 @@ mod snapshot_capacity_tests {
         };
         let created_at = arkret_canonical::Timestamp::from_parts(1_800_000_000, 0).unwrap();
         arkret_wire::RealmStateSnapshot {
-            purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
-            history_basis: None,
             snapshot_id: arkret_wire::RealmSnapshotId::from_digest([2; 32]),
             realm_id,
             governance_generation: 0,
@@ -1010,20 +1007,7 @@ async fn commit_one_inner(
         return Ok(());
     }
 
-    let compensation = arkret_models_kernel::authority_commit::uses_compensation_delegation(event);
-    let prepared_human = if compensation {
-        let Some(arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(fact)) = &request.authority_commit.producer_signer_fact else {
-            return Err(PersistenceError::Conflict("membership_compensation_conflict: missing private admission".into()).into());
-        };
-        crate::authority_commit::membership_compensation::require_private_opening(
-            conn,
-            event,
-            &request.authority_commit.commit,
-            fact,
-        )
-        .await?;
-        None
-    } else if let Some(retained) = &request.forwarded_producer_evidence {
+    let prepared_human = if let Some(retained) = &request.forwarded_producer_evidence {
         let attestation = &retained.evidence.endpoint_liveness_attestation;
         let source = &retained.evidence.event_authorization;
         if crate::authority_commit::is_exact_accepted_event_replay(
@@ -1294,7 +1278,11 @@ async fn commit_one_inner(
             )
             .await?;
         }
-    } else if event.applet_id.is_some() {
+    } else if event.applet_id.is_some()
+        && !(crate::realm_actor_governance::targets_applet(event)
+            && (request.self_producer_guard.is_some()
+                || request.forwarded_producer_evidence.is_some()))
+    {
         return Err(PersistenceError::Conflict(
             "failed_precondition: Applet Event requires its exact accepted producer guard"
                 .to_owned(),

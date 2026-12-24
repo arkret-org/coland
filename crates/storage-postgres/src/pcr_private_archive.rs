@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest;
+use arkret_models_kernel::authority_commit::PrivateHandoffManifest;
 use arkret_wire::{AccountId, ActorId, Hash, RealmId};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
@@ -57,7 +57,11 @@ const TABLES: &[(&str, &str)] = &[
         "pcr_device_authorization_current_states",
         "t.realm_id=v.realm_id",
     ),
-    ("pcr_device_revocation_proposals", "t.realm_id=v.realm_id"),
+    ("pcr_device_revocations", "t.realm_id=v.realm_id"),
+    ("device_revoke_approvals", "t.realm_id=v.realm_id"),
+    ("secret_storage_rotation_needed", "t.realm_id=v.realm_id"),
+    ("superseded_secret_storage", "t.realm_id=v.realm_id"),
+    ("secret_storage_erase_receipts", "t.realm_id=v.realm_id"),
     ("actor_profile_current_states", "t.realm_id=v.realm_id"),
     (
         "actor_profile_result_versions",
@@ -259,7 +263,7 @@ impl PgAuthorityCommitStore {
     pub async fn export_pcr_private_state(
         &self,
         holder: &AccountId,
-    ) -> PersistenceResult<(ManagementPrivateHandoffManifest, Vec<u8>)> {
+    ) -> PersistenceResult<(PrivateHandoffManifest, Vec<u8>)> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             let cut = crate::pcr_private_authority::lock_frozen_holder(conn, holder).await?;
@@ -269,7 +273,7 @@ impl PgAuthorityCommitStore {
             let final_stream_heads_digest =
                 Hash::new(arkret_canonical::canonical_sha256(&[cut.head]).map_err(invalid)?)
                     .map_err(invalid)?;
-            let manifest = ManagementPrivateHandoffManifest {
+            let manifest = PrivateHandoffManifest {
                 realm_id: cut.realm_id,
                 governance_generation: cut.generation,
                 final_stream_heads_digest,
@@ -287,7 +291,7 @@ impl PgAuthorityCommitStore {
     /// unrelated holders, authentication sessions, or local surrogate identities.
     pub async fn import_pcr_private_state(
         &self,
-        manifest: &ManagementPrivateHandoffManifest,
+        manifest: &PrivateHandoffManifest,
         bytes: &[u8],
     ) -> PersistenceResult<()> {
         manifest.validate().map_err(invalid)?;

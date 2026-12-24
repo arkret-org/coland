@@ -234,19 +234,6 @@ pub struct CurrentRealmAuthority {
     pub last_handoff_ref: Option<arkret_wire::RealmAuthorityHandoffId>,
 }
 
-/// Public material obtained by the owning Station through the registered
-/// member read and a fully verified Realm authority bundle. This internal
-/// input carries no membership, private MLS state or root custody authority;
-/// the source transaction rechecks every selector against its locked cut.
-#[derive(Clone, Debug)]
-pub struct ContentBackupSourcePublicEvidence {
-    pub expected_authority: CurrentRealmAuthority,
-    pub group: arkret_wire::MlsGroupValue,
-    pub realm_declaration: Event,
-    pub request:
-        arkret_models_kernel::mls_group_state_material::MlsMemberGroupStateMaterialReadRequestBody,
-    pub material: arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialResponseBody,
-}
 
 /// The accepted lifecycle roster of one Realm held by this Station
 /// (`realm-read-operations.schema.json#/$defs/realm_lifecycle_view`).
@@ -262,8 +249,6 @@ pub struct AcceptedRealmRoster {
 pub struct RealmStateSnapshotMaterial {
     pub realm_id: arkret_wire::RealmId,
     pub governance_generation: u64,
-    pub purpose: arkret_wire::RealmSnapshotPurpose,
-    pub history_basis: Option<arkret_wire::RealmSnapshotHistoryBasis>,
     pub visible_stream_heads: Vec<arkret_wire::CommitStreamHead>,
     pub current_state_entries: Vec<arkret_wire::CurrentState>,
     pub retention_and_history_floor: arkret_wire::RetentionAndHistoryFloor,
@@ -290,36 +275,9 @@ impl DirectConversationReplicaCut {
     }
 }
 
-/// Signs the exact material proved at an issuance cut. It runs inside that
-/// cut, so it must be synchronous and must not read other state.
-pub enum MembershipCompensationExecutorSource {
-    Station(Box<arkret_models_identity::AuthenticatedServiceResolution>),
-}
 
-pub type SidecarAudienceSigner<'a> = &'a (
-        dyn Fn(
-    arkret_models_collaboration::sidecar::SidecarAudienceUnsigned,
-) -> PersistenceResult<arkret_models_collaboration::sidecar::SidecarAudienceState>
-            + Send
-            + Sync
-    );
 
-pub type MembershipCompensationSigner<'a> = &'a (
-        dyn Fn(
-    &CurrentRealmAuthority,
-    Option<&arkret_wire::CommitStreamHead>,
-    &arkret_models_kernel::authority_commit::HistoricalProducerSignerFact,
-    Timestamp,
-) -> PersistenceResult<StreamCommit>
-            + Send
-            + Sync
-    );
 
-#[derive(Clone, Debug)]
-pub struct MembershipCompensationActivation {
-    pub join: CommittedEventRecord,
-    pub grant: arkret_wire::MlsJoinKeypackageGrant,
-}
 
 pub type RealmStateSnapshotSigner<'a> = &'a (
         dyn Fn(&RealmStateSnapshotMaterial) -> PersistenceResult<RealmStateSnapshot> + Send + Sync
@@ -357,8 +315,6 @@ pub struct AccountRealmWindowRequest {
 /// Process-local publication coordinates recorded by the owner window producer.
 #[derive(Clone, Debug)]
 pub struct OwnerSidecarWindowPublication {
-    /// Single-stream audience frozen with this window, absent for history-only access.
-    pub audience_state: Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>,
     pub account: arkret_wire::AccountId,
     pub realm: arkret_wire::RealmId,
     pub cursor: String,
@@ -371,18 +327,13 @@ pub struct OwnerSidecarWindowPublication {
     )>,
 }
 
-/// One frozen, fully delivered stream window and its committed rows.
-///
-/// A non-preview `window_start_basis` names an exact snapshot already
-/// issued to the Account, and the freeze reserved it for the window's
-/// consumable period. Without such a reservation a limited window is
-/// `preview_only` and carries no basis.
+/// Bounded history and independently complete current state at one verified cut.
 #[derive(Clone, Debug)]
 pub struct AccountRealmWindow {
     pub owner_publication: Option<OwnerSidecarWindowPublication>,
     pub governance_generation: u64,
     /// The first selected stream's window. Kept separate from siblings so
-    /// existing single-stream consumers can inspect its exact basis.
+    /// single-stream consumers can inspect its exact interval.
     pub window: arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow,
     pub additional_windows:
         Vec<arkret_models_collaboration::sync_frames::account_sync::RealmStreamWindow>,
@@ -396,28 +347,12 @@ pub struct AccountRealmWindow {
     pub current_state_entries: Vec<arkret_wire::CurrentState>,
 }
 
-/// An issued snapshot without any live window reservation stays archived at
-/// least this long after issuance, the same span as an Account sync
-/// snapshot reservation (0441), before retention may reclaim it.
-pub const UNRESERVED_ISSUED_SNAPSHOT_RETENTION_MS: i64 = 3_660_000;
-
-/// Longest consumable period a window reservation may claim: the Account
-/// stream cursor that carries the window never lives longer.
-pub const MAX_ACCOUNT_WINDOW_RESERVATION_MS: i64 = 3_600_000;
-
-/// Issued snapshots of one Account and signed coverage (full Realm or one
-/// history target stream) that no live window reservation
-/// names are kept to the newest this many (0441). Issuing a further one
-/// reclaims the oldest; a head whose issuance was reclaimed backs no later
-/// window basis, so that window is `preview_only`.
-pub const MAX_UNRESERVED_ISSUED_SNAPSHOTS_PER_ACCOUNT_COVERAGE: i64 = 8;
-
-/// Live window reservations one Account may hold on one stream (0441). At
-/// the cap a newly frozen limited window names no basis and is
-/// `preview_only`; a reservation is never evicted before its deadline.
-/// Together with the unreserved cap this bounds the signed objects kept for
-/// each Account history stream to 40 within the reservation lifetime.
-pub const MAX_LIVE_WINDOW_RESERVATIONS_PER_ACCOUNT_STREAM: i64 = 32;
+/// Current snapshot cache retention, independently of history pagination.
+pub const ISSUED_SNAPSHOT_RETENTION_MS: i64 = 3_660_000;
+/// Maximum lifetime of the Account cursor carrying a frozen window.
+pub const MAX_ACCOUNT_WINDOW_TTL_MS: i64 = 3_600_000;
+/// Cache bound for one Account and disclosure scope.
+pub const MAX_ISSUED_SNAPSHOTS_PER_ACCOUNT_COVERAGE: i64 = 8;
 
 /// Maximum canonical manifest bytes. Transport must also bound the full response.
 pub const MAX_INLINE_REALM_STATE_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
@@ -448,20 +383,12 @@ pub fn signed_snapshot_matches_material(
             .first()
             .and_then(|head| head.stream_ref.realm_id())
         && snapshot.realm_id == material.realm_id
-        && snapshot.purpose == material.purpose
-        && snapshot.history_basis == material.history_basis
         && snapshot.governance_generation == material.governance_generation
         && snapshot.visible_stream_heads == material.visible_stream_heads
         && snapshot.current_state_entries == material.current_state_entries
         && snapshot.retention_and_history_floor == material.retention_and_history_floor
 }
 
-/// Retain the original source and the exact evidence dictionary bound to its index.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct BoundContentBackupSource {
-    pub source: arkret_models_kernel::content_history::ContentBackupSource,
-    pub service_resolutions: Vec<arkret_models_identity::AuthenticatedServiceResolution>,
-}
 
 /// One transaction installed after all Event, authority and MLS checks pass.
 #[derive(Clone, Debug, PartialEq)]
@@ -471,8 +398,6 @@ pub struct AuthorityCommitTransaction {
     pub commit: StreamCommit,
     pub producer_signer_fact:
         Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
-    /// Original keeper source, privately retained with this winning original.
-    pub content_backup_source: Option<BoundContentBackupSource>,
     pub mls_state: Option<MlsStateInstallation>,
     pub welcomes: Vec<VerifiedMlsWelcome>,
     /// Service-configured maximum outstanding deliveries for each exact
@@ -506,10 +431,6 @@ pub enum RealmActorMaterialCaller {
     },
     Account {
         account_id: arkret_wire::AccountId,
-        expires_at: Timestamp,
-    },
-    Control {
-        authority: AppletControlCarrier,
         expires_at: Timestamp,
     },
     Service {
@@ -1996,9 +1917,6 @@ pub enum HumanPcrHistoryRead<T> {
 /// This is not a wire object or a reusable authorization assertion.
 #[derive(Clone, Debug, Default)]
 pub struct AccountContentDeliveryInput {
-    /// H-only admission hints to revalidate before dispatch.
-    pub sidecar_admissions:
-        Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
     /// Exact minimal membership rows for an Agent account-stream handoff.
     pub agent_membership_list:
         Option<Vec<arkret_models_collaboration::sync_frames::demand_sync::AccountRealmView>>,

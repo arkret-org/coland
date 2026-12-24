@@ -78,12 +78,6 @@ pub(crate) async fn admit(
         .ok_or_else(|| conflict("mls_activation_required"))?;
     let current = &group.value;
     if current.current_key_access_revision != current.covered_key_access_revision
-        || !crate::sidecar_current_states::confirmed_audience(
-            conn,
-            &cut,
-            &current.genesis_event_ref,
-        )
-        .await?
         || !crate::sidecar_mls_readiness::tree_authorized_in_connection(
             conn,
             &cut,

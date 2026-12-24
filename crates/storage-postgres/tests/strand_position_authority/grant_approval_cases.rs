@@ -668,6 +668,7 @@ fn ordinary_command_payload(
     message: &arkret_wire::MessageId,
     realm: &arkret_wire::RealmId,
     strand: &arkret_wire::StrandId,
+    basis: &coland_storage::AuthorityCommitTransaction,
 ) -> Value {
     match kind {
         arkret_wire::EventKind::ReactionAdd => json!({"target_ref":message,"key":"+1"}),
@@ -675,10 +676,13 @@ fn ordinary_command_payload(
             json!({"creation_context":{"created_by":original.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(original.created_at),"strand_id":original.payload["strand_id"]},"message_id":message,"content":{"kind":"ak.content.text","body":"approved edit","format":"plain"}})
         }
         arkret_wire::EventKind::MessageRedact => json!({"message_id":message}),
-        arkret_wire::EventKind::RealmDefaultStrandSet => {
-            json!({"realm_id":realm,"strand_id":strand,"expected_default_strand_id":strand})
+        arkret_wire::EventKind::RealmSettingsUpdate => {
+            ordinary_realm::settings_update(basis, "default_strand_id", json!(strand))
         }
-        arkret_wire::EventKind::RealmArchive | arkret_wire::EventKind::RealmRestore => json!({}),
+        arkret_wire::EventKind::RealmLifecycleSet => {
+            let reopen = basis.event.kind == arkret_wire::EventKind::RealmLifecycleSet;
+            json!({"expected_commit_id":reopen.then_some(&basis.commit.commit_id),"archived":!reopen,"frozen":false})
+        }
         _ => unreachable!(),
     }
 }
@@ -782,6 +786,7 @@ async fn ordinary_writer_approval_transaction(
                 &message_id,
                 &realm,
                 &setup.opened.strand_id,
+                &setup.opened.head.authority_commit,
             ),
             at,
         ),
@@ -818,19 +823,17 @@ async fn ordinary_writer_approval_transaction(
         );
         assert_eq!(ordinary_writer_counts(&pool, &realm).await, before);
     }
-    if kind != arkret_wire::EventKind::RealmArchive {
+    if kind != arkret_wire::EventKind::RealmLifecycleSet {
         let absent = arkret_wire::MessageId::from_event_id(&head.event.event_id);
 
-        let mut bad_payload = ordinary_command_payload(
+        let bad_payload = ordinary_command_payload(
             &original,
             kind.clone(),
             &absent,
             &realm,
             &arkret_wire::StrandId::from_event_id(&head.event.event_id),
+            &setup.opened.head.authority_commit,
         );
-        if kind == arkret_wire::EventKind::RealmDefaultStrandSet {
-            bad_payload["expected_default_strand_id"] = json!(setup.opened.strand_id);
-        }
         let bad_target = Box::pin(ordinary_realm::source_request(
             &pool,
             next_request(&head, kind.clone(), &founder(), bad_payload, at),
@@ -867,11 +870,7 @@ async fn ordinary_writer_approval_transaction(
         &pool,
         next_request(
             &command.authority_commit,
-            if kind == arkret_wire::EventKind::RealmArchive {
-                arkret_wire::EventKind::RealmRestore
-            } else {
-                kind.clone()
-            },
+            kind.clone(),
             &founder(),
             ordinary_command_payload(
                 &original,
@@ -879,6 +878,7 @@ async fn ordinary_writer_approval_transaction(
                 &message_id,
                 &realm,
                 &setup.opened.strand_id,
+                &command.authority_commit,
             ),
             at + jiff::SignedDuration::from_secs(1),
         ),
@@ -909,7 +909,7 @@ async fn an_unproved_allow_approval_does_not_block_an_independent_owner_path() {
 #[tokio::test]
 async fn default_strand_pointer_consumes_both_layers_and_rolls_back_bad_target() {
     Box::pin(ordinary_writer_approval_transaction(
-        arkret_wire::EventKind::RealmDefaultStrandSet,
+        arkret_wire::EventKind::RealmSettingsUpdate,
         CapabilityActionId::RealmDefaultStrandSet,
         false,
     ))
@@ -919,7 +919,7 @@ async fn default_strand_pointer_consumes_both_layers_and_rolls_back_bad_target()
 #[tokio::test]
 async fn realm_archive_and_restore_consume_exact_action_approvals() {
     Box::pin(ordinary_writer_approval_transaction(
-        arkret_wire::EventKind::RealmArchive,
+        arkret_wire::EventKind::RealmLifecycleSet,
         CapabilityActionId::RealmArchive,
         false,
     ))

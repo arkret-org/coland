@@ -1,5 +1,4 @@
 //! Prove that a frozen predecessor was superseded in the same native PCR.
-use std::collections::BTreeMap;
 
 use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_crypto::ContentEndpoint;
@@ -64,7 +63,7 @@ pub(super) async fn verify(
         return Err(invalid("accepted chain lacks a boundary"));
     }
     let mut generation = None;
-    let mut descendants = BTreeMap::<EventId, String>::new();
+
     for id in events {
         let (event, commit) = content_recovery_source::original(conn, &id, realm).await?;
         let cut = CommittedEventRef {
@@ -84,12 +83,11 @@ pub(super) async fn verify(
             EndpointId::Device { .. } => {
                 let payload = event.as_device_authorize().map_err(invalid)?;
                 let device = payload.device_id.clone();
-                let authorization =
-                    crate::pcr_device_revocation_proposals::DeviceAuthorizationAtCut {
-                        event_id: id.clone(),
-                        source_commit_id: cut.commit_id.clone(),
-                        payload,
-                    };
+                let authorization = crate::pcr_device_revocations::DeviceAuthorizationAtCut {
+                    event_id: id.clone(),
+                    source_commit_id: cut.commit_id.clone(),
+                    payload,
+                };
                 let (before, verified) = content_recovery_source::archived_completion(
                     conn,
                     account,
@@ -108,20 +106,10 @@ pub(super) async fn verify(
             }
             EndpointId::AgentRuntime { .. } => {
                 let (endpoint, _) = agent_recovery_episode::endpoint(&event)?;
-                let key = event.as_agent_key_authorize().map_err(invalid)?;
+                event.as_agent_key_authorize().map_err(invalid)?;
                 agent_recovery_episode::accepted_authorization(conn, &event).await?;
-                if id == prior_cut.event_id
-                    || key.supersedes.iter().any(|prior| {
-                        descendants
-                            .get(&prior.authorized_event_ref)
-                            .is_some_and(|key| key == prior.key_id.as_str())
-                    })
-                {
-                    descendants.insert(id.clone(), key.key_id.as_str().to_owned());
-                }
-                if id == parent_cut.event_id && !descendants.contains_key(&id) {
-                    return Err(invalid("parent does not supersede the predecessor"));
-                }
+                // Accepted authorizations replace all earlier active keys at the locked control
+                // revision.
                 endpoint
             }
         };

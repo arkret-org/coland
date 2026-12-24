@@ -656,7 +656,6 @@ pub fn stored_identity_for_inception(
             audience: None,
             proof_purpose: None,
             signature: Some(arkret_canonical::base64url::base64url_encode([0_u8; 64])),
-            jws: None,
         },
     };
     receipt.registration_receipt_id = receipt
@@ -814,29 +813,22 @@ pub async fn native_control_source_footprint(
 
 /// Supply the authenticated Account Authority input to the persistence tests.
 /// Production ingress resolves and verifies this assertion key before storage.
-pub fn approve_test_rotation(
-    request: arkret_models_crypto::SecurityRotationTransactionCreateRequestBody,
-) -> arkret_models_crypto::SecurityRotationTransactionCreateRequestBody {
+pub fn approve_device_revoke(account: &arkret_wire::AccountId, authorizer: &arkret_wire::DeviceId, event: &arkret_wire::Event) -> arkret_wire::DeviceRevokeApproval {
     use ed25519_dalek::Signer as _;
-    let draft = request.approval_request(1).unwrap();
-    let issuer = request.account_id.station_id.clone();
+    let issuer = account.station_id.clone();
     let issued_at =
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let mut approval = arkret_models_crypto::SecurityRotationAaApproval {
+    let mut approval = arkret_wire::DeviceRevokeApproval {
         issuer_id: issuer.clone(),
         station_id: issuer.clone(),
-        account_id: request.account_id.clone(),
-        authorizing_device_id: request.authorizing_device_id.clone(),
+        account_id: account.clone(),
+        authorizing_device_id: authorizer.clone(),
         device_generation: 1,
-        transaction_id: request.transaction_id.clone(),
-        prepared_plan_digest: draft.prepared_plan_digest().clone(),
-        request_intent_digest: draft.derive_request_intent_digest(&issuer).unwrap(),
-        purpose: draft.purpose(),
-        execution_window_expires_at: None,
+        revoke_event_id: event.event_id.clone(),
         issued_at,
         expires_at: issued_at + jiff::SignedDuration::from_mins(5),
         verification_method: arkret_wire::DidUrl::new(format!(
-            "did:{}#rotation-authority",
+            "did:{}#revoke-authority",
             issuer.as_str().strip_prefix("ak:did_core:").unwrap()
         ))
         .unwrap(),
@@ -851,5 +843,5 @@ pub fn approve_test_rotation(
     key.verifying_key()
         .verify_strict(&approval.signing_bytes().unwrap(), &signature)
         .unwrap();
-    request.with_aa_rotation_approval(approval).unwrap()
+    approval
 }

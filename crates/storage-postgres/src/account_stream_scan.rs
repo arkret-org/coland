@@ -253,8 +253,8 @@ async fn realm_history_access(
     realm_id: &arkret_wire::RealmId,
 ) -> PersistenceResult<Option<String>> {
     Ok(sql_query(
-        "SELECT value FROM realm_bootstrap_current_states \
-         WHERE realm_id=$1 AND state_family='realm_history_access'",
+        "SELECT value->'history_access' AS value FROM realm_bootstrap_current_states \
+         WHERE realm_id=$1 AND state_family='realm_settings'",
     )
     .bind::<Text, _>(realm_id.as_str())
     .get_result::<ValueRow>(&mut *conn)
@@ -769,7 +769,7 @@ async fn installed_opening_floor(
               AND a.anchor_stream_position >= $5 AND a.anchor_commit_id IS NOT NULL
               AND s.snapshot_json->>'snapshot_id'=s.snapshot_id
               AND s.snapshot_json->>'realm_id'=$1
-              AND s.snapshot_json->>'snapshot_kind'='full_recovery'
+
               AND s.snapshot_json->>'governance_generation'=g.generation::text
               AND s.snapshot_json#>>'{retention_and_history_floor,history_access}'='all_history_for_current_members'
               AND s.snapshot_json#>'{retention_and_history_floor,stream_floors}' @>
@@ -1036,8 +1036,8 @@ async fn peer_holds_full_event(
     let event = &row.event;
     if crate::realm_fanout::plaintext_message(event) {
         let services = sql_query(
-            "SELECT value FROM realm_bootstrap_current_states \
-             WHERE realm_id=$1 AND state_family='realm_plaintext_visible_services'",
+            "SELECT value->'plaintext_visible_services' AS value FROM realm_bootstrap_current_states \
+             WHERE realm_id=$1 AND state_family='realm_settings'",
         )
         .bind::<Text, _>(
             event

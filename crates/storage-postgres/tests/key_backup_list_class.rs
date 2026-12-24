@@ -352,7 +352,7 @@ async fn initial_schema_rejects_every_other_backup_class() {
         "schema": "ak.schema.key_backup_active_series.v1",
         "actor_id": actor,
         "backup_kind": "mls_history",
-        "series_pointer_revision": "1"
+        "expected_commit_id":null, "series_pointer_revision": "1"
     }))
     .execute(&mut conn)
     .await

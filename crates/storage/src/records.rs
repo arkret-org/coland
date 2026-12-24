@@ -219,84 +219,16 @@ pub struct SecurityTransactionRecord {
 }
 
 impl SecurityTransactionRecord {
-    /// Rotation is the only mutable, multi-step transaction branch.
-    pub fn rotation(
-        &self,
-    ) -> crate::PersistenceResult<&arkret_models_crypto::SecurityRotationTransaction> {
-        match &self.resource {
-            arkret_models_crypto::SecurityTransaction::SecurityRotation(rotation) => Ok(rotation),
-            arkret_models_crypto::SecurityTransaction::Recovery(_) => {
-                Err(crate::PersistenceError::Conflict(
-                    "completed Recovery has no rotation steps or mutable plan".to_owned(),
-                ))
-            }
-        }
-    }
-
-    pub fn rotation_mut(
-        &mut self,
-    ) -> crate::PersistenceResult<&mut arkret_models_crypto::SecurityRotationTransaction> {
-        match &mut self.resource {
-            arkret_models_crypto::SecurityTransaction::SecurityRotation(rotation) => Ok(rotation),
-            arkret_models_crypto::SecurityTransaction::Recovery(_) => {
-                Err(crate::PersistenceError::Conflict(
-                    "completed Recovery has no rotation steps or mutable plan".to_owned(),
-                ))
-            }
-        }
-    }
 
     pub fn recovery(
         &self,
     ) -> crate::PersistenceResult<&arkret_models_crypto::RecoveryTransactionCompletion> {
         match &self.resource {
             arkret_models_crypto::SecurityTransaction::Recovery(completion) => Ok(completion),
-            arkret_models_crypto::SecurityTransaction::SecurityRotation(_) => {
-                Err(crate::PersistenceError::Conflict(
-                    "transaction is not a completed Recovery".to_owned(),
-                ))
-            }
         }
     }
 }
 
-/// First durable request bytes for one security-transaction step.
-///
-/// This record is committed before any participant side effect. Replays must
-/// present byte-identical input even when the participant accepted the first
-/// attempt but its response was lost.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SecurityTransactionStepAttemptRecord {
-    pub transaction_id: String,
-    pub step: arkret_models_crypto::SecurityTransactionStep,
-    pub canonical_request: Vec<u8>,
-}
-
-/// First durable response for one accepted security-transaction step.
-///
-/// This is deliberately separate from the public transaction resource:
-/// `accepted_steps` exposes only stable refs/digests, while response-loss
-/// replay needs the exact canonical request and first response bytes/value.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SecurityTransactionStepOutcomeRecord {
-    pub transaction_id: String,
-    pub step: arkret_models_crypto::SecurityTransactionStep,
-    pub canonical_request: Vec<u8>,
-    pub response: Value,
-    pub participant_outcome: Option<Value>,
-}
-
-/// Durable monotonic progress for one transaction-bound backup-series erase.
-///
-/// The first canonical request is immutable. `outcome` may advance only by
-/// moving planned objects from `remaining_backups` to `erased_backups`; an
-/// erased object can never reappear after a retry or restart.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BackupSeriesEraseProgressRecord {
-    pub transaction_id: String,
-    pub canonical_request: Vec<u8>,
-    pub outcome: crate::BackupSeriesEraseOutcome,
-}
 
 /// A revoked cursor authority recorded by `ak.self.account.command.revoke_cursor.v1`.
 ///
@@ -399,11 +331,11 @@ pub struct RealmMetaRecord {
     /// Current one-way history policy: `all_history_for_current_members` may
     /// tighten to `since_join`; widening is permanently forbidden.
     pub history_access: String,
-    /// Effective `ak.realm.preview_policy.value` plus its canonical digest.
+    /// Effective `settings.preview_policy` plus its canonical digest.
     /// Directory/object preview must fail closed when this is missing.
     pub preview_policy: Option<Value>,
     pub preview_policy_digest: Option<String>,
-    /// Effective `ak.realm.asset_privacy_policy.value` plus its canonical
+    /// Effective `settings.asset_privacy_policy` plus its canonical
     /// digest. Blob presign/download re-checks this at response time.
     pub asset_privacy_policy: Option<Value>,
     pub asset_privacy_policy_digest: Option<String>,
@@ -632,7 +564,6 @@ pub enum DeviceMessageBatchCommitOutcome {
         message_key: String,
     },
     SnapshotConflict,
-    DeviceRevocationPending,
     DeviceRevoked,
     /// The sending Agent endpoint is no longer the Agent's active current key.
     SenderAgentUnauthorized,

@@ -136,27 +136,40 @@ async fn permanently_invalidated(
             AND a.envelope#>>'{payload,agent_id}'=$2 AND a.envelope#>>'{payload,verification_method}'=$3
             AND b.state='committed' AND b.envelope#>>'{payload,agent_id}'=$2 AND
             ((b.kind='ak.agent.key.revoke' AND b.envelope#>>'{payload,key_id}'=a.envelope#>>'{payload,key_id}')
-             OR (b.kind='ak.agent.key.authorize' AND b.envelope#>'{payload,supersedes}' @> $4))) AS present")
+             OR (b.kind='ak.agent.key.authorize' AND b.envelope#>>'{payload,expected_control_commit_id}' IS NOT NULL))) AS present")
             .bind::<Binary,_>(proof.authorization_event_ref.token_bytes().to_vec())
             .bind::<Text,_>(proof.actor_id.require_signing_principal_id()?.as_str()).bind::<Text,_>(verification_method.as_str())
-            .bind::<Jsonb,_>(serde_json::json!([{"authorized_event_id":proof.authorization_event_ref}]))
             .get_result::<Presence>(&mut *conn).await.map_err(PersistenceError::database)?;
         if ended.present {
             return Ok(true);
         }
     }
-    // An accepted Realm Device revoke records the precise authorization it ended.
-    // A pending or rejected proposal can still leave this same instance usable.
+    // An accepted replacement roster ends the old authorization instance.
+    // A pause alone is reversible and is not evidence of final rejection.
     if let (Some(subject), arkret_wire::EndpointId::Device { device_id }) =
         (proof.actor_id.as_realm_actor_id(), &proof.endpoint)
     {
-        let revoked = sql_query("SELECT EXISTS(SELECT 1 FROM realm_actor_device_revoke_results
-            WHERE realm_id=$1 AND actor_id=$2 AND command_result='accepted' AND
-            result_json->>'device_id'=$3 AND result_json#>>'{authorization_ref,event_id}'=$4) AS present")
-            .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(serde_json::json!(proof.actor_id))
-            .bind::<Text,_>(device_id.as_str()).bind::<Text,_>(proof.authorization_event_ref.as_str())
+        let ended = sql_query("SELECT EXISTS(
+            SELECT 1 FROM canonical_events a JOIN stream_commits ca ON ca.event_pk=a.pk
+            JOIN stream_commits cb ON cb.stream_key=ca.stream_key AND cb.stream_position>ca.stream_position
+            JOIN canonical_events b ON b.pk=cb.event_pk
+            WHERE a.id=$1 AND ca.realm_id=$2 AND ca.stream_ref->>'kind'='realm_control'
+            AND a.state='committed' AND b.state='committed'
+            AND ((a.kind='ak.realm.actor.create' AND a.envelope->>'event_id'=$3)
+              OR (a.kind='ak.realm.actor.update' AND a.envelope#>>'{payload,bot_id}'=$4))
+            AND a.envelope#>'{payload,active_endpoint_keys}' @> $5
+            AND ((b.kind='ak.realm.actor.update' AND b.envelope#>>'{payload,bot_id}'=$4
+                  AND jsonb_typeof(b.envelope#>'{payload,active_endpoint_keys}')='array')
+              OR (b.kind='ak.realm.actor.status.set' AND b.envelope#>'{payload,target_actor_id}'=$6
+                  AND b.envelope#>>'{payload,state}'='retired'))) AS present")
+            .bind::<Binary,_>(proof.authorization_event_ref.token_bytes().to_vec())
+            .bind::<Text,_>(subject.realm_id.as_str())
+            .bind::<Text,_>(subject.bot_id.event_id().as_str())
+            .bind::<Text,_>(subject.bot_id.as_str())
+            .bind::<Jsonb,_>(serde_json::json!([{"device_id":device_id}]))
+            .bind::<Jsonb,_>(serde_json::json!(proof.actor_id))
             .get_result::<Presence>(&mut *conn).await.map_err(PersistenceError::database)?;
-        if revoked.present {
+        if ended.present {
             return Ok(true);
         }
     }

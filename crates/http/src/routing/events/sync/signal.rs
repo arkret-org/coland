@@ -421,7 +421,7 @@ async fn verify_signal_scope_authority_with_product(
         })?
         .ok_or_else(|| {
             crate::app_error!(
-                SignalClassDenied,
+                CapabilityDenied,
                 "Signal class is not eligible in this scope"
             )
         })?;
@@ -511,7 +511,7 @@ async fn resolve_local_signal_device_key(
         ));
     }
     // Current authorization includes the exact accepted Event/generation,
-    // pending revocation, and the original authorization's time window.
+    // revocation, and the original authorization's time window.
     if crate::routing::identity::device_signing::current_device_authorization(
         state,
         actor,
@@ -995,8 +995,7 @@ fn validate_signal_outer<'a>(
             "Signal requires an account-backed ordinary or Agent sender",
         ));
     }
-    if envelope.proof.jws.is_some()
-        || !envelope
+    if !envelope
             .proof
             .signature
             .as_deref()
@@ -1032,8 +1031,8 @@ fn mls_ciphersuite_is_active(canonical_id: &str) -> bool {
 fn structural_error(error: arkret_wire::WireError) -> AppError {
     let error_code = error.error_code();
     let message = error.to_string();
-    if error_code == Some(arkret_wire::ErrorCode::SignalTtlOutOfRange) {
-        return crate::app_error!(SignalTtlOutOfRange, message);
+    if error_code == Some(arkret_wire::ErrorCode::InvalidRequest) {
+        return crate::app_error!(InvalidRequest, message);
     }
     if error_code == Some(arkret_wire::ErrorCode::PayloadTooLarge) {
         return crate::app_error!(PayloadTooLarge, message);
@@ -1042,17 +1041,17 @@ fn structural_error(error: arkret_wire::WireError) -> AppError {
 }
 
 fn signal_invalid(message: impl Into<String>) -> AppError {
-    crate::app_error!(ParamInvalid, message)
+    crate::app_error!(InvalidRequest, message)
 }
 
 fn signal_proof_invalid(message: impl Into<String>) -> AppError {
-    crate::app_error!(ParamInvalid, message)
+    crate::app_error!(InvalidRequest, message)
         .with_reason_code(arkret_wire::ReasonCode::PROOF_INVALID)
 }
 
 fn signal_rail_unavailable(what: &str) -> AppError {
     crate::app_error!(
-        SignalRailUnavailable,
+        TemporarilyUnavailable,
         format!("the signal rail could not {what}"),
     )
 }
@@ -1427,7 +1426,7 @@ pub(crate) async fn admitted_signal_frame(
         let sender_actor = validate_signal_outer(source_id, &envelope)?;
         if current_actor.as_account_id() != Some(&recipient) {
             return Err(crate::app_error!(
-                SignalClassDenied,
+                CapabilityDenied,
                 "Signal recipient is no longer eligible"
             ));
         }
@@ -1446,7 +1445,7 @@ pub(crate) async fn admitted_signal_frame(
             let current = verify_signal_scope_authority(state, &envelope, sender_actor).await?;
             if !current.recipient_actors.contains(&current_actor) {
                 return Err(crate::app_error!(
-                    SignalClassDenied,
+                    CapabilityDenied,
                     "Signal recipient is no longer eligible"
                 ));
             }
@@ -1473,7 +1472,7 @@ pub(crate) async fn admitted_signal_frame(
         .await?;
         if !current.recipient_actors.contains(&current_actor) {
             return Err(crate::app_error!(
-                SignalClassDenied,
+                CapabilityDenied,
                 "Signal recipient is no longer eligible"
             ));
         }
@@ -1886,7 +1885,7 @@ mod tests {
     #[test]
     fn ttl_overrun_surfaces_the_registered_wire_code() {
         let error = structural_error(arkret_wire::WireError::ProtocolCode {
-            code: arkret_wire::ErrorCode::SignalTtlOutOfRange,
+            code: arkret_wire::ErrorCode::InvalidRequest,
             message: "signal TTL 90s exceeds the Session class ceiling of 30s".to_owned(),
         });
         assert_eq!(error.wire_code(), "signal_ttl_out_of_range");

@@ -110,7 +110,6 @@ fn committed_replication_payload() -> String {
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: None,
         signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &event_digest,
         )),

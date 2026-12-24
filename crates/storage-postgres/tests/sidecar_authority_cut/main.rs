@@ -4,8 +4,8 @@ use coland_storage_postgres::test_fixtures::device_authorization_history;
 use coland_test_support::historical_control_source;
 mod membership_provenance;
 use coland_storage_postgres::test_fixtures::{ordinary_realm, pcr_genesis};
+mod owner_only;
 mod pending_sidecar_handshake;
-mod project_resume;
 use coland_test_support::sidecar_agent;
 mod sidecar_exchange_controls;
 mod sidecar_readiness;
@@ -346,7 +346,7 @@ async fn try_submit_sidecar_mls(
 async fn pending_agent_handshake_reads(
     pool: &coland_storage_postgres::PgPool,
     principal: &std::sync::Arc<pcr_genesis::PcrGenesisFixture>,
-    head: &coland_storage::AuthorityCommitTransaction,
+    unit: ordinary_realm::PrivateUnit,
     project_parent: &coland_storage::AuthorityCommitTransaction,
     source_strand: &arkret_wire::StrandId,
     sidecar_genesis: &arkret_wire::EventId,
@@ -359,7 +359,11 @@ async fn pending_agent_handshake_reads(
 ) {
     let pool = pool.clone();
     let principal = principal.clone();
-    let head = head.clone();
+    let ordinary_realm::PrivateUnit {
+        main,
+        genesis,
+        mut group,
+    } = unit;
     let project_parent = project_parent.clone();
     let source_strand = source_strand.clone();
     let sidecar = RealmId::from_event_id(sidecar_genesis);
@@ -369,19 +373,22 @@ async fn pending_agent_handshake_reads(
     tokio::spawn(async move {
         let pool = &pool;
         let principal = &*principal;
-        let head = &head;
+        let head = &main.authority_commit;
         let sidecar = &sidecar;
         let sidecar_genesis = &sidecar_genesis;
         let agent = &agent;
         use arkret_models_crypto::MlsGovernanceBindingPayload;
-        use arkret_wire::{ActorId, StreamRef, CommittedEventView, ScopeRef};
+        use arkret_wire::{ActorId, CommittedEventView, ScopeRef, StreamRef};
         use coland_storage::{
             AccountStreamScan, MlsMemberGroupStateMaterialRead, MlsStateInstallation,
         };
 
         let controller = &principal.history.account;
         let realm = &project_parent.expected_authority.realm_id;
-        let controller_pcr = &principal.unit.transactions[0].event.require_realm_id().unwrap();
+        let controller_pcr = &principal.unit.transactions[0]
+            .event
+            .require_realm_id()
+            .unwrap();
         let at = head.commit.committed_at;
         let actor = ActorId::account(controller.clone());
         let scope = ScopeRef::Realm {
@@ -394,27 +401,9 @@ async fn pending_agent_handshake_reads(
                 .unwrap()
                 .unwrap();
             let binding = |base, previous, next| {
-                MlsGovernanceBindingPayload::sidecar(
-                    sidecar.clone(),
-                    base,
-                    previous,
-                    next,
-                    0,
-                    cut.participant_authority_digest.clone(),
-                )
-                .unwrap()
+                MlsGovernanceBindingPayload::realm(sidecar.clone(), base, previous, next, 0)
+                    .unwrap()
             };
-            let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
-                actor.clone(),
-                principal.history.founding_device_id.clone(),
-                arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
-                    ed25519_dalek::SigningKey::from_bytes(&principal.history.founding_device_signing_seed),
-                ),
-            )
-            .unwrap().with_endpoint_auth_bundle(principal.history.founding_endpoint()).unwrap();
-            let mut group = identity
-                .create_group_with_governance_binding(&scope, &binding(None, 0, 0))
-                .unwrap();
             let (info, tree) = group.public_group_state_bytes().unwrap();
             let mut tracker = arkret_mls::MlsPublicGroupTracker::from_external(
                 &info,
@@ -430,51 +419,39 @@ async fn pending_agent_handshake_reads(
                 ))
                 .unwrap()
             };
-            let authorization = principal
-                .history
-                .events
-                .iter()
-                .find(|event| event.kind == EventKind::DeviceAuthorize)
-                .unwrap();
-            let genesis_payload = serde_json::json!({
-                "cipher_suite": "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
-                "group_info_ref": blob(&info), "ratchet_tree_ref": blob(&tree),
-                "creator_leaf_authority": {
-                    "leaf_signature_key_base64url": arkret_canonical::base64url_encode(
-                        ed25519_dalek::SigningKey::from_bytes(&principal.history.founding_device_signing_seed)
-                            .verifying_key().as_bytes(),
-                    ),
-                    "endpoint": {"kind":"device", "device_id": principal.history.founding_device_id},
-                    "authorization_event_id": authorization.event_id,
-                },
-                "governance_binding": binding(None, 0, 0),
-            });
-            let make_request = |kind, payload, previous: &coland_storage::AuthorityCommitTransaction| {
-                let mut event =
-                    ordinary_realm::event_for_actor(kind, scope.clone(), actor.clone(), payload, at);
-                if event.kind == EventKind::SidecarContextAttach {
-                    event.semantic_refs = vec![arkret_wire::SemanticRef::new(
-                        sidecar_genesis.to_string(),
-                        "after",
-                    )];
-                }
-                let event = device_authorization_history::sign_event(
-                    event,
-                    principal.history.device_verification_method.clone(),
-                    principal.history.founding_device_signing_seed,
-                );
-                let mut request = ordinary_realm::request_for_event(previous, event, at);
-                request.authority_commit.commit.stream_ref = stream.clone();
-                if previous.commit.stream_ref == stream {
-                    request.authority_commit.commit.stream_position = previous.commit.stream_position + 1;
-                    request.authority_commit.commit.previous_commit_ref =
-                        Some(previous.commit.commit_id.clone());
-                } else {
-                    request.authority_commit.commit.stream_position = 0;
-                    request.authority_commit.commit.previous_commit_ref = None;
-                }
-                request
-            };
+            let make_request =
+                |kind, payload, previous: &coland_storage::AuthorityCommitTransaction| {
+                    let mut event = ordinary_realm::event_for_actor(
+                        kind,
+                        scope.clone(),
+                        actor.clone(),
+                        payload,
+                        at,
+                    );
+                    if event.kind == EventKind::SidecarContextAttach {
+                        event.semantic_refs = vec![arkret_wire::SemanticRef::new(
+                            sidecar_genesis.to_string(),
+                            "after",
+                        )];
+                    }
+                    let event = device_authorization_history::sign_event(
+                        event,
+                        principal.history.device_verification_method.clone(),
+                        principal.history.founding_device_signing_seed,
+                    );
+                    let mut request = ordinary_realm::request_for_event(previous, event, at);
+                    request.authority_commit.commit.stream_ref = stream.clone();
+                    if previous.commit.stream_ref == stream {
+                        request.authority_commit.commit.stream_position =
+                            previous.commit.stream_position + 1;
+                        request.authority_commit.commit.previous_commit_ref =
+                            Some(previous.commit.commit_id.clone());
+                    } else {
+                        request.authority_commit.commit.stream_position = 0;
+                        request.authority_commit.commit.previous_commit_ref = None;
+                    }
+                    request
+                };
             let state = |base, epoch, public_state| MlsStateInstallation {
                 recovery_source: None,
                 effective_scope: scope.clone(),
@@ -485,35 +462,30 @@ async fn pending_agent_handshake_reads(
                 consumed_proposals: Vec::new(),
                 public_blobs: Vec::new(),
             };
-            let public_blob = |bytes: &[u8]| {
-                coland_storage::MlsPublicBlob {
+            let public_blob = |bytes: &[u8]| coland_storage::MlsPublicBlob {
                 blob_ref: blob(bytes),
                 bytes: bytes.to_vec(),
-                }
             };
 
-            let mut genesis = make_request(EventKind::MlsGenesis, genesis_payload, head);
-            genesis.authority_commit.mls_state = Some(state(None, 0, tracker.export_state().unwrap()));
-            genesis
-                .authority_commit
-                .mls_state
-                .as_mut()
-                .unwrap()
-                .public_blobs = vec![public_blob(&info), public_blob(&tree)];
-            source_candidate(pool, &mut genesis).await;
-            let genesis = ordinary_realm::source_pcr_request(pool, genesis).await;
-            Box::pin(ordinary_realm::submit_private(pool,&genesis)).await.unwrap();
             let accepted_bindings = group.verified_leaf_bindings().unwrap();
-            let update_binding = binding(Some(genesis.authority_commit.event.event_id.clone()), 0, 1);
-            let envelope = group.self_update_commit_with_governance_binding(&update_binding).unwrap();
+            let update_binding =
+                binding(Some(genesis.authority_commit.event.event_id.clone()), 0, 1);
+            let envelope = group
+                .self_update_commit_with_governance_binding(&update_binding)
+                .unwrap();
             let (commit_info, commit_tree) = group
-                .pending_public_group_state_bytes(&envelope, &update_binding).unwrap();
+                .pending_public_group_state_bytes(&envelope, &update_binding)
+                .unwrap();
             let wire = arkret_canonical::base64url_decode(&envelope.commit).unwrap();
-            let arkret_mls::MlsPublicHandshakeTransition::Commit { consumed_proposals, .. } =
-                tracker.process_public_handshake(&wire).unwrap()
-            else { panic!("a real pending controller Update is required") };
+            let arkret_mls::MlsPublicHandshakeTransition::Commit {
+                consumed_proposals, ..
+            } = tracker.process_public_handshake(&wire).unwrap()
+            else {
+                panic!("a real pending controller Update is required")
+            };
             assert_eq!(tracker.ratchet_tree_bytes().unwrap(), commit_tree);
-            let payload = coland_test_support::mls_content::commit_payload(&group,
+            let payload = coland_test_support::mls_content::commit_payload(
+                &group,
                 genesis.authority_commit.event.event_id.clone(),
                 0,
                 &envelope,
@@ -533,19 +505,27 @@ async fn pending_agent_handshake_reads(
                 1,
                 tracker.export_state().unwrap(),
             ));
-            let leaf = |leaf: arkret_mls::MlsPublicEndpointLeaf| coland_storage::MlsProposalLeafProvenance {
-                leaf_index: leaf.leaf_index, actor_id: leaf.actor_id, signature_key: leaf.signature_key,
+            let leaf = |leaf: arkret_mls::MlsPublicEndpointLeaf| {
+                coland_storage::MlsProposalLeafProvenance {
+                    leaf_index: leaf.leaf_index,
+                    actor_id: leaf.actor_id,
+                    signature_key: leaf.signature_key,
+                }
             };
             let installed = commit.authority_commit.mls_state.as_mut().unwrap();
             installed.public_blobs = vec![public_blob(&commit_info), public_blob(&commit_tree)];
-            installed.consumed_proposals = consumed_proposals.into_iter().map(|proposal|
-                coland_storage::MlsConsumedProposalInstallation {
-                    ordinal: proposal.ordinal, proposal_ref: proposal.proposal_ref,
-                    proposal_type: proposal.proposal_type, proposal_wire: proposal.proposal_wire,
+            installed.consumed_proposals = consumed_proposals
+                .into_iter()
+                .map(|proposal| coland_storage::MlsConsumedProposalInstallation {
+                    ordinal: proposal.ordinal,
+                    proposal_ref: proposal.proposal_ref,
+                    proposal_type: proposal.proposal_type,
+                    proposal_wire: proposal.proposal_wire,
                     sender_leaf: leaf(proposal.sender_leaf),
                     target_before: proposal.target_before.map(leaf),
                     target_after: proposal.target_after.map(leaf),
-                }).collect();
+                })
+                .collect();
             let groups = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() };
             let base = coland_storage::MlsGroupCurrentStore::current(&groups, &scope)
                 .await
@@ -564,7 +544,9 @@ async fn pending_agent_handshake_reads(
                     &base,
                 )
                 .unwrap();
-            group.install_verified_leaf_bindings(accepted_bindings).unwrap();
+            group
+                .install_verified_leaf_bindings(accepted_bindings)
+                .unwrap();
             let mut context = make_request(
                 EventKind::SidecarContextAttach,
                 serde_json::json!({
@@ -576,20 +558,25 @@ async fn pending_agent_handshake_reads(
             );
             source_candidate(pool, &mut context).await;
             let context = ordinary_realm::source_pcr_request(pool, context).await;
-            Box::pin(ordinary_realm::submit_private(pool,&context)).await.unwrap();
+            Box::pin(ordinary_realm::submit_private(pool, &context))
+                .await
+                .unwrap();
             (group, tracker, genesis, commit, context, info, tree)
         })
         .await;
         fixture_future(|| async {
             let blob = |bytes: &[u8]| {
                 arkret_wire::BlobRef::new(format!(
-                    "ak:blob:{}", arkret_canonical::sha256_digest(bytes),
-                )).unwrap()
+                    "ak:blob:{}",
+                    arkret_canonical::sha256_digest(bytes),
+                ))
+                .unwrap()
             };
             let store = PgAuthorityCommitStore { pool: pool.clone() };
             let request = arkret_wire::StreamScanRequestBody {
-                 stream_ref: stream.clone(),
-                direction: arkret_wire::StreamScanDirection::After(None), limit: 10,
+                stream_ref: stream.clone(),
+                direction: arkret_wire::StreamScanDirection::After(None),
+                limit: 10,
             };
             // The owner's existing personal stream remains readable while
             // the independently desired Agent is still pending its first Add.
@@ -606,47 +593,91 @@ async fn pending_agent_handshake_reads(
             // Desired alone does not authorize an endpoint which has no exact
             // accepted Add/Welcome/claim lineage in this singleton group.
             assert!(matches!(
-                store.scan_stream_for_account(&request, agent, &controller.station_id)
-                    .await.unwrap(),
+                store
+                    .scan_stream_for_account(&request, agent, &controller.station_id)
+                    .await
+                    .unwrap(),
                 AccountStreamScan::NotAuthorized
             ));
-            assert!(matches!(store.list_realm_streams_for_account(controller_pcr, agent, &controller.station_id)
-                .await.unwrap(), coland_storage::AccountRealmStreamList::NotVisible));
-            for original in [&genesis.authority_commit, &commit.authority_commit, &context.authority_commit] {
+            assert!(matches!(
+                store
+                    .list_realm_streams_for_account(controller_pcr, agent, &controller.station_id)
+                    .await
+                    .unwrap(),
+                coland_storage::AccountRealmStreamList::NotVisible
+            ));
+            for original in [
+                &genesis.authority_commit,
+                &commit.authority_commit,
+                &context.authority_commit,
+            ] {
                 assert!(matches!(
-                    store.committed_event_for_member(
-                        &original.event.event_id, &ActorId::account(agent.clone()), &controller.station_id,
-                    ).await.unwrap(),
+                    store
+                        .committed_event_for_member(
+                            &original.event.event_id,
+                            &ActorId::account(agent.clone()),
+                            &controller.station_id,
+                        )
+                        .await
+                        .unwrap(),
                     coland_storage::MemberCommittedEventRead::NotVisible
                 ));
             }
             let material =
                 arkret_models_kernel::mls_group_state_material::MlsGroupStateMaterialRequestBody {
-                     effective_scope: scope,
+                    effective_scope: scope,
                     epoch: 0,
                     group_state_event_id: genesis.authority_commit.event.event_id.clone(),
                     caller_actor_id: Some(ActorId::account(agent.clone())),
                     target_commit_event_ref: Some(commit.authority_commit.event.event_id.clone()),
-                    target_epoch: Some(1), group_info_ref: blob(&info), ratchet_tree_ref: blob(&tree),
+                    target_epoch: Some(1),
+                    group_info_ref: blob(&info),
+                    ratchet_tree_ref: blob(&tree),
                     max_response_bytes: None,
                 };
             assert!(matches!(
-                store.mls_member_group_state_material_read(&material, &controller.station_id, None)
-                    .await.unwrap(),
+                store
+                    .mls_member_group_state_material_read(&material, &controller.station_id, None)
+                    .await
+                    .unwrap(),
                 MlsMemberGroupStateMaterialRead::NotFound
             ));
-            let observed = read(pool, realm, sidecar, controller).await.unwrap().unwrap();
-            assert!(observed.desired_agents.iter().any(|a|&a.agent_account_id == agent));
-            assert_no_general_pcr_snapshot(store.realm_state_snapshot_material_for_account(controller_pcr, agent).await);
-            let foreign = AccountId::new(agent.principal_id.clone(),
-                arkret_wire::DidCoreId::new("ak:did_core:web:wrong-sidecar-station.example").unwrap());
+            let observed = read(pool, realm, sidecar, controller)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                observed
+                    .desired_agents
+                    .iter()
+                    .any(|a| &a.agent_account_id == agent)
+            );
+            assert_no_general_pcr_snapshot(
+                store
+                    .realm_state_snapshot_material_for_account(controller_pcr, agent)
+                    .await,
+            );
+            let foreign = AccountId::new(
+                agent.principal_id.clone(),
+                arkret_wire::DidCoreId::new("ak:did_core:web:wrong-sidecar-station.example")
+                    .unwrap(),
+            );
             assert!(matches!(
-                store.scan_stream_for_account(&request, &foreign, &controller.station_id)
-                    .await.unwrap(), AccountStreamScan::NotAuthorized
+                store
+                    .scan_stream_for_account(&request, &foreign, &controller.station_id)
+                    .await
+                    .unwrap(),
+                AccountStreamScan::NotAuthorized
             ));
             assert!(matches!(
-                store.committed_event_for_member(&genesis.authority_commit.event.event_id,
-                    &ActorId::account(foreign), &controller.station_id).await.unwrap(),
+                store
+                    .committed_event_for_member(
+                        &genesis.authority_commit.event.event_id,
+                        &ActorId::account(foreign),
+                        &controller.station_id
+                    )
+                    .await
+                    .unwrap(),
                 coland_storage::MemberCommittedEventRead::NotVisible
             ));
         })
@@ -761,12 +792,12 @@ enum AgentScenario {
 }
 
 #[tokio::test]
-async fn sidecar_audience_revision_tracks_native_edges_and_time() {
+async fn sidecar_admission_generation_tracks_native_edges_and_time() {
     use diesel_async::SimpleAsyncConnection;
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let mut conn = pool.get().await.unwrap();
-    conn.batch_execute(include_str!("audience_revision.sql"))
+    conn.batch_execute(include_str!("admission_generation.sql"))
         .await
         .unwrap();
 }
@@ -966,7 +997,6 @@ async fn provision_owned_agent_binding_phase_at_head(
             event,
             commit,
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -1485,7 +1515,6 @@ async fn owned_consumer_fixture_with_constraints(
                 event: key.clone(),
                 commit: committed.clone(),
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,
@@ -3673,7 +3702,7 @@ assert_eq!(admitted.desired_agents[0].agent_join_event_ref,agent.join.event.even
         };
         assert!(
             store.owner_sidecar_history_material(&reader, &target, &fixture.station.core).await.is_err(),
-            "a pending enrollment cannot sign a history basis"
+            "a pending enrollment cannot obtain a signed current snapshot"
         );
         let original = store.private_sidecar_originals(
             &reader, home, std::slice::from_ref(&create.authority_commit.event.event_id),
@@ -3694,7 +3723,7 @@ let leave=project_agent_change(&fixture.pool,&project_strand.authority_commit,&f
         .unwrap()
         .unwrap();
         assert!(disabled.desired_agents.is_empty());
-assert_ne!(cut.participant_authority_digest,disabled.participant_authority_digest);
+assert_ne!(cut.desired_agents,disabled.desired_agents);
 let rejoin=project_agent_change(&fixture.pool,&leave.authority_commit,&fixture.controller.history.account,&agent.account,Some(&fixture.controller_join.event.event_id),arkret_canonical::Timestamp::now()).await;
 assert_ne!(agent.join.event.event_id,rejoin.authority_commit.event.event_id);
         let access = coland_storage_postgres::sidecar_authority_cut::read_access(
@@ -3710,8 +3739,8 @@ assert_ne!(agent.join.event.event_id,rejoin.authority_commit.event.event_id);
         assert_eq!(access.0.desired_agents.len(),1);
         assert_eq!(access.0.desired_agents[0].agent_join_event_ref,rejoin.authority_commit.event.event_id);
         assert_ne!(
-            access.0.participant_authority_digest,
-            admitted.participant_authority_digest
+            access.0.desired_agents,
+            admitted.desired_agents
         );
         assert!(
             access.1.is_empty(),
@@ -3804,7 +3833,7 @@ use authority_cases::{
 };
 mod welcome_cases;
 use welcome_cases::{
-    boxed_owned_welcome, confirm_welcome_audience, owned_welcome_footprint,
+    boxed_owned_welcome, grant_welcome_permission, owned_welcome_footprint,
     owned_welcome_held_delivery_scenario,
 };
 mod consumption;

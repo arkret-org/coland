@@ -467,7 +467,6 @@ impl PgAuthorityCommitStore {
                 event_submission: original.clone(),
                 mls_group_state_material: None,
                 service_resolutions: Vec::new(),
-                content_backup_sources: None,
                 producer_device_evidence: None,
                 producer_agent_evidence: None,
                 successor_device_evidence: None,

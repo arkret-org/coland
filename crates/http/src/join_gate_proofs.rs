@@ -104,7 +104,7 @@ pub(crate) async fn verify(
             let binding = proof
                 .proof_binding_object(signature)
                 .map_err(|_| failed())?;
-            let bytes = arkret_canonical::canonical_json_bytes(&binding).map_err(|_| failed())?;
+            let bytes = arkret_wire::native_signing_bytes(arkret_wire::ProofContextId::JOIN_GATE_PROOF_V1, &binding).map_err(|_| failed())?;
             signature.validate_production().map_err(|_| failed())?;
             let raw = signature.signature.as_deref().ok_or_else(failed)?;
             crate::jws_verify::verify_did_controlled_native_async(

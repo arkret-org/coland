@@ -462,7 +462,7 @@ mod tests {
         );
         let later = at + jiff::SignedDuration::from_secs(1);
         let revoke = fixture.event(arkret_wire::EventKind::DeviceRevoke,serde_json::json!({"device_id":fixture.founding_device_id,"revoked_by":account.principal_id,
-        "revoked_at":arkret_canonical::format_timestamp_canonical(later),"reason":"security_rotation"}));
+        "revoked_at":arkret_canonical::format_timestamp_canonical(later),"reason":"device_lost"}));
         suspend(
             &mut conn,
             &revoke,
@@ -1352,24 +1352,12 @@ pub(crate) async fn agent(
             let path = ledger.delegation(cert, at, p.issued_at)?;
             let mut renewal = false;
             for g in &mut ledger.grants {
-                let superseded = p
-                    .supersedes
-                    .iter()
-                    .any(|s| s.authorized_event_ref == g.authorization);
-                // Agent key dots remain current across a controller reanchor until
-                // explicitly superseded or revoked. This does not reactivate the
-                // previous generation for producing Events.
                 let active = g.suspended_at.is_none()
                     && matches!(&g.subject,EndpointSubject::OwnedAgentRuntime{agent_id:previous,..} if previous==agent_id);
-                if active != superseded {
-                    return Err(invalid(
-                        "Agent replacement does not cover the exact active authorizations",
-                    ));
-                }
                 let survivor = g.generation < generation
                     && g.suspended_at.is_none()
                     && g.same_runtime(&subject);
-                if superseded || survivor {
+                if active || survivor {
                     renewal |= g.same_runtime(&subject) && p.issued_at > g.valid_from;
                     g.suspended_at = Some(at)
                 }
@@ -1785,7 +1773,7 @@ struct ReconfirmationRow {
 
 /// Caller holds the PCR authority lock. Keep the account ledger locked until
 /// first admission commits. The survivor must not depend on the target.
-pub(crate) async fn require_rotation_devices(
+pub(crate) async fn require_revoke_devices(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
     actor: &DeviceId,
@@ -1793,7 +1781,7 @@ pub(crate) async fn require_rotation_devices(
     at: Timestamp,
 ) -> PersistenceResult<()> {
     let denied = || {
-        PersistenceError::Conflict("capability_denied: unauthorized rotation device pair".into())
+        PersistenceError::Conflict("capability_denied: unauthorized revoke device pair".into())
     };
     let (_, ledger) = snapshot(conn, account, at, true)
         .await?

@@ -24,7 +24,7 @@ pub(crate) fn verify_owned_agent_did_key_resolution(
 ) -> Result<arkret_models_identity::ResolutionCommitment, AppError> {
     if agent_did.method() != "key" {
         return Err(crate::app_error!(
-            UnsupportedDidMethod,
+            Unsupported,
             format!(
                 "owned Agent birth anchor requires did:key, got did:{}",
                 agent_did.method()
@@ -38,7 +38,7 @@ pub(crate) fn verify_owned_agent_did_key_resolution(
         .ok_or_else(|| schema_error("owned Agent DID is missing did:key prefix"))?;
     let _pubkey = arkret_canonical::decode_ed25519_multibase(multibase).map_err(|error| {
         crate::app_error!(
-            UnsupportedDidMethod,
+            Unsupported,
             format!("owned Agent did:key Ed25519 multibase is invalid: {error}"),
         )
         .with_internal_reason("unsupported_did_method")
@@ -230,9 +230,14 @@ pub(crate) async fn agent_record_for_actor(
     state: &AppState,
     actor: &ActorId,
 ) -> Result<Option<AgentPrincipalRecord>, AppError> {
+    let Some(subject) = actor.as_account_id() else {
+        // Only an Account can be an Agent PCR subject. A Bot's authority is
+        // instead checked against its Service endorsement and terminal grant.
+        return Ok(None);
+    };
     let Some(record) = state
         .agent_principals()
-        .agent(actor.require_signing_principal_id()?.as_str())
+        .agent(subject.principal_id.as_str())
         .await
         .map_err(|error| AppError::internal(format!("Agent PCR lookup failed: {error}")))?
     else {
@@ -1026,7 +1031,7 @@ mod tests {
 
         let webvh = Did::new("did:webvh:z6mkfixtureagent:agent.example").unwrap();
         let err = verify_owned_agent_did_key_resolution(&webvh).unwrap_err();
-        assert_eq!(err.code, crate::error::ErrorCode::UnsupportedDidMethod);
+        assert_eq!(err.code, crate::error::ErrorCode::Unsupported);
 
         let birth_key = SigningKey::from_bytes(&[0x44; 32]);
         let multibase = arkret_canonical::ed25519_pubkey_to_did_key_multibase(

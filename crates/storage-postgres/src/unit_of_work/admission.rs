@@ -12,28 +12,16 @@ pub(super) async fn commit_prepared_event_authority(
     let service_approvals = &sources.service_approvals;
     let event = &request.authority_commit.event;
 
-    let scope_profile = if crate::applet_scope_profiles::is_profile(event) {
-        let Some(source) = managed_device_source(request) else {
-            return Err(PersistenceError::Conflict(
-                "actor_profile_or_accountability_unit_required".into(),
-            )
-            .into());
-        };
-        Some(
-            crate::boxed_future(|| {
-                crate::applet_scope_profiles::prepare_source(
-                    conn,
-                    event,
-                    source,
-                    request.authority_commit.commit.committed_at,
-                )
-            })
-            .await?,
+    if event.actor_id.as_realm_actor_id().is_some()
+        && matches!(
+            event.kind,
+            arkret_wire::EventKind::ActorProfileCreate | arkret_wire::EventKind::ActorProfileUpdate
         )
-    } else {
-        None
-    };
-
+    {
+        return Err(
+            PersistenceError::Conflict("Bot profiles require a service update".into()).into(),
+        );
+    }
     let management_review = crate::boxed_future(|| {
         crate::agent_management_review::prepare_admission_in_connection(
             conn,
@@ -184,7 +172,7 @@ pub(super) async fn commit_prepared_event_authority(
     let ordinary_approvals = if matches!(
         event.kind,
         arkret_wire::EventKind::RealmLink
-            | arkret_wire::EventKind::RealmDefaultStrandSet
+            | arkret_wire::EventKind::RealmSettingsUpdate
             | arkret_wire::EventKind::RealmOwnerTransfer
             | arkret_wire::EventKind::RealmGovernanceStationChange
             | arkret_wire::EventKind::RealmAuthorityReset
@@ -217,29 +205,7 @@ pub(super) async fn commit_prepared_event_authority(
     .await?;
     queue_event_in_connection(conn, event, request.event.received_at).await?;
 
-    if let Some(profile) = scope_profile.as_ref()
-        && profile.is_public()
-    {
-        let cut =
-            crate::realm_authorization_cut::RealmAuthorizationCut::read_for_event(conn, event)
-                .await?;
-        cut.require_managed_self_action_in_connection(
-            conn,
-            event,
-            &request.authority_commit.commit,
-            event_approvals,
-        )
-        .await?;
-    }
-    let authority_write = if let Some(profile) = scope_profile.as_ref() {
-        crate::authority_commit::commit_managed_scope_profile_in_connection(
-            conn,
-            &request.authority_commit,
-            event_approvals,
-            profile,
-        )
-        .await?
-    } else if crate::realm_actor_governance::is_command(event) {
+    let authority_write = if crate::realm_actor_governance::is_command(event) {
         crate::authority_commit::commit_realm_actor_governance_in_connection(
             conn,
             &request.authority_commit,
@@ -314,7 +280,7 @@ pub(super) async fn commit_prepared_event_authority(
             )
         })
         .await?;
-        if !arkret_models_kernel::authority_commit::uses_compensation_delegation(event) {
+        {
             crate::boxed_future(|| {
                 crate::member_state_admission::admit_member_state_in_connection(
                     conn,
@@ -380,7 +346,7 @@ pub(super) async fn commit_prepared_event_authority(
                 request.self_producer_guard.as_ref(),
             )
             .await?;
-        } else if let Some(fact @ (arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::MembershipCompensation(_))) = request.authority_commit.producer_signer_fact.as_ref() {
+        } else if let Some(fact @ (arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(_))) = request.authority_commit.producer_signer_fact.as_ref() {
             crate::producer_signer_keys::retain_prepared_producer_in_connection(conn, event, commit, fact).await?;
         } else {
             crate::producer_signer_keys::retain_in_connection(

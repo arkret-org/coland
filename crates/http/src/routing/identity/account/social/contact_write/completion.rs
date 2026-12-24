@@ -181,26 +181,6 @@ async fn materialize_one(
         )
         .await
         .map_err(|error| AppError::internal(error.to_string()))?;
-    if let ContactCompletionEvidence::Request {
-        request_acceptance_receipt,
-        ..
-    } = &outcome
-        && request_acceptance_receipt
-            .core
-            .peer
-            .delivery_station_id()
-            .as_str()
-            == state.service_id()
-    {
-        Box::pin(
-            crate::routing::identity::contact_federation::enqueue_glare_finalize_if_ready(
-                state,
-                &ready.intent.plan.holder.contact_actor_id(),
-                &request_acceptance_receipt.core.peer.contact_actor_id(),
-            ),
-        )
-        .await?;
-    }
     Ok(())
 }
 async fn sign_outcome(
@@ -260,10 +240,7 @@ async fn sign_outcome(
             )
             .map_err(error)?,
         },
-        ContactCompletionAction::Response {
-            request_receipt,
-            absence,
-        } => {
+        ContactCompletionAction::Response { request_receipt } => {
             let payload: ContactAcceptedPayload = serde_json::from_value(
                 serde_json::to_value(&event.payload)
                     .map_err(|error| AppError::internal(error.to_string()))?,
@@ -278,7 +255,6 @@ async fn sign_outcome(
                 request_receipt.as_ref().clone(),
                 event.event_id.clone(),
                 producer.clone(),
-                absence.digest().map_err(error)?,
                 accepted_at,
                 issuer,
                 sign_receipt,

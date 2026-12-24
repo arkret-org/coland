@@ -7,6 +7,9 @@ pub(super) async fn ensure_applet_admission_in_transaction(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
 ) -> PersistenceResult<()> {
+    if crate::realm_actor_governance::targets_applet(event) {
+        return Ok(());
+    }
     let fail = || conflict("applet_revoked");
     let grant_id = if matches!(
         event.kind,

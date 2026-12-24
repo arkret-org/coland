@@ -88,7 +88,7 @@ struct JsonRow {
 async fn default_strand(pool: &PgPool, realm: &RealmId) -> StrandId {
     let mut conn = pool.get().await.unwrap();
     let row = diesel::sql_query(
-        "SELECT value FROM realm_set_default_strand_current_states WHERE realm_id=$1",
+        "SELECT value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings'",
     )
     .bind::<Text, _>(realm.as_str())
     .get_result::<JsonRow>(&mut conn)

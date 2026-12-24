@@ -129,7 +129,6 @@ async fn foreign_request(
         service_resolutions: Vec::new(),
         branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(request.authority_commit.event.clone()),
-        content_backup_sources: None,
         producer_device_evidence: None,
         producer_agent_evidence: None,
         successor_device_evidence: None,
@@ -699,7 +698,7 @@ async fn accepted_forward_witness_recovery_scenario() {
         .unit
         .transactions
         .iter()
-        .position(|tx| tx.event.kind == EventKind::RealmPlaintextVisibleServices)
+        .position(|tx| tx.event.kind == EventKind::RealmSettingsUpdate)
         .unwrap();
     assert!(disclosure_index > 0);
     assert_eq!(
@@ -707,21 +706,23 @@ async fn accepted_forward_witness_recovery_scenario() {
             .unit
             .transactions
             .iter()
-            .filter(|tx| tx.event.kind == EventKind::RealmPlaintextVisibleServices)
+            .filter(|tx| tx.event.kind == EventKind::RealmSettingsUpdate)
             .count(),
         1
     );
-    let mut disclosure: arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
+    let mut disclosure: arkret_models_collaboration::events_payloads::RealmSettingsUpdatePayload =
         serde_json::from_value(
-            serde_json::to_value(&governor.unit.transactions[disclosure_index].event.payload).unwrap(),
-        ).unwrap();
-    assert_eq!(disclosure.services.len(), 1);
+            serde_json::to_value(&governor.unit.transactions[disclosure_index].event.payload)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(disclosure.settings.plaintext_visible_services.len(), 1);
     assert_eq!(
-        disclosure.services[0].service_id,
+        disclosure.settings.plaintext_visible_services[0].service_id,
         governor_state.service_core_id()
     );
     assert_ne!(governor_state.service_core_id(), origin.service_core_id());
-    disclosure.services.push(
+    disclosure.settings.plaintext_visible_services.push(
         serde_json::from_value(serde_json::json!({
             "service_id":origin.service_core_id(), "service_kind":"station",
             "data_classes":["message_content"],
@@ -733,8 +734,8 @@ async fn accepted_forward_witness_recovery_scenario() {
     let disclosure_event = historical_human::signed_ordinary_event(
         &governor,
         &governor.unit.transactions[disclosure_index - 1],
-        EventKind::RealmPlaintextVisibleServices,
-        disclosure.to_value().unwrap(),
+        EventKind::RealmSettingsUpdate,
+        serde_json::to_value(disclosure).unwrap(),
         governor.unit.transactions[disclosure_index]
             .commit
             .committed_at,
@@ -1579,7 +1580,7 @@ async fn opening_join_recovery(all_history: bool) {
         .unit
         .transactions
         .iter()
-        .position(|tx| tx.event.kind == EventKind::RealmPlaintextVisibleServices)
+        .position(|tx| tx.event.kind == EventKind::RealmSettingsUpdate)
         .unwrap();
     assert!(disclosure_index > 0);
     assert_eq!(
@@ -1587,21 +1588,23 @@ async fn opening_join_recovery(all_history: bool) {
             .unit
             .transactions
             .iter()
-            .filter(|tx| tx.event.kind == EventKind::RealmPlaintextVisibleServices)
+            .filter(|tx| tx.event.kind == EventKind::RealmSettingsUpdate)
             .count(),
         1
     );
-    let mut disclosure: arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
+    let mut disclosure: arkret_models_collaboration::events_payloads::RealmSettingsUpdatePayload =
         serde_json::from_value(
-            serde_json::to_value(&governor.unit.transactions[disclosure_index].event.payload).unwrap(),
-        ).unwrap();
-    assert_eq!(disclosure.services.len(), 1);
+            serde_json::to_value(&governor.unit.transactions[disclosure_index].event.payload)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(disclosure.settings.plaintext_visible_services.len(), 1);
     assert_eq!(
-        disclosure.services[0].service_id,
+        disclosure.settings.plaintext_visible_services[0].service_id,
         governor_state.service_core_id()
     );
     assert_ne!(governor_state.service_core_id(), origin.service_core_id());
-    disclosure.services.push(
+    disclosure.settings.plaintext_visible_services.push(
         serde_json::from_value(serde_json::json!({
             "service_id":origin.service_core_id(), "service_kind":"station",
             "data_classes":["message_content"],
@@ -1613,8 +1616,8 @@ async fn opening_join_recovery(all_history: bool) {
     let disclosure_event = historical_human::signed_ordinary_event(
         &governor,
         &governor.unit.transactions[disclosure_index - 1],
-        EventKind::RealmPlaintextVisibleServices,
-        disclosure.to_value().unwrap(),
+        EventKind::RealmSettingsUpdate,
+        serde_json::to_value(disclosure).unwrap(),
         governor.unit.transactions[disclosure_index]
             .commit
             .committed_at,
@@ -2473,7 +2476,7 @@ fn accepted_own_leave_scenario(
             .unit
             .transactions
             .iter()
-            .position(|tx| tx.event.kind == EventKind::RealmPlaintextVisibleServices)
+            .position(|tx| tx.event.kind == EventKind::RealmSettingsUpdate)
             .unwrap();
         assert!(disclosure_index > 0);
         assert_eq!(
@@ -2481,21 +2484,21 @@ fn accepted_own_leave_scenario(
                 .unit
                 .transactions
                 .iter()
-                .filter(|tx| tx.event.kind == EventKind::RealmPlaintextVisibleServices)
+                .filter(|tx| tx.event.kind == EventKind::RealmSettingsUpdate)
                 .count(),
             1
         );
-        let mut disclosure: arkret_models_kernel::governance::plaintext_visibility::PlaintextVisibleServicesPayload =
+        let mut disclosure: arkret_models_collaboration::events_payloads::RealmSettingsUpdatePayload =
         serde_json::from_value(
             serde_json::to_value(&governor.unit.transactions[disclosure_index].event.payload).unwrap(),
         ).unwrap();
-        assert_eq!(disclosure.services.len(), 1);
+        assert_eq!(disclosure.settings.plaintext_visible_services.len(), 1);
         assert_eq!(
-            disclosure.services[0].service_id,
+            disclosure.settings.plaintext_visible_services[0].service_id,
             governor_state.service_core_id()
         );
         assert_ne!(governor_state.service_core_id(), origin.service_core_id());
-        disclosure.services.push(
+        disclosure.settings.plaintext_visible_services.push(
             serde_json::from_value(serde_json::json!({
                 "service_id":origin.service_core_id(), "service_kind":"station",
                 "data_classes":["message_content"],
@@ -2507,8 +2510,8 @@ fn accepted_own_leave_scenario(
         let disclosure_event = historical_human::signed_ordinary_event(
             &governor,
             &governor.unit.transactions[disclosure_index - 1],
-            EventKind::RealmPlaintextVisibleServices,
-            disclosure.to_value().unwrap(),
+            EventKind::RealmSettingsUpdate,
+            serde_json::to_value(disclosure).unwrap(),
             governor.unit.transactions[disclosure_index]
                 .commit
                 .committed_at,
@@ -2759,7 +2762,6 @@ fn accepted_own_leave_scenario(
                     producer_agent_evidence: None,
                     successor_device_evidence: None,
                     mls_group_state_material: None,
-                    content_backup_sources: None,
                 },
             );
             store

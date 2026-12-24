@@ -99,6 +99,7 @@ pub fn approve_event(
         .collect::<Vec<_>>();
     votes.sort_by_key(|vote| arkret_canonical::canonical_json_string(&vote.input).unwrap());
     EventAdmissionSubmission {
+ device_revoke_approval:None,
         request_attestation: None,
         recovery_policy_approval: None,
         mls_group_state_material: None,
@@ -116,7 +117,7 @@ pub async fn prepare(
     at: Timestamp,
 ) -> OrganizationPcrGovernanceChangeAdmissionWrite {
     let request =
-        PeerAuthorityForwardEventRequestBody::new(submission, None, None, None, Vec::new())
+        PeerAuthorityForwardEventRequestBody::new(submission, None, None, Vec::new())
             .unwrap();
     let (method, seed) = fixture.governor_signer();
     let key = ed25519_dalek::SigningKey::from_bytes(&seed);

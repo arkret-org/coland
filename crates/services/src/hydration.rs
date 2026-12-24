@@ -4,7 +4,7 @@ use arkret_event_draft::EventPayloadExt as _;
 use arkret_identifiers::{DidCoreId, RealmId};
 use arkret_models_kernel::events_payloads::realm::RealmPurpose;
 use arkret_models_kernel::governance::plaintext_visibility::{
-    PlaintextServiceVisibility, PlaintextVisibleService, PlaintextVisibleServicesPayload,
+    PlaintextServiceVisibility, PlaintextVisibleService,
 };
 use arkret_wire::{Event, PlaintextDataClassKind, StreamRef};
 use coland_domain::reducer::ProjectionState;
@@ -30,11 +30,11 @@ fn plaintext_service_grants_from_value(payload: &Value) -> Vec<PlaintextVisibleS
         let Some(items) = payload.get(key).and_then(Value::as_array) else {
             continue;
         };
-        if let Some(typed) = serde_json::to_value(serde_json::json!({ "services": items }))
+        if let Some(typed) = serde_json::to_value(items)
             .ok()
-            .and_then(|value| serde_json::from_value::<PlaintextVisibleServicesPayload>(value).ok())
+            .and_then(|value| serde_json::from_value::<Vec<PlaintextVisibleService>>(value).ok())
         {
-            grants.extend(typed.services);
+            grants.extend(typed);
         }
     }
     grants
@@ -62,11 +62,11 @@ fn merge_typed_plaintext_services(
     by_service: &mut BTreeMap<String, BTreeSet<PlaintextDataClassKind>>,
     at: arkret_canonical::Timestamp,
 ) {
-    let typed = serde_json::to_value(serde_json::json!({ "services": items }))
+    let typed = serde_json::to_value(items)
         .ok()
-        .and_then(|value| serde_json::from_value::<PlaintextVisibleServicesPayload>(value).ok());
+        .and_then(|value| serde_json::from_value::<Vec<PlaintextVisibleService>>(value).ok());
     if let Some(typed) = typed {
-        for service in typed.services {
+        for service in typed {
             if service.expires_at.is_some_and(|expires| expires <= at) {
                 continue;
             }
@@ -1278,7 +1278,7 @@ pub async fn hydrate_projections_from_persistence(
         .collect::<coland_storage::PersistenceResult<BTreeSet<_>>>()?;
     let default_strand_realms = events
         .iter()
-        .filter(|event| event.kind == arkret_wire::EventKind::RealmDefaultStrandSet.as_str())
+        .filter(|event| event.kind == arkret_wire::EventKind::RealmSettingsUpdate.as_str())
         .map(|event| {
             let realm_id = event.realm_id.as_ref().ok_or_else(|| {
                 coland_storage::PersistenceError::Internal(
@@ -1416,25 +1416,13 @@ pub async fn hydrate_projections_from_persistence(
                 )
             })?;
         let arkret_wire::CurrentState::Value { value, .. } = result;
-        let object = value
-            .as_object()
-            .filter(|object| object.len() == 1)
-            .ok_or_else(|| {
-                coland_storage::PersistenceError::Internal(
-                    "default Strand current value is malformed".to_owned(),
-                )
-            })?;
-        let strand_id: Option<arkret_wire::StrandId> =
-            serde_json::from_value(object.get("default_strand_id").cloned().ok_or_else(|| {
-                coland_storage::PersistenceError::Internal(
-                    "default Strand current value has no pointer".to_owned(),
-                )
-            })?)
-            .map_err(|error| {
+        let settings: arkret_models_collaboration::events_payloads::RealmSettings =
+            serde_json::from_value(value).map_err(|error| {
                 coland_storage::PersistenceError::Internal(format!(
-                    "default Strand current pointer is invalid: {error}"
+                    "confirmed Realm settings are malformed: {error}"
                 ))
             })?;
+        let strand_id = settings.default_strand_id;
         if let Some(strand_id) = &strand_id {
             let strand = proj.strands.get(strand_id.as_str()).ok_or_else(|| {
                 coland_storage::PersistenceError::Internal(
@@ -1494,10 +1482,7 @@ pub async fn hydrate_projections_from_persistence(
     for record in hydration_replay_records(persistence).await? {
         if !matches!(
             arkret_wire::EventKind::from_wire(&record.kind),
-            arkret_wire::EventKind::RealmArchive
-                | arkret_wire::EventKind::RealmRestore
-                | arkret_wire::EventKind::RealmFreeze
-                | arkret_wire::EventKind::RealmUnfreeze
+            arkret_wire::EventKind::RealmLifecycleSet
                 | arkret_wire::EventKind::RealmTombstone
         ) {
             continue;
@@ -1630,10 +1615,7 @@ async fn hydrate_realm_directory_records(
             hydrate_realm_member_state_event(realms, record);
         } else if matches!(
             arkret_wire::EventKind::from_wire(&record.kind),
-            arkret_wire::EventKind::RealmHistoryAccess
-                | arkret_wire::EventKind::RealmPreviewPolicy
-                | arkret_wire::EventKind::RealmAssetPrivacyPolicy
-                | arkret_wire::EventKind::RealmPlaintextVisibleServices
+            arkret_wire::EventKind::RealmSettingsUpdate
         ) {
             hydrate_realm_policy_event(persistence, record).await;
         }
@@ -1937,45 +1919,16 @@ pub async fn hydrate_realm_policy_event(
         return;
     };
     match &event.kind {
-        arkret_wire::EventKind::RealmHistoryAccess => {
-            let Some(value) = event.payload.get("to").and_then(Value::as_str) else {
-                return;
-            };
-            meta.history_access = value.to_owned();
-        }
-        arkret_wire::EventKind::RealmPreviewPolicy => {
-            let Ok(payload) = event.typed_payload::<arkret_wire::event_spec::RealmPreviewPolicy>()
-            else {
-                return;
-            };
-            let Ok(value) = serde_json::to_value(payload.value) else {
-                return;
-            };
-            meta.preview_policy_digest = canonical_value_digest(&value);
-            meta.preview_policy = Some(value);
-        }
-        arkret_wire::EventKind::RealmAssetPrivacyPolicy => {
-            let Ok(payload) =
-                event.typed_payload::<arkret_wire::event_spec::RealmAssetPrivacyPolicy>()
-            else {
-                return;
-            };
-            let Ok(value) = serde_json::to_value(payload.value) else {
-                return;
-            };
-            meta.asset_privacy_policy = Some(value.clone());
-            meta.asset_privacy_policy_digest = canonical_value_digest(&value);
-        }
-        arkret_wire::EventKind::RealmPlaintextVisibleServices => {
-            let Ok(payload) =
-                event.typed_payload::<arkret_wire::event_spec::RealmPlaintextVisibleServices>()
-            else {
-                return;
-            };
-            meta.plaintext_visible_service_grants = payload.services.clone();
-            let Ok(payload) = serde_json::to_value(payload) else {
-                return;
-            };
+        arkret_wire::EventKind::RealmSettingsUpdate=>{
+            let Ok(body)=event.typed_payload::<arkret_wire::event_spec::RealmSettingsUpdate>() else {return;};
+            let Ok(payload)=serde_json::to_value(&body.settings) else {return;};
+            let Some(history)=payload["history_access"].as_str() else {return;};
+            meta.history_access=history.to_owned();
+            meta.preview_policy_digest=canonical_value_digest(&payload["preview_policy"]);
+            meta.preview_policy=Some(payload["preview_policy"].clone());
+            meta.asset_privacy_policy_digest=canonical_value_digest(&payload["asset_privacy_policy"]);
+            meta.asset_privacy_policy=Some(payload["asset_privacy_policy"].clone());
+            meta.plaintext_visible_service_grants=body.settings.plaintext_visible_services;
             meta.plaintext_visible_services.clear();
             meta.plaintext_visible_service_classes.clear();
             for (service, classes) in

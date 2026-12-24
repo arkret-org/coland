@@ -570,7 +570,7 @@ fn moderator_reaction_removal_binds_full_actor_and_exact_active_add() {
     state.apply(&fresh, &hlc);
     assert_eq!(state.reactions_for_event(target).len(), 2);
     assert!(
-        matches!(state.apply(&remove(5, &first.context.event_id), &hlc), ProjectionEffect::Rejected { reason } if reason == arkret_wire::ErrorCode::REVISION_STALE)
+        matches!(state.apply(&remove(5, &first.context.event_id), &hlc), ProjectionEffect::Rejected { reason } if reason == arkret_wire::ReasonCode::REVISION_STALE)
     );
     assert_eq!(state.reactions_for_event(target).len(), 2);
     assert!(matches!(

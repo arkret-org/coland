@@ -459,8 +459,10 @@ pub(crate) async fn commit_strand_transition_in_connection(
                 "Strand stage target is not active",
             ));
         }
-        if row.value.get("stage").and_then(Value::as_str) != body.expected_stage.as_deref() {
-            return Err(reject("Strand expected_stage differs from current stage"));
+        if row.current_commit_id != body.expected_commit_id.as_str() {
+            return Err(PersistenceError::Conflict(
+                "cas_conflict: Strand revision changed".into(),
+            ));
         }
         if row.value.get("stage").and_then(Value::as_str) != Some(body.stage.as_str()) {
             post["stage"] = Value::String(body.stage);
@@ -558,10 +560,14 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let (row, current, position) = lock_active_patch_target(conn, event, commit, &payload).await?;
     payload
-        .validate_chat_rank_update(&row.value)
+        .validate_chat_rank_update(
+            &row.value,
+            &arkret_wire::StreamCommitId::new(row.current_commit_id.clone())
+                .map_err(PersistenceError::database)?,
+        )
         .map_err(|error| reject(error.to_string()))?;
     if payload.patch.iter().any(|(path, _)| path == "topic") {
-        if payload.expected_state_digest.is_none()
+        if payload.expected_commit_id.is_none()
             || crate::direct_conversation_admission::direct_conversation_realm_in_connection(
                 conn,
                 &event_realm_id,
@@ -718,7 +724,7 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
 
 /// Lock the Strand a patch targets at the accepting cut and require it to be
 /// the Active, same-Realm, same-scope object the signed payload names, with
-/// the optional `expected_state_digest` over its exact current value.
+/// the optional `expected_commit_id` over its exact current value.
 async fn lock_active_patch_target(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
@@ -779,17 +785,14 @@ async fn lock_active_patch_target(
     if event.scope_ref != expected_scope {
         return Err(reject("Strand patch Event scope differs from target scope"));
     }
-    if let Some(expected) = payload.expected_state_digest.as_ref() {
-        let actual = arkret_wire::CurrentSelector::Strand {
-            strand_id: payload.strand_id.clone(),
-        }
-        .state_digest(&current.realm_id, &row.value)
-        .map_err(|error| PersistenceError::Internal(error.to_string()))?;
-        if expected != &actual {
-            return Err(reject(
-                "Strand expected_state_digest does not match current value",
-            ));
-        }
+    if payload
+        .expected_commit_id
+        .as_ref()
+        .is_some_and(|expected| expected.as_str() != row.current_commit_id)
+    {
+        return Err(PersistenceError::Conflict(
+            "cas_conflict: target revision changed".into(),
+        ));
     }
     Ok((row, current, position))
 }
@@ -1139,7 +1142,7 @@ mod signed_scope_tests {
         }
         .state_digest(&head.event.require_realm_id().unwrap(), &before.value)
         .unwrap();
-        let body = json!({"strand_id":discussion.strand_id,"patch":{"chat_rank":{"$op":"set","value":"M"}},"expected_state_digest":digest});
+        let body = json!({"strand_id":discussion.strand_id,"patch":{"chat_rank":{"$op":"set","value":"M"}},"expected_commit_id":digest});
         let request = Box::pin(signed_scope_test_realm::source_request(
             &pool,
             signed_scope_test_realm::next_request(

@@ -59,12 +59,6 @@ pub enum ProjectionEffect {
         realm_id: String,
         action: String,
     },
-    /// COT-06-004 — `ak.realm.default_strand.set` projected. The Realm's
-    /// `default_strand_id` now points at `strand_id` (`None` when actively cleared).
-    RealmDefaultStrandSet {
-        realm_id: String,
-        strand_id: Option<String>,
-    },
     /// Space-container lifecycle transition accepted; new state is reflected in
     /// `ProjectionState::space_containers` and (when persisted) `projection_space_containers`.
     SpaceContainerLifecycle {
@@ -81,31 +75,11 @@ pub enum ProjectionEffect {
     AppletProjectionUpdated {
         applet_id: AppletId,
     },
-    /// `ak.realm.policy_bundle` projected into the canonical
-    /// `ak.component.realm.policy_bundle.v1` registered state model cell.
-    RealmPolicyBundleProjected {
-        realm_id: String,
-    },
     /// A registry-validated Realm bootstrap facet was written to its exact
     /// single-target registered state model cell during the staged genesis transaction.
     RealmBootstrapFacetProjected {
         realm_id: String,
         kind: String,
-    },
-    RealmSearchPolicyProjected {
-        realm_id: String,
-    },
-    RealmPreviewPolicyProjected {
-        realm_id: String,
-    },
-    RealmAssetPrivacyPolicyProjected {
-        realm_id: String,
-    },
-    /// `discovery/read-receipts.md` section 2.5 -- `ak.scope.read_receipt_policy`
-    /// projected into the `scope_read_receipt_policy` current result. That
-    /// section names this kind the family's sole carrier.
-    ScopeReadReceiptPolicyProjected {
-        scope_ref: arkret_wire::ScopeRef,
     },
     RealmAuthorityProjected {
         realm_id: String,
@@ -113,12 +87,6 @@ pub enum ProjectionEffect {
     RealmDigestSuiteTransitionProjected {
         realm_id: String,
         digest_algorithm: String,
-    },
-    /// `ak.realm.media_service` projected into the canonical
-    /// `ak.component.realm.media_service.v1` registered state model cell consumed by
-    /// the media token exchange.
-    RealmMediaServiceProjected {
-        realm_id: String,
     },
     /// `ak.call.state` projected into the canonical
     /// `ak.component.call.state.v1` cell. Carries the committed

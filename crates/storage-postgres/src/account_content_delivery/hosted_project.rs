@@ -250,10 +250,7 @@ impl HostedAgentHistoryRead for HostedRead {
     async fn accept_history(&mut self, snapshot: &RealmStateSnapshot) -> PersistenceResult<()> {
         let scan = &self.query.scan;
         let account = &self.query.member_account_id;
-        let basis = snapshot.history_basis.as_ref().ok_or_else(denied)?;
         if self.accepted_floor.is_some()
-            || basis.account_id != *account
-            || basis.stream_ref != scan.stream_ref
             || snapshot.governance_generation != self.generation
             || Some(&snapshot.realm_id) != scan.stream_ref.realm_id()
             || snapshot
@@ -263,7 +260,7 @@ impl HostedAgentHistoryRead for HostedRead {
             return Err(denied());
         }
         snapshot
-            .validate_purpose()
+            .validate_coverage()
             .map_err(PersistenceError::database)?;
         let head = snapshot
             .visible_stream_heads
@@ -314,18 +311,6 @@ impl HostedAgentHistoryRead for HostedRead {
             .iter()
             .any(|f| f.stream_ref == scan.stream_ref && f.oldest_position == parent_floor)
         {
-            return Err(denied());
-        }
-        let prior = crate::issued_realm_snapshots::disclosed_basis_from_snapshot(
-            conn,
-            account,
-            snapshot,
-            &scan.stream_ref,
-            head,
-            floor,
-        )
-        .await?;
-        if prior.is_none() {
             return Err(denied());
         }
         #[derive(QueryableByName)]
@@ -383,8 +368,6 @@ impl HostedAgentHistoryRead for HostedRead {
         let material = coland_storage::RealmStateSnapshotMaterial {
             realm_id: snapshot.realm_id.clone(),
             governance_generation: snapshot.governance_generation,
-            purpose: snapshot.purpose,
-            history_basis: snapshot.history_basis.clone(),
             visible_stream_heads: snapshot.visible_stream_heads.clone(),
             retention_and_history_floor: snapshot.retention_and_history_floor.clone(),
             current_state_entries: snapshot.current_state_entries.clone(),

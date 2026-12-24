@@ -3,7 +3,7 @@ use arkret_models_collaboration::events_payloads::call::{
     CallRecordingStartPayload, CaptureProducer, RecordingCaptureKind,
 };
 use arkret_models_crypto::SecretStorageContentIndex;
-use arkret_models_crypto::realm_actor_content_backup::SidecarCaptureSeriesContextResponseBody;
+use arkret_models_crypto::account_content_backup::SidecarCaptureSeriesContextResponseBody;
 use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
 use arkret_wire::{EndpointId, EventKind};
 use serde_json::json;

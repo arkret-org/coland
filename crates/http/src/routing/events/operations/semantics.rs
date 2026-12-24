@@ -150,8 +150,8 @@ fn validate_typed_payload_shapes(
             }
             Ok(())
         }
-        arkret_wire::EventKind::RealmMediaService => operation
-            .typed_payload::<arkret_wire::event_spec::RealmMediaService>()
+        arkret_wire::EventKind::RealmSettingsUpdate => operation
+            .typed_payload::<arkret_wire::event_spec::RealmSettingsUpdate>()
             .map(|_| ())
             .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION),
         arkret_wire::EventKind::CallState => {
@@ -235,10 +235,6 @@ fn operation_extra_validator_for_kind(kind: &arkret_wire::EventKind) -> Option<O
         arkret_wire::EventKind::InviteCreate => Some(validate_invite_create_payload),
         arkret_wire::EventKind::InviteCancel | arkret_wire::EventKind::InviteRevoke => {
             Some(validate_invite_ref_payload)
-        }
-        arkret_wire::EventKind::RealmHistoryAccess => Some(validate_history_access_payload),
-        arkret_wire::EventKind::ScopeReadReceiptPolicy => {
-            Some(validate_read_receipt_policy_payload)
         }
         arkret_wire::EventKind::DeviceAuthorize => Some(validate_device_authorize_payload),
         _ => None,

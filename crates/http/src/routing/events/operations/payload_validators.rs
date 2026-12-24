@@ -114,22 +114,6 @@ pub(crate) fn validate_account_data_set_payload(operation: &Operation) -> Result
     .map_err(|error| error.message())
 }
 
-pub(crate) fn validate_read_receipt_policy_payload(
-    operation: &Operation,
-) -> Result<(), &'static str> {
-    let payload_value = &operation.payload;
-    let payload = payload_value
-        .as_object()
-        .ok_or("ak.scope.read_receipt_policy payload must be an object")?;
-    if payload.is_empty() {
-        return Err("ak.scope.read_receipt_policy payload must set at least one field");
-    }
-    operation
-        .typed_payload::<arkret_wire::event_spec::ScopeReadReceiptPolicy>()
-        .map_err(|_| "ak.scope.read_receipt_policy payload violates SDK artifact schema")?;
-    Ok(())
-}
-
 pub(crate) fn validate_read_marker_payload(operation: &Operation) -> Result<(), &'static str> {
     let read_scope = operation
         .payload
@@ -217,24 +201,6 @@ pub(crate) fn validate_read_marker_payload(operation: &Operation) -> Result<(), 
         .and_then(|value| value.as_str())
         .ok_or("read marker position.hlc is required")?;
     validate_read_cursor_hlc(hlc)?;
-    Ok(())
-}
-
-pub(crate) fn validate_history_access_payload(operation: &Operation) -> Result<(), &'static str> {
-    let from = operation.payload.get("from").and_then(Value::as_str);
-    let to = operation
-        .payload
-        .get("to")
-        .and_then(Value::as_str)
-        .ok_or("ak.realm.history_access requires to")?;
-    if !matches!(
-        (from, to),
-        (None, "all_history_for_current_members" | "since_join")
-            | (Some("all_history_for_current_members"), "since_join")
-            | (Some("since_join"), "since_join")
-    ) {
-        return Err("history_access_widening_forbidden");
-    }
     Ok(())
 }
 
@@ -352,11 +318,6 @@ mod tests {
                 "content_key_salt": arkret_canonical::base64url_encode([9;32]),
                 "root_ref": arkret_canonical::sha256_digest([8;32]),
                 "key_commitment": arkret_canonical::sha256_digest([7;32]),
-                "protection": {
-                    "root_refs":[arkret_canonical::sha256_digest([8;32])],
-                    "blob_refs":[],
-                    "backup_ids":["ak:backup:01904100-0000-7000-8000-000000000001"]
-                },
             },
             "ciphertext": "Y2lwaGVydGV4dA",
         });

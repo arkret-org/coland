@@ -21,8 +21,11 @@ pub(crate) async fn replay(
     governor: &arkret_wire::DidCoreId,
 ) -> Result<Option<AuthoritySubmitResponseBody>, PgTransactionError> {
     event.validate_for_submit_structural().map_err(invalid)?;
-    let candidate = crate::realm_actor_control::creation(event)?
-        .ok_or_else(|| invalid("Service creation replay requires its original candidate"))?;
+    let candidate = crate::realm_actor_control::creation(event)?;
+    let actor = match &candidate {
+        Some(candidate) => candidate.actor_id.clone(),
+        None => service_subject(event)?,
+    };
     crate::realm_actor_control::require_current_governor(
         conn,
         &event
@@ -35,7 +38,9 @@ pub(crate) async fn replay(
         crate::committed_disclosure::accepted_full_event_in_connection(conn, &event.event_id)
             .await?
     else {
-        crate::realm_actor_control::require_free_creation_key(conn, event, &candidate).await?;
+        if let Some(candidate) = candidate.as_ref() {
+            crate::realm_actor_control::require_free_creation_key(conn, event, candidate).await?;
+        }
         return Ok(None);
     };
     if original.event != *event {
@@ -57,8 +62,7 @@ pub(crate) async fn replay(
     // Only the first transaction records a digest. A bare Service confirmation
     // may recover the Commit but can never claim a new request_status entry.
     let exact =
-        crate::realm_actor_material::has_creation_receipt(conn, event, &candidate.actor_id, digest)
-            .await?;
+        crate::realm_actor_material::has_creation_receipt(conn, event, &actor, digest).await?;
     if !exact {
         let bare = arkret_models_kernel::authority_commit::SelfAuthoritySubmitRequestBody::Event(
             arkret_wire::EventAdmissionSubmission::new(event.clone()),
@@ -84,13 +88,13 @@ pub(crate) async fn admit(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
     producer: &AppletEventProducerGuard,
+    successor: Option<&arkret_identity::W3cDidDocument>,
     prepared: Option<&EventApprovalCommit>,
     digest: &arkret_wire::Hash,
 ) -> Result<Option<AuthoritySubmitResponseBody>, PgTransactionError> {
     let event = &transaction.event;
     let commit = &transaction.commit;
-    let candidate = crate::realm_actor_control::creation(event)?
-        .ok_or_else(|| invalid("creation unit requires its exact Event kind"))?;
+
     crate::agent_management_review::lock_candidate_current_realms_in_connection(
         conn,
         event,
@@ -116,6 +120,11 @@ pub(crate) async fn admit(
     {
         return Ok(Some(outcome));
     }
+    let Some(candidate) = crate::realm_actor_control::creation(event)? else {
+        return admit_service_update(conn, transaction, producer, successor, prepared, digest)
+            .await
+            .map(Some);
+    };
     if commit.committed_at >= candidate.expires_at
         || arkret_canonical::Timestamp::now() >= candidate.expires_at
     {
@@ -162,7 +171,6 @@ pub(crate) async fn admit(
     }
     crate::producer_signer_keys::retain_prepared_applet_in_connection(conn, event, commit, &fact)
         .await?;
-    crate::realm_actor_content_backup::retain_current_recipient(conn, &candidate.actor_id).await?;
     if let Some(review) = review {
         crate::agent_management_review::consume_in_connection(
             conn,
@@ -312,7 +320,7 @@ pub(crate) async fn inventory(
             let (manager, _) = crate::realm_actor_control::current_source(
                 conn,
                 &candidate.actor_id,
-                serde_json::json!({"kind":"realm_actor_manager", "actor_id":candidate.actor_id}),
+                serde_json::json!({"kind":"realm_actor_state", "actor_id":candidate.actor_id}),
             )
             .await?;
             if manager
@@ -328,3 +336,200 @@ pub(crate) async fn inventory(
     Ok(result)
 }
 use horme::RunQueryDsl;
+
+pub(crate) fn service_subject(event: &Event) -> Result<arkret_wire::ActorId, PgTransactionError> {
+    use arkret_wire::{ActorId, EventKind, RealmActorId};
+    match event.kind {
+        EventKind::RealmActorUpdate => {
+            let bot =
+                serde_json::from_value(event.payload.get("bot_id").cloned().unwrap_or_default())
+                    .map_err(invalid)?;
+            Ok(ActorId::realm(
+                RealmActorId::new(event.require_realm_id().map_err(invalid)?, bot)
+                    .map_err(invalid)?,
+            ))
+        }
+        EventKind::RealmActorStatusSet => serde_json::from_value(
+            event
+                .payload
+                .get("target_actor_id")
+                .cloned()
+                .unwrap_or_default(),
+        )
+        .map_err(invalid),
+        _ => Err(invalid("unsupported Bot service event")),
+    }
+}
+
+async fn admit_service_update(
+    conn: &mut AsyncPgConnection,
+    transaction: &AuthorityCommitTransaction,
+    producer: &AppletEventProducerGuard,
+    successor: Option<&arkret_identity::W3cDidDocument>,
+    prepared: Option<&EventApprovalCommit>,
+    digest: &arkret_wire::Hash,
+) -> Result<AuthoritySubmitResponseBody, PgTransactionError> {
+    use crate::realm_authorization_cut::RealmAuthorizationCut;
+    use arkret_models_applet::{
+        RealmActorStateValue, RealmActorStatusSetPayload, RealmActorStatusSetPayloadGate,
+        RealmActorStatusSetPayloadState as Status, RealmActorUpdatePayload,
+    };
+    use diesel::{sql_query, sql_types::Text};
+    use horme::RunQueryDsl;
+    let event = &transaction.event;
+    let commit = &transaction.commit;
+    let actor = service_subject(event)?;
+    let realm = event.require_realm_id().map_err(invalid)?;
+    let subject = actor
+        .as_realm_actor_id()
+        .ok_or_else(|| invalid("expected Bot"))?;
+    if subject.realm_id != realm
+        || event.executed_by.is_some()
+        || !matches!(event.scope_ref, arkret_wire::ScopeRef::RealmControl { .. })
+    {
+        return Err(invalid("Bot scope differs"));
+    }
+    let selector = json!({"kind":"realm_actor_state","actor_id":actor});
+    let (value, source) =
+        crate::realm_actor_control::current_source(conn, &actor, selector.clone()).await?;
+    let mut state: RealmActorStateValue = serde_json::from_value(value).map_err(invalid)?;
+    if event.actor_id != arkret_wire::ActorId::service(state.service_id.clone())
+        || event.applet_id.as_ref() != Some(&state.applet_id)
+        || state.owner_status == Status::Retired
+        || state.governance_status == Status::Retired
+    {
+        return Err(invalid("Bot Service differs or already retired"));
+    }
+    let cut = RealmAuthorizationCut::read(conn, &realm, &event.actor_id).await?;
+    cut.require_open_lifecycle(event)?;
+    let (fact, approvals) = crate::managed_message_actor::require_applet_producer_in_connection(
+        conn, event, producer, commit, prepared,
+    )
+    .await?;
+    crate::producer_signer_keys::validate_producer_fact_binding(event, commit, Some(&fact))?;
+    crate::approval_admission::validate_candidate(event, commit, prepared)?;
+    if event.kind == arkret_wire::EventKind::RealmActorStatusSet {
+        let status: RealmActorStatusSetPayload =
+            serde_json::from_value(json!(event.payload)).map_err(invalid)?;
+        if status.gate != RealmActorStatusSetPayloadGate::Owner
+            || status.expected_commit_id != source.commit_id
+            || status.state == state.owner_status
+        {
+            return Err(invalid("Bot owner status predecessor differs"));
+        }
+        state.owner_status = status.state;
+    } else {
+        let update: RealmActorUpdatePayload =
+            serde_json::from_value(json!(event.payload)).map_err(invalid)?;
+        match &update {
+            RealmActorUpdatePayload::Local {
+                expected_commit_id,
+                profile,
+                active_endpoint_keys,
+                ..
+            } => {
+                if expected_commit_id != &source.commit_id {
+                    return Err(invalid("Bot predecessor differs"));
+                }
+                arkret_identity::verify_realm_actor_update_keys(&event.scope_ref, &update)
+                    .map_err(invalid)?;
+                if let Some(profile) = profile {
+                    state.profile = profile.clone();
+                }
+                if let Some(keys) = active_endpoint_keys {
+                    state.active_endpoint_keys = keys.clone();
+                }
+            }
+            RealmActorUpdatePayload::Transfer {
+                new_service_id,
+                new_registration_event_id,
+                next_control_generation,
+                active_endpoint_keys,
+                ..
+            } => {
+                let doc = successor.ok_or_else(|| invalid("missing successor Service document"))?;
+                let reg = crate::managed_message_actor::registration_for_scope(
+                    conn,
+                    &realm,
+                    &state.applet_id,
+                    new_service_id,
+                )
+                .await?;
+                reg.manifest
+                    .registration_epoch_evidence
+                    .validate_against_did_document(doc)
+                    .map_err(invalid)?;
+                arkret_identity::verify_realm_actor_manager_successor(
+                    subject,
+                    &state,
+                    &source.commit_id,
+                    &update,
+                    doc,
+                )
+                .map_err(invalid)?;
+                RealmAuthorizationCut::require_realm_actor_transfer(
+                    conn,
+                    event,
+                    commit,
+                    prepared,
+                    &state.applet_id,
+                    &update,
+                )
+                .await?;
+                state.service_id = new_service_id.clone();
+                state.registration_ref = new_registration_event_id.clone();
+                state.control_generation = *next_control_generation;
+                state.active_endpoint_keys = active_endpoint_keys.clone();
+            }
+        }
+    }
+    #[derive(diesel::QueryableByName)]
+    struct Registered {
+        #[diesel(sql_type=diesel::sql_types::Bool)]
+        present: bool,
+    }
+    let registered=sql_query("SELECT EXISTS (SELECT 1 FROM applet_registration_current_states r JOIN applet_registration_instances a ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref JOIN applet_installations i ON i.applet_id=r.applet_id AND i.service_id=r.service_id AND i.record#>>'{registration_event,event_id}'=a.registration_event_ref WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND a.registration_event_ref=$4) AS present")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(state.applet_id.as_str()).bind::<Text,_>(state.service_id.as_str()).bind::<Text,_>(state.registration_ref.as_str())
+        .get_result::<Registered>(&mut *conn).await.map_err(PersistenceError::database)?;
+    if !registered.present {
+        return Err(invalid("Bot registration absent or replaced"));
+    }
+    crate::authority_commit::queue_event_in_connection(conn, event, commit.committed_at).await?;
+    let result = crate::authority_commit::commit_verified_realm_owner_in_connection(
+        conn,
+        transaction,
+        prepared,
+    )
+    .await?;
+    if !matches!(
+        result,
+        coland_storage::AuthorityCommitWriteOutcome::Committed
+    ) {
+        return Err(invalid("Bot control head changed"));
+    }
+    crate::realm_actor_control::write_current(conn, &actor, selector, json!(state), commit).await?;
+    crate::producer_signer_keys::retain_prepared_applet_in_connection(conn, event, commit, &fact)
+        .await?;
+    crate::approval_admission::consume_and_audit(
+        conn,
+        event,
+        commit,
+        &approvals,
+        &json!({"bot":actor}),
+    )
+    .await?;
+    let outcome = AuthoritySubmitResponseBody::Accepted {
+        status: AuthorityCommitStatus::Committed,
+        commit: commit.clone(),
+    };
+    crate::realm_actor_material::retain_outcome(
+        conn,
+        event,
+        &actor,
+        digest,
+        &outcome,
+        commit.committed_at,
+    )
+    .await?;
+    Ok(outcome)
+}

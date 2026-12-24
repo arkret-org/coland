@@ -132,7 +132,7 @@ async fn disabled_discussion_refuses_message_without_a_commit() {
     assert!(
         matches!(&error, coland_storage::PersistenceError::Conflict(detail)
             if detail.split_once(": ").map(|(code, _)| code)
-                == Some(arkret_wire::ErrorCode::DISCUSSION_TRACK_DISABLED)),
+                == Some(arkret_wire::ReasonCode::DISCUSSION_TRACK_DISABLED)),
         "{error}"
     );
     for (kind, payload) in [
@@ -164,7 +164,7 @@ async fn disabled_discussion_refuses_message_without_a_commit() {
         assert!(
             matches!(&error, coland_storage::PersistenceError::Conflict(detail)
                 if detail.split_once(": ").map(|(code, _)| code)
-                    == Some(arkret_wire::ErrorCode::DISCUSSION_TRACK_DISABLED)),
+                    == Some(arkret_wire::ReasonCode::DISCUSSION_TRACK_DISABLED)),
             "{error}"
         );
     }
@@ -498,11 +498,6 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
         .expect("Realm fixture");
     let at = discussion.head.authority_commit.commit.committed_at;
     let before = current(&pool, &discussion.strand_id).await;
-    let before_digest = arkret_wire::CurrentSelector::Strand {
-        strand_id: discussion.strand_id.clone(),
-    }
-    .state_digest(&realm_id, &before.value)
-    .unwrap();
     let baseline = realm_counts(&pool, &realm_id).await;
 
     let accepted = Box::new(
@@ -521,7 +516,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                     .clone(),
                 json!({
                     "strand_id": discussion.strand_id,
-                    "expected_state_digest": before_digest,
+                    "expected_commit_id": before.current_commit_id,
                     "patch": {"metadata.title": {"$op":"set", "value":"Accepted title"}},
                 }),
                 at,
@@ -658,7 +653,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                     .clone(),
                 json!({
                     "strand_id": discussion.strand_id,
-                    "expected_state_digest": before_digest,
+                    "expected_commit_id": before.current_commit_id,
                     "patch": {"metadata.title": {"$op":"set", "value":"Stale title"}},
                 }),
                 at,
@@ -773,7 +768,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
     }
 
     for (request, reason) in [
-        (stale, "expected_state_digest"),
+        (stale, "cas_conflict"),
         (unknown, "target is absent"),
         (forbidden, "forbidden"),
         (not_joined, "capability_denied"),

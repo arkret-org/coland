@@ -2,7 +2,7 @@
 //! Ordinary Realm originals and projections must be installed independently.
 //! This module is deliberately absent from member and peer read surfaces.
 
-use arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest;
+use arkret_models_kernel::authority_commit::PrivateHandoffManifest;
 use arkret_wire::{Hash, RealmId};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{Array, BigInt, Jsonb, Text};
@@ -81,30 +81,13 @@ const TABLES: &[(&str, &str)] = &[
         "EXISTS(SELECT 1 FROM canonical_events e WHERE e.realm_id=$1 AND e.scope_ref->>'kind'='realm_control' AND e.pk=t.provision_event_pk)",
     ),
     ("realm_actor_creations", "t.realm_id=$1"),
-    ("realm_actor_backup_namespaces", "t.realm_id=$1"),
-    (
-        "key_backup_identities",
-        "t.actor_id::jsonb#>>'{realm_actor_id,realm_id}'=$1",
-    ),
-    (
-        "key_backups",
-        "t.payload#>>'{actor_id,realm_actor_id,realm_id}'=$1",
-    ),
-    ("realm_actor_backup_admissions", "t.realm_id=$1"),
-    ("realm_actor_backup_series", "t.realm_id=$1"),
-    ("realm_actor_backup_recipients", "t.realm_id=$1"),
-    ("realm_actor_backup_unlocks", "t.realm_id=$1"),
     ("applet_configurations", "t.realm_id=$1"),
     ("realm_actor_current_states", "t.realm_id=$1"),
     ("realm_actor_private_signer_facts", "t.realm_id=$1"),
     ("realm_ghost_current_states", "t.realm_id=$1"),
     ("realm_ghost_private_signer_facts", "t.realm_id=$1"),
     ("management_private_handoff_imports", "t.realm_id=$1"),
-    ("realm_actor_recovery_intents", "t.realm_id=$1"),
-    ("realm_actor_mls_cleanup", "t.realm_id=$1"),
     ("realm_actor_operation_outcomes", "t.realm_id=$1"),
-    ("realm_actor_device_revoke_results", "t.realm_id=$1"),
-    ("realm_actor_device_revoke_cleanup", "t.realm_id=$1"),
     (
         "realm_actor_blob_uploads",
         "t.effective_scope->>'realm_id'=$1",
@@ -189,10 +172,6 @@ const TABLES: &[(&str, &str)] = &[
     ("mls_join_winning_grants", "t.realm_id=$1"),
     ("mls_join_activations", "t.realm_id=$1"),
     (
-        "membership_compensation_evidence",
-        "EXISTS(SELECT 1 FROM canonical_events e WHERE e.pk=t.event_pk AND e.realm_id=$1 AND e.scope_ref->>'kind'='realm' AND e.state='committed')",
-    ),
-    (
         "mls_welcome_deliveries",
         "t.delivery_json#>>'{recipient_actor_id,realm_actor_id,realm_id}'=$1",
     ),
@@ -208,7 +187,7 @@ const TABLES: &[(&str, &str)] = &[
 
 fn original_event_column(table: &str) -> Option<&'static str> {
     match table {
-        "stream_commits" | "content_originals" | "membership_compensation_evidence" => {
+        "stream_commits" | "content_originals" => {
             Some("event_pk")
         }
         "mls_welcome_deliveries" => Some("commit_event_pk"),
@@ -332,7 +311,6 @@ async fn frozen_cut(
 }
 
 async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResult<Value> {
-    crate::realm_actor_content_backup::lock_realm_namespaces(conn, realm).await?;
     sql_query("SET LOCAL TIME ZONE 'UTC'")
         .execute(&mut *conn)
         .await
@@ -341,7 +319,6 @@ async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResu
     crate::realm_claim_source::validate_archive(conn, realm).await?;
     crate::mls_keypackage_consume::validate_archive(conn, realm).await?;
     validate_blob_uploads(conn, realm).await?;
-    crate::realm_actor_content_backup::validate_archived_namespaces(conn, realm).await?;
     let claims = sql_query("SELECT jsonb_build_object('source_id',c.source_id,'claim_request_token',c.claim_request_token,'has_request',EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.source_id=c.source_id AND s.claim_request_token=c.claim_request_token AND s.request_body#>>'{target_actor_id,realm_actor_id,realm_id}'=$1)) AS value FROM peer_keypackage_claims c WHERE c.outcome#>>'{claim_receipt,request,target_actor_id,realm_actor_id,realm_id}'=$1")
         .bind::<Text,_>(realm.as_str()).get_results::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     for claim in claims {
@@ -392,13 +369,6 @@ async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResu
         let mut normalized = Vec::with_capacity(rows.len());
         for row in rows {
             let mut value = row.value;
-            if *table == "content_originals" {
-                // Recomputed from the complete retained source on import.
-                value
-                    .as_object_mut()
-                    .ok_or_else(|| invalid("invalid content original"))?
-                    .remove("source_backed");
-            }
             if *table == "key_backups" {
                 // These SQL generated projections are recomputed from the
                 // complete original payload on import, never portable inputs.
@@ -476,7 +446,6 @@ async fn validate_blob_uploads(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
 ) -> PersistenceResult<()> {
-    use arkret_models_applet::RealmActorDeviceAuthorizationValue;
     use arkret_wire::{ActorId, CommittedEventFullView, CommittedEventRef, ScopeRef};
     #[derive(QueryableByName)]
     struct UploadRow {
@@ -501,10 +470,8 @@ async fn validate_blob_uploads(
             commit: serde_json::from_value(row.value["commit"].clone()).map_err(invalid)?,
         };
         original.validate_shape().map_err(invalid)?;
-        let authorization =
-            RealmActorDeviceAuthorizationValue::from_event(&original.event).map_err(invalid)?;
-        let payload: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
-            serde_json::from_value(json!(original.event.payload)).map_err(invalid)?;
+        arkret_models_applet::validate_realm_actor_current_writer(&arkret_wire::CurrentSelector::RealmActorState {actor_id: actor.clone()}, &original.event).map_err(invalid)?;
+        let keys = original.event.payload.get("active_endpoint_keys").and_then(Value::as_array).ok_or_else(|| invalid("endpoint roster is absent"))?;
         let actual = CommittedEventRef {
             event_id: original.event.event_id.clone(),
             commit_id: original.commit.commit_id.clone(),
@@ -520,14 +487,8 @@ async fn validate_blob_uploads(
                 != realm
             || !matches!(scope, ScopeRef::Realm { .. })
             || actual != reference
-            || original.event.actor_id != actor
-            || json!(payload.device_id) != binding["device_id"]
-            || !authorization.scopes.permits(
-                &scope,
-                &[arkret_wire::CapabilityActionId::SelfBlobCommandUploadV1],
-            )
-            || accepted_at < authorization.not_before
-            || accepted_at >= authorization.expires_at
+            || !keys.iter().any(|key|key["device_id"]==binding["device_id"])
+            || accepted_at < original.commit.committed_at
             || row.value["blob"]["realm_id"] != json!(realm)
             || row.value["blob"]["uploaded_by"] != json!(actor.to_string())
         {
@@ -616,7 +577,7 @@ async fn validate_mls_retry_source(
 
 pub(crate) async fn verify_import(
     conn: &mut AsyncPgConnection,
-    manifest: &ManagementPrivateHandoffManifest,
+    manifest: &PrivateHandoffManifest,
 ) -> PersistenceResult<()> {
     manifest.validate().map_err(invalid)?;
     let (generation, heads) = frozen_cut(conn, &manifest.realm_id).await?;
@@ -642,13 +603,13 @@ impl PgAuthorityCommitStore {
     pub async fn export_management_private_state(
         &self,
         realm: &RealmId,
-    ) -> PersistenceResult<(ManagementPrivateHandoffManifest, Vec<u8>)> {
+    ) -> PersistenceResult<(PrivateHandoffManifest, Vec<u8>)> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
             let (generation, heads) = frozen_cut(conn, realm).await?;
             let bytes = arkret_canonical::canonical_json_bytes(&state(conn, realm).await?)
                 .map_err(invalid)?;
-            let manifest = ManagementPrivateHandoffManifest {
+            let manifest = PrivateHandoffManifest {
                 realm_id: realm.clone(),
                 governance_generation: generation,
                 final_stream_heads_digest: heads,
@@ -667,7 +628,7 @@ impl PgAuthorityCommitStore {
     /// row. Re-export comparison is inside the same transaction as all inserts.
     pub async fn import_management_private_state(
         &self,
-        manifest: &ManagementPrivateHandoffManifest,
+        manifest: &PrivateHandoffManifest,
         bytes: &[u8],
     ) -> PersistenceResult<()> {
         manifest.validate().map_err(invalid)?;

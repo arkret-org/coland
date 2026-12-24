@@ -230,11 +230,10 @@ pub fn runtime_key_authorization_with_seed(
         &controller.principal_id,
         "runtime-1",
         seed,
-        Vec::new(),
+        expected_control_commit_id,
         at,
     );
     payload["audience"] = serde_json::json!([controller.station_id]);
-    payload["expected_control_commit_id"] = serde_json::json!(expected_control_commit_id);
     payload
 }
 

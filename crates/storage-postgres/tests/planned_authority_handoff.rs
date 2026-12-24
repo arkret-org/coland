@@ -790,12 +790,12 @@ async fn call_current_handoff_scenario() {
         &pool,
         &watch_tail,
         EventKind::StrandWatchSet,
-        serde_json::json!({"strand_id":strands[0],"level":"all","level_public":true}),
+        serde_json::json!({"strand_id":strands[0],"level":"all","level_public":true,"expected_commit_id":null}),
     ))
     .await;
     Box::pin(isolated_commit(&pool, set.clone())).await.unwrap();
     let clear = Box::pin(isolated_request(&fixture, &pool, &set.authority_commit, EventKind::StrandWatchSet,
-        serde_json::json!({"strand_id":strands[0],"level":null,"expected_value":{"level":"all","level_public":true}}))).await;
+        serde_json::json!({"strand_id":strands[0],"level":null,"expected_commit_id":set.authority_commit.commit.commit_id}))).await;
     Box::pin(isolated_commit(&pool, clear.clone()))
         .await
         .unwrap();
@@ -826,11 +826,8 @@ async fn call_current_handoff_scenario() {
         &fixture,
         &pool,
         &call.authority_commit,
-        EventKind::RealmMediaService,
-        serde_json::json!({"value":{"service_id":issuer,"foci":[{
-            "focus_id":"handoff-media","focus_kind":"livekit",
-            "token_endpoint":"https://media.example/token","connect_url":"wss://media.example"
-        }]}}),
+        EventKind::RealmSettingsUpdate,
+coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&call.authority_commit,"media_service",serde_json::json!({"service_id":issuer,"foci":[{            "focus_id":"handoff-media","focus_kind":"livekit",            "token_endpoint":"https://media.example/token","connect_url":"wss://media.example"        }]})).await,
     ))
     .await;
     Box::pin(isolated_commit(&pool, service.clone()))
@@ -1264,11 +1261,11 @@ async fn call_current_handoff_scenario() {
     eprintln!("[2133-handoff] retained verified successor Snapshot");
     assert_eq!(
         store
-            .issued_realm_state_snapshot(
+            .issue_realm_state_snapshot_for_account(
                 &realm,
                 &account,
-                &new_snapshot.snapshot_id,
-                &account.station_id
+                &account.station_id,
+                &|_| panic!("verified current snapshot must retain its governance signature")
             )
             .await
             .unwrap(),
@@ -1280,14 +1277,7 @@ async fn call_current_handoff_scenario() {
         new_snapshot.current_state_entries,
         old_snapshot.current_state_entries
     );
-    assert_eq!(
-        store
-            .issued_realm_state_snapshot(&realm, &account, &old_snapshot.snapshot_id, &next)
-            .await
-            .unwrap(),
-        Some(old_snapshot)
-    );
-    eprintln!("[2133-handoff] exact original old Snapshot retained");
+    assert_ne!(new_snapshot.snapshot_id, old_snapshot.snapshot_id);
     let mut replay = handoff.clone();
     replay.new_authority_acceptance_signature.signature =
         arkret_wire::Base64UrlString::new("YmFk").unwrap();

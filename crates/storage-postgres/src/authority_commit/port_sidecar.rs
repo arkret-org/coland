@@ -70,9 +70,8 @@ impl SidecarPort for PgAuthorityCommitStore {
         controller: &arkret_wire::AccountId,
         realm: Option<&arkret_wire::RealmId>,
         device: &arkret_wire::DeviceId,
-        sign: coland_storage::SidecarAudienceSigner<'_>,
     ) -> PersistenceResult<Vec<arkret_models_collaboration::agent_operations::SidecarView>> {
-        crate::sidecar_authority_cut::list_views(&self.pool, controller, realm, device, sign).await
+        crate::sidecar_authority_cut::list_views(&self.pool, controller, realm, device).await
     }
 
     async fn sidecar_access_cut(
@@ -125,15 +124,6 @@ impl SidecarPort for PgAuthorityCommitStore {
         .await
     }
 
-    async fn owner_sidecar_audience(
-        &self,
-        reader: &coland_storage::OwnerSidecarHistoryReader,
-        stream: &arkret_wire::StreamRef,
-        issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_models_collaboration::sidecar::SidecarAudienceUnsigned>>
-    {
-        crate::issued_realm_snapshots::owner::audience(&self.pool, reader, stream, issuer).await
-    }
 
     async fn owner_sidecar_history_material(
         &self,
@@ -153,16 +143,6 @@ impl SidecarPort for PgAuthorityCommitStore {
         crate::issued_realm_snapshots::freeze_window(&self.pool, request, sign, Some(reader)).await
     }
 
-    async fn sidecar_admissions(
-        &self,
-        account: &arkret_wire::AccountId,
-        known: &std::collections::BTreeMap<String, u64>,
-    ) -> PersistenceResult<
-        Vec<arkret_models_collaboration::sync_frames::account_subscribe::SidecarAdmission>,
-    > {
-        let mut conn = pg_conn(&self.pool).await?;
-        crate::sidecar_access::admissions(&mut conn, account, known).await
-    }
 
     async fn private_sidecar_stream_listing(
         &self,

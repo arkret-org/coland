@@ -55,7 +55,6 @@ pub(super) struct SelfEventUnitEffects {
     /// The verified public MLS transition and Welcomes of an `ak.mls.genesis`
     /// or `ak.mls.commit` (`authority_mls_unit`).
     pub(super) mls: Option<super::authority_mls_unit::MlsUnitInstallation>,
-    pub(super) content_backup_source: Option<coland_storage::BoundContentBackupSource>,
 }
 
 use coland_domain::reducer::decided_at_commit_cut;
@@ -515,7 +514,6 @@ async fn prepare_self_event_unit(
         && (!matches!(
             event.kind,
             arkret_wire::EventKind::RealmActorStatusSet
-                | arkret_wire::EventKind::RealmActorRecoverySet
                 | arkret_wire::EventKind::RealmGhostProfileUpdate
                 | arkret_wire::EventKind::RealmGhostStatusSet
         ) || event.actor_id.as_account_id().is_none()
@@ -637,7 +635,6 @@ async fn prepare_self_event_unit(
     let SelfEventUnitEffects {
         mimi_mapping,
         mls,
-        content_backup_source,
         owner_transfer_successor,
     } = effects;
     let owner_transfer_successor = match (&event.kind, owner_transfer_successor) {
@@ -777,7 +774,6 @@ async fn prepare_self_event_unit(
             ));
         }
     };
-    transaction.content_backup_source = content_backup_source;
     crate::boxed_future(|| {
         super::authority_forward::stage_control_source(state, &transaction, origin_source)
     })
@@ -1107,6 +1103,7 @@ pub(crate) async fn submit_applet_event(
                     capture_host: None,
                     service_did_document,
                 },
+                None,
                 &state.service_core_id(),
                 method,
                 state.station_signing_key().as_ref(),
@@ -1116,60 +1113,8 @@ pub(crate) async fn submit_applet_event(
             )
             .await;
     }
-    if event.kind == arkret_wire::EventKind::KeyBackupActiveSeries {
-        let producer = coland_storage::AppletEventProducerGuard {
-            capture_host: None,
-            service_did_document,
-        };
-        let committed_at =
-            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-        let fact = state
-            .authority_commits()
-            .prepare_service_signer_fact(&event, &producer, committed_at)
-            .await?;
-        let method = arkret_wire::DidUrl::new(
-            crate::routing::federation::federation_service_signature_key_id(
-                state.service_did().as_str(),
-            ),
-        )
-        .map_err(|error| ServiceError::Internal(error.to_string()))?;
-        let transaction = state
-            .authority_commits()
-            .prepare_self_event_transaction_with_signer_fact(
-                &event,
-                &state.service_core_id(),
-                method,
-                state.station_signing_key().as_ref(),
-                committed_at,
-                Some(&fact),
-            )
-            .await?;
-        let outcome = state
-            .private_backup()
-            .commit_native_backup_series(
-                coland_storage::KeyBackupActiveSeriesCommitWrite {
-                    commit: transaction,
-                    queued_at: committed_at,
-                },
-                &producer,
-            )
-            .await?;
-        return Ok(match outcome {
-            coland_storage::KeyBackupActiveSeriesCommitOutcome::Committed(commit) => {
-                AuthoritySubmitResponseBody::Accepted {
-                    status: AuthorityCommitStatus::Committed,
-                    commit,
-                }
-            }
-            coland_storage::KeyBackupActiveSeriesCommitOutcome::Duplicate(commit) => {
-                AuthoritySubmitResponseBody::Accepted {
-                    status: AuthorityCommitStatus::Duplicate,
-                    commit,
-                }
-            }
-        });
-    }
     let submission = EventAdmissionSubmission {
+        device_revoke_approval: None,
         request_attestation: None,
         recovery_policy_approval: None,
         mls_group_state_material: None,
@@ -1362,8 +1307,7 @@ mod claim_privacy_tests {
             arkret_wire::EventKind::MlsHistoryGrant,
             arkret_wire::EventKind::CallRecordingStart,
             arkret_wire::EventKind::RealmLink,
-            arkret_wire::EventKind::RealmJoinRule,
-            arkret_wire::EventKind::RealmHistoryAccess,
+            arkret_wire::EventKind::RealmSettingsUpdate,
         ] {
             assert!(decided_at_commit_cut(&kind));
         }

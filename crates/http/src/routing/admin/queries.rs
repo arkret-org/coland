@@ -66,7 +66,7 @@ fn paginate_by_id<T>(
             .position(|row| id_of(row) == cursor)
             .ok_or_else(|| {
                 crate::app_error!(
-                    CursorExpired,
+                    StreamResyncRequired,
                     "pagination cursor no longer resolves; restart from the first page".to_owned(),
                 )
             })?;

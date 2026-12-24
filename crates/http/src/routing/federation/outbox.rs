@@ -1007,8 +1007,8 @@ fn peer_requested_retry_at(
 fn causal_dependencies_pending(body: &str) -> bool {
     serde_json::from_str::<arkret_wire::problem_details::Problem>(body).is_ok_and(|problem| {
         matches!(
-            problem.code(),
-            "dependency_missing" | "direct_binding_dependencies_pending"
+            problem.extensions.get("reason_code").and_then(serde_json::Value::as_str),
+            Some("dependency_missing" | "direct_binding_dependencies_pending")
         )
     })
 }
@@ -1812,8 +1812,7 @@ impl FederationDispatcher {
             .await
             .map_err(|error| error.to_string()),
             (
-                arkret_models_collaboration::contact_operations::PeerContactSubmitRequestBody::GlareFinalize { .. }
-                    | arkret_models_collaboration::contact_operations::PeerContactSubmitRequestBody::CurrentRefresh { .. },
+                arkret_models_collaboration::contact_operations::PeerContactSubmitRequestBody::CurrentRefresh { .. },
                 arkret_models_collaboration::contact_operations::PeerContactSubmitResponseBody::ControlDeferred(deferred),
             ) => crate::routing::identity::contact_federation::reenqueue_deferred_contact_control(&row.delivery.idempotency_key,
                 &self.state,
@@ -1824,8 +1823,7 @@ impl FederationDispatcher {
             .await
             .map_err(|error| error.to_string()),
             (
-                arkret_models_collaboration::contact_operations::PeerContactSubmitRequestBody::GlareFinalize { .. }
-                    | arkret_models_collaboration::contact_operations::PeerContactSubmitRequestBody::CurrentRefresh { .. },
+                arkret_models_collaboration::contact_operations::PeerContactSubmitRequestBody::CurrentRefresh { .. },
                 _,
             ) => crate::routing::identity::contact_federation::accept_outbound_contact_control_outcome(&row.delivery.idempotency_key,
                 &self.state,
@@ -2529,9 +2527,6 @@ async fn realm_fanout_still_owed(
             request.replications.as_slice()
         }
         PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(request) => match &request.unit {
-            PeerRegisteredAtomicUnit::MembershipCompensation(unit) => {
-                std::slice::from_ref(&unit.committed_event)
-            }
             PeerRegisteredAtomicUnit::DirectConversationFounding(_) => {
                 return Err("Direct Conversation founding uses its own delivery binding".to_owned());
             }
@@ -2801,7 +2796,6 @@ mod tests {
             &arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
                 arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody::new(
                     arkret_wire::EventAdmissionSubmission::new(event),
-                    None,
                     None,
                     None,Vec::new()
                 )

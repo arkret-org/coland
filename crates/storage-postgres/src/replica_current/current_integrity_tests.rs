@@ -115,10 +115,18 @@ async fn snapshot_same_revision_conflicts_preserve_the_whole_installed_cut() {
     ));
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let rows = vec![
-        entry(CurrentSelector::RealmJoinRule, serde_json::json!("open")),
         entry(
-            CurrentSelector::RealmHistoryAccess,
-            serde_json::json!("since_join"),
+            CurrentSelector::RealmSettings,
+            serde_json::json!({"join_rule":"public","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}}),
+        ),
+        entry(
+            CurrentSelector::RealmLifecycle,
+            serde_json::json!({"archived":false,"frozen":false}),
         ),
     ];
     let CurrentState::Value { revision, .. } = &rows[0];
@@ -141,14 +149,14 @@ async fn snapshot_same_revision_conflicts_preserve_the_whole_installed_cut() {
         } = &mut candidates[0];
         revision.commit_id = arkret_wire::StreamCommitId::from_digest([32; 32]);
         revision.stream_position = 1;
-        *value = serde_json::json!("closed");
+        value["join_rule"] = serde_json::json!("invite");
         let new_head = CommitStreamHead {
             commit_id: revision.commit_id.clone(),
             stream_position: 1,
             ..head.clone()
         };
         let CurrentState::Value { value, .. } = &mut candidates[1];
-        *value = serde_json::json!("all_history_for_current_members");
+        value["archived"] = serde_json::json!(true);
         diesel::sql_query("BEGIN")
             .execute(&mut *conn)
             .await
@@ -199,8 +207,24 @@ async fn concurrent_same_revision_values_have_one_winner_and_exact_replay() {
         [34; 32],
     ));
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let a = entry(CurrentSelector::RealmJoinRule, serde_json::json!("open"));
-    let b = entry(CurrentSelector::RealmJoinRule, serde_json::json!("closed"));
+    let a = entry(
+        CurrentSelector::RealmSettings,
+        serde_json::json!({"join_rule":"public","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}}),
+    );
+    let b = entry(
+        CurrentSelector::RealmSettings,
+        serde_json::json!({"join_rule":"invite","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}}),
+    );
     let (left, right) = tokio::join!(
         crate::replica_authorization::save_row(&mut first, &realm, &a, at),
         crate::replica_authorization::save_row(&mut second, &realm, &b, at),
@@ -235,7 +259,15 @@ async fn revision_integrity_guard_stays_bounded_with_unrelated_realms_and_hot_cu
         [36; 32],
     ));
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let current = entry(CurrentSelector::RealmJoinRule, serde_json::json!("open"));
+    let current = entry(
+        CurrentSelector::RealmSettings,
+        serde_json::json!({"join_rule":"public","discoverability":{"discoverability":"invite_only"},"history_access":"since_join","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}}),
+    );
     crate::replica_authorization::save_row(&mut conn, &realm, &current, at)
         .await
         .unwrap();

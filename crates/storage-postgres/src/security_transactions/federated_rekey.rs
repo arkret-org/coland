@@ -154,7 +154,7 @@ pub(crate) async fn freeze_source(
         public
             .decode_for_event(event)
             .map_err(|error| match error.error_code() {
-                Some(arkret_wire::ErrorCode::DigestMismatch) => {
+                Some(arkret_wire::ErrorCode::SchemaViolation) => {
                     PersistenceError::Conflict(format!("digest_mismatch: {error}"))
                 }
                 _ => PersistenceError::SchemaViolation(error.to_string()),

@@ -631,7 +631,7 @@ impl ProjectionState {
                 entry.actor_id == actor && entry.key == key && &entry.source.event_id == expected
             })
         {
-            return reject(arkret_wire::ErrorCode::REVISION_STALE);
+            return reject(arkret_wire::ReasonCode::REVISION_STALE);
         }
         entries.retain(|entry| entry.actor_id != actor || entry.key != key);
         if add {

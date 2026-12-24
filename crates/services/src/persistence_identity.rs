@@ -1387,33 +1387,20 @@ impl crate::identity::SecurityTransactionPort for PersistenceSecurityTransaction
             .human_content_recovery_preparation(reader, authorization)
             .await?)
     }
-    async fn commit_revoke_proposal(
+    async fn erase_superseded_series(&self, write: crate::identity::SeriesEraseWrite) -> crate::ServiceResult<()> {
+        Ok(self.0.security_transactions().erase_superseded_series(write).await?)
+    }
+    async fn commit_device_revoke(
         &self,
-        write: crate::identity::RevokeProposalCommitWrite,
+        write: crate::identity::DeviceRevokeWrite,
     ) -> crate::ServiceResult<arkret_wire::StreamCommit> {
         Ok(self
             .0
             .security_transactions()
-            .commit_revoke_proposal(write)
+            .commit_device_revoke(write)
             .await?)
     }
 
-    async fn commit_revoke_command_terminal(
-        &self,
-        write: crate::identity::RevokeCommandTerminalWrite,
-    ) -> crate::ServiceResult<crate::identity::SecurityTransactionRecord> {
-        Ok(self
-            .0
-            .security_transactions()
-            .commit_revoke_command_terminal(write)
-            .await?)
-    }
-    async fn create(
-        &self,
-        transaction: crate::identity::SecurityTransactionRecord,
-    ) -> crate::ServiceResult<crate::identity::SecurityTransactionRecord> {
-        Ok(self.0.security_transactions().create(transaction).await?)
-    }
 
     async fn transaction(
         &self,
@@ -1422,97 +1409,14 @@ impl crate::identity::SecurityTransactionPort for PersistenceSecurityTransaction
         Ok(self.0.security_transactions().get(transaction_id).await?)
     }
 
-    async fn save(
-        &self,
-        transaction: crate::identity::SecurityTransactionRecord,
-    ) -> crate::ServiceResult<()> {
-        self.0.security_transactions().update(transaction).await?;
-        Ok(())
-    }
 
-    async fn rotations_awaiting_worker(&self, limit: u32) -> crate::ServiceResult<Vec<String>> {
-        Ok(self
-            .0
-            .security_transactions()
-            .rotations_awaiting_worker(limit)
-            .await?)
-    }
 
-    async fn commit_rotation_upload(
-        &self,
-        write: crate::identity::RotationUploadCommitWrite,
-    ) -> crate::ServiceResult<crate::identity::SecurityTransactionRecord> {
-        Ok(self
-            .0
-            .security_transactions()
-            .commit_rotation_upload(write)
-            .await?)
-    }
 
-    async fn commit_rotation_pointer_switch(
-        &self,
-        write: crate::identity::RotationPointerSwitchWrite,
-    ) -> crate::ServiceResult<crate::identity::SecurityTransactionRecord> {
-        Ok(self
-            .0
-            .security_transactions()
-            .commit_rotation_pointer_switch(write)
-            .await?)
-    }
 
-    async fn commit_rotation_continuation(
-        &self,
-        write: crate::identity::RotationContinuationWrite,
-    ) -> crate::ServiceResult<crate::identity::SecurityTransactionRecord> {
-        Ok(self
-            .0
-            .security_transactions()
-            .commit_rotation_continuation(write)
-            .await?)
-    }
 
-    async fn step_outcome(
-        &self,
-        transaction_id: &str,
-        step: arkret_models_crypto::security_transaction::SecurityTransactionStep,
-    ) -> crate::ServiceResult<Option<crate::identity::SecurityTransactionStepOutcomeState>> {
-        Ok(self
-            .0
-            .security_transactions()
-            .step_outcome(transaction_id, step)
-            .await?)
-    }
 
-    async fn step_attempt(
-        &self,
-        transaction_id: &str,
-        step: arkret_models_crypto::security_transaction::SecurityTransactionStep,
-    ) -> crate::ServiceResult<Option<crate::identity::SecurityTransactionStepAttemptState>> {
-        Ok(self
-            .0
-            .security_transactions()
-            .step_attempt(transaction_id, step)
-            .await?)
-    }
 
-    async fn begin_step(
-        &self,
-        attempt: crate::identity::SecurityTransactionStepAttemptState,
-    ) -> crate::ServiceResult<crate::identity::SecurityTransactionStepAttemptState> {
-        Ok(self.0.security_transactions().begin_step(attempt).await?)
-    }
 
-    async fn accept_step(
-        &self,
-        transaction: crate::identity::SecurityTransactionRecord,
-        outcome: crate::identity::SecurityTransactionStepOutcomeState,
-    ) -> crate::ServiceResult<crate::identity::SecurityTransactionStepOutcomeState> {
-        Ok(self
-            .0
-            .security_transactions()
-            .accept_step(transaction, outcome)
-            .await?)
-    }
 
     async fn commit_recovery_unit(
         &self,
@@ -1525,38 +1429,9 @@ impl crate::identity::SecurityTransactionPort for PersistenceSecurityTransaction
             .await?)
     }
 
-    async fn backup_erase_progress(
-        &self,
-        transaction_id: &str,
-    ) -> crate::ServiceResult<Option<crate::identity::BackupSeriesEraseProgressState>> {
-        Ok(self
-            .0
-            .security_transactions()
-            .backup_erase_progress(transaction_id)
-            .await?)
-    }
 
-    async fn begin_backup_erase(
-        &self,
-        progress: crate::identity::BackupSeriesEraseProgressState,
-    ) -> crate::ServiceResult<crate::identity::BackupSeriesEraseProgressState> {
-        Ok(self
-            .0
-            .security_transactions()
-            .begin_backup_erase(progress)
-            .await?)
-    }
 
-    async fn update_backup_erase(
-        &self,
-        progress: crate::identity::BackupSeriesEraseProgressState,
-    ) -> crate::ServiceResult<crate::identity::BackupSeriesEraseProgressState> {
-        Ok(self
-            .0
-            .security_transactions()
-            .update_backup_erase(progress)
-            .await?)
-    }
+
 }
 
 #[async_trait::async_trait]

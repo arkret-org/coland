@@ -155,7 +155,7 @@ pub(super) async fn admit_private_principal_genesis(
         .await
         .map_err(|error| {
             error.rejection().cloned().unwrap_or_else(|| {
-                crate::app_error!(Quarantine, error.message()).with_internal_reason(error.code())
+                crate::app_error!(FailedPrecondition, error.message()).with_internal_reason(error.code())
             })
         })
         .and_then(json_ok)

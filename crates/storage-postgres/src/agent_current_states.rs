@@ -108,12 +108,6 @@ fn active_event_id(entry: &Value) -> Option<&str> {
         .map(|(id, _)| id)
 }
 
-fn remove_authorization(entries: &mut Vec<Value>, event_id: &arkret_wire::EventId) -> bool {
-    let before = entries.len();
-    entries.retain(|entry| active_event_id(entry) != Some(event_id.as_str()));
-    before != entries.len()
-}
-
 fn canonicalize_entries(entries: &mut [Value]) -> PersistenceResult<()> {
     let mut sorted = entries
         .iter()
@@ -206,48 +200,33 @@ pub(crate) async fn project_agent_key_in_connection(
             struct LockedKey {
                 #[diesel(sql_type = Text)]
                 current_key: String,
+                #[diesel(sql_type=Text)]
+                agent_key_id: String,
                 #[diesel(sql_type = Jsonb)]
                 value: Value,
             }
             let rows = sql_query(
-                "SELECT current_key,value FROM agent_key_current_states WHERE realm_id=$1 AND agent_id=$2 FOR UPDATE",
+                "SELECT current_key,agent_key_id,value FROM agent_key_current_states WHERE realm_id=$1 AND agent_id=$2 FOR UPDATE",
             )
             .bind::<Text, _>(event_realm_id.as_str())
             .bind::<Text, _>(payload.agent_id.as_str())
             .load::<LockedKey>(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
+            let mut replaced = std::collections::BTreeMap::new();
             let mut current = rows
                 .into_iter()
-                .map(|row| Ok((row.current_key, authorization_entries(row.value)?)))
+                .map(|row| {
+                    let mut entries = authorization_entries(row.value)?;
+                    let count = entries.len();
+                    entries.retain(|entry| active_event_id(entry).is_none());
+                    if entries.len() != count {
+                        replaced.insert(row.current_key.clone(), agent_key_id(&row.agent_key_id)?);
+                    }
+                    Ok((row.current_key, entries))
+                })
                 .collect::<PersistenceResult<std::collections::BTreeMap<_, _>>>()?;
-            let active_count = current
-                .values()
-                .flatten()
-                .filter(|entry| active_event_id(entry).is_some())
-                .count();
-            if active_count != payload.supersedes.len() {
-                return Err(invalid(
-                    "Agent key supersedes must name the complete active authorization set",
-                ));
-            }
-            // Validate every old dot before writing. An authorization spanning
-            // several rows is one Event. A transient empty set would make the
-            // Sidecar trigger count an interruption that never occurred.
-            let mut replaced = std::collections::BTreeMap::new();
-            for prior in &payload.supersedes {
-                let key_id = agent_key_id(prior.key_id.as_str())?;
-                let key = arkret_wire::derive_agent_key_current_key(&payload.agent_id, &key_id)
-                    .map_err(|error| invalid(error.to_string()))?;
-                if !current.get_mut(&key).is_some_and(|entries| {
-                    remove_authorization(entries, &prior.authorized_event_ref)
-                }) {
-                    return Err(invalid(
-                        "Agent key supersedes names no active authorization dot",
-                    ));
-                }
-                replaced.insert(key, key_id);
-            }
+            let had_active = !replaced.is_empty();
             let key_id = agent_key_id(payload.key_id.as_str())?;
             let key = arkret_wire::derive_agent_key_current_key(&payload.agent_id, &key_id)
                 .map_err(|error| invalid(error.to_string()))?;
@@ -263,7 +242,7 @@ pub(crate) async fn project_agent_key_in_connection(
                     .ok_or_else(|| invalid("missing superseded Agent key"))?;
                 write_key(conn, event, commit, &payload.agent_id, &prior_id, entries).await?;
             }
-            if !payload.supersedes.is_empty() {
+            if had_active {
                 let audit = json!({
                     "action": arkret_wire::CapabilityActionId::AGENT_KEY_AUTHORIZE,
                     "outcome": "accepted",
@@ -273,7 +252,7 @@ pub(crate) async fn project_agent_key_in_connection(
                     "realm_id": event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?,
                     "agent_id": payload.agent_id,
                     "executed_by": event.executed_by,
-                    "supersedes": payload.supersedes,
+                    "expected_control_commit_id":payload.expected_control_commit_id,
                 });
                 sql_query(
                     "INSERT INTO audit_logs(id,actor_id,action,outcome,realm_id,payload,created_at) \

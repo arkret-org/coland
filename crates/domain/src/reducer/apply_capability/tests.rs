@@ -76,7 +76,7 @@ mod agent_key_tests {
     }
 
     #[test]
-    fn runtime_replacement_requires_exact_supersedes_and_is_atomic() {
+    fn runtime_replacement_atomically_replaces_the_accepted_key() {
         let mut state = ProjectionState::default();
         let old_event = "ak:event:AVI3AO2X2rB2hMfALczp6qgYt73z3AwmGo2isSyuWZGo";
         let new_event = "ak:event:AQ985E-2w6lvWUxeIPTXvhe07EuX-DPPiDaS3_w-r37V";
@@ -95,35 +95,12 @@ mod agent_key_tests {
             crate::reducer::ProjectionEffect::AgentKeyAuthorizeProjected { .. }
         ));
 
-        let rejected = state.apply_agent_key_authorize(&op(
-            EventKind::AgentKeyAuthorize,
-            json!({
-                "agent_id": AGENT,
-                "key_id": new_key,
-                "accepted_event_id": new_event,
-            }),
-        ));
-        assert!(matches!(
-            rejected,
-            crate::reducer::ProjectionEffect::Rejected { reason }
-                if reason == "agent_key_supersedes_state_mismatch"
-        ));
-        assert_eq!(
-            state.active_agent_key_authorizations(AGENT),
-            vec![(old_key.to_owned(), old_event.to_owned())],
-            "a rejected replacement must not partially alter active authorization state"
-        );
-
         let accepted = state.apply_agent_key_authorize(&op(
             EventKind::AgentKeyAuthorize,
             json!({
                 "agent_id": AGENT,
                 "key_id": new_key,
                 "accepted_event_id": new_event,
-                "supersedes": [{
-                    "key_id": old_key,
-                    "authorized_event_id": old_event,
-                }],
             }),
         ));
         assert!(matches!(
@@ -137,7 +114,7 @@ mod agent_key_tests {
     }
 
     #[test]
-    fn renewal_of_same_key_requires_exact_supersedes() {
+    fn renewal_of_same_key_replaces_previous_authorization() {
         let mut state = ProjectionState::default();
         let old_event = "ak:event:AV97PI2Y6Qum1pZ62jB1P6M_I7KjPy5KVQxs3bDBUkws";
         let new_event = "ak:event:AcQWkV0enAXbpr18oGw1oRi_yX4oOxV_-eTJTh_5RzRv";
@@ -155,34 +132,12 @@ mod agent_key_tests {
             crate::reducer::ProjectionEffect::AgentKeyAuthorizeProjected { .. }
         ));
 
-        let rejected = state.apply_agent_key_authorize(&op(
-            EventKind::AgentKeyAuthorize,
-            json!({
-                "agent_id": AGENT,
-                "key_id": key_id,
-                "accepted_event_id": new_event,
-            }),
-        ));
-        assert!(matches!(
-            rejected,
-            crate::reducer::ProjectionEffect::Rejected { reason }
-                if reason == "agent_key_supersedes_state_mismatch"
-        ));
-        assert_eq!(
-            state.active_agent_key_authorizations(AGENT),
-            vec![(key_id.to_owned(), old_event.to_owned())]
-        );
-
         let accepted = state.apply_agent_key_authorize(&op(
             EventKind::AgentKeyAuthorize,
             json!({
                 "agent_id": AGENT,
                 "key_id": key_id,
                 "accepted_event_id": new_event,
-                "supersedes": [{
-                    "key_id": key_id,
-                    "authorized_event_id": old_event,
-                }],
             }),
         ));
         assert!(matches!(

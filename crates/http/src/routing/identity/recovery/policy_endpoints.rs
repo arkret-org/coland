@@ -317,7 +317,7 @@ pub(crate) async fn submit_recovery_policy(
         })
         .ok_or_else(|| {
             ServiceError::protocol(
-                ErrorCode::RevisionUnavailable,
+                ErrorCode::TemporarilyUnavailable,
                 "accepted recovery policy StreamCommit is unavailable",
             )
         })?;

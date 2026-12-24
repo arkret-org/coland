@@ -1120,7 +1120,7 @@ async fn recovery_inventory_get(
     let reference = BlobRef::new(blob_ref.to_owned()).map_err(|_| missing())?;
     let unavailable = || {
         crate::app_error!(
-            RevisionUnavailable,
+            TemporarilyUnavailable,
             "private recovery inventory evidence is unavailable"
         )
     };
@@ -1550,7 +1550,7 @@ async fn blob_presign(
                     .with_reason_code(reason)
             }
             "blob_presign_authority_unavailable" => {
-                crate::app_error!(ServiceUnavailable, "Blob authority unavailable")
+                crate::app_error!(TemporarilyUnavailable, "Blob authority unavailable")
             }
             _ => AppError::not_found("blob not found"),
         });
@@ -2712,10 +2712,10 @@ mod tests {
         state.sessions().create_session(session).await.unwrap();
         let service = crate::service(state.clone());
         for (status, code) in [
-            ("soft_logged_out", crate::error::ErrorCode::SoftLoggedOut),
-            ("locked", crate::error::ErrorCode::AccountLocked),
-            ("deactivated", crate::error::ErrorCode::AccountDeactivated),
-            ("erasure_pending", crate::error::ErrorCode::AccountErased),
+            ("soft_logged_out", crate::error::ErrorCode::Unauthenticated),
+            ("locked", crate::error::ErrorCode::AccountStateBlocked),
+            ("deactivated", crate::error::ErrorCode::AccountStateBlocked),
+            ("erasure_pending", crate::error::ErrorCode::AccountStateBlocked),
         ] {
             let lifecycle = coland_services::identity::AccountLifecycleState {
                 state: status.to_owned(),
@@ -3055,7 +3055,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 problem.error_code(),
-                Some(crate::error::ErrorCode::ParamInvalid)
+                Some(crate::error::ErrorCode::InvalidRequest)
             );
             assert!(finished.load(Ordering::SeqCst));
             assert!(sem.try_acquire_owned().is_ok());

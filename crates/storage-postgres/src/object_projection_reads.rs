@@ -317,7 +317,7 @@ pub(crate) async fn lists_for_actor_in_connection(
         });
     }
     let default: Option<ValueRow> = diesel::sql_query(
-        "SELECT value FROM realm_set_default_strand_current_states WHERE realm_id=$1",
+        "SELECT value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings'",
     )
     .bind::<Text, _>(realm_id.as_str())
     .get_result(&mut *conn)
@@ -856,7 +856,7 @@ fn list_dependencies(
                     false
                 }
             }
-            Selector::RealmSetDefaultStrand => !strand_ids.is_empty(),
+            Selector::RealmSettings => !strand_ids.is_empty(),
             _ => false,
         };
         if keep {

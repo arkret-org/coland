@@ -538,7 +538,7 @@ pub struct ColandRealmState {
     /// The distinct successor named by the accepted tombstone.
     pub successor_realm_id: Option<String>,
     /// COT-06-004 — the Realm's default Strand pointer (`ak:strand:<44-char-token>`).
-    /// Set by `ak.realm.default_strand.set` (`apply_realm_set_default_strand`);
+    /// Projected from `ak.realm.settings.update` (`settings.default_strand_id`);
     /// the Strand it names MUST already be projected in this Realm. A Strand's
     /// derived `is_default` flag is computed at query time as
     /// `strand_id == realm.default_strand_id` — there is no separate stored

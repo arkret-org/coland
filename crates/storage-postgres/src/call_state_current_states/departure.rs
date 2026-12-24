@@ -220,31 +220,23 @@ pub(super) async fn lost(
         }
     }
     if let Some(project) = project {
-        let withdrawn = sql_query(
-            "SELECT e.envelope#>'{payload,participant_authority,desired_agents}' AS payload
-            FROM canonical_events e JOIN stream_commits c ON e.pk=c.event_pk
-            WHERE c.stream_ref=$1 AND c.stream_position>$2 AND e.state='committed'
-              AND e.kind='ak.sidecar.audience.confirm' ORDER BY c.stream_position DESC LIMIT 1",
-        )
-        .bind::<Jsonb, _>(json!(join.stream_ref))
-        .bind::<BigInt, _>(join.stream_position as i64)
-        .get_result::<crate::JsonPayloadRow>(&mut *conn)
-        .await
-        .optional()
-        .map_err(PersistenceError::database)?;
-        if matches!(
-            participant.endpoint,
-            arkret_wire::EndpointId::AgentRuntime { .. }
-        ) && withdrawn
-            .as_ref()
-            .and_then(|row| row.payload.as_array())
-            .is_some_and(|desired| {
-                !desired
-                    .iter()
-                    .any(|agent| agent["agent_account_id"] == json!(account))
-            })
-        {
-            return Ok(true);
+        if matches!(participant.endpoint, arkret_wire::EndpointId::AgentRuntime { .. }) {
+            let scope = join.stream_ref.scope_ref();
+            let key = crate::mls_group_current_states::scope_key(&scope)?;
+            let Some(group) = crate::mls_group_current_states::locked_group(conn, &key).await? else {
+                return Ok(false);
+            };
+            let active = sql_query("SELECT binding AS payload FROM mls_endpoint_current_bindings
+                WHERE scope_key=$1 AND current_event_ref=$2 AND actor_id=$3 AND binding->'endpoint'=$4 FOR SHARE")
+                .bind::<Text,_>(&key)
+                .bind::<Text,_>(group.value.current_mls_commit_event_ref.as_str())
+                .bind::<Jsonb,_>(json!(actor))
+                .bind::<Jsonb,_>(json!(participant.endpoint))
+                .get_result::<crate::JsonPayloadRow>(&mut *conn)
+                .await.optional().map_err(PersistenceError::database)?;
+            if active.is_none() {
+                return Ok(true);
+            }
         }
         if crate::project_head::require_current(conn, project, issuer)
             .await

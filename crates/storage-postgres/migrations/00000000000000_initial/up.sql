@@ -1576,29 +1576,6 @@ CREATE INDEX realm_state_snapshot_issuances_age_idx
 CREATE INDEX realm_state_snapshot_issuances_account_idx
     ON public.realm_state_snapshot_issuances (account_id, issued_at DESC);
 
--- A non-preview Account window names one exact issued snapshot as a
--- stream's window_start_basis. Until the frozen window's consumable deadline
--- this reservation keeps that issuance, and so its by-ref read, out of
--- retention GC; RESTRICT makes a reserved issuance undeletable by any path.
-CREATE TABLE public.realm_state_snapshot_window_reservations (
-    window_cursor text NOT NULL,
-    account_id text NOT NULL,
-    stream_key text NOT NULL,
-    snapshot_id text NOT NULL,
-    expires_at_ms bigint NOT NULL CHECK (expires_at_ms > 0),
-    PRIMARY KEY (window_cursor, account_id, stream_key),
-    FOREIGN KEY (snapshot_id, account_id)
-        REFERENCES public.realm_state_snapshot_issuances(snapshot_id, account_id)
-        ON DELETE RESTRICT
-);
-
-CREATE INDEX realm_state_snapshot_window_reservations_issuance_idx
-    ON public.realm_state_snapshot_window_reservations (snapshot_id, account_id);
-CREATE INDEX realm_state_snapshot_window_reservations_expiry_idx
-    ON public.realm_state_snapshot_window_reservations (expires_at_ms);
--- Live reservations per Account stream are capped (0441).
-CREATE INDEX realm_state_snapshot_window_reservations_account_stream_idx
-    ON public.realm_state_snapshot_window_reservations (account_id, stream_key, expires_at_ms);
 
 -- Both recipient-delivery families consume one durable ordering source.
 CREATE SEQUENCE public.recipient_delivery_position_seq AS bigint;
@@ -1651,19 +1628,6 @@ CREATE UNIQUE INDEX mls_welcome_deliveries_agent_position_idx
     ON public.mls_welcome_deliveries (recipient, recipient_verification_method, position)
     WHERE recipient_endpoint_kind = 'agent_runtime';
 
--- Transport-only membership compensation evidence accepted with one Event.
--- The FK supplies Event identity without copying it into the evidence body;
--- canonical_bytes are retained independently because this carrier is outside
--- the Event digest and must be replayed/federated unchanged.
-CREATE TABLE public.membership_compensation_evidence (
-    event_pk bigint PRIMARY KEY REFERENCES public.canonical_events(pk) ON DELETE RESTRICT,
-    admission_id text NOT NULL,
-    delegation_id text NOT NULL,
-    canonical_bytes bytea NOT NULL,
-    evidence jsonb NOT NULL,
-    accepted_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT membership_compensation_evidence_single_use_key UNIQUE (admission_id, delegation_id)
-);
 
 -- Ordinary shared reads select committed Events through public.committed_events.
 CREATE INDEX canonical_events_realm_pk_idx
@@ -2579,11 +2543,7 @@ CREATE TABLE public.content_originals (
     commit_id text NOT NULL UNIQUE REFERENCES public.stream_commits(commit_id) ON DELETE RESTRICT,
     scope_key text COLLATE "C" NOT NULL,
     coverage jsonb NOT NULL CHECK (jsonb_typeof(coverage) = 'object'),
-    retain_full_history boolean NOT NULL,
-    -- Private original-time audit; never included in public replication.
-    backup_source jsonb CHECK (backup_source IS NULL OR jsonb_typeof(backup_source) = 'object'),
-    source_backed boolean GENERATED ALWAYS AS (backup_source IS NOT NULL) STORED,
-    UNIQUE (event_id, source_backed)
+    retain_full_history boolean NOT NULL
 );
 CREATE TABLE public.content_original_blobs (
     event_id text NOT NULL REFERENCES public.content_originals(event_id) ON DELETE CASCADE,
@@ -2613,16 +2573,10 @@ CREATE TRIGGER retained_content_blob BEFORE UPDATE ON public.blobs
 CREATE TABLE public.content_original_roots (
     event_id text NOT NULL REFERENCES public.content_originals(event_id) ON DELETE CASCADE,
     root_ref text NOT NULL CHECK (root_ref ~ '^sha256:[0-9a-f]{64}$'),
-    root_context jsonb CHECK (root_context IS NULL OR jsonb_typeof(root_context) = 'object'),
-    backup_actor_id text,
-    source_backed boolean NOT NULL DEFAULT false,
-    -- A source-free Agent original can commit its root without a package.
-    CHECK (NOT source_backed OR backup_actor_id IS NULL),
-    CHECK (root_context IS NOT NULL OR source_backed),
-    FOREIGN KEY (event_id, source_backed) REFERENCES public.content_originals(event_id, source_backed),
+    root_context jsonb NOT NULL CHECK (jsonb_typeof(root_context) = 'object'),
     PRIMARY KEY (event_id, root_ref)
 );
-CREATE INDEX content_original_roots_package_idx ON public.content_original_roots (backup_actor_id, root_ref);
+CREATE INDEX content_original_roots_ref_idx ON public.content_original_roots (root_ref);
 CREATE TABLE public.content_key_domains (
     root_ref text NOT NULL CHECK (root_ref ~ '^sha256:[0-9a-f]{64}$'),
     producer_digest text NOT NULL CHECK (producer_digest ~ '^sha256:[0-9a-f]{64}$'),
@@ -2898,18 +2852,11 @@ CREATE TABLE public.mls_join_activations (
     join_commit_id text NOT NULL,
     target_station_id text NOT NULL,
     admission_id text NOT NULL,
-    delegation_id text UNIQUE,
-    delegation jsonb,
     claim_attestation jsonb,
     claim_issuer_resolution jsonb,
     winning_add jsonb,
-    CHECK (winning_add IS NULL OR delegation IS NULL),
     CHECK (winning_add IS NULL OR claim_attestation IS NOT NULL),
     CHECK ((claim_attestation IS NULL) = (claim_issuer_resolution IS NULL)),
-    terminal_receipt jsonb,
-    terminal_generation bigint,
-    CHECK ((terminal_receipt IS NULL) = (terminal_generation IS NULL)),
-    CHECK ((delegation IS NULL) = (delegation_id IS NULL)),
     PRIMARY KEY (target_station_id, admission_id),
     UNIQUE (realm_id, join_commit_id),
     FOREIGN KEY (realm_id, join_commit_id) REFERENCES public.mls_join_winning_grants
@@ -2938,7 +2885,7 @@ CREATE TABLE public.mls_leaf_allocations (
     claim_request_token text NOT NULL,
     claim_id text NOT NULL UNIQUE,
     allocation_digest text NOT NULL,
-    PRIMARY KEY (realm_id, join_commit_id, target_actor_id, endpoint, authorization_event_ref, predecessor),
+    PRIMARY KEY (realm_id, join_commit_id, target_actor_id, authorization_event_ref, predecessor),
     UNIQUE (source_id, claim_request_token),
     FOREIGN KEY (source_id, claim_request_token) REFERENCES public.peer_keypackage_claims
 );
@@ -3405,48 +3352,41 @@ CREATE TABLE public.recovery_sessions (
 CREATE INDEX recovery_sessions_principal_idx ON public.recovery_sessions USING btree (principal_id);
 
 CREATE TABLE public.security_transactions (
-    id uuid NOT NULL,
-    kind text NOT NULL,
+    id uuid PRIMARY KEY,
+    kind text NOT NULL CHECK (kind='recovery'),
     principal_id text NOT NULL CHECK (principal_id LIKE 'ak:did_core:%'),
     station_id text NOT NULL,
-    authorizing_device_id text CHECK (authorizing_device_id IS NULL OR authorizing_device_id LIKE 'ak:device:%'),
-    expires_at timestamp with time zone,
-    created_at timestamp with time zone NOT NULL,
-    request_digest text,
-    prepared_plan jsonb,
-    prepared_plan_digest text,
-    accepted_steps jsonb,
-    revoke_proposal jsonb,
-    revoke_command_outcome jsonb,
-    terminal_outcome jsonb,
-    recovery_completion jsonb,
-    canonical_request bytea,
-    CONSTRAINT security_transactions_pkey PRIMARY KEY (id),
-    CONSTRAINT security_transactions_kind_check CHECK ((kind = ANY (ARRAY['recovery'::text, 'security_rotation'::text]))),
-    CONSTRAINT security_transactions_branch_check CHECK ((
-        (kind = 'recovery' AND canonical_request IS NOT NULL AND authorizing_device_id IS NULL
-            AND expires_at IS NULL AND request_digest IS NULL
-            AND prepared_plan IS NULL AND prepared_plan_digest IS NULL AND accepted_steps IS NULL
-            AND revoke_proposal IS NULL AND revoke_command_outcome IS NULL AND terminal_outcome IS NULL
-            AND recovery_completion IS NOT NULL AND jsonb_typeof(recovery_completion)='object'
-            AND recovery_completion ?& ARRAY['transaction_id','kind','account_id','created_at','recovery_receipt','completion_attestation']
-            AND recovery_completion->>'transaction_id'='ak:transaction:' || id::text
-            AND recovery_completion->>'kind'='recovery'
-            AND recovery_completion->'account_id'=jsonb_build_object('principal_id',principal_id,'station_id',station_id)
-            AND (recovery_completion->>'created_at')::timestamptz=created_at
-            AND recovery_completion #>> '{completion_attestation,device_authorization_event_ref,event_id}' IS NOT NULL)
-        OR (kind = 'security_rotation' AND authorizing_device_id IS NOT NULL
-            AND expires_at IS NOT NULL AND request_digest IS NOT NULL
-            AND prepared_plan_digest IS NOT NULL AND accepted_steps IS NOT NULL
-            AND recovery_completion IS NULL
-            AND ((canonical_request IS NOT NULL AND prepared_plan IS NOT NULL)
-                OR (canonical_request IS NULL AND prepared_plan IS NULL)))
-    ) IS TRUE),
-    CONSTRAINT security_transactions_revoke_fields_check CHECK (
-        (kind = 'recovery' AND revoke_proposal IS NULL AND revoke_command_outcome IS NULL)
-        OR (kind = 'security_rotation' AND
-            (revoke_command_outcome IS NULL OR revoke_proposal IS NOT NULL))
-    )
+    created_at timestamptz NOT NULL,
+    recovery_completion jsonb NOT NULL CHECK (jsonb_typeof(recovery_completion)='object'),
+    canonical_request bytea NOT NULL
+);
+
+CREATE TABLE public.device_revoke_approvals (
+    event_id text PRIMARY KEY,
+    approval jsonb NOT NULL UNIQUE CHECK (approval->>'revoke_event_id'=event_id),
+    realm_id text NOT NULL,
+    commit_id text UNIQUE NOT NULL
+);
+
+CREATE TABLE public.secret_storage_rotation_needed (
+    realm_id text PRIMARY KEY,
+    revoke_commit_id text NOT NULL REFERENCES public.device_revoke_approvals(commit_id),
+    switch_commit_id text
+);
+
+CREATE TABLE public.superseded_secret_storage (
+    realm_id text NOT NULL,
+    series_id text NOT NULL,
+    switch_commit_id text NOT NULL,
+    erased_at timestamptz,
+    PRIMARY KEY (realm_id, series_id)
+);
+
+CREATE TABLE public.secret_storage_erase_receipts (
+    realm_id text NOT NULL,
+    request_id text NOT NULL,
+    request_digest text NOT NULL,
+    PRIMARY KEY (realm_id, request_id)
 );
 
 ALTER TABLE ONLY public.recovery_sessions
@@ -3457,15 +3397,6 @@ CREATE UNIQUE INDEX security_transactions_content_recovery_source_idx
  ON public.security_transactions (principal_id, station_id,
     (recovery_completion #>> '{completion_attestation,device_authorization_event_ref,event_id}'))
  WHERE kind='recovery';
-
-CREATE TABLE security_rotation_continuations (
-    transaction_id text NOT NULL,
-    previous_deadline timestamptz NOT NULL,
-    deadline timestamptz NOT NULL CHECK (deadline > previous_deadline),
-    canonical_request bytea NOT NULL,
-    response jsonb NOT NULL,
-    PRIMARY KEY (transaction_id, previous_deadline)
-);
 
 -- Native recovery intents survive process loss before the inventory worker.
 -- Material preparation and release of the membership fence are independent.
@@ -3745,40 +3676,6 @@ CREATE INDEX content_recovery_census_scope_obligations
  ON content_recovery_census_sources(effective_scope,authorization_event_ref)
  WHERE effective_scope IS NOT NULL;
 
-CREATE UNIQUE INDEX security_transactions_revoke_proposal_event_unique
- ON public.security_transactions ((revoke_proposal->>'proposal_event_id'))
- WHERE revoke_proposal IS NOT NULL;
-
-CREATE TABLE public.security_transaction_backup_erase_progress (
-    transaction_id uuid NOT NULL,
-    canonical_request bytea NOT NULL,
-    outcome jsonb NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT security_transaction_backup_erase_progress_pkey PRIMARY KEY (transaction_id),
-    CONSTRAINT security_transaction_backup_erase_progress_transaction_id_fkey FOREIGN KEY (transaction_id) REFERENCES public.security_transactions(id) ON DELETE CASCADE
-);
-
-CREATE TABLE public.security_transaction_step_outcomes (
-    transaction_id uuid NOT NULL,
-    step text NOT NULL,
-    canonical_request bytea,
-    response jsonb,
-    participant_outcome jsonb,
-    CONSTRAINT security_transaction_step_outcomes_private_fields_check CHECK (
-        (canonical_request IS NULL) = (response IS NULL)
-    ),
-    CONSTRAINT security_transaction_step_outcomes_pkey PRIMARY KEY (transaction_id, step),
-    CONSTRAINT security_transaction_step_outcomes_transaction_id_fkey FOREIGN KEY (transaction_id) REFERENCES public.security_transactions(id) ON DELETE CASCADE
-);
-
-CREATE TABLE public.security_transaction_step_attempts (
-    transaction_id uuid NOT NULL,
-    step text NOT NULL,
-    canonical_request bytea NOT NULL,
-    CONSTRAINT security_transaction_step_attempts_pkey PRIMARY KEY (transaction_id, step),
-    CONSTRAINT security_transaction_step_attempts_transaction_id_fkey FOREIGN KEY (transaction_id) REFERENCES public.security_transactions(id) ON DELETE CASCADE
-);
-
 CREATE TABLE public.sessions (
     id text PRIMARY KEY,
     account_pk bigint NOT NULL,
@@ -3875,33 +3772,6 @@ CREATE TABLE public.websocket_auth_replay_ledger (
 );
 
 CREATE INDEX websocket_auth_replay_ledger_retain_until_idx ON public.websocket_auth_replay_ledger (retain_until);
-
-CREATE TABLE public.realm_actor_recovery_intents (
-    realm_id text NOT NULL,
-    actor_id jsonb NOT NULL CHECK(actor_id->>'kind'='realm'),
-    manager_ref jsonb NOT NULL,
-    request_id text NOT NULL,
-    begin_event_id text NOT NULL UNIQUE,
-    outcome jsonb NOT NULL,
-    PRIMARY KEY(realm_id,actor_id,manager_ref,request_id)
-);
-
-CREATE TABLE public.realm_actor_mls_cleanup (
-    realm_id text NOT NULL,
-    actor_id jsonb NOT NULL CHECK(actor_id->>'kind'='realm'),
-    fenced_generation bigint NOT NULL CHECK(fenced_generation>0),
-    device_id text NOT NULL,
-    mls_group_id text NOT NULL,
-    leaf_index bigint NOT NULL CHECK(leaf_index>=0),
-    signature_key text NOT NULL,
-    authorization_ref jsonb NOT NULL,
-    begin_ref jsonb NOT NULL,
-    group_state_ref jsonb NOT NULL,
-    completion_ref jsonb,
-    queue_state text NOT NULL CHECK(queue_state IN ('pending','completed')),
-    PRIMARY KEY(actor_id,fenced_generation,device_id,mls_group_id,leaf_index),
-    CHECK((queue_state='completed')=(completion_ref IS NOT NULL))
-);
 
 CREATE TABLE public.realm_actor_operation_outcomes (
     realm_id text NOT NULL,
@@ -4971,10 +4841,6 @@ CREATE TABLE project_head_observations (
 );
 
 CREATE TABLE sidecar_current_states (
- -- The source project and the private group may activate separately.
- -- Keep a one-way latch without rewriting the signed creation object.
- audience_protection_upgraded BOOLEAN NOT NULL DEFAULT FALSE,
- audience_revision NUMERIC(20,0) NOT NULL DEFAULT 0 CHECK(audience_revision BETWEEN 0 AND 18446744073709551615),
  deposit_series_id TEXT NOT NULL UNIQUE,
  source_realm_id TEXT NOT NULL,
  sidecar_id TEXT NOT NULL PRIMARY KEY,
@@ -5137,16 +5003,6 @@ CREATE TABLE rsvp_current_states (
 CREATE INDEX rsvp_current_states_realm ON rsvp_current_states(realm_id,event_ref);
 
 -- Realm singleton pointer to a confirmed non-tombstoned Strand.
-CREATE TABLE realm_set_default_strand_current_states (
- realm_id TEXT NOT NULL PRIMARY KEY,
- current_commit_id TEXT NOT NULL,
- current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
- value JSONB NOT NULL,
- updated_at TIMESTAMPTZ NOT NULL,
- CHECK(jsonb_typeof(value)='object'),
- CHECK((value - 'default_strand_id')='{}'::jsonb),
- CHECK(value ? 'default_strand_id' AND jsonb_typeof(value->'default_strand_id') IN ('string','null'))
-);
 
 -- Event-derived Message revision chain: the exact registered payload of the
 -- chain's current accepted carrier at its covering StreamCommit. The creating
@@ -5530,19 +5386,6 @@ CREATE TABLE realm_bootstrap_current_states (
  PRIMARY KEY(realm_id,state_family)
 );
 
--- The Realm stream owns the sole receipt policy at its accepted revision.
-CREATE TABLE scope_read_receipt_policy_current_states (
- realm_id TEXT PRIMARY KEY,
- source_stream_ref JSONB NOT NULL,
- current_commit_id TEXT NOT NULL,
- current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
- value JSONB NOT NULL,
- updated_at TIMESTAMPTZ NOT NULL,
- CHECK(source_stream_ref=jsonb_build_object('kind','realm','realm_id',realm_id)),
- CHECK(jsonb_typeof(value)='object' AND value<>'{}'::jsonb AND value - 'disclosure' - 'visibility'='{}'::jsonb),
- CHECK(NOT value ? 'disclosure' OR (jsonb_typeof(value->'disclosure')='string' AND value->>'disclosure' IN ('required','optional','disabled'))),
- CHECK(NOT value ? 'visibility' OR (jsonb_typeof(value->'visibility')='string' AND value->>'visibility' IN ('public','members','private')))
-);
 
 CREATE TABLE agent_interaction_current_states (
  realm_id TEXT NOT NULL,
@@ -5673,19 +5516,11 @@ CREATE TABLE agent_key_current_states (
 -- A scheduled expiry is already a loss even if H receives no further
 -- events. Project it immediately and fold it into the durable counters
 -- exactly once when a native writer next changes the eligibility inputs.
-CREATE FUNCTION public.sidecar_revision(id text, at_time timestamptz)
-RETURNS numeric LANGUAGE sql STABLE AS $$
- SELECT s.audience_revision + (SELECT count(*) FROM sidecar_admission_generations g
-    WHERE g.sidecar_id=id AND g.key_deadline<=at_time)
- FROM sidecar_current_states s WHERE s.sidecar_id=id
-$$;
-
 CREATE FUNCTION public.refresh_sidecar_keys(target_sidecar text, key_change boolean)
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
  cut timestamptz := clock_timestamp();
  edge record;
- advances bigint := 0;
 BEGIN
  FOR edge IN
    WITH live AS (
@@ -5710,20 +5545,13 @@ BEGIN
    WHERE key_deadline IS DISTINCT FROM deadline
  LOOP
    IF edge.key_deadline<=cut OR (key_change AND edge.key_deadline IS NOT NULL AND edge.deadline IS NULL) THEN
-     advances := advances+1;
      UPDATE sidecar_admission_generations SET generation=generation+1
        WHERE sidecar_id=target_sidecar AND agent_account_id=edge.agent;
-   END IF;
-   IF key_change AND edge.deadline IS NOT NULL AND (edge.key_deadline IS NULL OR edge.key_deadline<=cut) THEN
-     advances := advances+1;
    END IF;
    INSERT INTO sidecar_admission_generations(sidecar_id,agent_account_id,generation,key_deadline)
      VALUES(target_sidecar,edge.agent,1,edge.deadline)
      ON CONFLICT(sidecar_id,agent_account_id) DO UPDATE SET key_deadline=EXCLUDED.key_deadline;
  END LOOP;
- IF advances>0 THEN
-   UPDATE sidecar_current_states SET audience_revision=audience_revision+advances WHERE sidecar_id=target_sidecar;
- END IF;
 END
 $$;
 
@@ -5769,19 +5597,18 @@ CREATE TRIGGER sidecar_project_membership BEFORE UPDATE OF membership,current_co
 CREATE TRIGGER sidecar_agent_status BEFORE UPDATE OF value ON agent_status_current_states
  FOR EACH ROW EXECUTE FUNCTION public.end_sidecar_admission();
 
--- A confirmed roster can be invalidated between two reads. Advance at
+-- An eligible endpoint can be withdrawn between two reads. Advance at
 -- the native writer, even when consecutive transitions restore the same set.
-CREATE FUNCTION public.advance_sidecar_audience() RETURNS trigger
+CREATE FUNCTION public.refresh_private_key_eligibility() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
- scope jsonb;
  target text;
 BEGIN
  IF TG_TABLE_NAME='member_state_current_states' THEN
    IF TG_OP='UPDATE' AND OLD.current_commit_id=NEW.current_commit_id THEN RETURN NEW; END IF;
    IF NEW.membership='join' OR (TG_OP='UPDATE' AND OLD.membership='join'
        AND member_join_eligible(OLD.realm_id,OLD.member_id,OLD.current_commit_id)) THEN
-     FOR target IN UPDATE sidecar_current_states s SET audience_revision=audience_revision+1
+     FOR target IN SELECT s.sidecar_id FROM sidecar_current_states s
       WHERE s.source_realm_id=NEW.realm_id AND EXISTS (
         SELECT 1 FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk
         WHERE c.commit_id IN (NEW.current_commit_id,CASE WHEN TG_OP='UPDATE' THEN OLD.current_commit_id END)
@@ -5789,23 +5616,23 @@ BEGIN
             e.envelope#>'{payload,agent_controller_binding,controller_account_id}'=s.controller_account_id
             OR e.envelope#>'{payload,member_actor_id,account_id}'=s.controller_account_id
             OR (e.kind IN ('ak.invite.accept','ak.realm_invite_link.accept')
-                AND e.envelope#>'{actor_id,account_id}'=s.controller_account_id))) RETURNING sidecar_id
+                AND e.envelope#>'{actor_id,account_id}'=s.controller_account_id))) ORDER BY s.sidecar_id FOR UPDATE OF s
      LOOP PERFORM public.refresh_sidecar_keys(target,FALSE); END LOOP;
    END IF;
  ELSIF TG_TABLE_NAME='agent_status_current_states' THEN
    IF (OLD.value='"active"'::jsonb) IS DISTINCT FROM (NEW.value='"active"'::jsonb) THEN
-     FOR target IN UPDATE sidecar_current_states s SET audience_revision=audience_revision+1
+     FOR target IN SELECT s.sidecar_id FROM sidecar_current_states s
        WHERE EXISTS (SELECT 1 FROM member_state_current_states m
         JOIN stream_commits c ON c.commit_id=m.current_commit_id JOIN canonical_events e ON e.pk=c.event_pk
         WHERE m.realm_id=s.source_realm_id AND m.membership='join'
         AND e.envelope#>'{payload,member_actor_id}'=NEW.actor_id
-        AND e.envelope#>'{payload,agent_controller_binding,controller_account_id}'=s.controller_account_id) RETURNING sidecar_id
-     LOOP PERFORM public.refresh_sidecar_keys(target,FALSE); END LOOP;
+        AND e.envelope#>'{payload,agent_controller_binding,controller_account_id}'=s.controller_account_id) ORDER BY s.sidecar_id FOR UPDATE OF s
+     LOOP PERFORM public.refresh_sidecar_keys(target,TRUE); END LOOP;
    END IF;
  ELSIF TG_TABLE_NAME='member_join_dispositions' THEN
    IF TG_OP='UPDATE' AND OLD.resumed_by IS NOT DISTINCT FROM NEW.resumed_by THEN RETURN NEW; END IF;
    -- Account suspension invalidates an otherwise unchanged project join.
-   FOR target IN UPDATE sidecar_current_states s SET audience_revision=audience_revision+1
+   FOR target IN SELECT s.sidecar_id FROM sidecar_current_states s
     WHERE s.source_realm_id=NEW.realm_id AND EXISTS (
       SELECT 1 FROM member_state_current_states m
       JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id
@@ -5814,7 +5641,7 @@ BEGIN
         AND m.current_commit_id=NEW.join_commit_id AND m.membership='join' AND (
           e.envelope#>'{payload,agent_controller_binding,controller_account_id}'=s.controller_account_id
           OR CASE WHEN e.kind='ak.member.state' THEN e.envelope#>'{payload,member_actor_id,account_id}'
-             ELSE e.envelope#>'{actor_id,account_id}' END=s.controller_account_id)) RETURNING sidecar_id
+             ELSE e.envelope#>'{actor_id,account_id}' END=s.controller_account_id)) ORDER BY s.sidecar_id FOR UPDATE OF s
    LOOP
      IF NEW.resumed_by IS NULL THEN
        UPDATE sidecar_admission_generations g SET generation=generation+1
@@ -5825,18 +5652,6 @@ BEGIN
      END IF;
      PERFORM public.refresh_sidecar_keys(target,FALSE);
    END LOOP;
- ELSIF TG_TABLE_NAME IN ('mls_group_current_states','replica_authorization_rows') THEN
-   IF TG_TABLE_NAME='mls_group_current_states' THEN
-     scope := NEW.value->'effective_scope';
-   ELSIF NEW.selector->>'kind'='mls_group' THEN
-     scope := NEW.selector->'scope_ref';
-   END IF;
-   IF scope->>'kind'='realm' THEN
-     UPDATE sidecar_current_states s SET audience_revision=audience_revision+1,
-       audience_protection_upgraded=TRUE
-      WHERE (s.source_realm_id=scope->>'realm_id' OR s.sidecar_id=scope->>'realm_id')
-        AND s.value->>'encryption_mode'='plaintext_allowed' AND NOT s.audience_protection_upgraded;
-   END IF;
  ELSIF TG_TABLE_NAME='agent_key_current_states' THEN
    FOR target IN
      SELECT s.sidecar_id FROM sidecar_current_states s
@@ -5848,34 +5663,23 @@ BEGIN
        AND e.envelope#>'{payload,agent_controller_binding,controller_account_id}'=s.controller_account_id
      ORDER BY s.sidecar_id FOR UPDATE OF s
    LOOP PERFORM public.refresh_sidecar_keys(target,TRUE); END LOOP;
- ELSIF TG_TABLE_NAME='sidecar_admission_generations' THEN
-   -- Fold previously projected policy loss/re-entry pairs when anchoring a
-   -- new confirmation. An unchanged generation never changes the revision.
-   UPDATE sidecar_current_states SET audience_revision=audience_revision+2::numeric*(NEW.generation-OLD.generation)
-    WHERE sidecar_id=NEW.sidecar_id;
  ELSIF TG_TABLE_NAME='sidecar_current_states' THEN
    PERFORM public.refresh_sidecar_keys(NEW.sidecar_id,FALSE);
  END IF;
  RETURN NEW;
 END
 $$;
-CREATE TRIGGER sidecar_confirm_policy_edges AFTER UPDATE OF confirmed_at ON sidecar_admission_generations
- FOR EACH ROW WHEN (OLD.generation<NEW.generation) EXECUTE FUNCTION public.advance_sidecar_audience();
 CREATE TRIGGER sidecar_initial_key_deadline AFTER INSERT ON sidecar_current_states
- FOR EACH ROW EXECUTE FUNCTION public.advance_sidecar_audience();
-CREATE TRIGGER sidecar_mls_revision AFTER INSERT ON mls_group_current_states
- FOR EACH ROW EXECUTE FUNCTION public.advance_sidecar_audience();
-CREATE TRIGGER sidecar_replica_mls_revision AFTER INSERT OR UPDATE OF selector ON replica_authorization_rows
- FOR EACH ROW WHEN (NEW.selector->>'kind'='mls_group') EXECUTE FUNCTION public.advance_sidecar_audience();
+ FOR EACH ROW EXECUTE FUNCTION public.refresh_private_key_eligibility();
 CREATE TRIGGER sidecar_disposition_revision AFTER INSERT OR UPDATE OF resumed_by ON member_join_dispositions
- FOR EACH ROW EXECUTE FUNCTION public.advance_sidecar_audience();
+ FOR EACH ROW EXECUTE FUNCTION public.refresh_private_key_eligibility();
 CREATE TRIGGER sidecar_membership_revision AFTER INSERT OR UPDATE ON member_state_current_states
- FOR EACH ROW EXECUTE FUNCTION public.advance_sidecar_audience();
+ FOR EACH ROW EXECUTE FUNCTION public.refresh_private_key_eligibility();
 CREATE TRIGGER sidecar_status_revision AFTER UPDATE OF value ON agent_status_current_states
- FOR EACH ROW EXECUTE FUNCTION public.advance_sidecar_audience();
+ FOR EACH ROW EXECUTE FUNCTION public.refresh_private_key_eligibility();
 
 CREATE TRIGGER sidecar_agent_key_revision AFTER INSERT OR UPDATE OF value ON agent_key_current_states
- FOR EACH ROW EXECUTE FUNCTION public.advance_sidecar_audience();
+ FOR EACH ROW EXECUTE FUNCTION public.refresh_private_key_eligibility();
 
 -- The signed active-series payload is projected only with its accepting
 -- StreamCommit. A missing row is meaningful only after the PCR Realm head has
@@ -5983,7 +5787,7 @@ CREATE TABLE pcr_device_authorization_current_states (
 -- One immutable canonical dot per accepted ak.device.revoke. The read-side
 -- typed keyed set is assembled in dot order from these rows; terminal state
 -- remains a fold against each proposal's covering command result.
-CREATE TABLE pcr_device_revocation_proposals (
+CREATE TABLE pcr_device_revocations (
  realm_id TEXT NOT NULL,
  device_id TEXT NOT NULL,
  tag_id TEXT NOT NULL,
@@ -5995,8 +5799,8 @@ CREATE TABLE pcr_device_revocation_proposals (
  UNIQUE(event_id),
  CHECK(tag_id = event_id || ':0')
 );
-CREATE INDEX pcr_device_revocation_proposals_commit
- ON pcr_device_revocation_proposals(commit_id);
+CREATE INDEX pcr_device_revocations_commit
+ ON pcr_device_revocations(commit_id);
 
 -- Actor Profile current: one lineage per full Account and exact signed scope.
 -- PCR identity and ordinary Applet interaction profiles never share a lineage.
@@ -6358,103 +6162,6 @@ CREATE TABLE public.realm_actor_current_states (
     CHECK (source_stream_ref->>'kind'='realm_control' AND source_stream_ref->>'realm_id'=realm_id)
 );
 
--- Native content-root custody is an actor namespace, independent of an Account
--- PCR and of business Event publication. Every mutation uses the same actor
--- advisory lock as immutable backup identity reservation.
-CREATE TABLE public.realm_actor_backup_namespaces (
-    realm_id text NOT NULL,
-    actor_id jsonb NOT NULL,
-    archive_revision bigint NOT NULL DEFAULT 0 CHECK (archive_revision >= 0),
-    PRIMARY KEY (realm_id, actor_id),
-    FOREIGN KEY (realm_id, actor_id) REFERENCES public.realm_actor_creations(realm_id, actor_id),
-    CHECK (actor_id->>'kind' = 'realm' AND actor_id#>>'{realm_actor_id,realm_id}' = realm_id)
-);
-
--- The immutable source includes the original Device authorization, historical
--- issuer governance and real detached admission. The fixed minimal reply is
--- recovered before applying new recipient/epoch/business admission on retries.
-CREATE TABLE public.realm_actor_backup_admissions (
-    backup_id uuid PRIMARY KEY REFERENCES public.key_backup_identities(id),
-    realm_id text NOT NULL,
-    actor_id jsonb NOT NULL,
-    effective_scope jsonb NOT NULL,
-    envelope_digest text NOT NULL CHECK (envelope_digest ~ '^sha256:[0-9a-f]{64}$'),
-    device_id text NOT NULL,
-    device_authorize_event_id text NOT NULL,
-    device_generation bigint NOT NULL CHECK (device_generation >= 1),
-    idempotency_key text NOT NULL CHECK (length(idempotency_key) BETWEEN 1 AND 128),
-    source jsonb NOT NULL CHECK (jsonb_typeof(source) = 'object'),
-    fixed_reply jsonb NOT NULL CHECK (jsonb_typeof(fixed_reply) = 'object'),
-    accepted_at timestamptz NOT NULL,
-    UNIQUE(actor_id,idempotency_key),
-    FOREIGN KEY (realm_id, actor_id) REFERENCES public.realm_actor_backup_namespaces(realm_id, actor_id),
-    CHECK (effective_scope->>'kind' = 'realm'),
-    CHECK (effective_scope->>'realm_id' = realm_id),
-    CHECK (source#>>'{admission,envelope_digest}' = envelope_digest),
-    CHECK (source#>'{admission,realm_actor_id}' = actor_id->'realm_actor_id'),
-    CHECK (source#>'{admission,effective_scope}' = effective_scope),
-    CHECK (source->'admission' = fixed_reply->'admission')
-);
-CREATE INDEX realm_actor_backup_admissions_actor_scope
-    ON public.realm_actor_backup_admissions(realm_id, actor_id, effective_scope);
-
--- Preserve every accepted scoped selection and recipient declaration, not just
--- the latest projection. Immutable source bytes survive manager and Device
--- replacement and are exported even if no business Event references a packet.
-CREATE TABLE public.realm_actor_backup_series (
-    realm_id text NOT NULL,
-    actor_id jsonb NOT NULL,
-    effective_scope jsonb NOT NULL,
-    active_series_id text NOT NULL,
-    series_pointer_revision bigint NOT NULL CHECK (series_pointer_revision >= 1),
-    record jsonb NOT NULL CHECK (jsonb_typeof(record) = 'object'),
-    source jsonb NOT NULL CHECK (jsonb_typeof(source) = 'object'),
-    PRIMARY KEY (realm_id, actor_id, effective_scope, series_pointer_revision),
-    FOREIGN KEY (realm_id, actor_id) REFERENCES public.realm_actor_backup_namespaces(realm_id, actor_id),
-    CHECK (effective_scope->>'kind' = 'realm'),
-    CHECK (effective_scope->>'realm_id' = realm_id),
-    CHECK (record->'actor_id' = actor_id),
-    CHECK (record->'effective_scope' = effective_scope),
-    CHECK (record->>'active_series_id' = active_series_id),
-    CHECK ((record->>'series_pointer_revision')::bigint = series_pointer_revision)
-);
-CREATE TABLE public.realm_actor_backup_recipients (
-    realm_id text NOT NULL,
-    actor_id jsonb NOT NULL,
-    recipient_ref jsonb NOT NULL CHECK (jsonb_typeof(recipient_ref) = 'object'),
-    content_backup_recipient jsonb NOT NULL CHECK (jsonb_typeof(content_backup_recipient) = 'object'),
-    source jsonb NOT NULL CHECK (jsonb_typeof(source) = 'object'),
-    recovery_begin jsonb,
-    PRIMARY KEY (realm_id, actor_id, recipient_ref),
-    FOREIGN KEY (realm_id, actor_id) REFERENCES public.realm_actor_backup_namespaces(realm_id, actor_id),
-    CHECK (recovery_begin IS NULL OR jsonb_typeof(recovery_begin) = 'object')
-);
-
--- Role-bound native challenges never borrow an Account recovery session or
--- fabricated Device for a manager. Consumed replies and the original digest
--- remain durable, so response loss cannot authorize a second delivery.
-CREATE TABLE public.realm_actor_backup_unlocks (
-    realm_id text NOT NULL,
-    actor_id jsonb NOT NULL,
-    challenge_token text PRIMARY KEY,
-    request_identity text NOT NULL,
-    purpose text NOT NULL CHECK (purpose IN ('series_predecessor', 'archive_recovery')),
-    effective_scope jsonb NOT NULL,
-    requester jsonb NOT NULL CHECK (jsonb_typeof(requester) = 'object'),
-    challenge jsonb NOT NULL CHECK (jsonb_typeof(challenge) = 'object'),
-    backup_id uuid NOT NULL REFERENCES public.realm_actor_backup_admissions(backup_id),
-    envelope_digest text NOT NULL CHECK (envelope_digest ~ '^sha256:[0-9a-f]{64}$'),
-    expires_at timestamptz NOT NULL,
-    request_digest text,
-    fixed_reply jsonb,
-    consumed_at timestamptz,
-    FOREIGN KEY (realm_id, actor_id) REFERENCES public.realm_actor_backup_namespaces(realm_id, actor_id),
-    UNIQUE (realm_id, actor_id, request_identity),
-    CHECK (effective_scope->>'realm_id' = realm_id),
-    CHECK ((consumed_at IS NULL) = (fixed_reply IS NULL)),
-    CHECK (fixed_reply IS NULL OR request_digest IS NOT NULL)
-);
-
 -- Private control facts have no public signer-query outcome.
 CREATE TABLE realm_actor_private_signer_facts (
     commit_id TEXT PRIMARY KEY REFERENCES stream_commits(commit_id),
@@ -6463,7 +6170,7 @@ CREATE TABLE realm_actor_private_signer_facts (
     actor_id JSONB NOT NULL,
     fact JSONB NOT NULL,
     CHECK (actor_id->>'kind' = 'realm'),
-    CHECK ((fact->>'kind' IN ('realm_control', 'realm_recovery_service')) OR (fact ? 'actor' AND NOT fact ? 'kind'))
+    CHECK (NOT fact ? 'kind' AND (fact #>> '{actor,kind}' IN ('service', 'account')) IS TRUE)
 );
 
 -- Lightweight Ghost creation and state share the exact external identity key.
@@ -6485,39 +6192,6 @@ CREATE TABLE realm_ghost_private_signer_facts (
     realm_id TEXT NOT NULL,
     event_id TEXT NOT NULL UNIQUE,
     fact JSONB NOT NULL CHECK (jsonb_typeof(fact) = 'object')
-);
-
--- The command result is distinct from its immutable private revoke proposal.
--- Absence is pending, never a successful revocation or an active override.
-CREATE TABLE public.realm_actor_device_revoke_results (
-    proposal_commit_id text PRIMARY KEY REFERENCES public.stream_commits(commit_id),
-    realm_id text NOT NULL,
-    actor_id jsonb NOT NULL CHECK(actor_id->>'kind'='realm'),
-    request_digest text NOT NULL,
-    command_result text NOT NULL CHECK(command_result IN ('pending','accepted','rejected')),
-    accepted_at timestamptz NOT NULL,
-    cleanup_digest text NOT NULL,
-    result_json jsonb NOT NULL CHECK(jsonb_typeof(result_json)='object'),
-    CHECK(result_json->>'status'='device_revoke'),
-    CHECK(result_json->>'state'=command_result),
-    CHECK((command_result='pending')=(result_json->'decided_at'='null'::jsonb)),
-    UNIQUE(realm_id,actor_id,request_digest)
-);
-
-CREATE TABLE public.realm_actor_device_revoke_cleanup (
-    proposal_commit_id text NOT NULL REFERENCES public.realm_actor_device_revoke_results(proposal_commit_id),
-    realm_id text NOT NULL,
-    actor_id jsonb NOT NULL,
-    fenced_generation bigint NOT NULL CHECK(fenced_generation>0),
-    device_id text NOT NULL,
-    mls_group_id text NOT NULL,
-    leaf_index bigint NOT NULL CHECK(leaf_index>=0),
-    signature_key text NOT NULL,
-    authorization_ref jsonb NOT NULL,
-    begin_ref jsonb NOT NULL,
-    group_state_ref jsonb NOT NULL,
-    completion_ref jsonb,
-    PRIMARY KEY(proposal_commit_id,mls_group_id,leaf_index)
 );
 
 -- Frozen issuing Station history is private claim provenance, not a mutable DID cache.
@@ -6603,24 +6277,7 @@ CREATE TABLE public.call_leases (
 );
 CREATE INDEX call_leases_expires_at_idx ON public.call_leases (expires_at);
 
-CREATE TABLE realm_schema_current_states (
-    realm_id TEXT PRIMARY KEY,
-    current_commit_id TEXT NOT NULL,
-    current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
-    value JSONB NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL,
-    CHECK(jsonb_typeof(value)='object'),
-    CHECK(jsonb_typeof(value->'schema_refs')='array')
-);
 
-CREATE TABLE realm_search_policy_current_states (
-    realm_id TEXT PRIMARY KEY,
-    current_commit_id TEXT NOT NULL,
-    current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
-    value JSONB NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL,
-    CHECK(jsonb_typeof(value)='object')
-);
 
 CREATE TABLE actor_profile_realm_override_current_states (
     realm_id TEXT NOT NULL,

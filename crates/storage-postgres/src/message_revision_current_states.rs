@@ -68,7 +68,7 @@ fn require_discussion_write(strand: &Value) -> PersistenceResult<()> {
     {
         return Err(PersistenceError::Conflict(format!(
             "{}: Message target discussion track is absent or disabled",
-            arkret_wire::ErrorCode::DISCUSSION_TRACK_DISABLED,
+            arkret_wire::ReasonCode::DISCUSSION_TRACK_DISABLED,
         )));
     }
     Ok(())
@@ -614,7 +614,7 @@ async fn require_plaintext_message_service(
     let plaintext = diesel::sql_query(
         "SELECT b.value FROM realm_bootstrap_current_states b \
          JOIN stream_commits c ON c.commit_id=b.current_commit_id \
-         WHERE b.realm_id=$1 AND b.state_family='realm_plaintext_visible_services' \
+         WHERE b.realm_id=$1 AND b.state_family='realm_settings' \
            AND c.realm_id=b.realm_id AND c.stream_position=b.current_stream_position \
            AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=b.realm_id",
     )
@@ -633,7 +633,7 @@ async fn require_plaintext_message_service(
     .map_err(PersistenceError::database)?;
     let allowed = plaintext
         .value
-        .get("services")
+        .get("plaintext_visible_services")
         .and_then(Value::as_array)
         .is_some_and(|services| {
             services.iter().any(|service| {

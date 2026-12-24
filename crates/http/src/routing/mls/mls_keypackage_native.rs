@@ -318,7 +318,7 @@ pub(super) async fn capture_source_result(
         .await
         .map_err(|_| {
             crate::app_error!(
-                RevisionUnavailable,
+                TemporarilyUnavailable,
                 "claim issuer method history unavailable"
             )
         })?;
@@ -665,11 +665,8 @@ pub(super) async fn consume(
     if native.operation != arkret_wire::ServiceOperationId::SelfKeysKeypackagesCommandConsumeV1
         || recipient_actor_id != &authority.actor_id
         || recipient_device_id != &authority.device_id
-        || !crate::routing::identity::device_signature_kid_points_to_device_key(
-            device_verification_method.as_str(),
-            authority.actor_id.require_signing_principal_id()?.as_str(),
-            &format!("did:key:{fingerprint}"),
-        )
+        || device_verification_method.as_str()
+            != format!("did:key:{fingerprint}#{}", authority.device_id)
     {
         return Err(AppError::capability_denied(
             "native consume differs from its original Device",
@@ -715,7 +712,7 @@ fn consume_error(error: coland_services::ServiceError) -> AppError {
     match error.conflict_code() {
         Some(coland_storage::ConflictCode::DeviceUnauthorized) => {
             crate::app_error!(
-                DeviceUnauthorized,
+                EndpointRevokedOrFenced,
                 "native consume current Device is unavailable"
             )
         }
@@ -750,7 +747,7 @@ mod consume_error_tests {
             "device_unauthorized: Realm Device is outside its original authorization window".into(),
         );
         let error = consume_error(original.into());
-        assert_eq!(error.code, arkret_wire::ErrorCode::DeviceUnauthorized);
+        assert_eq!(error.code, arkret_wire::ErrorCode::EndpointRevokedOrFenced);
         assert_eq!(error.http_status(), StatusCode::FORBIDDEN);
         assert_eq!(
             error.message.as_ref(),
@@ -775,7 +772,7 @@ mod consume_error_tests {
             "conflict: original binding changed; diagnostic mentions device_unauthorized".into(),
         );
         let error = consume_error(original.into());
-        assert_eq!(error.code, arkret_wire::ErrorCode::Conflict);
+        assert_eq!(error.code, arkret_wire::ErrorCode::FailedPrecondition);
         assert_eq!(error.http_status(), StatusCode::CONFLICT);
         assert_eq!(
             error.message.as_ref(),
@@ -820,12 +817,12 @@ mod claim_busy_error_tests {
             ),
         ] {
             let outcome = claim_delivery_error(error.into());
-            assert_eq!(outcome.code, arkret_wire::ErrorCode::ClaimFailed);
+            assert_eq!(outcome.code, arkret_wire::ErrorCode::InvalidRequest);
             assert_eq!(outcome.http_status(), StatusCode::BAD_REQUEST);
         }
         let missing =
             claim_error(coland_storage::PersistenceError::NotFound("native target".into()).into());
-        assert_eq!(missing.code, arkret_wire::ErrorCode::ClaimFailed);
+        assert_eq!(missing.code, arkret_wire::ErrorCode::InvalidRequest);
         assert_eq!(missing.http_status(), StatusCode::BAD_REQUEST);
     }
 }

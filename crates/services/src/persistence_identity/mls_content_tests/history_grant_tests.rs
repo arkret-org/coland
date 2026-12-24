@@ -116,7 +116,6 @@ async fn prepare_history(pool: &PgPool) -> PreparedHistory {
         &prepared.request.authority_commit,
         &context,
         &root,
-        &package,
         &arkret_crypto::content_history::fresh_content_key_salt().unwrap(),
         "original before history request",
     );
@@ -238,7 +237,6 @@ async fn native_history_grants_bind_current_endpoint_exact_request_source_cut_an
             &requested.authority_commit,
             &context,
             &root,
-            &package,
             &arkret_crypto::content_history::fresh_content_key_salt().unwrap(),
             "after frozen history cut",
         );

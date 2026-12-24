@@ -133,7 +133,7 @@ pub(super) async fn realm(
         }
         _ => return Err(stale()),
     };
-    if actor != tx.event.actor_id || tx.content_backup_source.is_some() {
+    if actor != tx.event.actor_id {
         return Err(stale());
     }
     let installation = tx.mls_state.as_ref().ok_or_else(stale)?;

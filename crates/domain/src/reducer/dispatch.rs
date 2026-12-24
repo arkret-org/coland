@@ -299,33 +299,12 @@ fn apply_realm_profile_dispatch(
 ) -> ProjectionEffect {
     s.apply_realm_lifecycle(op, op.created_at, arkret_wire::EventKind::RealmProfile)
 }
-fn apply_realm_archive_dispatch(
+fn apply_realm_lifecycle_dispatch(
     s: &mut ProjectionState,
     op: &Operation,
     _hlc: &ServerHlc,
 ) -> ProjectionEffect {
-    s.apply_realm_lifecycle(op, op.created_at, arkret_wire::EventKind::RealmArchive)
-}
-fn apply_realm_restore_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_realm_lifecycle(op, op.created_at, arkret_wire::EventKind::RealmRestore)
-}
-fn apply_realm_freeze_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_realm_lifecycle(op, op.created_at, arkret_wire::EventKind::RealmFreeze)
-}
-fn apply_realm_unfreeze_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_realm_lifecycle(op, op.created_at, arkret_wire::EventKind::RealmUnfreeze)
+    s.apply_realm_lifecycle(op,op.created_at,arkret_wire::EventKind::RealmLifecycleSet)
 }
 fn apply_realm_tombstone_dispatch(
     s: &mut ProjectionState,
@@ -369,13 +348,6 @@ fn apply_realm_authority_reset_dispatch(
     _hlc: &ServerHlc,
 ) -> ProjectionEffect {
     s.apply_realm_authority_transition(op, arkret_wire::EventKind::RealmAuthorityReset)
-}
-fn apply_realm_set_default_strand_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_realm_set_default_strand(op, op.created_at)
 }
 fn apply_space_container_create_dispatch(
     s: &mut ProjectionState,
@@ -481,13 +453,6 @@ fn apply_strand_track_touch_dispatch(
     s.apply_strand_track_touch(op, op.created_at)
 }
 
-fn apply_realm_history_access_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_realm_history_access(op)
-}
 
 fn apply_sidecar_create_dispatch(
     s: &mut ProjectionState,
@@ -634,10 +599,6 @@ fn apply_member_identity_update_dispatch(
     }
 }
 
-/// Dispatch for the four closed Realm-bootstrap facet kinds. Each writes
-/// exactly one Realm-singleton facet write-once; `apply_realm_bootstrap_facet`
-/// rejects every other kind with `out_of_order_bootstrap`, so only these four
-/// may be registered here.
 fn apply_realm_bootstrap_facet_dispatch(
     s: &mut ProjectionState,
     op: &Operation,
@@ -646,59 +607,8 @@ fn apply_realm_bootstrap_facet_dispatch(
     s.apply_realm_bootstrap_facet(op)
 }
 
-/// Dispatch for `ak.realm.policy_bundle`; cell family is
-/// `ak.component.realm.policy_bundle.v1`.
-fn apply_realm_policy_bundle_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_realm_policy_bundle(op)
-}
-
-fn apply_realm_search_policy_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_realm_search_policy(op)
-}
-
-/// Dispatch for `ak.scope.read_receipt_policy`; writes the
-/// `scope_read_receipt_policy` current result named by
-/// `discovery/read-receipts.md` section 2.5.
-fn apply_scope_read_receipt_policy_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_scope_read_receipt_policy(op)
-}
-
-fn apply_realm_preview_policy_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_realm_preview_policy(op)
-}
-
-fn apply_realm_asset_privacy_policy_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_realm_asset_privacy_policy(op)
-}
-
-/// Dispatch for `ak.realm.media_service`; cell family is
-/// `ak.component.realm.media_service.v1`.
-fn apply_realm_media_service_dispatch(
-    s: &mut ProjectionState,
-    op: &Operation,
-    _hlc: &ServerHlc,
-) -> ProjectionEffect {
-    s.apply_realm_media_service(op)
+fn apply_realm_settings_dispatch(s:&mut ProjectionState,op:&Operation,_hlc:&ServerHlc)->ProjectionEffect{
+    s.apply_realm_settings(op)
 }
 
 /// Dispatch for `ak.call.create`; CallId is derived from the accepted Event.
@@ -998,6 +908,7 @@ mod tests {
                 EventKind::MemberIdentityUpdate.as_str(),
                 serde_json::json!({
                     "member_actor_id": actor,
+                    "expected_commit_id": null,
                     "segment": "member_identity",
                     "identity_payload": { "encrypted_payload": fixture["kat"]["envelope"] },
                 }),
@@ -1049,13 +960,8 @@ mod tests {
         .unwrap();
         for kind in [
             EventKind::RealmActorCreate,
-            EventKind::RealmActorControlUpdate,
-            EventKind::RealmActorManagerChange,
+            EventKind::RealmActorUpdate,
             EventKind::RealmActorStatusSet,
-            EventKind::RealmActorRecoverySet,
-            EventKind::RealmActorRecoveryBegin,
-            EventKind::RealmActorControlReset,
-            EventKind::RealmActorDevicesReset,
         ] {
             assert!(kind.is_reducer_input());
             let descriptor = kind.effect_descriptor().unwrap();

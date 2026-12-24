@@ -10,7 +10,7 @@ use crate::error::AppError;
 pub(crate) fn transport_error(error: HttpMessageVerificationError) -> AppError {
     match error {
         HttpMessageVerificationError::MissingHeader("Signature" | "Signature-Input") => {
-            crate::app_error!(HttpSignatureRequired, error.to_string())
+            crate::app_error!(Unauthenticated, error.to_string())
         }
         HttpMessageVerificationError::Signature(
             SignatureError::MissingSignatureInputParameter("created" | "expires"),
@@ -20,8 +20,8 @@ pub(crate) fn transport_error(error: HttpMessageVerificationError) -> AppError {
             | SignaturePolicyError::CreatedInFuture
             | SignaturePolicyError::CreatedTooOld
             | SignaturePolicyError::Expired,
-        ) => crate::app_error!(SignatureWindowInvalid, error.to_string()),
-        _ => crate::app_error!(HttpSignatureInvalid, error.to_string()),
+        ) => crate::app_error!(AuthExpired, error.to_string()),
+        _ => crate::app_error!(SignatureInvalid, error.to_string()),
     }
 }
 
@@ -38,7 +38,7 @@ pub(crate) fn preflight(
     for name in ["signature", "signature-input"] {
         if !req.headers().contains_key(name) {
             return Err(crate::app_error!(
-                HttpSignatureRequired,
+                Unauthenticated,
                 "signature pair required"
             ));
         }
@@ -46,7 +46,7 @@ pub(crate) fn preflight(
     for name in ["signature", "signature-input", "content-digest"] {
         if req.headers().get_all(name).iter().count() > 1 {
             return Err(crate::app_error!(
-                HttpSignatureInvalid,
+                SignatureInvalid,
                 format!("duplicate {name}")
             ));
         }
@@ -54,7 +54,7 @@ pub(crate) fn preflight(
     let input = parse_signature_input_header(req).map_err(transport_error)?;
     if input.algorithm != "ed25519" {
         return Err(crate::app_error!(
-            HttpSignatureInvalid,
+            SignatureInvalid,
             "unsupported signature algorithm"
         ));
     }
@@ -64,7 +64,7 @@ pub(crate) fn preflight(
         .and_then(|v| v.to_str().ok());
     if bytes.is_empty() && req.headers().contains_key("content-digest") {
         return Err(crate::app_error!(
-            HttpSignatureInvalid,
+            SignatureInvalid,
             "unexpected digest without content"
         ));
     }
@@ -232,7 +232,7 @@ pub(crate) async fn claim_transport_nonce(
     input: &SignatureInput,
 ) -> Result<(), AppError> {
     let expiry = arkret_canonical::Timestamp::from_parts(input.expires, 0)
-        .ok_or_else(|| crate::app_error!(SignatureWindowInvalid, "invalid signature expiry"))?;
+        .ok_or_else(|| crate::app_error!(AuthExpired, "invalid signature expiry"))?;
     let fresh = state
         .persistence()
         .record_federation_signature_nonce(signer, &input.key_id, &input.nonce, expiry)
@@ -242,7 +242,7 @@ pub(crate) async fn claim_transport_nonce(
         })?;
     if !fresh {
         return Err(crate::app_error!(
-            HttpSignatureInvalid,
+            SignatureInvalid,
             "transport nonce already consumed"
         ));
     }

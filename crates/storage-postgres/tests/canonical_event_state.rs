@@ -136,30 +136,19 @@ async fn canonical_event_terminal_state_and_bytes_are_immutable() {
 }
 
 #[tokio::test]
-async fn initial_schema_creates_only_the_terminal_outcome_column() {
+async fn initial_schema_requires_recovery_completion() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let mut conn = pool.get().await.unwrap();
 
-    let terminal_outcome = sql_query(
+    let recovery_completion = sql_query(
         "SELECT count(*) AS count FROM information_schema.columns \
          WHERE table_schema='public' AND table_name='security_transactions' \
-           AND column_name='terminal_outcome'",
+           AND column_name='recovery_completion' AND is_nullable='NO'",
     )
     .get_result::<CountRow>(&mut conn)
     .await
     .unwrap()
     .count;
-    let terminal_result = sql_query(
-        "SELECT count(*) AS count FROM information_schema.columns \
-         WHERE table_schema='public' AND table_name='security_transactions' \
-           AND column_name='terminal_result'",
-    )
-    .get_result::<CountRow>(&mut conn)
-    .await
-    .unwrap()
-    .count;
-
-    assert_eq!(terminal_outcome, 1);
-    assert_eq!(terminal_result, 0);
+    assert_eq!(recovery_completion, 1);
 }

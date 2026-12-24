@@ -39,10 +39,7 @@ pub(super) fn retain_outgoing_cut<'a>(
                 !matches!(
                     selector,
                     arkret_wire::CurrentSelector::RealmAuthorityRoot
-                        | arkret_wire::CurrentSelector::RealmActorControl { .. }
-                        | arkret_wire::CurrentSelector::RealmActorManager { .. }
-                        | arkret_wire::CurrentSelector::RealmActorRecovery { .. }
-                        | arkret_wire::CurrentSelector::RealmActorDeviceGeneration { .. }
+                        | arkret_wire::CurrentSelector::RealmActorState { .. }
                 )
             })
             .cloned()

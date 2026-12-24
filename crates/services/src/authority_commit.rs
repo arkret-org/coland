@@ -14,8 +14,7 @@ use arkret_models_kernel::authority_commit::{
     AccountDeviceHistoricalSignerFact, AuthorityForwardBranch,
     AuthorityRealmAuthorityHandoffRequestBody, DirectConversationFoundingAcceptanceOutcome,
     DirectConversationFoundingUnitSubmission, HistoricalProducerSignerFact,
-    MembershipCompensationAcceptanceOutcome, MembershipCompensationFederationSubmission,
-    MembershipCompensationUnitSubmission, OrdinaryRealmBootstrapAcceptanceOutcome,
+    OrdinaryRealmBootstrapAcceptanceOutcome,
     OrdinaryRealmBootstrapUnitSubmission, PeerAuthorityForwardEventRequestBody,
     PeerAuthorityForwardMlsRequestBody, PeerAuthorityForwardResponseBody,
     PeerCommittedReplicationRequestBody, PeerCommittedReplicationResponseBody,
@@ -92,8 +91,6 @@ pub fn build_signed_realm_state_snapshot(
                 ServiceError::SchemaViolation("Realm snapshot requires its Realm ID".to_owned())
             })?,
         governance_generation: material.governance_generation,
-        purpose: material.purpose,
-        history_basis: material.history_basis.clone(),
         visible_stream_heads: material.visible_stream_heads.clone(),
         current_state_entries: material.current_state_entries.clone(),
         retention_and_history_floor: material.retention_and_history_floor.clone(),
@@ -121,7 +118,7 @@ pub fn build_signed_realm_state_snapshot(
     )
     .map_err(|error| ServiceError::Internal(error.to_string()))?;
     snapshot
-        .validate_purpose()
+        .validate_coverage()
         .map_err(|error| ServiceError::Internal(error.to_string()))?;
     Ok(snapshot)
 }
@@ -565,7 +562,6 @@ impl AuthorityCommitApplication {
                 event: submitted.event.clone(),
                 commit,
                 producer_signer_fact,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: self.recipient_queue_capacity,
@@ -595,7 +591,7 @@ impl AuthorityCommitApplication {
                 .await?
                 .ok_or_else(|| {
                     ServiceError::protocol(
-                        arkret_wire::ErrorCode::DependencyMissing,
+                        arkret_wire::ErrorCode::StreamResyncRequired,
                         "missing founding device authority",
                     )
                 })?;
@@ -679,7 +675,6 @@ impl AuthorityCommitApplication {
                     event: event.clone(),
                     commit,
                     producer_signer_fact: None,
-                    content_backup_source: None,
                     mls_state: None,
                     welcomes: Vec::new(),
                     recipient_queue_capacity: self.recipient_queue_capacity,
@@ -765,7 +760,6 @@ impl AuthorityCommitApplication {
                 event: event.clone(),
                 commit,
                 producer_signer_fact,
-                content_backup_source: None,
                 mls_state: if event.kind == arkret_wire::EventKind::MlsGenesis {
                     genesis_state.take()
                 } else {
@@ -847,7 +841,6 @@ impl AuthorityCommitApplication {
                 event: events[0].event.clone(),
                 commit: first,
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: self.recipient_queue_capacity,
@@ -857,7 +850,6 @@ impl AuthorityCommitApplication {
                 event: events[1].event.clone(),
                 commit: second,
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: self.recipient_queue_capacity,
@@ -997,7 +989,6 @@ impl AuthorityCommitApplication {
             event: event.clone(),
             commit,
             producer_signer_fact,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: self.recipient_queue_capacity,
@@ -1131,7 +1122,6 @@ impl AuthorityCommitApplication {
             event: event.clone(),
             commit,
             producer_signer_fact: candidate.cloned(),
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: self.recipient_queue_capacity,
@@ -1315,7 +1305,6 @@ impl AuthorityCommitApplication {
             event: event.clone(),
             commit,
             producer_signer_fact,
-            content_backup_source: None,
             mls_state: Some(mls_state),
             welcomes,
             recipient_queue_capacity: self.recipient_queue_capacity,
@@ -1387,7 +1376,6 @@ impl AuthorityCommitApplication {
             event: event.clone(),
             commit,
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: self.recipient_queue_capacity,
@@ -1783,16 +1771,6 @@ pub trait AuthorityProtocolPort: Send + Sync {
         arkret_models_kernel::authority_commit::DirectConversationFoundingAcceptanceOutcome,
     >;
 
-    async fn submit_peer_membership_compensation(
-        &self,
-        _peer: &AuthenticatedPeerContext,
-        _request: MembershipCompensationFederationSubmission,
-        _bundles: &[arkret_wire::EndpointAuthBundleEntry],
-    ) -> ServiceResult<MembershipCompensationAcceptanceOutcome> {
-        Err(crate::ServiceError::internal(
-            "peer membership compensation is not connected to atomic materialization",
-        ))
-    }
 
     /// Dispatch the closed peer carrier.
     ///
@@ -1858,16 +1836,6 @@ pub trait AuthorityProtocolPort: Send + Sync {
                         )
                     }
 
-                    PeerRegisteredAtomicUnit::MembershipCompensation(unit) => {
-                        RegisteredAtomicUnitAdmissionOutcome::MembershipCompensation(
-                            self.submit_peer_membership_compensation(
-                                peer,
-                                unit,
-                                &value.endpoint_auth_bundles,
-                            )
-                            .await?,
-                        )
-                    }
                 };
                 PeerAuthoritySubmitResponseBody::RegisteredAtomicUnit(
                     PeerRegisteredAtomicUnitResponseBody {
@@ -2060,8 +2028,6 @@ mod tests {
             realm_id: realm_id.clone(),
         };
         let material = coland_storage::RealmStateSnapshotMaterial {
-            purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
-            history_basis: None,
             realm_id: realm_id.clone(),
             governance_generation: 4,
             visible_stream_heads: vec![arkret_wire::CommitStreamHead {
@@ -2070,12 +2036,17 @@ mod tests {
                 commit_id: arkret_wire::StreamCommitId::from_digest([0x22; 32]),
             }],
             current_state_entries: vec![arkret_wire::CurrentState::Value {
-                selector: arkret_wire::CurrentSelector::RealmPolicyBundle,
+                selector: arkret_wire::CurrentSelector::RealmSettings,
                 revision: arkret_wire::CurrentRevision {
                     commit_id: arkret_wire::StreamCommitId::from_digest([0x22; 32]),
                     stream_position: 7,
                 },
-                value: serde_json::json!({"policy": "closed"}),
+                value: serde_json::json!({"join_rule":"invite","discoverability":{"discoverability":"invite_only"},"history_access":"all_history_for_current_members","schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+    "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
+    "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
+    "read_receipt_policy":{"disclosure":"disabled"},
+    "search_policy":{"enabled_profile_refs":[],"allowed_service_ids":[],"data_classes":[]},
+    "plaintext_visible_services":[],"media_service":null,"policy_components":{"policy_revision":1,"federation_policy":"closed"}}),
             }],
             retention_and_history_floor: arkret_wire::RetentionAndHistoryFloor {
                 history_access: arkret_wire::HistoryAccess::AllHistoryForCurrentMembers,

@@ -328,7 +328,6 @@ async fn missing_mls_original_probe_never_admits_an_event_and_preserves_source_b
             mls_submission: submission.clone().for_origin_forward(None),
             mls_group_state_material: material,
             mls_add_claim_sources: None,
-            content_backup_sources: None,
             producer_device_evidence: None,
             producer_agent_evidence: None,
         };
@@ -482,8 +481,7 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
             endpoint_auth_bundles:Vec::new(),
             branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 mls_submission:submission.clone().for_origin_forward(None),
-                mls_group_state_material:material.clone(),mls_add_claim_sources: None,content_backup_sources:None,
-                producer_device_evidence:include_device.then(||device.clone()), service_resolutions:if include_device{ordinary.service_resolutions.clone()}else{Vec::new()},
+                mls_group_state_material:material.clone(),mls_add_claim_sources: None,                producer_device_evidence:include_device.then(||device.clone()), service_resolutions:if include_device{ordinary.service_resolutions.clone()}else{Vec::new()},
                 producer_agent_evidence:Some(agent.clone()),
             };
             assert!(!request.is_original_result_probe());

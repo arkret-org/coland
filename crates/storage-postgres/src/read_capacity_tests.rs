@@ -424,18 +424,13 @@ async fn seed_snapshot_families(conn: &mut AsyncPgConnection, first: i64, last: 
     conn.batch_execute(&format!(
         "INSERT INTO realm_bootstrap_current_states(realm_id,state_family,current_commit_id,current_stream_position,value,updated_at)
          SELECT {realm},f,{commit},0,CASE WHEN f='realm_genesis' THEN jsonb_build_object('purpose','collaboration') ELSE '{{}}'::jsonb END,now() FROM generate_series({first},{last}) r,
-         unnest(ARRAY['realm_genesis','realm_profile','realm_join_rule','realm_history_access','realm_discovery','realm_alias','realm_plaintext_visible_services']) f;
+         unnest(ARRAY['realm_genesis','realm_profile','realm_settings','realm_alias']) f;
          INSERT INTO realm_media_service_current_states(realm_id,source_stream_ref,current_commit_id,current_stream_position,value,updated_at)
          SELECT {realm},jsonb_build_object('kind','realm','realm_id',{realm}),'capacity-' || r || '-1',1,'{{}}'::jsonb,now() FROM generate_series({first},{last}) r;
-         INSERT INTO scope_read_receipt_policy_current_states(realm_id,source_stream_ref,current_commit_id,current_stream_position,value,updated_at)
-         SELECT {realm},jsonb_build_object('kind','realm','realm_id',{realm}),
-                'capacity-' || r || '-1',1,jsonb_build_object('disclosure','optional'),now() FROM generate_series({first},{last}) r;
          INSERT INTO realm_authority_root_current_states(realm_id,controller_actor_id,controller_epoch,authority_generation,authority_event_ref,current_commit_id,current_stream_position,updated_at)
          SELECT {realm},'{{}}'::jsonb,0,0,'event',{commit},0,now() FROM generate_series({first},{last}) r;
          INSERT INTO realm_policy_bundle_current_states(realm_id,current_commit_id,current_stream_position,value,updated_at)
          SELECT {realm},{commit},0,'{{}}'::jsonb,now() FROM generate_series({first},{last}) r;
-         INSERT INTO realm_set_default_strand_current_states(realm_id,current_commit_id,current_stream_position,value,updated_at)
-         SELECT {realm},{commit},0,jsonb_build_object('default_strand_id','strand'),now() FROM generate_series({first},{last}) r;
          INSERT INTO direct_conversation_binding_current_states(realm_id,pair_key,current_commit_id,current_stream_position,value,updated_at)
          SELECT {realm},'pair-' || r,'capacity-' || r || '-1',1,jsonb_build_object('binding_event_id','event','binding','{{}}'::jsonb),now() FROM generate_series({first},{last}) r;"
     )).await.unwrap();
@@ -494,12 +489,10 @@ fn assert_each_snapshot_family_bounded(
             table == "realm_bootstrap_current_states" && node["Alias"].as_str() == Some("g");
         let output = match table {
             "realm_bootstrap_current_states" if genesis_lookup => 1.0,
-            "realm_bootstrap_current_states" => 7.0,
-            "scope_read_receipt_policy_current_states"
-            | "realm_media_service_current_states"
+            "realm_bootstrap_current_states" => 4.0,
+            "realm_media_service_current_states"
             | "realm_authority_root_current_states"
             | "realm_policy_bundle_current_states"
-            | "realm_set_default_strand_current_states"
             | "direct_conversation_binding_current_states" => 1.0,
             _ => width,
         };
@@ -604,7 +597,7 @@ async fn typed_current_and_self_reads_stay_bounded_across_one_hundred_and_one_th
                 (
                     "media absent",
                     crate::self_current_reads::MEDIA_ANCHOR_SQL,
-                    "ak.realm.media_service",
+                    "ak.realm.settings.update",
                 ),
                 (
                     "media present",
@@ -702,7 +695,7 @@ async fn typed_current_and_self_reads_stay_bounded_across_one_hundred_and_one_th
                 ),
                 (
                     crate::self_current_reads::MEDIA_ANCHOR_SQL,
-                    "ak.realm.media_service".to_owned(),
+                    "ak.realm.settings.update".to_owned(),
                     false,
                 ),
                 (

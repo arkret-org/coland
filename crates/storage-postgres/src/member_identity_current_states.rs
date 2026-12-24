@@ -1,10 +1,8 @@
 //! Append-only MemberIdentity assertions at the accepting StreamCommit cut.
 //! Inner display proofs and replacement edges are verified by consumers.
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use arkret_models_identity::{MemberIdentityUpdatePayload, member_identity_effective_set_digest};
-use arkret_wire::{Event, EventId, EventKind, ScopeRef, StreamCommit, StreamRef};
+use arkret_models_identity::MemberIdentityUpdatePayload;
+use arkret_wire::{Event, EventKind, ScopeRef, StreamCommit, StreamRef};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
@@ -14,66 +12,14 @@ use serde_json::{Value, json};
 
 #[derive(diesel::QueryableByName)]
 struct CurrentRow {
+    #[diesel(sql_type = Text)]
+    current_commit_id: String,
     #[diesel(sql_type = Jsonb)]
     value: Value,
 }
 
 fn invalid(detail: impl Into<String>) -> PersistenceError {
     PersistenceError::SchemaViolation(detail.into())
-}
-
-/// Fold only digest-bound edges within the already selected exact tuple.
-/// The signed raw payloads remain untouched for the expected-state digest.
-fn effective_payloads(value: &Value) -> PersistenceResult<Vec<(EventId, Value)>> {
-    let assertions = value
-        .get("assertions")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid("invalid member identity assertion set"))?;
-    let mut candidates = BTreeMap::new();
-    for assertion in assertions {
-        let id = assertion
-            .get("tag_id")
-            .and_then(Value::as_str)
-            .and_then(|tag| tag.strip_suffix(":0"))
-            .ok_or_else(|| invalid("invalid member identity assertion dot"))?;
-        let event_id = EventId::new(id).map_err(|e| invalid(e.to_string()))?;
-        let payload = assertion
-            .get("value")
-            .ok_or_else(|| invalid("missing identity payload"))?
-            .clone();
-        let carrier = payload
-            .get("identity_payload")
-            .ok_or_else(|| invalid("missing identity carrier"))?;
-        let digest =
-            arkret_canonical::canonical_sha256(carrier).map_err(PersistenceError::database)?;
-        candidates.insert(event_id, (payload, digest));
-    }
-    let mut replaced = BTreeSet::new();
-    for (payload, _) in candidates.values() {
-        for edge in payload
-            .get("replaces")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let Some(id) = edge.get("event_id").and_then(Value::as_str) else {
-                continue;
-            };
-            if let Some((_, digest)) = candidates
-                .iter()
-                .find(|(key, _)| key.as_str() == id)
-                .map(|(_, v)| v)
-                && edge.get("payload_digest").and_then(Value::as_str) == Some(digest.as_str())
-            {
-                replaced.insert(id.to_owned());
-            }
-        }
-    }
-    Ok(candidates
-        .into_iter()
-        .filter(|(id, _)| !replaced.contains(id.as_str()))
-        .map(|(id, (payload, _))| (id, payload))
-        .collect())
 }
 
 pub(crate) async fn commit_in_connection(
@@ -104,24 +50,17 @@ pub(crate) async fn commit_in_connection(
     }
     let member = arkret_canonical::canonical_json_string(&payload.member_id)
         .map_err(PersistenceError::database)?;
-    let previous = sql_query("SELECT value FROM member_identity_updates_current_states WHERE realm_id=$1 AND member_id=$2 AND segment='member_identity' FOR UPDATE")
+    let previous = sql_query("SELECT value,current_commit_id FROM member_identity_updates_current_states WHERE realm_id=$1 AND member_id=$2 AND segment='member_identity' FOR UPDATE")
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(&member)
         .get_result::<CurrentRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    let mut value = previous.map_or_else(|| json!({"assertions": []}), |row| row.value);
-    if let Some(expected) = &payload.expected_state_digest {
-        let effective = effective_payloads(&value)?;
-        let refs = effective
-            .iter()
-            .map(|(id, payload)| (id, payload))
-            .collect::<Vec<_>>();
-        let actual =
-            member_identity_effective_set_digest(&refs).map_err(PersistenceError::database)?;
-        if expected.as_str() != actual {
-            return Err(PersistenceError::Conflict(
-                "failed_precondition: member_identity_state_mismatch".to_owned(),
-            ));
-        }
+    if previous.as_ref().map(|r| r.current_commit_id.as_str())
+        != payload.expected_commit_id.as_ref().map(|id| id.as_str())
+    {
+        return Err(PersistenceError::Conflict(
+            "cas_conflict: member identity revision changed".into(),
+        ));
     }
+    let mut value = previous.map_or_else(|| json!({"assertions": []}), |row| row.value);
     let assertions = value
         .get_mut("assertions")
         .and_then(Value::as_array_mut)

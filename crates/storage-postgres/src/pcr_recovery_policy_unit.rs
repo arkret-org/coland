@@ -53,7 +53,6 @@ fn rejected(code: ConflictCode, reason: &str) -> PgTransactionError {
 fn signer_status_code(lifecycle: PcrDeviceLifecycle) -> ConflictCode {
     match lifecycle {
         PcrDeviceLifecycle::Revoked => ConflictCode::DeviceRevoked,
-        PcrDeviceLifecycle::RevocationPending => ConflictCode::DeviceRevocationPending,
         PcrDeviceLifecycle::GenerationFenced => ConflictCode::DeviceGenerationFenced,
         PcrDeviceLifecycle::Active
         | PcrDeviceLifecycle::Expired
@@ -737,7 +736,7 @@ async fn check_quorum_members_active(
             // A member with no accepted authorization is simply not active;
             // the status fold is defined only for authorized devices.
             let authorized =
-                crate::pcr_device_revocation_proposals::confirmed_pcr_device_cut_in_connection(
+                crate::pcr_device_revocations::confirmed_pcr_device_cut_in_connection(
                     conn, account, member,
                 )
                 .await?

@@ -883,17 +883,11 @@ async fn private_access(
         if let Some(group) = &group {
             if group.effective_scope != stream.scope_ref()
                 || (reference.is_none()
-                    && (group.current_key_access_revision != group.covered_key_access_revision
-                        || !crate::sidecar_current_states::confirmed_audience(
-                            conn,
-                            &cut,
-                            &group.genesis_event_ref,
-                        )
-                        .await?))
+                    && (group.current_key_access_revision != group.covered_key_access_revision))
             {
                 return Ok(false);
             }
-        } else if !crate::sidecar_current_states::plaintext_confirmed(conn, &cut).await? {
+        } else {
             return Ok(false);
         }
         let live = match endpoint {

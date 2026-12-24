@@ -311,7 +311,7 @@ pub(crate) async fn authorization_evidence(
 ) -> PersistenceResult<Option<Vec<CurrentState>>> {
     let rows = diesel::sql_query(
         "SELECT selector FROM replica_authorization_rows WHERE realm_id=$1 \
-         AND selector->>'kind' IN ('realm_authority_root','realm_policy_bundle','capability_grant') \
+         AND selector->>'kind' IN ('realm_authority_root','realm_settings','capability_grant') \
          ORDER BY selector::text",
     )
     .bind::<Text, _>(realm.as_str())
@@ -323,7 +323,7 @@ pub(crate) async fn authorization_evidence(
         .map(|row| serde_json::from_value::<CurrentSelector>(row.selector).map_err(invalid))
         .collect::<PersistenceResult<Vec<_>>>()?;
     if !selectors.contains(&CurrentSelector::RealmAuthorityRoot)
-        || !selectors.contains(&CurrentSelector::RealmPolicyBundle)
+        || !selectors.contains(&CurrentSelector::RealmSettings)
     {
         return Ok(None);
     }

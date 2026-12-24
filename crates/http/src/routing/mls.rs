@@ -77,8 +77,8 @@ pub use claim_finality_worker::spawn_mls_claim_maintenance;
 mod mls_keypackage_native;
 mod mls_keypackage_upload;
 
-mod mls_removal_targets_read;
 mod first_leaf;
+mod mls_removal_targets_read;
 mod mls_roster_read;
 mod recovery_scope_cleanup;
 
@@ -283,7 +283,7 @@ async fn read_content_recovery_preparation(
         || AppError::indistinguishable_not_found("content recovery preparation not found");
     let unavailable = || {
         crate::app_error!(
-            RevisionUnavailable,
+            TemporarilyUnavailable,
             "native content recovery preparation is unavailable"
         )
     };
@@ -359,7 +359,6 @@ pub(crate) fn peer_router() -> Router {
                 .post(recovery_scope_cleanup::reconcile_peer),
         )
         .push(Router::with_path("keys/keypackage-claims/resolve").post(peer_query_keypackage_claim))
-        .push(Router::with_path("mls/join-finality/resolve").post(peer_join_finality))
         .push(Router::with_path("mls/claim-finality/resolve").post(peer_claim_finality))
         .push(
             Router::with_path("mls/roster-authority/resolve")
@@ -447,7 +446,7 @@ pub(crate) fn mls_group_state_material_not_found() -> AppError {
 
 pub(crate) fn mls_group_state_material_revision_unavailable() -> AppError {
     crate::app_error!(
-        RevisionUnavailable,
+        TemporarilyUnavailable,
         "authorized MLS group-state material is unavailable at the requested cut",
     )
 }
@@ -884,7 +883,7 @@ pub(crate) async fn load_mls_public_blob(
         .map_err(|_| AppError::not_found("MLS group-state material not found"))?;
     if declared_size > limit {
         return Err(crate::app_error!(
-            LimitExceeded,
+            PayloadTooLarge,
             "MLS group-state material exceeds requested bound",
         ));
     }
@@ -936,8 +935,10 @@ async fn upload_keypackage(
         publish_trust_anchor,
         native,
     } = mls_keypackage_upload::resolve(state, &aa, req, &body, verified).await?;
-    let principal_id = body.actor_id.require_signing_principal_id()?.clone();
-    let actor_id = principal_id.to_string();
+    let actor_id = match body.actor_id.as_realm_actor_id() {
+        Some(bot) => bot.bot_id.to_string(),
+        None => body.actor_id.require_signing_principal_id()?.to_string(),
+    };
     let endpoint_device_id = device_id.as_deref();
     let mut records = Vec::with_capacity(body.keypackages.len());
     let mut references = std::collections::BTreeSet::new();
@@ -969,7 +970,7 @@ async fn upload_keypackage(
             .and_then(|binding| binding.agent_key_authorize_event_id.as_deref())
             && let Err(reason) = validate_agent_keypackage_leaf(
                 state,
-                &principal_id,
+                body.actor_id.require_signing_principal_id()?,
                 authorize_event_id,
                 &key_package_bytes,
             )
@@ -988,7 +989,7 @@ async fn upload_keypackage(
         } else if let Some(endpoint_device_id) = endpoint_device_id
             && let Err(reason) = validate_device_keypackage_leaf(
                 state,
-                &principal_id,
+                body.actor_id.require_signing_principal_id()?,
                 endpoint_device_id,
                 &key_package_bytes,
             )
@@ -1213,11 +1214,13 @@ async fn claim_keypackage_at_destination_with_room(
     };
     let target_principal_id = body
         .unsigned_request()
-        .target_principal_id()
+        .target_principal_id().map(|id| id.to_string())
+        .or_else(||body.target_actor_id.as_ref()?.as_realm_actor_id().map(|bot|bot.bot_id.to_string()))
         .ok_or_else(|| peer_claim_schema_violation("claim target identity is incomplete"))?;
     let requester_id = body
         .unsigned_request()
-        .requester_principal_id(&body.requester_authorization)
+        .requester_principal_id(&body.requester_authorization).map(|id|id.to_string())
+        .or_else(||body.requester_actor_id.as_ref()?.as_realm_actor_id().map(|bot|bot.bot_id.to_string()))
         .ok_or_else(|| peer_claim_schema_violation("claim requester identity is incomplete"))?;
     let body_value = serde_json::to_value(body)
         .map_err(|error| AppError::internal(format!("KeyPackage claim serialize: {error}")))?;
@@ -2157,7 +2160,8 @@ async fn verify_local_claim_participant_authorization(
         .ok_or_else(|| peer_claim_schema_violation("claim requester identity is incomplete"))?;
     let target_principal_id = body
         .unsigned_request()
-        .target_principal_id()
+        .target_principal_id().map(|id| id.to_string())
+        .or_else(||body.target_actor_id.as_ref()?.as_realm_actor_id().map(|bot|bot.bot_id.to_string()))
         .ok_or_else(|| peer_claim_schema_violation("claim target identity is incomplete"))?;
     let reject = |reason: &'static str| {
         tracing::warn!(
@@ -2320,8 +2324,7 @@ async fn peer_claim_policy_authorized(
 ) -> Result<bool, AppError> {
     let requester_id = body
         .unsigned_request()
-        .requester_principal_id(&body.requester_authorization)
-        .ok_or_else(|| peer_claim_schema_violation("claim requester identity is incomplete"))?;
+        .requester_principal_id(&body.requester_authorization);
     let target_authority_current = if native_target_current {
         true
     } else if body.target_actor_id.is_some() {
@@ -2382,7 +2385,7 @@ async fn peer_claim_policy_authorized(
                 actor.clone()
             } else {
                 let actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                    requester_id.clone(),
+                    requester_id.clone().ok_or_else(|| peer_claim_schema_violation("claim requester identity is incomplete"))?,
                     source,
                 ));
                 if body
@@ -2736,7 +2739,7 @@ fn peer_claim_failed() -> AppError {
     // plus a wire-code override rendered `type: .../claim_failed` under a 409,
     // because `AppError::http_status()` resolves the status from the canonical
     // `ErrorCode` and the override only rewrites the rendered string.
-    crate::app_error!(ClaimFailed, "KeyPackage claim failed")
+    crate::app_error!(InvalidRequest, "KeyPackage claim failed")
 }
 
 #[cfg_attr(
@@ -2843,7 +2846,8 @@ pub(crate) async fn claim_keypackage_session(
         .requester_principal_id(&body.requester_authorization)
         .ok_or_else(|| peer_claim_schema_violation("claim requester identity is incomplete"))?;
     body.unsigned_request()
-        .target_principal_id()
+        .target_principal_id().map(|id| id.to_string())
+        .or_else(||body.target_actor_id.as_ref()?.as_realm_actor_id().map(|bot|bot.bot_id.to_string()))
         .ok_or_else(|| peer_claim_schema_violation("claim target identity is incomplete"))?;
     let session_actor =
         crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
@@ -3117,7 +3121,7 @@ async fn claim_reader(state: &AppState, session: &SessionRecord) -> Option<Claim
 }
 
 fn keypackage_claim_unknown() -> AppError {
-    crate::app_error!(KeypackageUnknown, "KeyPackage claim is unknown")
+    crate::app_error!(NotFound, "KeyPackage claim is unknown")
 }
 
 /// `ak.self.keys.keypackage_claim.read.resolve.v1`: the byte-identical outcome of
@@ -4511,13 +4515,13 @@ async fn keypackage_device_revocation_gate(
         .await
         .map_err(|_| {
             crate::app_error!(
-                ClaimFailed,
+                InvalidRequest,
                 "KeyPackage device authorization is unavailable",
             )
         })?;
     if selector.authorization_ref.event_id.as_str() != device_authorize_event_id {
         return Err(crate::app_error!(
-            ClaimFailed,
+            InvalidRequest,
             "KeyPackage device authorization is not current",
         ));
     }
@@ -5143,10 +5147,9 @@ async fn keypackage_claim_record(
             "retired pairwise KeyPackage cannot be claimed",
         ));
     }
-    let principal_id = arkret_wire::DidCoreId::new(record.actor_id.clone())
-        .map_err(|error| AppError::internal(format!("invalid principal_id: {error}")))?;
     let owner = &record.owner_actor_id;
     let actor_id = if record.agent_key_authorize_event_id.is_some() {
+        let principal_id = arkret_wire::DidCoreId::new(record.actor_id.clone()).map_err(|_| peer_claim_failed())?;
         let controller_account = owner.as_account_id().ok_or_else(peer_claim_failed)?;
         let agent_actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
             principal_id.clone(),
@@ -5167,14 +5170,15 @@ async fn keypackage_claim_record(
         }
         agent_actor
     } else {
-        let target_matches = if owner.as_realm_actor_id().is_some() {
-            request.target_actor_id.as_ref() == Some(owner)
+        let target_matches = if let Some(bot) = owner.as_realm_actor_id() {
+            request.target_actor_id.as_ref() == Some(owner) && record.actor_id==bot.bot_id.as_str()
+                && request.target_account_id.is_none() && request.target_agent_id.is_none()
         } else {
-            request.target_account_id.as_ref() == owner.as_account_id()
+            request.target_account_id.as_ref() == owner.as_account_id() && owner.require_signing_principal_id()?.as_str()==record.actor_id
                 && request.target_actor_id.is_none()
                 && request.target_agent_id.is_none()
         };
-        if owner.require_signing_principal_id()? != &principal_id || !target_matches {
+        if !target_matches {
             return Err(peer_claim_failed());
         }
         owner.clone()
@@ -5185,6 +5189,7 @@ async fn keypackage_claim_record(
         .and_then(|binding| binding.agent_key_authorize_event_id.as_ref())
         .is_some()
     {
+        let principal_id=actor_id.require_signing_principal_id()?;
         let agent = state
             .agent_principals()
             .agent(principal_id.as_str())
@@ -5290,8 +5295,8 @@ async fn keypackage_claim_record(
         claim_attestation,
         claim_id,
         keypackage_ref: record.keypackage_ref.clone(),
+        principal_id:actor_id.signing_principal_id().cloned(),
         actor_id,
-        principal_id,
         device_id,
         agent_id,
         agent_verification_method,
@@ -5848,48 +5853,4 @@ mod trust_binding_tests {
         };
         assert!(!claim_record_names_reader(&agent_record, &replaced));
     }
-}
-
-#[cfg_attr(feature="openapi",salvo::oapi::endpoint(operation_id="ak.peer.mls.join_finality.read.resolve",request_body=serde_json::Value,tags("mls.rs")))]
-#[cfg_attr(not(feature = "openapi"), salvo::handler)]
-async fn peer_join_finality(depot: &mut Depot, req: &mut Request) -> JsonResult<serde_json::Value> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let peer = crate::routing::events::peer::authenticated_peer_context(state, req, true).await?;
-    let hidden = || crate::error::AppError::not_found("join unavailable");
-    let query = req
-        .parse_json::<arkret_wire::MlsJoinFinalityRequestBody>()
-        .await
-        .map_err(|_| hidden())?;
-    query.validate().map_err(|_| hidden())?;
-    let claim = &query.claim_attestation;
-    let home = &claim
-        .actor_id
-        .as_account_id()
-        .ok_or_else(hidden)?
-        .station_id;
-    if peer.source_service_id != claim.source_station_id || home != &claim.issuer_station_id {
-        return Err(hidden());
-    }
-    let history =
-        crate::routing::identity::agents::evidence::fetch_service_resolution(state, home, None)
-            .await
-            .map_err(|_| hidden())?;
-    arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
-        claim, home, &history,
-    )
-    .map_err(|_| hidden())?;
-    let method = state
-        .service_verification_method("station-signing")
-        .map_err(|_| hidden())?;
-    let result = state
-        .authority_commits()
-        .resolve_join_finality(
-            &query,
-            &state.service_core_id(),
-            &method,
-            state.station_signing_key().as_ref(),
-        )
-        .await
-        .map_err(|_| hidden())?;
-    coland_http::result::json_ok(serde_json::to_value(result).map_err(|_| hidden())?)
 }

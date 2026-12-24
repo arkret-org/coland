@@ -14,18 +14,18 @@ fn unavailable(error: coland_services::ServiceError) -> AppError {
         coland_services::ServiceError::Conflict(detail)
             if detail.starts_with("cursor_expired:") =>
         {
-            crate::app_error!(CursorExpired, "native queue cursor expired")
+            crate::app_error!(StreamResyncRequired, "native queue cursor expired")
         }
         coland_services::ServiceError::Conflict(detail)
             if detail.starts_with("cursor_revoked:") =>
         {
-            crate::app_error!(CursorExpired, "native queue cursor expired")
+            crate::app_error!(StreamResyncRequired, "native queue cursor expired")
         }
         coland_services::ServiceError::Conflict(detail)
             if detail.starts_with("cursor_integrity_invalid:") =>
         {
             crate::app_error!(
-                CursorIntegrityInvalid,
+                StreamResyncRequired,
                 "native queue cursor does not match this endpoint and scope"
             )
         }
@@ -133,6 +133,6 @@ mod queue_error_tests {
             )
             .into(),
         );
-        assert_eq!(expired.code, arkret_wire::ErrorCode::CursorExpired);
+        assert_eq!(expired.code, arkret_wire::ErrorCode::StreamResyncRequired);
     }
 }

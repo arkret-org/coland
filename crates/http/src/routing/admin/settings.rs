@@ -46,13 +46,13 @@ async fn put_settings(depot: &mut Depot, req: &mut Request) -> JsonResult<Runtim
 
     let patch: Map<String, Value> = req.parse_json().await.map_err(|error| {
         crate::app_error!(
-            ParamInvalid,
+            InvalidRequest,
             format!("settings body must be a JSON object of key -> value: {error}"),
         )
     })?;
     if patch.is_empty() {
         return Err(crate::app_error!(
-            ParamInvalid,
+            InvalidRequest,
             "settings patch must set at least one key".to_owned(),
         ));
     }
@@ -62,7 +62,7 @@ async fn put_settings(depot: &mut Depot, req: &mut Request) -> JsonResult<Runtim
     let mut next = (*state.settings()).clone();
     for (key, value) in &patch {
         next.apply_key(key, value.clone())
-            .map_err(|error| crate::app_error!(ParamInvalid, error.to_string()))?;
+            .map_err(|error| crate::app_error!(InvalidRequest, error.to_string()))?;
     }
 
     // Persist each changed key as its own row, using the post-normalization

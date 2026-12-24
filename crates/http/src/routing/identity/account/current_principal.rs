@@ -58,8 +58,8 @@ pub(super) async fn resolve(
         resolution_projection: projection,
     };
     result.validate_for_request(account_id).map_err(|error| {
-        let code = if error.error_code() == Some(ErrorCode::LimitExceeded) {
-            ErrorCode::LimitExceeded
+        let code = if error.error_code() == Some(ErrorCode::PayloadTooLarge) {
+            ErrorCode::PayloadTooLarge
         } else {
             ErrorCode::TemporarilyUnavailable
         };

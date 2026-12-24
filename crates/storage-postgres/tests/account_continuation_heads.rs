@@ -43,7 +43,7 @@ async fn continuation_checks_exact_and_ancestor_identities_without_issuing() {
         stream_position: first.stream_position,
     };
     let mut conn = pool.get().await.unwrap();
-    let before = diesel::sql_query("SELECT (SELECT count(*) FROM sync_cursor_handles)+(SELECT count(*) FROM realm_state_snapshot_issuances)+(SELECT count(*) FROM realm_state_snapshot_window_reservations) AS value")
+    let before = diesel::sql_query("SELECT (SELECT count(*) FROM sync_cursor_handles)+(SELECT count(*) FROM realm_state_snapshot_issuances) AS value")
         .get_result::<CountRow>(&mut conn).await.unwrap().value;
     for head in [&exact, &ancestor] {
         assert!(
@@ -69,7 +69,7 @@ async fn continuation_checks_exact_and_ancestor_identities_without_issuing() {
             .await
             .unwrap()
     );
-    let after = diesel::sql_query("SELECT (SELECT count(*) FROM sync_cursor_handles)+(SELECT count(*) FROM realm_state_snapshot_issuances)+(SELECT count(*) FROM realm_state_snapshot_window_reservations) AS value")
+    let after = diesel::sql_query("SELECT (SELECT count(*) FROM sync_cursor_handles)+(SELECT count(*) FROM realm_state_snapshot_issuances) AS value")
         .get_result::<CountRow>(&mut conn).await.unwrap().value;
     assert_eq!(before, after);
     let unknown = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(

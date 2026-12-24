@@ -7,14 +7,7 @@ mod support;
 
 mod principal_resolution_update;
 
-use arkret_models_crypto::{
-    AcceptedSecurityTransactionStep, BackupActiveSeriesPointer, BackupObjectRef,
-    BackupRotationBinding, BackupRotationKind, BackupRotationPlan, PreparedEventUnit,
-    SecurityRotationRevokeCommandDecision, SecurityRotationRevokeCommandOutcome,
-    SecurityRotationRevokeProposal, SecurityRotationTransactionCreateRequestBody,
-    SecurityTransactionAcceptor, SecurityTransactionCreateRequestBody, SecurityTransactionStep,
-    SecurityTransactionTerminalOutcome,
-};
+use arkret_models_crypto::BackupActiveSeriesPointer;
 use arkret_models_identity::{
     IdentityBindingPurpose, IdentityCreationControlProofKind, PCR_GENESIS_UNIT_KINDS,
     UnsignedIdentityCreationControlProof, UnsignedIdentityCreationControlProofBody,
@@ -33,8 +26,7 @@ use coland_storage::{
     AcceptedDeviceAuthorizationOutcome, AuthorityCommitTransaction, ConflictCode,
     CurrentRealmAuthority, DeviceRevocationStore, KeyBackupListPosition, KeyBackupListQuery,
     KeyBackupStore, PcrGenesisCommitOutcome, PcrGenesisCommitUnit, PersistenceError,
-    RevokeCommandTerminalWrite, RevokeProposalCommitWrite, SecurityTransactionRecord,
-    SecurityTransactionStepOutcomeRecord, SecurityTransactionStore,
+    SecurityTransactionStore,
 };
 use coland_storage_postgres::{
     Db, PgAuthorityCommitStore, PgDeviceRevocationStore, PgKeyBackupStore, PgPool,
@@ -422,7 +414,6 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
         event,
         commit,
         producer_signer_fact: None,
-        content_backup_source: None,
         mls_state: None,
         welcomes: Vec::new(),
         recipient_queue_capacity: 0,
@@ -1086,763 +1077,6 @@ async fn current_principal_survives_index_eviction_and_refuses_missing_typed_cur
     );
 }
 
-#[tokio::test]
-async fn security_rotation_revoke_proposal_is_one_atomic_pcr_write() {
-    use arkret_models_kernel::events_payloads::device_identity::DeviceRevokePayload;
-    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-    let pool = database.pool();
-    let station = contract_station(&pool).await;
-    let fixture = rotation_fixture(&station);
-    let account = fixture.account.clone();
-    register_rotation_account(&pool, &account).await;
-    let authorizer = fixture.founding_device_id.clone();
-    let device_method = fixture.device_verification_method.clone();
-    let device_seed = fixture.founding_device_signing_seed;
-    let station_did = fixture.station_did.clone();
-    let genesis = assemble(station.clone(), fixture);
-    let realm_id = genesis.submission.pcr_realm_id.clone();
-    let at = genesis.transactions[2].commit.committed_at;
-    PgAuthorityCommitStore { pool: pool.clone() }
-        .admit_pcr_genesis_unit(&genesis, at)
-        .await
-        .unwrap();
-    let device_status = PgDeviceRevocationStore { pool: pool.clone() };
-    assert!(
-        device_status
-            .pcr_device_admission(&account, &authorizer, at)
-            .await
-            .unwrap()
-            == arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-    );
-    let backups = PgKeyBackupStore { pool: pool.clone() };
-    let initial_pointer = backups
-        .confirmed_active_series_for_device(&account, &authorizer, at)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        initial_pointer.authority_commit_id,
-        genesis.transactions[2].commit.commit_id
-    );
-    assert!(matches!(
-        initial_pointer.secret_storage,
-        BackupActiveSeriesPointer::Absent {}
-    ));
-    let list_query = KeyBackupListQuery {
-        actor_id: arkret_wire::ActorId::account(account.clone()).to_string(),
-        backup_kind: None,
-        series_id: None,
-        after: None,
-        limit: 51,
-    };
-    let confirmed_page = backups
-        .confirmed_list_page_for_device(&account, &authorizer, at, &list_query)
-        .await
-        .unwrap();
-    assert_eq!(confirmed_page.active_series, initial_pointer);
-    assert!(confirmed_page.page.payloads.is_empty());
-    assert_eq!(confirmed_page.page.revision, 0);
-    let mut wrong_actor = list_query.clone();
-    wrong_actor.actor_id = "different-account".to_owned();
-    assert!(
-        backups
-            .confirmed_list_page_for_device(&account, &authorizer, at, &wrong_actor)
-            .await
-            .is_err()
-    );
-
-    // Recovery metadata is authorized at the HTTP recovery-grant boundary,
-    // and needs the confirmed account cut before its new device is active.
-    let recovery_page = backups
-        .confirmed_list_page_for_account(&account, &list_query)
-        .await
-        .unwrap();
-    assert_eq!(recovery_page.active_series, initial_pointer);
-    assert_eq!(recovery_page.page.revision, confirmed_page.page.revision);
-    assert!(recovery_page.page.payloads.is_empty());
-    assert!(
-        backups
-            .confirmed_list_page_for_account(&account, &wrong_actor)
-            .await
-            .is_err()
-    );
-    let candidate = DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
-    assert!(
-        backups
-            .confirmed_list_page_for_device(&account, &candidate, at, &list_query)
-            .await
-            .is_err()
-    );
-
-    let author = PointerAuthor {
-        issued_at: at + jiff::SignedDuration::from_mins(1),
-        account: account.clone(),
-        realm_id: realm_id.clone(),
-        method: device_method.clone(),
-        seed: device_seed,
-    };
-    let series = BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
-    let auth = &genesis.transactions[1].event.event_id;
-    let first = signed_backup(
-        &author,
-        &authorizer,
-        auth,
-        at,
-        &series,
-        0,
-        None,
-        device_seed,
-    );
-    let second = signed_backup(
-        &author,
-        &authorizer,
-        auth,
-        at,
-        &series,
-        1,
-        Some(&first),
-        device_seed,
-    );
-    let first_id = first.backup_id.to_string();
-    let second_id = second.backup_id.to_string();
-    for envelope in [&first, &second] {
-        backups
-            .put(
-                envelope.backup_id.to_string(),
-                serde_json::to_value(envelope).unwrap(),
-            )
-            .await
-            .unwrap();
-    }
-    let mut first_query = list_query.clone();
-    first_query.limit = 1;
-    let first_page = backups
-        .confirmed_list_page_for_device(&account, &authorizer, at, &first_query)
-        .await
-        .unwrap();
-    assert_eq!(first_page.active_series, initial_pointer);
-    assert_eq!(first_page.page.revision, 2);
-    assert_eq!(first_page.page.payloads.len(), 1);
-    assert_eq!(first_page.page.payloads[0]["backup_id"], first_id);
-    first_query.after = Some(KeyBackupListPosition {
-        backup_kind: "secret_storage".to_owned(),
-        series_id: series.to_string(),
-        series_sequence: 0,
-        backup_id: first_id,
-    });
-    let second_page = backups
-        .confirmed_list_page_for_device(&account, &authorizer, at, &first_query)
-        .await
-        .unwrap();
-    assert_eq!(second_page.active_series, initial_pointer);
-    assert_eq!(second_page.page.revision, first_page.page.revision);
-    assert_eq!(second_page.page.payloads.len(), 1);
-    assert_eq!(second_page.page.payloads[0]["backup_id"], second_id);
-
-    let admit_target = async |head: arkret_wire::StreamCommit, seed| {
-        let (device, event) = accepted_device_event(
-            &account,
-            &account,
-            &realm_id,
-            &authorizer,
-            &device_method,
-            device_seed,
-            seed,
-            at,
-            1,
-        );
-        let commit = station_successor(&head, &event, &station_did, 1);
-        let mut tx = genesis.transactions[2].clone();
-        tx.event = event;
-        tx.commit = commit.clone();
-        PgAuthorityCommitStore { pool: pool.clone() }
-            .admit_accepted_device_authorization(&tx, commit.committed_at)
-            .await
-            .unwrap();
-        (device, commit)
-    };
-    let (target, first_head) = admit_target(genesis.transactions[2].commit.clone(), [91; 32]).await;
-    let (reject_target, head) = admit_target(first_head, [92; 32]).await;
-    let at = head.committed_at;
-    let payload = serde_json::json!({
-        "device_id": target,
-        "revoked_by": authorizer,
-        "revoked_at": at.utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
-        "reason": "security_rotation"
-    });
-    let _: DeviceRevokePayload = serde_json::from_value(payload.clone()).unwrap();
-    let revoke = device_history_fixture::sign_event(
-        arkret_wire::test_support::raw_event(
-            EventKind::DeviceRevoke.as_str(),
-            arkret_wire::ScopeRef::Realm {
-                realm_id: realm_id.clone(),
-            },
-            account.principal_id.clone(),
-            account.station_id.clone(),
-            payload,
-        )
-        .unwrap(),
-        device_method.clone(),
-        device_seed,
-    );
-    let active_series = device_history_fixture::sign_event(
-        arkret_wire::test_support::raw_event(
-            EventKind::KeyBackupActiveSeries.as_str(),
-            arkret_wire::ScopeRef::Realm {
-                realm_id: realm_id.clone(),
-            },
-            account.principal_id.clone(),
-            account.station_id.clone(),
-            serde_json::json!({"fixture":"prepared-only"}),
-        )
-        .unwrap(),
-        device_method.clone(),
-        device_seed,
-    );
-    let covering = station_successor(&head, &revoke, &station_did, 1);
-
-    let revoke_unit = PreparedEventUnit::new(
-        arkret_canonical::DigestSuite::Sha256,
-        arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
-    )
-    .unwrap();
-    let active_unit = PreparedEventUnit::new(
-        arkret_canonical::DigestSuite::Sha256,
-        arkret_wire::EventAdmissionSubmission::new(active_series.clone()),
-    )
-    .unwrap();
-    let new_series_id =
-        BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
-    let envelope = signed_backup(
-        &author,
-        &authorizer,
-        &genesis.transactions[1].event.event_id,
-        at,
-        &new_series_id,
-        0,
-        None,
-        device_seed,
-    );
-    let backup =
-        |_suffix: &str| BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7())).unwrap();
-    let binding = BackupRotationBinding {
-        backup_kind: BackupRotationKind::SecretStorage,
-        previous_series_id: BackupSeriesId::new(format!(
-            "ak:backup_series:{}",
-            uuid::Uuid::now_v7()
-        ))
-        .unwrap(),
-        new_series_id,
-        new_backups: vec![BackupObjectRef {
-            backup_id: envelope.backup_id.clone(),
-            ciphertext_digest: envelope.ciphertext_digest.clone(),
-        }],
-        active_series_event_id: active_series.event_id.clone(),
-        old_backups: vec![BackupObjectRef {
-            backup_id: backup("old"),
-            ciphertext_digest: hash("old-backup"),
-        }],
-    };
-    let rotation = BackupRotationPlan {
-        binding,
-        new_backup_envelopes: vec![envelope],
-        active_series_unit: active_unit,
-    };
-    let request = SecurityRotationTransactionCreateRequestBody::from_prepared_rotations(
-        TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
-        account.clone(),
-        authorizer.clone(),
-        at + jiff::SignedDuration::from_hours(1),
-        revoke_unit,
-        hash("new-secret"),
-        vec![rotation],
-    )
-    .unwrap();
-    let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
-        coland_test_support::approve_test_rotation(request),
-    )
-    .into_rotation_resource(at)
-    .unwrap();
-    let initial_record = SecurityTransactionRecord {
-        resource: initial.clone(),
-        canonical_request: canonical_request.clone(),
-    };
-    let transaction_id = initial.transaction_id().clone();
-    let transactions = PgSecurityTransactionStore { pool: pool.clone() };
-    transactions.create(initial_record).await.unwrap();
-    let awaiting = |ids: Vec<String>| ids.contains(&transaction_id.to_string());
-    assert!(
-        awaiting(transactions.rotations_awaiting_worker(1000).await.unwrap()),
-        "a created rotation awaits its coordinator-owned revoke"
-    );
-    let arkret_models_crypto::SecurityTransaction::SecurityRotation(mut proposed) = initial else {
-        unreachable!("this fixture created a Rotation resource");
-    };
-    proposed.revoke_proposal = Some(SecurityRotationRevokeProposal {
-        proposal_event_id: revoke.event_id.clone(),
-        covering_commit_id: covering.commit_id.clone(),
-    });
-    let write = RevokeProposalCommitWrite {
-        transaction: SecurityTransactionRecord {
-            resource: arkret_models_crypto::SecurityTransaction::SecurityRotation(proposed),
-            canonical_request,
-        },
-        commit: AuthorityCommitTransaction {
-            expected_authority: genesis.transactions[2].expected_authority.clone(),
-            event: revoke.clone(),
-            commit: covering.clone(),
-            producer_signer_fact: None,
-            content_backup_source: None,
-            mls_state: None,
-            welcomes: Vec::new(),
-            recipient_queue_capacity: 0,
-        },
-        queued_at: at,
-    };
-    let mut conn = pool.get().await.unwrap();
-    let mut bad_authorizer = write.clone();
-    bad_authorizer
-        .transaction
-        .rotation_mut()
-        .unwrap()
-        .authorizing_device_id = target.clone();
-    assert_eq!(
-        transactions
-            .commit_revoke_proposal(bad_authorizer)
-            .await
-            .unwrap_err()
-            .conflict_code(),
-        Some(coland_storage::ConflictCode::FailedPrecondition),
-        "a producer other than the authorizing device is a registered precondition failure"
-    );
-    let mut bad_proof = write.clone();
-    bad_proof
-        .commit
-        .event
-        .producer_proof
-        .as_mut()
-        .unwrap()
-        .signature = Some("invalid".to_owned());
-    let bad_proof = transactions
-        .commit_revoke_proposal(bad_proof)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(bad_proof, PersistenceError::SchemaViolation(_)),
-        "an Event other than the prepared unit is refused before any read: {bad_proof}"
-    );
-    diesel::sql_query(
-        "UPDATE pcr_device_generation_current_states SET value=jsonb_build_object('current_device_generation',2) WHERE realm_id=$1",
-    )
-    .bind::<Text, _>(realm_id.as_str())
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    assert!(
-        transactions
-            .commit_revoke_proposal(write.clone())
-            .await
-            .is_err()
-    );
-    diesel::sql_query(
-        "UPDATE pcr_device_generation_current_states SET value=jsonb_build_object('current_device_generation',1) WHERE realm_id=$1",
-    )
-    .bind::<Text, _>(realm_id.as_str())
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    let before = diesel::sql_query(
-        "SELECT COUNT(*) AS count FROM pcr_device_revocation_proposals WHERE event_id=$1",
-    )
-    .bind::<Text, _>(revoke.event_id.as_str())
-    .get_result::<CountRow>(&mut *conn)
-    .await
-    .unwrap();
-    assert_eq!(
-        before.count, 0,
-        "rejected proposal leaked its immutable dot"
-    );
-    assert_eq!(
-        sql_fault_matrix::exhaust_writes(&pool, "revoke_proposal", || transactions
-            .commit_revoke_proposal(write.clone()))
-        .await,
-        covering
-    );
-    let restarted_pool = Db::connect(database.url(), Default::default())
-        .await
-        .unwrap()
-        .pool;
-    let reopened_transactions = PgSecurityTransactionStore {
-        pool: restarted_pool,
-    };
-    let before_replay = sql_fault_matrix::snapshot(&pool).await;
-    assert_eq!(
-        reopened_transactions
-            .commit_revoke_proposal(write.clone())
-            .await
-            .unwrap(),
-        covering
-    );
-    let mut changed_proposal = write;
-    changed_proposal
-        .transaction
-        .rotation_mut()
-        .unwrap()
-        .created_at += jiff::SignedDuration::from_secs(1);
-    assert_eq!(
-        reopened_transactions
-            .commit_revoke_proposal(changed_proposal)
-            .await
-            .unwrap_err()
-            .conflict_code(),
-        Some(ConflictCode::DuplicateConflict)
-    );
-    assert_eq!(sql_fault_matrix::snapshot(&pool).await, before_replay);
-    assert!(
-        awaiting(transactions.rotations_awaiting_worker(1000).await.unwrap()),
-        "a pending proposal still awaits its terminal decision"
-    );
-    let dots = diesel::sql_query(
-        "SELECT COUNT(*) AS count FROM pcr_device_revocation_proposals WHERE event_id=$1",
-    )
-    .bind::<Text, _>(revoke.event_id.as_str())
-    .get_result::<CountRow>(&mut *conn)
-    .await
-    .unwrap();
-    assert_eq!(dots.count, 1);
-    let stored = transactions
-        .get(transaction_id.as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        stored
-            .rotation()
-            .unwrap()
-            .revoke_proposal
-            .as_ref()
-            .unwrap()
-            .covering_commit_id,
-        covering.commit_id
-    );
-
-    let mut accepted = transactions
-        .get(transaction_id.as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    accepted
-        .rotation_mut()
-        .unwrap()
-        .accepted_steps
-        .push(AcceptedSecurityTransactionStep {
-            acceptor: SecurityTransactionAcceptor::Principal {
-                principal_id: station.clone(),
-            },
-            accepted_at: at + jiff::SignedDuration::from_secs(2),
-        });
-    accepted.rotation_mut().unwrap().revoke_command_outcome =
-        Some(SecurityRotationRevokeCommandOutcome {
-            proposal_event_id: revoke.event_id.clone(),
-            covering_commit_id: covering.commit_id.clone(),
-            outcome: SecurityRotationRevokeCommandDecision::Accepted,
-            decided_at: at + jiff::SignedDuration::from_secs(2),
-        });
-    let terminal = RevokeCommandTerminalWrite {
-        step_outcome: Some(SecurityTransactionStepOutcomeRecord {
-            transaction_id: transaction_id.to_string(),
-            step: SecurityTransactionStep::Revoke,
-            canonical_request: b"revoke-worker-request".to_vec(),
-            response: serde_json::to_value(&accepted.resource).unwrap(),
-            participant_outcome: None,
-        }),
-        transaction: accepted,
-    };
-    let mut incomplete = terminal.clone();
-    incomplete.step_outcome = None;
-    assert!(
-        transactions
-            .commit_revoke_command_terminal(incomplete)
-            .await
-            .is_err()
-    );
-    let before_terminal = diesel::sql_query("SELECT COUNT(*) AS count FROM security_transaction_step_outcomes WHERE transaction_id=$1 AND step='revoke'")
-        .bind::<Uuid,_>(uuid::Uuid::parse_str(transaction_id.as_str().strip_prefix("ak:transaction:").unwrap()).unwrap())
-        .get_result::<CountRow>(&mut *conn).await.unwrap();
-    assert_eq!(before_terminal.count, 0);
-    let decided = sql_fault_matrix::exhaust_writes(&pool, "revoke_terminal_accepted", || {
-        transactions.commit_revoke_command_terminal(terminal.clone())
-    })
-    .await;
-    assert!(
-        awaiting(transactions.rotations_awaiting_worker(1000).await.unwrap()),
-        "an accepted revoke stays queued for the worker-owned upload step"
-    );
-    assert_eq!(
-        decided
-            .rotation()
-            .unwrap()
-            .revoke_command_outcome
-            .as_ref()
-            .unwrap()
-            .outcome,
-        SecurityRotationRevokeCommandDecision::Accepted
-    );
-    assert_eq!(
-        transactions
-            .commit_revoke_command_terminal(terminal.clone())
-            .await
-            .unwrap()
-            .resource,
-        decided.resource,
-    );
-    let reopened = Db::connect(database.url(), Default::default())
-        .await
-        .unwrap()
-        .pool;
-    let restarted = PgSecurityTransactionStore { pool: reopened };
-    let before_replay = sql_fault_matrix::snapshot(&pool).await;
-    assert_eq!(
-        restarted
-            .commit_revoke_command_terminal(terminal.clone())
-            .await
-            .unwrap()
-            .resource,
-        decided.resource
-    );
-    let mut changed = terminal;
-    changed
-        .transaction
-        .rotation_mut()
-        .unwrap()
-        .revoke_command_outcome
-        .as_mut()
-        .unwrap()
-        .decided_at += jiff::SignedDuration::from_secs(1);
-    changed.step_outcome.as_mut().unwrap().response =
-        serde_json::to_value(&changed.transaction.resource).unwrap();
-    assert_eq!(
-        restarted
-            .commit_revoke_command_terminal(changed)
-            .await
-            .unwrap_err()
-            .conflict_code(),
-        Some(ConflictCode::DuplicateConflict)
-    );
-    assert_eq!(sql_fault_matrix::snapshot(&pool).await, before_replay);
-    let terminal_rows = diesel::sql_query("SELECT COUNT(*) AS count FROM security_transaction_step_outcomes WHERE transaction_id=$1 AND step='revoke'")
-        .bind::<Uuid,_>(uuid::Uuid::parse_str(transaction_id.as_str().strip_prefix("ak:transaction:").unwrap()).unwrap())
-        .get_result::<CountRow>(&mut *conn).await.unwrap();
-    assert_eq!(terminal_rows.count, 1);
-    // A decided proposal for another target does not revoke the authorizer.
-    assert!(
-        device_status
-            .pcr_device_admission(&account, &authorizer, at)
-            .await
-            .unwrap()
-            == arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-    );
-
-    let reject_event = device_history_fixture::sign_event(
-        arkret_wire::test_support::raw_event(
-            EventKind::DeviceRevoke.as_str(),
-            arkret_wire::ScopeRef::Realm {
-                realm_id: realm_id.clone(),
-            },
-            account.principal_id.clone(),
-            account.station_id.clone(),
-            serde_json::json!({
-                "device_id": reject_target,
-                "revoked_by": authorizer,
-                "revoked_at": at.utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
-                "reason": "security_rotation"
-            }),
-        )
-        .unwrap(),
-        device_method.clone(),
-        device_seed,
-    );
-    let reject_commit = station_successor(&covering, &reject_event, &station_did, 1);
-    let reject_request = SecurityRotationTransactionCreateRequestBody::from_prepared_rotations(
-        TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
-        account.clone(),
-        authorizer.clone(),
-        at + jiff::SignedDuration::from_hours(1),
-        PreparedEventUnit::new(
-            arkret_canonical::DigestSuite::Sha256,
-            arkret_wire::EventAdmissionSubmission::new(reject_event.clone()),
-        )
-        .unwrap(),
-        hash("second-secret"),
-        decided
-            .rotation()
-            .unwrap()
-            .prepared_plan
-            .backup_rotations
-            .clone(),
-    )
-    .unwrap();
-    let (reject_initial, reject_request_bytes) =
-        SecurityTransactionCreateRequestBody::SecurityRotation(
-            coland_test_support::approve_test_rotation(reject_request),
-        )
-        .into_rotation_resource(at)
-        .unwrap();
-    let reject_id = reject_initial.transaction_id().clone();
-    transactions
-        .create(SecurityTransactionRecord {
-            resource: reject_initial.clone(),
-            canonical_request: reject_request_bytes.clone(),
-        })
-        .await
-        .unwrap();
-    let arkret_models_crypto::SecurityTransaction::SecurityRotation(mut reject_proposed) =
-        reject_initial
-    else {
-        unreachable!("this fixture created a Rotation resource");
-    };
-    reject_proposed.revoke_proposal = Some(SecurityRotationRevokeProposal {
-        proposal_event_id: reject_event.event_id.clone(),
-        covering_commit_id: reject_commit.commit_id.clone(),
-    });
-    transactions
-        .commit_revoke_proposal(RevokeProposalCommitWrite {
-            transaction: SecurityTransactionRecord {
-                resource: arkret_models_crypto::SecurityTransaction::SecurityRotation(
-                    reject_proposed,
-                ),
-                canonical_request: reject_request_bytes,
-            },
-            commit: AuthorityCommitTransaction {
-                expected_authority: genesis.transactions[2].expected_authority.clone(),
-                event: reject_event.clone(),
-                commit: reject_commit.clone(),
-                producer_signer_fact: None,
-                content_backup_source: None,
-                mls_state: None,
-                welcomes: Vec::new(),
-                recipient_queue_capacity: 0,
-            },
-            queued_at: at,
-        })
-        .await
-        .unwrap();
-    let mut rejected = transactions.get(reject_id.as_str()).await.unwrap().unwrap();
-    rejected.rotation_mut().unwrap().revoke_command_outcome =
-        Some(SecurityRotationRevokeCommandOutcome {
-            proposal_event_id: reject_event.event_id,
-            covering_commit_id: reject_commit.commit_id.clone(),
-            outcome: SecurityRotationRevokeCommandDecision::Rejected,
-            decided_at: at + jiff::SignedDuration::from_secs(3),
-        });
-    rejected.rotation_mut().unwrap().terminal_outcome =
-        Some(SecurityTransactionTerminalOutcome::Aborted {
-            completed_at: at + jiff::SignedDuration::from_secs(3),
-            reason_code: Some("rejected".to_owned()),
-        });
-    let rejected_write = RevokeCommandTerminalWrite {
-        transaction: rejected,
-        step_outcome: None,
-    };
-    let before_rejected_list = device_list_position(&pool, &account, &account).await;
-    let before_rejected_rows = sql_fault_matrix::snapshot(&pool).await;
-    let rejected_result =
-        sql_fault_matrix::exhaust_writes(&pool, "revoke_terminal_rejected", || {
-            transactions.commit_revoke_command_terminal(rejected_write.clone())
-        })
-        .await;
-    let after_rejected_rows = sql_fault_matrix::snapshot(&pool).await;
-    for (table, rows) in &before_rejected_rows {
-        if table != "security_transactions" {
-            assert_eq!(
-                &after_rejected_rows[table], rows,
-                "rejected terminal wrote to {table}"
-            );
-        }
-    }
-    assert_eq!(
-        device_list_position(&pool, &account, &account).await,
-        before_rejected_list,
-        "rejected revoke terminal does not publish a device-list change"
-    );
-    assert_eq!(
-        rejected_result
-            .rotation()
-            .unwrap()
-            .revoke_command_outcome
-            .as_ref()
-            .unwrap()
-            .outcome,
-        SecurityRotationRevokeCommandDecision::Rejected
-    );
-    assert_eq!(
-        transactions
-            .commit_revoke_command_terminal(rejected_write.clone())
-            .await
-            .unwrap()
-            .resource,
-        rejected_result.resource
-    );
-    assert_eq!(
-        device_list_position(&pool, &account, &account).await,
-        before_rejected_list,
-        "rejected terminal replay does not publish a device-list change"
-    );
-    let reopened = Db::connect(database.url(), Default::default())
-        .await
-        .unwrap()
-        .pool;
-    let restarted = PgSecurityTransactionStore { pool: reopened };
-    let before_replay = sql_fault_matrix::snapshot(&pool).await;
-    assert_eq!(
-        restarted
-            .commit_revoke_command_terminal(rejected_write.clone())
-            .await
-            .unwrap()
-            .resource,
-        rejected_result.resource
-    );
-    let mut changed_terminal = rejected_write;
-    changed_terminal
-        .transaction
-        .rotation_mut()
-        .unwrap()
-        .revoke_command_outcome
-        .as_mut()
-        .unwrap()
-        .decided_at += jiff::SignedDuration::from_secs(1);
-    assert_eq!(
-        transactions
-            .commit_revoke_command_terminal(changed_terminal)
-            .await
-            .unwrap_err()
-            .conflict_code(),
-        Some(coland_storage::ConflictCode::DuplicateConflict),
-        "a different terminal for the same proposal is a duplicate conflict"
-    );
-    assert_eq!(sql_fault_matrix::snapshot(&pool).await, before_replay);
-    assert_eq!(
-        transactions
-            .get(reject_id.as_str())
-            .await
-            .unwrap()
-            .unwrap()
-            .resource,
-        rejected_result.resource,
-    );
-    let rejected_rows = diesel::sql_query("SELECT COUNT(*) AS count FROM security_transaction_step_outcomes WHERE transaction_id=$1 AND step='revoke'")
-        .bind::<Uuid,_>(uuid::Uuid::parse_str(reject_id.as_str().strip_prefix("ak:transaction:").unwrap()).unwrap())
-        .get_result::<CountRow>(&mut *conn).await.unwrap();
-    assert_eq!(rejected_rows.count, 0);
-    assert!(
-        device_status
-            .pcr_device_admission(&account, &authorizer, at)
-            .await
-            .unwrap()
-            == arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-    );
-}
-
 /// Station-sign one PCR successor Commit for `event` directly after `previous`.
 fn station_successor(
     previous: &arkret_wire::StreamCommit,
@@ -1899,6 +1133,7 @@ impl PointerAuthor {
             arkret_wire::ActorId::account(self.account.clone()),
             arkret_models_crypto::BackupKind::SecretStorage,
             series.clone(),
+            (version > 1).then(|| source.clone()),
             version,
             previous,
             source.clone(),
@@ -2010,7 +1245,6 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
                 event,
                 commit,
                 producer_signer_fact: None,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: Vec::new(),
                 recipient_queue_capacity: 0,
@@ -2538,7 +1772,6 @@ async fn accepted_device_unit_admits_only_a_current_active_approver() {
             event,
             commit,
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -2805,7 +2038,6 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
             event,
             commit,
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -2918,7 +2150,6 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         KeyBackupActiveSeriesCommitOutcome::Committed(_)
     ));
 
-    // A proposes revoking B through the SecurityRotation proposal unit.
     let revoke = device_history_fixture::sign_event(
         arkret_wire::test_support::raw_event(
             EventKind::DeviceRevoke.as_str(),
@@ -2931,7 +2162,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
                 "device_id": device_b,
                 "revoked_by": device_a,
                 "revoked_at": now.utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
-                "reason": "security_rotation"
+                "reason": "device_lost"
             }),
         )
         .unwrap(),
@@ -2939,227 +2170,33 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
         author_a.seed,
     );
     let covering = station_successor(&pointer_b_commit, &revoke, &station_did, 1);
-    let rotation_series =
-        BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
-    let envelope = signed_backup(
-        &author_a,
-        &device_a,
-        &authorize_a,
-        at,
-        &rotation_series,
-        0,
-        None,
-        author_a.seed,
-    );
-    let rotation_pointer = author_a.event(
-        author_a.record(
-            &rotation_series,
-            2,
-            vec![series_one.clone()],
-            &covering.commit_id,
-            &authorize_a,
-            1,
-            author_a.seed,
-        ),
-        2,
-    );
-    let request = SecurityRotationTransactionCreateRequestBody::from_prepared_rotations(
-        TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
-        account.clone(),
-        device_a.clone(),
-        now + jiff::SignedDuration::from_hours(1),
-        PreparedEventUnit::new(
-            arkret_canonical::DigestSuite::Sha256,
-            arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
-        )
-        .unwrap(),
-        hash("rotated-secret"),
-        vec![BackupRotationPlan {
-            binding: BackupRotationBinding {
-                backup_kind: BackupRotationKind::SecretStorage,
-                previous_series_id: series_one.clone(),
-                new_series_id: rotation_series.clone(),
-                new_backups: vec![BackupObjectRef {
-                    backup_id: envelope.backup_id.clone(),
-                    ciphertext_digest: envelope.ciphertext_digest.clone(),
-                }],
-                active_series_event_id: rotation_pointer.event_id.clone(),
-                old_backups: vec![BackupObjectRef {
-                    backup_id: BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7()))
-                        .unwrap(),
-                    ciphertext_digest: hash("old-backup"),
-                }],
-            },
-            new_backup_envelopes: vec![envelope],
-            active_series_unit: PreparedEventUnit::new(
-                arkret_canonical::DigestSuite::Sha256,
-                arkret_wire::EventAdmissionSubmission::new(rotation_pointer.clone()),
-            )
-            .unwrap(),
-        }],
-    )
-    .unwrap();
-    let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
-        coland_test_support::approve_test_rotation(request),
-    )
-    .into_rotation_resource(now)
-    .unwrap();
-    let transaction_id = initial.transaction_id().clone();
-    transactions
-        .create(SecurityTransactionRecord {
-            resource: initial.clone(),
-            canonical_request: canonical_request.clone(),
-        })
-        .await
-        .unwrap();
-    let arkret_models_crypto::SecurityTransaction::SecurityRotation(mut proposed) = initial else {
-        unreachable!("this fixture created a Rotation resource");
+
+    let write = coland_storage::DeviceRevokeWrite {
+        approval: coland_test_support::approve_device_revoke(&account, &device_a, &revoke),
+        commit: tx(revoke.clone(), covering.clone()),
+        queued_at: now,
     };
-    proposed.revoke_proposal = Some(SecurityRotationRevokeProposal {
-        proposal_event_id: revoke.event_id.clone(),
-        covering_commit_id: covering.commit_id.clone(),
-    });
-    transactions
-        .commit_revoke_proposal(RevokeProposalCommitWrite {
-            transaction: SecurityTransactionRecord {
-                resource: arkret_models_crypto::SecurityTransaction::SecurityRotation(proposed),
-                canonical_request,
-            },
-            commit: tx(revoke.clone(), covering.clone()),
-            queued_at: now,
-        })
-        .await
-        .unwrap();
-
+    let mut mismatch = write.clone();
+    mismatch.approval.device_generation += 1;
+    assert!(transactions.commit_device_revoke(mismatch).await.is_err());
     assert_eq!(
         device_list_position(&pool, &account, &account).await,
-        before_proposal_list,
-        "a pending proposal does not publish a revoked device list"
+        before_proposal_list
     );
-
-    // Pending: B stops authenticating and cannot move the pointer; A goes on.
-    let pending_at = covering.committed_at;
-    assert!(
-        status
-            .pcr_device_admission(&account, &device_b, pending_at)
-            .await
-            .unwrap()
-            != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-    );
-    assert!(
-        status
-            .pcr_device_admission(&account, &device_a, pending_at)
-            .await
-            .unwrap()
-            == arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-    );
-    assert!(
-        backups
-            .confirmed_active_series_for_device(&account, &device_b, pending_at)
-            .await
-            .is_err()
-    );
-    let pending_pointer = author_b.event(
-        author_b.record(
-            &rotation_series,
-            2,
-            vec![series_one.clone()],
-            &covering.commit_id,
-            &authorize_b.event_id,
-            1,
-            seed_b,
-        ),
-        3,
-    );
-    let pending_commit = station_successor(&covering, &pending_pointer, &station_did, 1);
-    let refused = backups
-        .commit_active_series_pointer(KeyBackupActiveSeriesCommitWrite {
-            commit: tx(pending_pointer, pending_commit),
-            queued_at: pending_at,
-        })
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("not active at the PCR cut"), "{refused}");
-    // Nor may the pending device approve another device.
-    let (_, pending_approval) = accepted_device_event(
-        &account,
-        &account,
-        &realm_id,
-        &device_b,
-        &author_b.method,
-        seed_b,
-        [51; 32],
-        pending_at,
-        1,
-    );
-    let pending_error = PgAuthorityCommitStore { pool: pool.clone() }
-        .admit_accepted_device_authorization(
-            &tx(
-                pending_approval.clone(),
-                station_successor(&covering, &pending_approval, &station_did, 1),
-            ),
-            pending_at,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(
-        pending_error.conflict_code(),
-        Some(ConflictCode::DeviceRevocationPending)
-    );
-
-    // The accepted terminal result revokes B; it never touches A.
-    let mut accepted = transactions
-        .get(transaction_id.as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    let decided_at = pending_at + jiff::SignedDuration::from_secs(1);
-    accepted
-        .rotation_mut()
-        .unwrap()
-        .accepted_steps
-        .push(AcceptedSecurityTransactionStep {
-            acceptor: SecurityTransactionAcceptor::Principal {
-                principal_id: station.clone(),
-            },
-            accepted_at: decided_at,
-        });
-    accepted.rotation_mut().unwrap().revoke_command_outcome =
-        Some(SecurityRotationRevokeCommandOutcome {
-            proposal_event_id: revoke.event_id.clone(),
-            covering_commit_id: covering.commit_id.clone(),
-            outcome: SecurityRotationRevokeCommandDecision::Accepted,
-            decided_at,
-        });
-    let terminal = RevokeCommandTerminalWrite {
-        step_outcome: Some(SecurityTransactionStepOutcomeRecord {
-            transaction_id: transaction_id.to_string(),
-            step: SecurityTransactionStep::Revoke,
-            canonical_request: b"revoke-worker-request".to_vec(),
-            response: serde_json::to_value(&accepted.resource).unwrap(),
-            participant_outcome: None,
-        }),
-        transaction: accepted,
-    };
-    transactions
-        .commit_revoke_command_terminal(terminal.clone())
-        .await
-        .unwrap();
-    assert_eq!(
-        device_list_position(&pool, &account, &account).await,
-        before_proposal_list + 1,
-        "the accepted terminal publishes exactly one device-list change"
-    );
-    transactions
-        .commit_revoke_command_terminal(terminal)
-        .await
-        .unwrap();
-    assert_eq!(
-        device_list_position(&pool, &account, &account).await,
-        before_proposal_list + 1,
-        "exact terminal replay does not republish the device list"
-    );
+    for _ in 0..2 {
+        assert_eq!(
+            transactions
+                .commit_device_revoke(write.clone())
+                .await
+                .unwrap(),
+            covering
+        );
+        assert_eq!(
+            device_list_position(&pool, &account, &account).await,
+            before_proposal_list + 1
+        );
+    }
+    let decided_at = covering.committed_at;
     assert!(
         status
             .pcr_device_admission(&account, &device_b, decided_at)
@@ -3218,988 +2255,7 @@ async fn accepted_revoke_terminal_stops_only_the_target_of_two_active_devices() 
             )
             .await
             .unwrap(),
-        AcceptedDeviceAuthorizationOutcome::Duplicate(commit_b.clone())
-    );
-    assert!(
-        status
-            .pcr_device_admission(&account, &device_b, decided_at)
-            .await
-            .unwrap()
-            != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-    );
-
-    // The rotation reserved its own pointer Event: the self path cannot
-    // switch it outside the rotation's switch step, and writes nothing.
-    let before_reserved = pointer_footprint(&pool, &realm_id).await;
-    let reserved = backups
-        .commit_active_series_pointer(KeyBackupActiveSeriesCommitWrite {
-            commit: tx(
-                rotation_pointer.clone(),
-                station_successor(&covering, &rotation_pointer, &station_did, 2),
-            ),
-            queued_at: decided_at,
-        })
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        reserved.contains("reserved by a SecurityRotation"),
-        "{reserved}"
-    );
-    assert_eq!(pointer_footprint(&pool, &realm_id).await, before_reserved);
-
-    // A, still active, commits an unreserved successor pointer. Its source
-    // is the covering Commit; the generation did not move, so it is fresh.
-    let free_pointer = author_a.event(
-        author_a.record(
-            &rotation_series,
-            2,
-            vec![series_one.clone()],
-            &covering.commit_id,
-            &authorize_a,
-            1,
-            author_a.seed,
-        ),
-        4,
-    );
-    let pointer_a_commit = station_successor(&covering, &free_pointer, &station_did, 2);
-    backups
-        .commit_active_series_pointer(KeyBackupActiveSeriesCommitWrite {
-            commit: tx(free_pointer, pointer_a_commit.clone()),
-            queued_at: decided_at,
-        })
-        .await
-        .unwrap();
-    let after = backups
-        .confirmed_active_series_for_device(&account, &device_a, decided_at)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(after.authority_commit_id, pointer_a_commit.commit_id);
-    assert!(
-        matches!(&after.secret_storage, BackupActiveSeriesPointer::Active { active_series_id, series_pointer_revision: 2, .. } if *active_series_id == rotation_series)
-    );
-    // A fresh pool rebuilds the same fold from durable rows only.
-    let restarted = Db::connect(&support::contract_database_url(), Default::default())
-        .await
-        .unwrap()
-        .pool;
-    let restarted_status = PgDeviceRevocationStore { pool: restarted };
-    assert!(
-        restarted_status
-            .pcr_device_admission(&account, &device_b, decided_at)
-            .await
-            .unwrap()
-            != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-    );
-    assert!(
-        restarted_status
-            .pcr_device_admission(&account, &device_a, decided_at)
-            .await
-            .unwrap()
-            == arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-    );
-}
-
-/// One `secret_storage` envelope of `series`, signed by `author`'s device key
-/// with the device's current authorization, chained after `predecessor`.
-#[allow(clippy::too_many_arguments)]
-fn signed_backup(
-    author: &PointerAuthor,
-    device_id: &DeviceId,
-    authorize_event_id: &arkret_wire::EventId,
-    created_at: arkret_canonical::Timestamp,
-    series: &BackupSeriesId,
-    sequence: u64,
-    predecessor: Option<&arkret_models_crypto::KeyBackup>,
-    signing_seed: [u8; 32],
-) -> arkret_models_crypto::KeyBackup {
-    let backup_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-    let mut value = serde_json::json!({
-        "backup_id":backup_id, "actor_id":arkret_wire::ActorId::account(author.account.clone()),
-        "backup_version":"kb_1",
-        "created_at":arkret_canonical::format_timestamp_canonical(created_at), "series_id":series, "series_sequence":sequence,
-        "encryption":{"recipient_kind":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":arkret_canonical::base64url_encode(rand::random::<[u8;24]>())}},
-        "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
-        "ciphertext":"AAAA",
-        "signature_proof":{
-            "device_id":device_id, "verification_method":author.method,
-            "signature_algorithm":"Ed25519", "signature":"AAAA",
-            "device_authorize_event_id":authorize_event_id
-        }
-    });
-    if let Some(previous) = predecessor {
-        value["supersedes_id"] = serde_json::json!(previous.backup_id);
-        value["supersedes_digest"] = serde_json::json!(arkret_canonical::sha256_digest(
-            previous.signing_payload_bytes().unwrap()
-        ));
-    }
-    sign_envelope(serde_json::from_value(value).unwrap(), signing_seed)
-}
-
-fn sign_envelope(
-    mut backup: arkret_models_crypto::KeyBackup,
-    signing_seed: [u8; 32],
-) -> arkret_models_crypto::KeyBackup {
-    let signature = SigningKey::from_bytes(&signing_seed)
-        .sign(&backup.signing_payload_bytes().unwrap())
-        .to_bytes();
-    backup.signature_proof.signature =
-        arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(signature)).unwrap();
-    backup
-}
-
-#[derive(diesel::QueryableByName)]
-struct RotationFootprintRow {
-    #[diesel(sql_type = BigInt)]
-    backups: i64,
-    #[diesel(sql_type = BigInt)]
-    outcomes: i64,
-    #[diesel(sql_type = BigInt)]
-    attempts: i64,
-}
-
-/// Replacement envelopes stored in `series`, and the step outcome/attempt
-/// rows of `transaction_id`.
-async fn rotation_footprint(
-    pool: &PgPool,
-    series: &BackupSeriesId,
-    transaction_id: &TransactionId,
-) -> (i64, i64, i64) {
-    let mut conn = pool.get().await.unwrap();
-    let uuid = uuid::Uuid::parse_str(
-        transaction_id
-            .as_str()
-            .strip_prefix("ak:transaction:")
-            .unwrap(),
-    )
-    .unwrap();
-    let row = diesel::sql_query(
-        "SELECT (SELECT COUNT(*) FROM key_backups WHERE series_id=$1) AS backups, \
-                (SELECT COUNT(*) FROM security_transaction_step_outcomes WHERE transaction_id=$2) \
-                  AS outcomes, \
-                (SELECT COUNT(*) FROM security_transaction_step_attempts WHERE transaction_id=$2) \
-                  AS attempts",
-    )
-    .bind::<Text, _>(series.as_str())
-    .bind::<Uuid, _>(uuid)
-    .get_result::<RotationFootprintRow>(&mut *conn)
-    .await
-    .unwrap();
-    (row.backups, row.outcomes, row.attempts)
-}
-
-/// Append the worker's accepted position exactly as the Station does.
-fn with_rotation_step(
-    record: &SecurityTransactionRecord,
-    station: &DidCoreId,
-    accepted_at: arkret_canonical::Timestamp,
-    step: SecurityTransactionStep,
-) -> (
-    SecurityTransactionRecord,
-    SecurityTransactionStepOutcomeRecord,
-) {
-    let mut next = record.clone();
-    next.rotation_mut()
-        .unwrap()
-        .accepted_steps
-        .push(AcceptedSecurityTransactionStep {
-            acceptor: SecurityTransactionAcceptor::Principal {
-                principal_id: station.clone(),
-            },
-            accepted_at,
-        });
-    let outcome = SecurityTransactionStepOutcomeRecord {
-        transaction_id: next.rotation().unwrap().transaction_id.to_string(),
-        step,
-        canonical_request: next.canonical_request.clone(),
-        response: serde_json::to_value(&next.resource).unwrap(),
-        participant_outcome: None,
-    };
-    (next, outcome)
-}
-
-#[tokio::test]
-async fn security_rotation_worker_units_and_erase_completion_are_atomic() {
-    use arkret_models_kernel::events_payloads::device_identity::{
-        DeviceAuthorizationBindingKind, DeviceOrPrincipalRef,
-    };
-    use coland_storage::{
-        KeyBackupActiveSeriesCommitOutcome, KeyBackupActiveSeriesCommitWrite,
-        RotationPointerSwitchWrite, RotationUploadCommitWrite,
-    };
-
-    let (pool, station) = contract_store().await;
-    let fixture = rotation_fixture(&station);
-    let account = fixture.account.clone();
-    register_rotation_account(&pool, &account).await;
-    let realm_id = RealmId::new(
-        fixture.events[0]
-            .require_realm_id()
-            .expect("Realm event")
-            .to_string(),
-    )
-    .unwrap();
-    let station_did = fixture.station_did.clone();
-    let device_a = fixture.founding_device_id.clone();
-    let author_a = PointerAuthor {
-        issued_at: fixture.commits[0].committed_at + jiff::SignedDuration::from_mins(1),
-        account: account.clone(),
-        realm_id: realm_id.clone(),
-        method: fixture.device_verification_method.clone(),
-        seed: fixture.founding_device_signing_seed,
-    };
-    let genesis = assemble(station.clone(), fixture);
-    let at = genesis.transactions[2].commit.committed_at;
-    PgAuthorityCommitStore { pool: pool.clone() }
-        .admit_pcr_genesis_unit(&genesis, at)
-        .await
-        .unwrap();
-    let authority = genesis.transactions[2].expected_authority.clone();
-    let authorize_a = genesis.transactions[1].event.event_id.clone();
-    let status = PgDeviceRevocationStore { pool: pool.clone() };
-    let backups = PgKeyBackupStore { pool: pool.clone() };
-    let transactions = PgSecurityTransactionStore { pool: pool.clone() };
-    let tx =
-        |event: arkret_wire::Event, commit: arkret_wire::StreamCommit| AuthorityCommitTransaction {
-            expected_authority: authority.clone(),
-            event,
-            commit,
-            producer_signer_fact: None,
-            content_backup_source: None,
-            mls_state: None,
-            welcomes: Vec::new(),
-            recipient_queue_capacity: 0,
-        };
-
-    // B, C and D are independently approved by A under generation 1.
-    let mut head = genesis.transactions[2].commit.clone();
-    let mut install = async |seed: [u8; 32], hpke: [u8; 32]| {
-        let device = DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
-        let payload = device_history_fixture::possession_with(
-            &account,
-            device_history_fixture::DeviceAuthorizationSpec {
-                device_id: device.clone(),
-                signing_seed: seed,
-                hpke_seed: hpke,
-                authorized_by: DeviceOrPrincipalRef::DeviceId(device_a.clone()),
-                not_before: at,
-                expires_at: None,
-                binding: DeviceAuthorizationBindingKind::AcceptedDevice,
-                authorized_device_generation: 1,
-                applet_id: None,
-            },
-        );
-        let event = device_history_fixture::sign_event(
-            arkret_wire::test_support::raw_event(
-                EventKind::DeviceAuthorize.as_str(),
-                arkret_wire::ScopeRef::Realm {
-                    realm_id: realm_id.clone(),
-                },
-                account.principal_id.clone(),
-                account.station_id.clone(),
-                serde_json::to_value(&payload).unwrap(),
-            )
-            .unwrap(),
-            author_a.method.clone(),
-            author_a.seed,
-        );
-        let commit = station_successor(&head, &event, &station_did, 1);
-        assert_eq!(
-            PgAuthorityCommitStore { pool: pool.clone() }
-                .admit_accepted_device_authorization(&tx(event.clone(), commit.clone()), at)
-                .await
-                .unwrap(),
-            AcceptedDeviceAuthorizationOutcome::Committed(commit.clone())
-        );
-        head = commit;
-        device
-    };
-    let device_b = install([97; 32], [7; 32]).await;
-    let device_c = install([98; 32], [8; 32]).await;
-    let device_d = install([99; 32], [9; 32]).await;
-    let now = head.committed_at;
-
-    // A selects the first series; it holds one old envelope.
-    let series_one =
-        BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
-    let pointer_one = author_a.event(
-        author_a.record(
-            &series_one,
-            1,
-            vec![],
-            &head.commit_id,
-            &authorize_a,
-            1,
-            author_a.seed,
-        ),
-        1,
-    );
-    let pointer_one_commit = station_successor(&head, &pointer_one, &station_did, 1);
-    assert!(matches!(
-        backups
-            .commit_active_series_pointer(KeyBackupActiveSeriesCommitWrite {
-                commit: tx(pointer_one, pointer_one_commit.clone()),
-                queued_at: now,
-            })
-            .await
-            .unwrap(),
-        KeyBackupActiveSeriesCommitOutcome::Committed(_)
-    ));
-    head = pointer_one_commit;
-    let old = signed_backup(
-        &author_a,
-        &device_a,
-        &authorize_a,
-        at,
-        &series_one,
-        0,
-        None,
-        author_a.seed,
-    );
-    backups
-        .put(
-            old.backup_id.to_string(),
-            serde_json::to_value(&old).unwrap(),
-        )
-        .await
-        .unwrap();
-
-    // Build a rotation that revokes `target` and replaces series_one with a
-    // two-envelope series signed by `signing_seed` under A's method.
-    let mut nonce = 10;
-    let mut rotation = async |target: &DeviceId, signing_seed: [u8; 32]| {
-        nonce += 1;
-        let revoke = device_history_fixture::sign_event(
-            arkret_wire::test_support::raw_event(
-                EventKind::DeviceRevoke.as_str(),
-                arkret_wire::ScopeRef::Realm {
-                    realm_id: realm_id.clone(),
-                },
-                account.principal_id.clone(),
-                account.station_id.clone(),
-                serde_json::json!({
-                    "device_id": target,
-                    "revoked_by": device_a,
-                    "revoked_at": now.utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
-                    "reason": "security_rotation"
-                }),
-            )
-            .unwrap(),
-            author_a.method.clone(),
-            author_a.seed,
-        );
-        let covering = station_successor(&head, &revoke, &station_did, 1);
-        let series =
-            BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap();
-        let first = signed_backup(
-            &author_a,
-            &device_a,
-            &authorize_a,
-            at,
-            &series,
-            0,
-            None,
-            signing_seed,
-        );
-        let second = signed_backup(
-            &author_a,
-            &device_a,
-            &authorize_a,
-            at,
-            &series,
-            1,
-            Some(&first),
-            signing_seed,
-        );
-        let pointer = author_a.event(
-            author_a.record(
-                &series,
-                2,
-                vec![series_one.clone()],
-                &covering.commit_id,
-                &authorize_a,
-                1,
-                author_a.seed,
-            ),
-            nonce,
-        );
-        let mut envelopes = vec![first, second];
-        envelopes.sort_by(|left, right| left.backup_id.as_str().cmp(right.backup_id.as_str()));
-        let refs = envelopes
-            .iter()
-            .map(|backup| BackupObjectRef {
-                backup_id: backup.backup_id.clone(),
-                ciphertext_digest: backup.ciphertext_digest.clone(),
-            })
-            .collect();
-        let request = SecurityRotationTransactionCreateRequestBody::from_prepared_rotations(
-            TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap(),
-            account.clone(),
-            device_a.clone(),
-            now + jiff::SignedDuration::from_hours(1),
-            PreparedEventUnit::new(
-                arkret_canonical::DigestSuite::Sha256,
-                arkret_wire::EventAdmissionSubmission::new(revoke.clone()),
-            )
-            .unwrap(),
-            hash("rotated-secret"),
-            vec![BackupRotationPlan {
-                binding: BackupRotationBinding {
-                    backup_kind: BackupRotationKind::SecretStorage,
-                    previous_series_id: series_one.clone(),
-                    new_series_id: series.clone(),
-                    new_backups: refs,
-                    active_series_event_id: pointer.event_id.clone(),
-                    old_backups: vec![BackupObjectRef {
-                        backup_id: old.backup_id.clone(),
-                        ciphertext_digest: old.ciphertext_digest.clone(),
-                    }],
-                },
-                new_backup_envelopes: envelopes,
-                active_series_unit: PreparedEventUnit::new(
-                    arkret_canonical::DigestSuite::Sha256,
-                    arkret_wire::EventAdmissionSubmission::new(pointer.clone()),
-                )
-                .unwrap(),
-            }],
-        )
-        .unwrap();
-        let (initial, canonical_request) = SecurityTransactionCreateRequestBody::SecurityRotation(
-            coland_test_support::approve_test_rotation(request),
-        )
-        .into_rotation_resource(now)
-        .unwrap();
-        let record = transactions
-            .create(SecurityTransactionRecord {
-                resource: initial,
-                canonical_request,
-            })
-            .await
-            .unwrap();
-        // The revoke proposal and its accepted terminal, as the worker does.
-        let mut proposed = record.clone();
-        proposed.rotation_mut().unwrap().revoke_proposal = Some(SecurityRotationRevokeProposal {
-            proposal_event_id: revoke.event_id.clone(),
-            covering_commit_id: covering.commit_id.clone(),
-        });
-        transactions
-            .commit_revoke_proposal(RevokeProposalCommitWrite {
-                transaction: proposed.clone(),
-                commit: tx(revoke.clone(), covering.clone()),
-                queued_at: now,
-            })
-            .await
-            .unwrap();
-        let decided_at = covering.committed_at;
-        let mut accepted = proposed;
-        accepted
-            .rotation_mut()
-            .unwrap()
-            .accepted_steps
-            .push(AcceptedSecurityTransactionStep {
-                acceptor: SecurityTransactionAcceptor::Principal {
-                    principal_id: station.clone(),
-                },
-                accepted_at: decided_at,
-            });
-        accepted.rotation_mut().unwrap().revoke_command_outcome =
-            Some(SecurityRotationRevokeCommandOutcome {
-                proposal_event_id: revoke.event_id.clone(),
-                covering_commit_id: covering.commit_id.clone(),
-                outcome: SecurityRotationRevokeCommandDecision::Accepted,
-                decided_at,
-            });
-        let decided = transactions
-            .commit_revoke_command_terminal(RevokeCommandTerminalWrite {
-                step_outcome: Some(SecurityTransactionStepOutcomeRecord {
-                    transaction_id: accepted.rotation().unwrap().transaction_id.to_string(),
-                    step: SecurityTransactionStep::Revoke,
-                    canonical_request: accepted.canonical_request.clone(),
-                    response: serde_json::to_value(&accepted.resource).unwrap(),
-                    participant_outcome: None,
-                }),
-                transaction: accepted,
-            })
-            .await
-            .unwrap();
-        head = covering.clone();
-        (decided, series, pointer, covering)
-    };
-
-    // A rotation whose replacement envelopes are not signed by A's key is
-    // refused by the upload unit with no envelope, step or attempt written.
-    let (forged, forged_series, ..) = rotation(&device_c, [0x66; 32]).await;
-    let (forged_next, forged_outcome) = with_rotation_step(
-        &forged,
-        &station,
-        now,
-        SecurityTransactionStep::UploadNewMaterial,
-    );
-    let before = rotation_footprint(
-        &pool,
-        &forged_series,
-        &forged.rotation().unwrap().transaction_id,
-    )
-    .await;
-    let refused = transactions
-        .commit_rotation_upload(RotationUploadCommitWrite {
-            transaction: forged_next,
-            step_outcome: forged_outcome,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(
-        refused.conflict_code(),
-        Some(coland_storage::ConflictCode::SignatureInvalid),
-        "{refused}"
-    );
-    assert_eq!(
-        rotation_footprint(
-            &pool,
-            &forged_series,
-            &forged.rotation().unwrap().transaction_id
-        )
-        .await,
-        before
-    );
-    let unchanged = transactions
-        .get(forged.rotation().unwrap().transaction_id.as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(unchanged.rotation().unwrap().accepted_steps.len(), 1);
-    // The worker then stops the rotation; its accepted revoke stays.
-    let mut aborted = unchanged;
-    aborted.rotation_mut().unwrap().terminal_outcome =
-        Some(SecurityTransactionTerminalOutcome::Aborted {
-            completed_at: now,
-            reason_code: Some("proof_invalid".to_owned()),
-        });
-    transactions.update(aborted).await.unwrap();
-
-    // Deleting the stored payload leaves its original backup identity occupied.
-    // Exercise the conflicting upload in a separate, fully authorized rotation.
-    {
-        let (mut conflict, series, _, covering) = rotation(&device_d, author_a.seed).await;
-        let transaction_id = conflict.rotation().unwrap().transaction_id.clone();
-        let plan = &conflict.rotation().unwrap().prepared_plan;
-        let (upload_next, upload_outcome) = with_rotation_step(
-            &conflict,
-            &station,
-            covering.committed_at,
-            SecurityTransactionStep::UploadNewMaterial,
-        );
-        // A reserved id that already holds other bytes refuses the whole upload.
-        let reserved_id = &plan.backup_rotations[0].binding.new_backups[0].backup_id;
-        let squatter = {
-            let mut envelope = signed_backup(
-                &author_a,
-                &device_a,
-                &authorize_a,
-                at,
-                &BackupSeriesId::new(format!("ak:backup_series:{}", uuid::Uuid::now_v7())).unwrap(),
-                0,
-                None,
-                author_a.seed,
-            );
-            envelope.backup_id = reserved_id.clone();
-            serde_json::to_value(sign_envelope(envelope, author_a.seed)).unwrap()
-        };
-        backups
-            .put(reserved_id.to_string(), squatter.clone())
-            .await
-            .unwrap();
-        let before = rotation_footprint(&pool, &series, &transaction_id).await;
-        let squatted = transactions
-            .commit_rotation_upload(RotationUploadCommitWrite {
-                transaction: upload_next,
-                step_outcome: upload_outcome,
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(
-            squatted.conflict_code(),
-            Some(coland_storage::ConflictCode::DuplicateConflict),
-            "{squatted}"
-        );
-        assert_eq!(
-            rotation_footprint(&pool, &series, &transaction_id).await,
-            before
-        );
-        assert_eq!(
-            backups.get(reserved_id.as_str()).await.unwrap(),
-            Some(squatter)
-        );
-        assert!(backups.delete(reserved_id.as_str()).await.unwrap());
-
-        conflict.rotation_mut().unwrap().terminal_outcome =
-            Some(SecurityTransactionTerminalOutcome::Aborted {
-                completed_at: covering.committed_at,
-                reason_code: Some("duplicate_conflict".to_owned()),
-            });
-        transactions.update(conflict).await.unwrap();
-    }
-
-    // The genuine rotation revokes B.
-    let (decided, series, pointer, covering) = rotation(&device_b, author_a.seed).await;
-    let transaction_id = decided.rotation().unwrap().transaction_id.clone();
-    let plan = decided.rotation().unwrap().prepared_plan.clone();
-    assert!(
-        status
-            .pcr_device_admission(&account, &device_b, covering.committed_at)
-            .await
-            .unwrap()
-            != arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
-    );
-
-    // The generic accepted-step writer cannot stand in for the worker unit.
-    let (upload_next, upload_outcome) = with_rotation_step(
-        &decided,
-        &station,
-        covering.committed_at,
-        SecurityTransactionStep::UploadNewMaterial,
-    );
-    assert!(
-        transactions
-            .accept_step(upload_next.clone(), upload_outcome.clone())
-            .await
-            .is_err()
-    );
-    // The switch cannot run before the upload step is accepted.
-    let early = station_successor(&covering, &pointer, &station_did, 1);
-    let (early_next, early_outcome) = with_rotation_step(
-        &decided,
-        &station,
-        covering.committed_at,
-        SecurityTransactionStep::SwitchAuthoritativePointer,
-    );
-    assert!(
-        transactions
-            .commit_rotation_pointer_switch(RotationPointerSwitchWrite {
-                transaction: early_next,
-                step_outcome: early_outcome,
-                commit: tx(pointer.clone(), early),
-                queued_at: covering.committed_at,
-            })
-            .await
-            .is_err()
-    );
-    // Upload: both envelopes and accepted_steps[1] in one write.
-    let uploaded = transactions
-        .commit_rotation_upload(RotationUploadCommitWrite {
-            transaction: upload_next.clone(),
-            step_outcome: upload_outcome.clone(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(uploaded.rotation().unwrap().accepted_steps.len(), 2);
-    assert_eq!(
-        rotation_footprint(&pool, &series, &transaction_id).await,
-        (2, 2, 2)
-    );
-    // An exact replay computed later reads the first stored result.
-    let (replay_next, replay_outcome) = with_rotation_step(
-        &decided,
-        &station,
-        covering.committed_at + jiff::SignedDuration::from_secs(9),
-        SecurityTransactionStep::UploadNewMaterial,
-    );
-    let replayed = transactions
-        .commit_rotation_upload(RotationUploadCommitWrite {
-            transaction: replay_next,
-            step_outcome: replay_outcome,
-        })
-        .await
-        .unwrap();
-    assert_eq!(replayed.resource, uploaded.resource);
-    assert_eq!(
-        rotation_footprint(&pool, &series, &transaction_id).await,
-        (2, 2, 2)
-    );
-    // The pointer still names series_one: nothing switched yet.
-    let before_switch = backups
-        .confirmed_active_series_for_device(&account, &device_a, covering.committed_at)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(before_switch.authority_commit_id, covering.commit_id);
-    assert!(matches!(
-        &before_switch.secret_storage,
-        BackupActiveSeriesPointer::Active { active_series_id, series_pointer_revision: 1, .. }
-            if *active_series_id == series_one
-    ));
-
-    // A Commit signed at a stale head is retryable and writes nothing.
-    let stale = station_successor(
-        &commit_at_position(&pool, &realm_id, 1).await,
-        &pointer,
-        &station_did,
-        3,
-    );
-    let (stale_next, stale_outcome) = with_rotation_step(
-        &uploaded,
-        &station,
-        covering.committed_at,
-        SecurityTransactionStep::SwitchAuthoritativePointer,
-    );
-    let pointers = pointer_footprint(&pool, &realm_id).await;
-    let moved = transactions
-        .commit_rotation_pointer_switch(RotationPointerSwitchWrite {
-            transaction: stale_next,
-            step_outcome: stale_outcome,
-            commit: tx(pointer.clone(), stale),
-            queued_at: covering.committed_at,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(
-        moved.conflict_code(),
-        Some(coland_storage::ConflictCode::TemporarilyUnavailable),
-        "{moved}"
-    );
-    assert_eq!(pointer_footprint(&pool, &realm_id).await, pointers);
-
-    // Switch: Event, Commit, pointer v2 and accepted_steps[2] together.
-    let switch_commit = station_successor(&covering, &pointer, &station_did, 2);
-    let (switch_next, switch_outcome) = with_rotation_step(
-        &uploaded,
-        &station,
-        switch_commit.committed_at,
-        SecurityTransactionStep::SwitchAuthoritativePointer,
-    );
-    let switched = transactions
-        .commit_rotation_pointer_switch(RotationPointerSwitchWrite {
-            transaction: switch_next.clone(),
-            step_outcome: switch_outcome.clone(),
-            commit: tx(pointer.clone(), switch_commit.clone()),
-            queued_at: switch_commit.committed_at,
-        })
-        .await
-        .unwrap();
-    assert_eq!(switched.rotation().unwrap().accepted_steps.len(), 3);
-    assert_eq!(
-        switched.rotation().unwrap().accepted_steps[2].accepted_at,
-        switch_commit.committed_at
-    );
-    let (events, commits, pointer_rows) = pointers;
-    assert_eq!(
-        pointer_footprint(&pool, &realm_id).await,
-        (events + 1, commits + 1, pointer_rows)
-    );
-    let after = backups
-        .confirmed_active_series_for_device(&account, &device_a, switch_commit.committed_at)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(after.authority_commit_id, switch_commit.commit_id);
-    assert!(
-        matches!(&after.secret_storage, BackupActiveSeriesPointer::Active { active_series_id, series_pointer_revision: 2, .. } if *active_series_id == series.clone())
-    );
-    // Exact replay of the switch returns the first result and adds nothing.
-    let replayed = transactions
-        .commit_rotation_pointer_switch(RotationPointerSwitchWrite {
-            transaction: switch_next,
-            step_outcome: switch_outcome,
-            commit: tx(pointer, switch_commit),
-            queued_at: arkret_canonical::Timestamp::now(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(replayed.resource, switched.resource);
-    assert_eq!(
-        pointer_footprint(&pool, &realm_id).await,
-        (events + 1, commits + 1, pointer_rows)
-    );
-    assert_eq!(
-        transactions
-            .get(transaction_id.as_str())
-            .await
-            .unwrap()
-            .unwrap()
-            .rotation()
-            .unwrap()
-            .next_required_step()
-            .unwrap(),
-        Some(SecurityTransactionStep::EraseOldMaterial)
-    );
-
-    // Erase, as the worker accepts it once the old series is gone.
-    let switched_record = transactions
-        .get(transaction_id.as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    let erase_request = coland_storage::BackupSeriesEraseWorkerRequest {
-        transaction_id: transaction_id.clone(),
-        transaction_request_digest: switched_record.rotation().unwrap().request_digest.clone(),
-        prepared_plan_digest: switched_record
-            .rotation()
-            .unwrap()
-            .prepared_plan_digest
-            .clone(),
-        erase_confirmation_digest: plan.erase_confirmation_digest.clone(),
-        series: vec![plan.backup_rotations[0].binding.clone()],
-        authority_commit_id: after.authority_commit_id.clone(),
-    };
-    let erase_bytes = arkret_canonical::canonical_json_bytes(&erase_request).unwrap();
-    let erase_progress = coland_storage::BackupSeriesEraseProgressRecord {
-        transaction_id: transaction_id.to_string(),
-        canonical_request: erase_bytes.clone(),
-        outcome: coland_storage::BackupSeriesEraseOutcome {
-            transaction_id: transaction_id.clone(),
-            request_digest: Hash::new(arkret_canonical::canonical_sha256(&erase_request).unwrap())
-                .unwrap(),
-            status: coland_storage::BackupSeriesEraseStatus::Partial,
-            series_records: vec![coland_storage::BackupSeriesEraseRow {
-                backup_kind: BackupRotationKind::SecretStorage,
-                previous_series_id: series_one.clone(),
-                new_series_id: series.clone(),
-                status: coland_storage::BackupSeriesEraseRowStatus::Pending,
-                erased_backups: vec![],
-                remaining_backups: erase_request.series[0].old_backups.clone(),
-                reason_code: None,
-            }],
-            confirmation: None,
-        },
-    };
-    let persisted = transactions
-        .begin_backup_erase(erase_progress.clone())
-        .await
-        .unwrap();
-    assert_eq!(persisted.outcome, erase_progress.outcome);
-    let reloaded = transactions
-        .backup_erase_progress(transaction_id.as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(reloaded.canonical_request, erase_progress.canonical_request);
-    assert_eq!(reloaded.outcome, erase_progress.outcome);
-    assert_eq!(
-        transactions
-            .update_backup_erase(reloaded.clone())
-            .await
-            .unwrap()
-            .outcome,
-        reloaded.outcome
-    );
-    assert_eq!(
-        transactions
-            .begin_backup_erase(erase_progress)
-            .await
-            .unwrap()
-            .outcome,
-        reloaded.outcome
-    );
-    transactions
-        .begin_step(coland_storage::SecurityTransactionStepAttemptRecord {
-            transaction_id: transaction_id.to_string(),
-            step: SecurityTransactionStep::EraseOldMaterial,
-            canonical_request: erase_bytes.clone(),
-        })
-        .await
-        .unwrap();
-    let mut done = reloaded.clone();
-    let row = &mut done.outcome.series_records[0];
-    row.erased_backups = std::mem::take(&mut row.remaining_backups);
-    row.status = coland_storage::BackupSeriesEraseRowStatus::Erased;
-    done.outcome.status = coland_storage::BackupSeriesEraseStatus::Complete;
-    done.outcome.confirmation = Some(arkret_models_crypto::BackupSeriesEraseConfirmation {
-        schema: arkret_wire::SchemaId::BackupSeriesEraseConfirmationV1,
-        transaction_id: erase_request.transaction_id.clone(),
-        transaction_request_digest: erase_request.transaction_request_digest.clone(),
-        prepared_plan_digest: erase_request.prepared_plan_digest.clone(),
-        series: erase_request.series.clone(),
-    });
-    let mut erased = switched_record.clone();
-    erased
-        .rotation_mut()
-        .unwrap()
-        .accepted_steps
-        .push(AcceptedSecurityTransactionStep {
-            acceptor: SecurityTransactionAcceptor::Principal {
-                principal_id: station.clone(),
-            },
-            accepted_at: switched_record.rotation().unwrap().accepted_steps[2].accepted_at
-                + jiff::SignedDuration::from_secs(1),
-        });
-    let completed_at = erased
-        .rotation()
-        .unwrap()
-        .accepted_steps
-        .last()
-        .unwrap()
-        .accepted_at;
-    erased.rotation_mut().unwrap().terminal_outcome =
-        Some(SecurityTransactionTerminalOutcome::Completed {
-            completed_at,
-            receipt_id: None,
-            completion_attestation: None,
-        });
-    let outcome = SecurityTransactionStepOutcomeRecord {
-        transaction_id: transaction_id.to_string(),
-        step: SecurityTransactionStep::EraseOldMaterial,
-        canonical_request: erase_bytes,
-        response: serde_json::to_value(&erased.resource).unwrap(),
-        participant_outcome: Some(serde_json::to_value(&done.outcome).unwrap()),
-    };
-    assert!(
-        transactions
-            .accept_step(erased.clone(), outcome.clone())
-            .await
-            .is_err()
-    );
-    transactions.update_backup_erase(done).await.unwrap();
-    let before = rotation_footprint(&pool, &series, &transaction_id).await;
-    let mut incomplete = erased.clone();
-    incomplete.rotation_mut().unwrap().terminal_outcome = None;
-    assert!(
-        transactions
-            .accept_step(incomplete, outcome.clone())
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        rotation_footprint(&pool, &series, &transaction_id).await,
-        before
-    );
-    transactions
-        .accept_step(erased.clone(), outcome.clone())
-        .await
-        .unwrap();
-    let completed = transactions
-        .get(transaction_id.as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        completed.rotation().unwrap().next_required_step().unwrap(),
-        None
-    );
-    assert_eq!(completed.rotation().unwrap().accepted_steps.len(), 4);
-    assert!(matches!(
-        completed.rotation().unwrap().terminal_outcome,
-        Some(SecurityTransactionTerminalOutcome::Completed { .. })
-    ));
-    assert_eq!(completed.resource, erased.resource);
-    let footprint = rotation_footprint(&pool, &series, &transaction_id).await;
-    transactions
-        .accept_step(erased.clone(), outcome.clone())
-        .await
-        .unwrap();
-    let mut other = outcome;
-    other.canonical_request.push(b' ');
-    assert_eq!(
-        transactions
-            .accept_step(erased, other)
-            .await
-            .unwrap_err()
-            .conflict_code(),
-        Some(coland_storage::ConflictCode::DuplicateConflict)
-    );
-    assert_eq!(
-        rotation_footprint(&pool, &series, &transaction_id).await,
-        footprint
+        AcceptedDeviceAuthorizationOutcome::Duplicate(commit_b)
     );
 }
 
@@ -4336,7 +2392,6 @@ async fn recovery_policy_publication_unit_ratchets_under_the_pcr_cut() {
             event,
             commit,
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -4731,7 +2786,6 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
             event,
             commit,
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -4873,11 +2927,11 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
             "{patch}"
         );
     }
-    // A stale expected_state_digest.
+    // A revision from another row cannot authorize a guarded delta.
     let stale = update(serde_json::json!({
         "actor_profile_id": profile_id,
         "patch": {"display_name": "Alice C."},
-        "expected_state_digest": format!("sha256:{}", "0".repeat(64))
+    "expected_commit_id":arkret_wire::StreamCommitId::from_digest([0;32])
     }));
     assert_eq!(
         refusal(&stale).await,
@@ -4885,15 +2939,10 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
     );
 
     // A guarded delta commits with its derived update members.
-    let digest =
-        arkret_models_kernel::events_payloads::actor_profile::ActorProfileUpdatePayload::state_digest(
-            &created.profile,
-        )
-        .unwrap();
     let delta = update(serde_json::json!({
         "actor_profile_id": profile_id,
         "patch": {"display_name": "Alice C.", "profile_fields.biography": {"$op": "unset"}},
-        "expected_state_digest": digest
+    "expected_commit_id":create_commit.commit_id
     }));
     let delta_commit = station_successor(&create_commit, &delta, &station_did, 1);
     let ActorProfileAdmissionOutcome::Committed(updated) =
@@ -4971,7 +3020,6 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
         event,
         commit,
         producer_signer_fact: None,
-        content_backup_source: None,
         mls_state: None,
         welcomes: Vec::new(),
         recipient_queue_capacity: 0,
@@ -5323,7 +3371,6 @@ async fn agent_provision_commits_four_families_or_none() {
         event,
         commit,
         producer_signer_fact: None,
-        content_backup_source: None,
         mls_state: None,
         welcomes: Vec::new(),
         recipient_queue_capacity: 0,
@@ -5571,7 +3618,6 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
         event,
         commit,
         producer_signer_fact: None,
-        content_backup_source: None,
         mls_state: None,
         welcomes: Vec::new(),
         recipient_queue_capacity: 0,
@@ -5974,7 +4020,6 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
             event: event.clone(),
             commit,
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -6019,7 +4064,6 @@ async fn agent_pcr_genesis_requires_its_provision_declaration() {
                     event: provision.clone(),
                     commit: provision_commit.clone(),
                     producer_signer_fact: None,
-                    content_backup_source: None,
                     mls_state: None,
                     welcomes: Vec::new(),
                     recipient_queue_capacity: 0,
@@ -6096,7 +4140,6 @@ fn agent_key_authorization(
     issuer_seed: [u8; 32],
     fragment: &str,
     runtime_seed: [u8; 32],
-    supersedes: Vec<(String, arkret_wire::EventId)>,
     at: arkret_canonical::Timestamp,
     expected_control: &arkret_wire::StreamCommit,
 ) -> serde_json::Value {
@@ -6105,11 +4148,10 @@ fn agent_key_authorization(
         &controller.principal_id,
         fragment,
         runtime_seed,
-        supersedes,
+        &expected_control.commit_id,
         at,
     );
     payload["audience"] = serde_json::json!([controller.station_id]);
-    payload["expected_control_commit_id"] = serde_json::json!(expected_control.commit_id);
     use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
     use arkret_signatures::endpoint_auth::candidate::EndpointCapabilityProposal;
     use arkret_signatures::endpoint_auth::sign_endpoint_input;
@@ -6269,7 +4311,6 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             event,
             commit,
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -6655,7 +4696,6 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             seed,
             "runtime-1",
             [0x61; 32],
-            Vec::new(),
             t0,
             &genesis_commit,
         ),
@@ -6680,7 +4720,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     let keyed = agent_control_footprint(&pool, &agent_pcr).await;
     assert_eq!(keyed.active_keys, 1);
 
-    // A second key that names a stale (empty) active set, a key the
+    // A second key naming a stale control revision, a key the
     // controller's device did not sign, and an Event executed by another
     // account the provision does not bind all write nothing.
     let stale = control(
@@ -6695,9 +4735,8 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             seed,
             "runtime-2",
             [0x62; 32],
-            Vec::new(),
             t0,
-            &first_commit,
+            &genesis_commit,
         ),
     );
     assert_eq!(
@@ -6719,7 +4758,6 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             seed,
             "runtime-2",
             [0x62; 32],
-            vec![(format!("{agent_did}#runtime-1"), first.event_id.clone())],
             t0,
             &first_commit,
         ),
@@ -6743,7 +4781,6 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             stranger_seed,
             "runtime-2",
             [0x62; 32],
-            vec![(format!("{agent_did}#runtime-1"), first.event_id.clone())],
             t0,
             &first_commit,
         ),
@@ -6770,7 +4807,6 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             seed,
             "runtime-2",
             [0x62; 32],
-            vec![(format!("{agent_did}#runtime-1"), first.event_id.clone())],
             t0,
             &first_commit,
         ),
@@ -6871,7 +4907,6 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             seed,
             "runtime-3",
             [0x63; 32],
-            Vec::new(),
             t0,
             &deactivated_commit,
         ),

@@ -45,9 +45,9 @@ pub struct VerifiedPrincipalDeviceSignatureBinding {
 /// This synchronous form uses only deployment-local snapshots and configured
 /// keys. Signature verification is delegated to the SDK after the document is
 /// pinned; `issuer` is compared with both document id and the method's DID root.
-pub fn verify_did_controlled_jws(
+pub fn verify_did_controlled_signature(
     canonical_bytes: &[u8],
-    jws: &str,
+    signature: &str,
     verification_method: &str,
     issuer: &str,
     state: &AppState,
@@ -61,7 +61,7 @@ pub fn verify_did_controlled_jws(
         verification_method,
         Some(&state.config().trust_domain),
     )?;
-    verify_jws_with_pinned_document(canonical_bytes, jws, verification_method, issuer, &document)
+    verify_native_with_historical_document(canonical_bytes, signature, verification_method, issuer, &document)
 }
 
 /// Async-native production Ed25519 detached-JWS verifier.
@@ -238,7 +238,7 @@ async fn document_for_verification(
 
 /// Decode a pinned/historical DID document that a caller already selected by
 /// version, log head or `accepted_at`, so it can be handed to the SDK's
-/// zero-resolver verifier [`arkret_identity::verify_jws_with_document`].
+/// zero-resolver verifier [`arkret_identity::verify_native_with_document`].
 ///
 /// This is a serde adapter, not a verifier: coland deliberately keeps **no**
 /// private JWS-with-document implementation
@@ -250,14 +250,14 @@ pub fn decode_pinned_did_document(
         .map_err(|error| format!("historical DID document decode failed: {error}"))
 }
 
-/// Verify a detached JWS against an already-pinned historical DID document.
+/// Verify a native signature against an already-pinned historical DID document.
 ///
-/// Thin typed adapter over [`arkret_identity::verify_jws_with_document`]:
+/// Thin typed adapter over [`arkret_identity::verify_native_with_document`]:
 /// it parses the wire strings into `DidUrl` / `Did`, records the signature
 /// verification in metrics, and delegates every semantic check to the SDK.
 /// **Zero resolver calls by construction** — the SDK entry point has no
 /// resolver parameter.
-pub fn verify_jws_with_pinned_document(
+pub fn verify_native_with_historical_document(
     canonical_bytes: &[u8],
     jws: &str,
     verification_method: &str,
@@ -276,7 +276,7 @@ pub fn verify_jws_with_pinned_document(
     let issuer_did = arkret_identity::verification_method_did(verification_method.as_str())
         .map_err(|error| error.to_string())?;
     enforce_selected_document_admission(document, verification_method.as_str(), None)?;
-    let outcome = arkret_identity::verify_jws_with_document(
+    let outcome = arkret_identity::verify_native_with_document(
         canonical_bytes,
         jws,
         &verification_method,
@@ -1346,11 +1346,11 @@ mod did_binding_tests {
         let document = arkret_identity::DidKeyResolver::new()
             .resolve_did_document(&did)
             .unwrap();
-        verify_jws_with_pinned_document(payload, &proof, &method, did.as_str(), &document).unwrap();
+        verify_native_with_historical_document(payload, &proof, &method, did.as_str(), &document).unwrap();
         assert!(state.did_bindings().snapshot().is_empty());
         let wrong = format!("{did}#wrong");
         assert!(
-            verify_jws_with_pinned_document(payload, &proof, &wrong, did.as_str(), &document)
+            verify_native_with_historical_document(payload, &proof, &wrong, did.as_str(), &document)
                 .is_err()
         );
         assert!(resolve_ed25519_pubkey_async(&state, &wrong).await.is_err());
@@ -1359,7 +1359,7 @@ mod did_binding_tests {
     }
 
     fn signed(key: &SigningKey, payload: &[u8]) -> String {
-        arkret_signatures::sign_ed25519_detached_jws(key, payload).expect("detached JWS")
+        arkret_signatures::sign_native_ed25519(key, payload)
     }
 
     // §3 / §4 row 4 — historical replay: an Event accepted under the old
@@ -1376,9 +1376,9 @@ mod did_binding_tests {
 
         let payload = b"historical-event";
         let jws = signed(&old_key, payload);
-        verify_jws_with_pinned_document(payload, &jws, &verification_method, did.as_str(), &pinned)
+        verify_native_with_historical_document(payload, &jws, &verification_method, did.as_str(), &pinned)
             .expect("the pinned historical document still authenticates the old Event");
-        verify_jws_with_pinned_document(
+        verify_native_with_historical_document(
             payload,
             &jws,
             &verification_method,
@@ -1398,7 +1398,7 @@ mod did_binding_tests {
         let payload = b"issuer-bound-object";
         let jws = signed(&key, payload);
 
-        verify_jws_with_pinned_document(
+        verify_native_with_historical_document(
             payload,
             &jws,
             &verification_method,
@@ -1409,7 +1409,7 @@ mod did_binding_tests {
 
         let other_method = format!("{other}#control-1");
         let other_document = document_for(&issuer, &other_method, &key);
-        verify_jws_with_pinned_document(
+        verify_native_with_historical_document(
             payload,
             &signed(&key, payload),
             &other_method,
@@ -1431,7 +1431,7 @@ mod did_binding_tests {
         let payload = b"core-controller-bound-object";
         let jws = signed(&key, payload);
 
-        verify_jws_with_pinned_document(
+        verify_native_with_historical_document(
             payload,
             &jws,
             &verification_method,
@@ -1439,7 +1439,7 @@ mod did_binding_tests {
             &document,
         )
         .expect("the exact Core controller selects the DID method document");
-        verify_jws_with_pinned_document(
+        verify_native_with_historical_document(
             payload,
             &jws,
             &verification_method,
@@ -1474,7 +1474,7 @@ mod did_binding_tests {
         // The SDK formal verifier refuses published fixture material before
         // any signature work, so no layer can treat it as a valid signer.
         assert!(matches!(
-            arkret_identity::verify_jws_with_document(
+            arkret_identity::verify_native_with_document(
                 payload,
                 &jws,
                 &typed_method,
@@ -1490,7 +1490,7 @@ mod did_binding_tests {
                 .expect_err("published material must not form an accepted binding");
         assert_eq!(binding_error, "test_signing_material_denied");
         assert!(state.did_bindings().snapshot().is_empty());
-        let error = verify_jws_with_pinned_document(
+        let error = verify_native_with_historical_document(
             payload,
             &jws,
             &verification_method,
@@ -1541,7 +1541,6 @@ mod did_binding_tests {
             domain: None,
             audience: None,
             proof_purpose: None,
-            jws: None,
             signature: None,
         };
         (envelope_bytes, proof)
@@ -1589,7 +1588,7 @@ mod did_binding_tests {
             serde_json::json!({"alg": "Ed25519", "kid": verification_method}),
             serde_json::json!({"alg": "ES256"}),
         ] {
-            proof.jws = Some(detached_jws_with_header(&key, &header, &binding_bytes));
+            proof.signature = Some(detached_jws_with_header(&key, &header, &binding_bytes));
             verify_registered_identity_resolution_event_proof_async(
                 &proof,
                 &envelope_bytes,
@@ -1617,7 +1616,6 @@ mod did_binding_tests {
         let binding_bytes = proof
             .canonical_binding_bytes(&event_digest, &actor)
             .expect("binding bytes");
-        proof.jws = None;
         proof.signature = Some(arkret_canonical::base64url_encode(
             ed25519_dalek::Signer::sign(&key, &binding_bytes).to_bytes(),
         ));
@@ -1633,7 +1631,7 @@ mod did_binding_tests {
         .await
         .expect("a well-formed Event proof verifies through current DID authority");
 
-        proof.jws = Some(detached_jws_with_header(
+        proof.signature = Some(detached_jws_with_header(
             &key,
             &serde_json::json!({"alg": "Ed25519"}),
             &binding_bytes,
@@ -1667,7 +1665,6 @@ mod did_binding_tests {
         let binding_bytes = proof
             .canonical_binding_bytes(&event_digest, &actor)
             .expect("binding bytes");
-        proof.jws = None;
         proof.signature = Some(arkret_canonical::base64url_encode(
             ed25519_dalek::Signer::sign(&key, &binding_bytes).to_bytes(),
         ));

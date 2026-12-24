@@ -23,7 +23,6 @@ pub mod content_encoding;
 pub mod deactivation_push_fanout;
 pub mod error;
 mod extension_operations;
-pub mod failpoints;
 #[cfg(test)]
 use coland_storage_postgres::test_fixtures::historical_human;
 pub mod http_signature;
@@ -41,7 +40,6 @@ pub mod route_dispatch;
 pub mod routing;
 pub mod runtime_settings;
 pub mod security;
-pub mod security_rotation_worker;
 #[cfg(test)]
 use coland_storage_postgres::test_fixtures::sql_fault_matrix;
 pub mod state;
@@ -205,13 +203,6 @@ pub async fn test_fresh_producer_forward_request(
             branch: AuthorityForwardBranch::AuthorityForward,
             event_submission: arkret_wire::EventAdmissionSubmission::new(event.clone()),
             mls_group_state_material: None,
-            content_backup_sources: crate::state::content_backup_sources(
-                state,
-                destination,
-                &[event],
-                &mut service_resolutions,
-            )
-            .await?,
             service_resolutions,
             producer_device_evidence: None,
             producer_agent_evidence: None,

@@ -41,7 +41,6 @@ mod agent_management;
 mod approval_admission;
 mod audit;
 mod authority_commit;
-mod backup_series_erase;
 mod blobs;
 mod consent_current;
 mod consent_request_quarantine;
@@ -106,7 +105,6 @@ pub mod authority_ports {
         SnapshotPort, StreamCommitPort,
     };
 }
-pub use backup_series_erase::*;
 pub use blobs::*;
 pub use consent_current::*;
 pub use consent_request_quarantine::*;
@@ -246,8 +244,6 @@ pub enum ConflictCode {
     DependencyMissing,
     /// The exact device generation is no longer current.
     DeviceGenerationFenced,
-    /// The exact device generation has an unresolved revoke proposal.
-    DeviceRevocationPending,
     /// The exact device generation has a covering revoke Commit.
     DeviceRevoked,
     /// The device is not authorized at the admission instant, or its
@@ -326,8 +322,6 @@ pub enum ConflictCode {
     PolicyRevisionRollback,
     PolicyRevisionGap,
     PinTargetNotPinned,
-    /// Membership compensation evidence changed, expired, or was consumed.
-    MembershipCompensationConflict,
     /// MIMI migration lineage, selected topology, or current MLS binding fails.
     MimiRoomBindingMigrationProofInvalid,
     /// The exact recipient endpoint has no remaining queue capacity.
@@ -447,7 +441,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 109] = [
+    pub const ALL: [Self; 107] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -460,7 +454,6 @@ impl ConflictCode {
         Self::CasConflict,
         Self::DependencyMissing,
         Self::DeviceGenerationFenced,
-        Self::DeviceRevocationPending,
         Self::DeviceRevoked,
         Self::DeviceUnauthorized,
         Self::RevisionUnavailable,
@@ -502,7 +495,6 @@ impl ConflictCode {
         Self::PolicyRevisionRollback,
         Self::PolicyRevisionGap,
         Self::PinTargetNotPinned,
-        Self::MembershipCompensationConflict,
         Self::MimiRoomBindingMigrationProofInvalid,
         Self::RecipientQueueAtCapacity,
         Self::RateLimited,
@@ -583,7 +575,7 @@ impl ConflictCode {
             Self::ApprovalRequired => arkret_wire::ReasonCode::APPROVAL_REQUIRED,
             Self::AppletRevoked => "applet_revoked",
             Self::AppletE2eeJoinUnauthorized => {
-                arkret_wire::ErrorCode::APPLET_E2EE_JOIN_UNAUTHORIZED
+                arkret_wire::ReasonCode::APPLET_E2EE_JOIN_UNAUTHORIZED
             }
             Self::AccountabilityGrantMissing => {
                 arkret_wire::ReasonCode::ACCOUNTABILITY_GRANT_MISSING
@@ -592,14 +584,13 @@ impl ConflictCode {
             Self::CapabilityDenied => arkret_wire::ErrorCode::CAPABILITY_DENIED,
             Self::CasConflict => "cas_conflict",
             Self::DependencyMissing => "dependency_missing",
-            Self::DeviceGenerationFenced => arkret_wire::ErrorCode::DEVICE_GENERATION_FENCED,
-            Self::DeviceRevocationPending => "device_revocation_pending",
+            Self::DeviceGenerationFenced => arkret_wire::ReasonCode::DEVICE_GENERATION_FENCED,
             Self::DeviceRevoked => "device_revoked",
-            Self::DeviceUnauthorized => arkret_wire::ErrorCode::DEVICE_UNAUTHORIZED,
-            Self::RevisionUnavailable => arkret_wire::ErrorCode::REVISION_UNAVAILABLE,
-            Self::RevisionStale => arkret_wire::ErrorCode::REVISION_STALE,
+            Self::DeviceUnauthorized => arkret_wire::ReasonCode::DEVICE_UNAUTHORIZED,
+            Self::RevisionUnavailable => arkret_wire::ReasonCode::REVISION_UNAVAILABLE,
+            Self::RevisionStale => arkret_wire::ReasonCode::REVISION_STALE,
             Self::DuplicateConflict => "duplicate_conflict",
-            Self::EpochMismatch => arkret_wire::ErrorCode::EPOCH_MISMATCH,
+            Self::EpochMismatch => arkret_wire::ReasonCode::EPOCH_MISMATCH,
             Self::EpochUpdateRequired => arkret_wire::ReasonCode::EPOCH_UPDATE_REQUIRED,
             Self::CallStateTransitionInvalid => {
                 arkret_wire::ReasonCode::CALL_STATE_TRANSITION_INVALID
@@ -608,8 +599,8 @@ impl ConflictCode {
             Self::EventIdDigestMismatch => "event_id_digest_mismatch",
             Self::EventNotAccepted => "event_not_accepted",
             Self::DidMethodSuccessorInvalid => "did_method_successor_invalid",
-            Self::AccountDeactivated => arkret_wire::ErrorCode::ACCOUNT_DEACTIVATED,
-            Self::AccountErased => arkret_wire::ErrorCode::ACCOUNT_ERASED,
+            Self::AccountDeactivated => arkret_wire::ReasonCode::ACCOUNT_DEACTIVATED,
+            Self::AccountErased => arkret_wire::ReasonCode::ACCOUNT_ERASED,
             Self::FailedPrecondition => "failed_precondition",
             Self::AccountDataKeyNotBackedUp => {
                 arkret_wire::ReasonCode::ACCOUNT_DATA_KEY_NOT_BACKED_UP
@@ -621,7 +612,7 @@ impl ConflictCode {
             Self::SecretIdReusedForDifferentKey => {
                 arkret_wire::ReasonCode::SECRET_ID_REUSED_FOR_DIFFERENT_KEY
             }
-            Self::CallAlreadyAnswered => arkret_wire::ErrorCode::CALL_ALREADY_ANSWERED,
+            Self::CallAlreadyAnswered => arkret_wire::ReasonCode::CALL_ALREADY_ANSWERED,
             Self::StrandNotActive => arkret_wire::ReasonCode::STRAND_NOT_ACTIVE,
             Self::StrandNotArchived => arkret_wire::ReasonCode::STRAND_NOT_ARCHIVED,
             Self::StrandAlreadyTerminal => arkret_wire::ReasonCode::STRAND_ALREADY_TERMINAL,
@@ -646,21 +637,20 @@ impl ConflictCode {
             Self::MlsActivationIrreversible => arkret_wire::ReasonCode::MLS_ACTIVATION_IRREVERSIBLE,
             Self::GovernanceBindingMismatch => arkret_wire::ReasonCode::GOVERNANCE_BINDING_MISMATCH,
             Self::JoinRulePolicyMismatch => arkret_wire::ReasonCode::JOIN_RULE_POLICY_MISMATCH,
-            Self::PolicyRevisionRollback => arkret_wire::ErrorCode::POLICY_REVISION_ROLLBACK,
+            Self::PolicyRevisionRollback => arkret_wire::ReasonCode::POLICY_REVISION_ROLLBACK,
             Self::PolicyRevisionGap => arkret_wire::ReasonCode::POLICY_REVISION_GAP,
             Self::PinTargetNotPinned => arkret_wire::ReasonCode::PIN_TARGET_NOT_PINNED,
-            Self::MembershipCompensationConflict => "membership_compensation_conflict",
             Self::MimiRoomBindingMigrationProofInvalid => {
                 arkret_wire::ReasonCode::MIMI_ROOM_BINDING_MIGRATION_PROOF_INVALID
             }
             Self::RecipientQueueAtCapacity => "quota_exceeded",
             Self::RateLimited => arkret_wire::ErrorCode::RATE_LIMITED,
-            Self::RealmFrozen => arkret_wire::ErrorCode::REALM_FROZEN,
+            Self::RealmFrozen => arkret_wire::ReasonCode::REALM_FROZEN,
             Self::ForkQuarantine => "fork_quarantine",
             Self::RealmAlreadyExists => "realm_already_exists",
             Self::RecoveryPolicyConflict => "recovery_policy_conflict",
-            Self::RecoveryPolicyMismatch => arkret_wire::ErrorCode::RECOVERY_POLICY_MISMATCH,
-            Self::UnsupportedHpkeSuite => arkret_wire::ErrorCode::UNSUPPORTED_HPKE_SUITE,
+            Self::RecoveryPolicyMismatch => arkret_wire::ReasonCode::RECOVERY_POLICY_MISMATCH,
+            Self::UnsupportedHpkeSuite => arkret_wire::ReasonCode::UNSUPPORTED_HPKE_SUITE,
             Self::RecoveryPolicyVersionNotMonotonic => "recovery_policy_version_not_monotonic",
             Self::RecoveryPolicySupersedesInvalid => "recovery_policy_supersedes_invalid",
             Self::RecoveryPolicyGenesisNotV1 => "recovery_policy_genesis_not_v1",

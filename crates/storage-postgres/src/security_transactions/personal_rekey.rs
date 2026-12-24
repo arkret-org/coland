@@ -248,7 +248,7 @@ pub(crate) async fn finish_root(
             crate::content_dependencies::validate_original_root_basis(conn, ctx, &declaration)
                 .await?;
         }
-        let Some(backup_refs) = crate::content_root_packages::covering_deposits(
+        let Some(_) = crate::content_root_packages::covering_deposits(
             conn,
             &backup.actor_id,
             &root.clone().into(),
@@ -272,7 +272,6 @@ pub(crate) async fn finish_root(
             },
             remaining_old_leaf_count: 0,
             root_refs: vec![root.clone().into()],
-            backup_refs,
         };
         sql_query("INSERT INTO content_recovery_scope_results(authorization_event_ref,scope_key,winning_commit_id,scope_cleanup)
             VALUES($1,$2,$3,$4) ON CONFLICT(authorization_event_ref,scope_key) DO NOTHING")

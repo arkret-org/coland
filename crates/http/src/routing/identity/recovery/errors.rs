@@ -39,7 +39,7 @@ pub(super) fn recovery_store_error(error: PersistenceError) -> AppError {
         }
         coland_services::ServiceErrorKind::Internal => AppError::internal(error.detail()),
         coland_services::ServiceErrorKind::UnsupportedEventKind => {
-            crate::app_error!(UnsupportedEventKind, error.detail())
+            crate::app_error!(Unsupported, error.detail())
         }
     }
 }

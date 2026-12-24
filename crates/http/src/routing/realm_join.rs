@@ -271,7 +271,6 @@ async fn peer_bootstrap(
         body.realm_id,
         body.member_account_id,
         body.membership_commit_id,
-        body.history_stream_ref
     ]);
     let context = arkret_server::CursorBindingContext::new(
         source_id.to_string(),
@@ -285,7 +284,7 @@ async fn peer_bootstrap(
         &context,
     )
     .await?;
-    let invalid = || crate::app_error!(CursorInvalid, "bootstrap cut changed");
+    let invalid = || crate::app_error!(InvalidRequest, "bootstrap cut changed");
     let (created_at, marker) = if let Some(((id, generation, at, index), expiry)) = next {
         if body.snapshot_id.as_ref() != Some(&id) || body.governance_generation != Some(generation)
         {
@@ -298,35 +297,7 @@ async fn peer_bootstrap(
     } else {
         (crate::wire::now(), None)
     };
-    let snapshot = if let Some(stream) = &body.history_stream_ref {
-        if let Some((id, ..)) = &marker {
-            crate::routing::realm_state_snapshot::issued_realm_state_snapshot_for_account(
-                state,
-                body.realm_id.as_str(),
-                id,
-                &body.member_account_id,
-            )
-            .await?
-        } else {
-            state
-                .authority_commits()
-                .issue_stream_history_snapshot_for_account(
-                    &body.realm_id,
-                    &body.member_account_id,
-                    &state.service_core_id(),
-                    stream,
-                    Some(&body.membership_commit_id),
-                    &state
-                        .service_verification_method("station-signing")
-                        .map_err(unavailable)?,
-                    state.station_signing_key().as_ref(),
-                    crate::wire::now(),
-                )
-                .await
-                .map_err(unavailable)?
-                .ok_or_else(|| AppError::not_found("Realm join bootstrap not found"))?
-        }
-    } else {
+    let snapshot = {
         // The member Station anchors its held stream on this snapshot: the
         // member's complete disclosure with the Realm stream floor at its own
         // join, which must still be its current membership (`federation.md`

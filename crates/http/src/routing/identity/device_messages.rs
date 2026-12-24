@@ -571,10 +571,6 @@ async fn send_device_messages(
         DeviceMessageBatchCommitOutcome::SnapshotConflict => {
             return Err(AppError::conflict("recipient device snapshot changed"));
         }
-        DeviceMessageBatchCommitOutcome::DeviceRevocationPending => {
-            return Err(AppError::conflict("device revocation is pending")
-                .with_wire_code("device_revocation_pending"));
-        }
         DeviceMessageBatchCommitOutcome::DeviceRevoked => {
             return Err(
                 AppError::conflict("device generation is revoked").with_wire_code("device_revoked")
@@ -916,19 +912,19 @@ async fn get_device_messages(
                 return Err(crate::app_error!(TemporarilyUnavailable, message));
             }
             Err(SyncCursorError::Expired) => {
-                return Err(crate::app_error!(CursorExpired, "cursor has expired",));
+                return Err(crate::app_error!(StreamResyncRequired, "cursor has expired",));
             }
             Err(SyncCursorError::Invalid(message)) => {
-                return Err(crate::app_error!(CursorInvalid, message));
+                return Err(crate::app_error!(InvalidRequest, message));
             }
             Err(SyncCursorError::Mismatch(message)) => {
-                return Err(crate::app_error!(CursorIntegrityInvalid, message));
+                return Err(crate::app_error!(StreamResyncRequired, message));
             }
             Err(SyncCursorError::Integrity(message)) => {
-                return Err(crate::app_error!(CursorIntegrityInvalid, message));
+                return Err(crate::app_error!(StreamResyncRequired, message));
             }
             Err(SyncCursorError::Revoked) => {
-                return Err(crate::app_error!(CursorExpired, "cursor has expired",));
+                return Err(crate::app_error!(StreamResyncRequired, "cursor has expired",));
             }
         },
         None => (0, None),
@@ -992,7 +988,7 @@ async fn get_device_messages(
                 .map_err(|error| AppError::internal(error.to_string()))?
                 .ok_or_else(|| {
                     crate::app_error!(
-                        ServiceUnavailable,
+                        TemporarilyUnavailable,
                         "recipient delivery ACK token unavailable"
                     )
                 })?,

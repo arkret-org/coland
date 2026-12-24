@@ -147,7 +147,7 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
                 Err(reason) => {
                     return render_unresolved(
                         res,
-                        ErrorCode::RevisionUnavailable,
+                        ErrorCode::TemporarilyUnavailable,
                         ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
                         &reason,
                     );
@@ -172,7 +172,7 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
                 Err(error) => {
                     return render_unresolved(
                         res,
-                        ErrorCode::RevisionUnavailable,
+                        ErrorCode::TemporarilyUnavailable,
                         ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
                         &error.to_string(),
                     );
@@ -191,7 +191,7 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
                 Err(error) => {
                     return render_unresolved(
                         res,
-                        ErrorCode::RevisionUnavailable,
+                        ErrorCode::TemporarilyUnavailable,
                         ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
                         &error.to_string(),
                     );
@@ -203,7 +203,7 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
             if response.status != 200 {
                 return render_unresolved(
                     res,
-                    ErrorCode::RevisionUnavailable,
+                    ErrorCode::TemporarilyUnavailable,
                     ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
                     "governing exact read is unresolved",
                 );
@@ -222,7 +222,7 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
                 _ => {
                     return render_unresolved(
                         res,
-                        ErrorCode::RevisionUnavailable,
+                        ErrorCode::TemporarilyUnavailable,
                         ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
                         "exact answer does not bind the verified governor and original request",
                     );
@@ -278,14 +278,14 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
                 .await
                 {
                     Ok(guard) => guard,
-                    Err(error) if error.code == ErrorCode::RevisionUnavailable && retries > 0 => {
+                    Err(error) if error.code == ErrorCode::TemporarilyUnavailable && retries > 0 => {
                         retries -= 1;
                         continue;
                     }
-                    Err(error) if error.code == ErrorCode::RevisionUnavailable => {
+                    Err(error) if error.code == ErrorCode::TemporarilyUnavailable => {
                         return render_unresolved(
                             res,
-                            ErrorCode::RevisionUnavailable,
+                            ErrorCode::TemporarilyUnavailable,
                             ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
                             "exact delivery cut cannot be confirmed",
                         );
@@ -301,7 +301,7 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
             Ok(SelfExactCurrentRead::NotFound) => not_found(res),
             Ok(SelfExactCurrentRead::Unresolved(reason)) => render_unresolved(
                 res,
-                ErrorCode::RevisionUnavailable,
+                ErrorCode::TemporarilyUnavailable,
                 ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
                 reason,
             ),
@@ -593,7 +593,7 @@ pub(super) async fn peer_exact_current_state(req: &mut Request, depot: &Depot, r
         Ok(SelfExactCurrentRead::NotFound) => not_found(res),
         Ok(SelfExactCurrentRead::Unresolved(reason)) => render_unresolved(
             res,
-            ErrorCode::RevisionUnavailable,
+            ErrorCode::TemporarilyUnavailable,
             ServiceOperationId::PEER_CURRENT_STATE_READ_EXACT_V1,
             reason,
         ),

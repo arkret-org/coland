@@ -232,27 +232,6 @@ pub trait DeviceRevocationStore: Send + Sync {
         _now: Timestamp,
     ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>>;
 
-    /// Authenticate only the original live Device credential for native backup
-    /// PUT outcome recovery. This grants no first-PUT or business authority.
-    /// The accepting unit separately applies every current first-PUT gate when
-    /// no matching immutable fixed outcome exists.
-    async fn native_backup_put_device_credential(
-        &self,
-        _actor: &arkret_wire::ActorId,
-        _device_id: &arkret_wire::DeviceId,
-        _now: Timestamp,
-    ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>>;
-
-    async fn recheck_native_backup_put_device(
-        &self,
-        _expected: &AppletManagedDeviceAuthority,
-        _metadata: &arkret_models_applet::AppletManagedDeviceMetadata,
-        _signature_expires_at: Timestamp,
-    ) -> PersistenceResult<AppletManagedDeviceAuthority>;
-
-    /// The accepted `device_generation` of the Account's PCR at one confirmed
-    /// cut whose projection matches its latest writer Commit. `None` when this
-    /// Station holds no PCR for the Account.
     async fn pcr_device_generation(
         &self,
         _account: &arkret_wire::AccountId,
@@ -260,7 +239,7 @@ pub trait DeviceRevocationStore: Send + Sync {
 
     /// Authoritative PCR human-device admission at `now`, folded from one
     /// confirmed cut of the accepted `device_authorization`,
-    /// `device_generation` and revoke proposals. Missing or
+    /// `device_generation` and committed revocations. Missing or
     /// incomplete typed current is an error, never an implicit active device.
     async fn pcr_device_admission(
         &self,

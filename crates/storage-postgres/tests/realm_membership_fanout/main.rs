@@ -52,8 +52,6 @@ fn bootstrap_snapshot(
 ) -> arkret_wire::RealmStateSnapshot {
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut snapshot = arkret_wire::RealmStateSnapshot {
-        purpose: arkret_wire::RealmSnapshotPurpose::FullRecovery,
-        history_basis: None,
         snapshot_id: arkret_wire::RealmSnapshotId::from_digest([0; 32]),
         realm_id: realm.clone(),
         governance_generation: generation,
@@ -442,12 +440,13 @@ async fn remote_joined_target_set_and_fanout_basis_commit_with_the_event_case() 
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = sourced(next_request(
         &strand.authority_commit,
-        arkret_wire::EventKind::RealmDefaultStrandSet,
+        arkret_wire::EventKind::RealmSettingsUpdate,
         &founder(),
-        serde_json::json!({
-            "strand_id": strand_id,
-            "expected_default_strand_id": null,
-        }),
+        ordinary_realm::settings_update(
+            &unit.transactions[2],
+            "default_strand_id",
+            serde_json::json!(strand_id),
+        ),
         at,
     ));
     let default = heap_future(|| ordinary_realm::source_request(&pool, default)).await;
@@ -2353,12 +2352,13 @@ async fn account_stream_scan_serves_joined_member_from_its_join_commit_case() {
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = sourced(next_request(
         &strand.authority_commit,
-        arkret_wire::EventKind::RealmDefaultStrandSet,
+        arkret_wire::EventKind::RealmSettingsUpdate,
         &founder(),
-        serde_json::json!({
-            "strand_id": strand_id,
-            "expected_default_strand_id": null,
-        }),
+        ordinary_realm::settings_update(
+            &unit.transactions[2],
+            "default_strand_id",
+            serde_json::json!(strand_id),
+        ),
         at,
     ));
     let default = heap_future(|| ordinary_realm::source_request(&pool, default)).await;
@@ -3521,7 +3521,7 @@ async fn governance_gate_footprint(pool: &PgPool) -> serde_json::Value {
 }
 
 /// Two real Stations preserve the original governance signature while the
-/// member serves an exact hosted Account cut and its reserved window basis.
+/// member serves the current verified cut independently of history pagination.
 #[tokio::test]
 async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
     let governor_db = TestDatabase::lease().await;
@@ -3626,13 +3626,6 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
         arkret_canonical::canonical_json_bytes(&issued).unwrap(),
         arkret_canonical::canonical_json_bytes(&snapshot).unwrap()
     );
-    assert_eq!(
-        member
-            .issued_realm_state_snapshot(&realm, account, &snapshot.snapshot_id, &issuer)
-            .await
-            .unwrap(),
-        Some(snapshot.clone())
-    );
     // A transport anchor and the independently verified current cut serve
     // different purposes. Removing only the anchor must not discard the
     // original governance-signed Snapshot or invoke the local signer.
@@ -3668,13 +3661,6 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
         Some(snapshot.clone()),
         "a missing transport anchor cannot turn an exact original into a new signature"
     );
-    assert_eq!(
-        member
-            .issued_realm_state_snapshot(&realm, account, &snapshot.snapshot_id, &issuer)
-            .await
-            .unwrap(),
-        Some(snapshot.clone())
-    );
     let mut conn = member_pool.get().await.unwrap();
     diesel::sql_query(
         "INSERT INTO replica_stream_anchors \
@@ -3707,12 +3693,6 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
             .await
             .is_err()
     );
-    assert!(
-        member
-            .issued_realm_state_snapshot(&realm, account, &snapshot.snapshot_id, &issuer)
-            .await
-            .is_err()
-    );
     let mut conn = member_pool.get().await.unwrap();
     diesel::sql_query(
         "INSERT INTO replica_authorization_cuts \
@@ -3731,50 +3711,30 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
         Some(snapshot.clone()),
         "restoring the original verified source cut must restore the same signed Snapshot"
     );
-    let narrow = governor
-        .issue_stream_history_snapshot_for_account(
-            &realm,
-            account,
-            &governor
-                .current_authority(&realm)
-                .await
-                .unwrap()
-                .unwrap()
-                .service_id,
-            &arkret_wire::StreamRef::Realm {
-                realm_id: realm.clone(),
-            },
-            Some(&join.authority_commit.commit.commit_id),
-            &sign,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    let before_narrow_bootstrap = governance_gate_footprint(&member_pool).await;
+    // A partial current-state projection cannot be used as a complete replica anchor.
+    let mut truncated = snapshot.clone();
+    assert!(truncated.current_state_entries.pop().is_some());
+    let before_truncated_bootstrap = governance_gate_footprint(&member_pool).await;
     assert!(
         member
             .install_replica_anchor(&ReplicaAnchorInstall {
                 realm_id: realm.clone(),
                 genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(&unit),
                 join_commit_id: join.authority_commit.commit.commit_id.clone(),
-                governance_generation: narrow.governance_generation,
-                snapshot_head: narrow.visible_stream_heads[0].clone(),
-                visible_stream_heads: narrow.visible_stream_heads.clone(),
-                current_state_entries: narrow.current_state_entries.clone(),
-                verified_snapshot: narrow.clone(),
+                governance_generation: truncated.governance_generation,
+                snapshot_head: truncated.visible_stream_heads[0].clone(),
+                visible_stream_heads: truncated.visible_stream_heads.clone(),
+                current_state_entries: truncated.current_state_entries.clone(),
+                verified_snapshot: truncated.clone(),
             })
             .await
             .is_err(),
-        "a narrow original must never install a complete replica baseline"
+        "an incomplete snapshot must never install a complete replica baseline"
     );
     assert_eq!(
         governance_gate_footprint(&member_pool).await,
-        before_narrow_bootstrap
+        before_truncated_bootstrap
     );
-    member
-        .install_verified_account_snapshot(account, &issuer, &narrow, &material)
-        .await
-        .unwrap();
     let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let window = member
         .freeze_account_realm_window(
@@ -3796,21 +3756,9 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
         .unwrap()
         .unwrap();
     assert!(window.committed_events.is_empty());
-    assert_ne!(window.window.preview_only, Some(true));
-    assert!(window.window.window_start_basis.is_some());
-    let foreign = remote_member("another-snapshot-reader");
-    assert!(
-        member
-            .issued_realm_state_snapshot(
-                &realm,
-                foreign.as_account_id().unwrap(),
-                &snapshot.snapshot_id,
-                &issuer
-            )
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(window.window.complete);
+    assert_eq!(window.current_stream_heads, snapshot.visible_stream_heads);
+    assert_eq!(window.current_state_entries, snapshot.current_state_entries);
     assert!(
         member
             .issue_realm_state_snapshot_for_account(
@@ -3908,7 +3856,7 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
     assert!(
         member
             .install_verified_account_snapshot(
-                foreign.as_account_id().unwrap(),
+                remote_member("different-reader").as_account_id().unwrap(),
                 &issuer,
                 &next_snapshot,
                 &next_material,
@@ -3955,7 +3903,7 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
         .unwrap();
     assert!(!matches!(
         member
-            .issued_realm_state_snapshot(&realm, account, &next_snapshot.snapshot_id, &issuer)
+            .issue_realm_state_snapshot_for_account(&realm, account, &issuer, &never_sign)
             .await,
         Ok(Some(_))
     ));
@@ -3972,11 +3920,9 @@ fn row_selectors(entries: &[arkret_wire::CurrentState]) -> Vec<arkret_wire::Curr
 
 /// Real PostgreSQL: a `since_join` member's Snapshot carries every Realm-stream
 /// state row, including the Invite families and the grant that name it, the
-/// founder's roster row, and the rows below its floor; its only Message row is
-/// its own, since the founder's earlier Message is history below the floor.
+/// founder’s roster row, and state rows below its floor. Messages stay in history.
 /// Its floor is its accepting Commit, the same value the stream scan names;
-/// the founder still reads everything from genesis. A by-ref read rechecks
-/// the member's floor and fails once it has left.
+/// the founder still reads everything from genesis.
 #[tokio::test]
 async fn account_snapshot_serves_joined_member_floor() {
     use arkret_wire::CurrentSelector;
@@ -4091,8 +4037,6 @@ async fn account_snapshot_serves_joined_member_floor() {
         Some(join_position)
     );
 
-    // Issued, read back by reference while Bob's floor holds, then refused
-    // once he left.
     let sign = snapshot_signer();
     let issued = store
         .issue_realm_state_snapshot_for_account(&realm.realm_id, &bob_account, &issuer, &sign)
@@ -4102,18 +4046,6 @@ async fn account_snapshot_serves_joined_member_floor() {
     assert_eq!(
         issued.retention_and_history_floor,
         bob_cut.retention_and_history_floor
-    );
-    assert_eq!(
-        store
-            .issued_realm_state_snapshot(
-                &realm.realm_id,
-                &bob_account,
-                &issued.snapshot_id,
-                &issuer
-            )
-            .await
-            .unwrap(),
-        Some(issued.clone())
     );
     let leave = membership_request(
         &realm.bob_message.authority_commit,
@@ -4130,28 +4062,21 @@ async fn account_snapshot_serves_joined_member_floor() {
     assert!(
         !matches!(
             store
-                .issued_realm_state_snapshot(
+                .issue_realm_state_snapshot_for_account(
                     &realm.realm_id,
                     &bob_account,
-                    &issued.snapshot_id,
-                    &issuer
+                    &issuer,
+                    &sign
                 )
                 .await,
             Ok(Some(_))
         ),
-        "a member who left cannot read its issued object back"
+        "leaving withdraws access to the current snapshot"
     );
 }
 
 /// Real PostgreSQL: a `since_join` member's window never starts below its
-/// join Commit and `limited` is read against that floor. A window over its
-/// whole readable interval starts exactly at the floor, above genesis: no
-/// prefix state inside the member's readable range can back it, so the
-/// window is `preview_only` without a basis, which is the formal rule
-/// (`sync/client-sync.md` §5.2). A window above the floor
-/// names the committed prefix through its anchor, backed by a snapshot
-/// already issued to the member at that anchor, whose floor is the scan
-/// floor.
+/// join Commit. The limited flag is measured from this membership floor.
 #[tokio::test]
 async fn account_window_starts_joined_member_at_its_join_commit() {
     let database = TestDatabase::lease().await;
@@ -4189,8 +4114,6 @@ async fn account_window_starts_joined_member_at_its_join_commit() {
             .collect::<Vec<_>>()
     };
 
-    // The whole readable interval: from the join Commit, not limited, and
-    // preview only without a pre-floor basis.
     let whole = store
         .freeze_account_realm_window(&request(20), &sign)
         .await
@@ -4203,12 +4126,8 @@ async fn account_window_starts_joined_member_at_its_join_commit() {
             .collect::<Vec<_>>()
     );
     assert!(!whole.window.limited && whole.window.complete);
-    assert_eq!(whole.window.preview_only, Some(true));
-    assert!(whole.window.window_start_basis.is_none());
     assert_eq!(whole.window.next_position, head_position + 1);
 
-    // `/head` at the current head, then one more Commit: a one-row window
-    // names that snapshot as its exact anchor.
     let at_head = store
         .issue_realm_state_snapshot_for_account(&realm.realm_id, &bob_account, &issuer, &sign)
         .await
@@ -4219,32 +4138,14 @@ async fn account_window_starts_joined_member_at_its_join_commit() {
         .await
         .unwrap()
         .unwrap();
-    assert!(bootstrapped.committed_events.is_empty());
-    assert_eq!(bootstrapped.window.preview_only, None);
-    assert_eq!(bootstrapped.window.next_position, head_position + 1);
-    let bootstrap_basis = bootstrapped.window.window_start_basis.unwrap();
-    assert_eq!(bootstrap_basis.anchor_position, head_position);
-    assert_ne!(bootstrap_basis.snapshot_ref, at_head.snapshot_id);
-    let basis_original = store
-        .issued_realm_state_snapshot(
-            &realm.realm_id,
-            &bob_account,
-            &bootstrap_basis.snapshot_ref,
-            &issuer,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    assert_eq!(positions(&bootstrapped), vec![(head_position, true)]);
+    assert!(bootstrapped.window.limited && bootstrapped.window.complete);
     assert_eq!(
-        basis_original.purpose,
-        arkret_wire::RealmSnapshotPurpose::StreamHistory
+        bootstrapped.current_state_entries,
+        at_head.current_state_entries
     );
     assert_eq!(
-        basis_original.history_basis.as_ref().unwrap().account_id,
-        bob_account
-    );
-    assert_eq!(
-        basis_original.visible_stream_heads,
+        bootstrapped.current_stream_heads,
         at_head.visible_stream_heads
     );
 
@@ -4265,14 +4166,17 @@ async fn account_window_starts_joined_member_at_its_join_commit() {
         .unwrap();
     assert_eq!(positions(&backed), vec![(head_position + 1, true)]);
     assert!(backed.window.limited);
-    assert_eq!(backed.window.preview_only, None);
-    let basis = backed.window.window_start_basis.clone().unwrap();
-    assert_eq!(basis.anchor_position, head_position);
     assert_eq!(
-        basis.anchor_commit_ref,
-        realm.bob_message.authority_commit.commit.commit_id
+        backed.window.head_commit_ref,
+        founder_reply.authority_commit.commit.commit_id
     );
-    assert_eq!(basis.snapshot_ref, bootstrap_basis.snapshot_ref);
+    assert_eq!(
+        backed.committed_events[0]
+            .commit()
+            .previous_commit_ref
+            .as_ref(),
+        Some(&realm.bob_message.authority_commit.commit.commit_id)
+    );
     assert_eq!(
         at_head.retention_and_history_floor.stream_floors[0].oldest_position,
         join_position
@@ -4386,12 +4290,13 @@ async fn peer_scan_serves_joined_and_departed_member_intervals_case() {
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = sourced(next_request(
         &strand.authority_commit,
-        arkret_wire::EventKind::RealmDefaultStrandSet,
+        arkret_wire::EventKind::RealmSettingsUpdate,
         &founder(),
-        serde_json::json!({
-            "strand_id": strand_id,
-            "expected_default_strand_id": null,
-        }),
+        ordinary_realm::settings_update(
+            &unit.transactions[2],
+            "default_strand_id",
+            serde_json::json!(strand_id),
+        ),
         at,
     ));
     let default = heap_future(|| ordinary_realm::source_request(&pool, default)).await;
@@ -4618,9 +4523,9 @@ async fn member_station_anchor_case() {
             &governance_pool,
             sourced(next_request(
                 last,
-                arkret_wire::EventKind::RealmFreeze,
+                arkret_wire::EventKind::RealmLifecycleSet,
                 &founder(),
-                serde_json::json!({}),
+                serde_json::json!({"expected_commit_id":null,"archived":false,"frozen":true}),
                 at,
             )),
         )
@@ -4632,9 +4537,9 @@ async fn member_station_anchor_case() {
             &governance_pool,
             sourced(next_request(
                 &freeze.authority_commit,
-                arkret_wire::EventKind::RealmUnfreeze,
+                arkret_wire::EventKind::RealmLifecycleSet,
                 &founder(),
-                serde_json::json!({}),
+                serde_json::json!({"expected_commit_id":freeze.authority_commit.commit.commit_id,"archived":false,"frozen":false}),
                 at,
             )),
         )
@@ -4670,12 +4575,13 @@ async fn member_station_anchor_case() {
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = sourced(next_request(
         &strand.authority_commit,
-        arkret_wire::EventKind::RealmDefaultStrandSet,
+        arkret_wire::EventKind::RealmSettingsUpdate,
         &founder(),
-        serde_json::json!({
-            "strand_id": strand_id,
-            "expected_default_strand_id": null,
-        }),
+        ordinary_realm::settings_update(
+            &unit.transactions[2],
+            "default_strand_id",
+            serde_json::json!(strand_id),
+        ),
         at,
     ));
     let default = ordinary_realm::source_request(&governance_pool, default).await;
@@ -5368,12 +5274,7 @@ fn recipient_claim_source(
         claim_id: delivery.keypackage_claim_ref.to_string(),
         keypackage_ref,
         actor_id: delivery.recipient_actor_id.clone(),
-        principal_id: delivery
-            .recipient_actor_id
-            .as_account_id()
-            .unwrap()
-            .principal_id
-            .clone(),
+        principal_id: delivery.recipient_actor_id.signing_principal_id().cloned(),
         device_id: Some(match &delivery.recipient_endpoint {
             arkret_wire::EndpointId::Device { device_id } => device_id.clone(),
             _ => unreachable!("fixture uses a device"),

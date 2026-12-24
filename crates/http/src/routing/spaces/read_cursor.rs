@@ -271,7 +271,6 @@ mod tests {
             audience: None,
             proof_purpose: None,
             signature: Some(arkret_canonical::base64url_encode([0u8; 64])),
-            jws: None,
         });
         event
     }

@@ -27,7 +27,7 @@ pub trait HandoffPort: Send + Sync {
         handoff: &RealmAuthorityHandoff,
         final_stream_heads: &[CommitStreamHead],
         snapshot: &RealmStateSnapshot,
-        management: &arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest,
+        management: &arkret_models_kernel::authority_commit::PrivateHandoffManifest,
     ) -> PersistenceResult<()>;
 
     async fn install_handoff(

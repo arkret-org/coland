@@ -937,7 +937,6 @@ fn registration_outcome(
             audience: None,
             proof_purpose: None,
             signature: Some("A".repeat(86)),
-            jws: None,
         },
     };
     receipt.registration_receipt_id = receipt
@@ -1256,7 +1255,6 @@ impl ContractCommitStream {
             },
             event,
             producer_signer_fact: None,
-            content_backup_source: None,
             mls_state: None,
             welcomes: Vec::new(),
             recipient_queue_capacity: 0,
@@ -1331,7 +1329,6 @@ fn canonical_wire_event_record(
         domain: None,
         audience: None,
         proof_purpose: None,
-        jws: None,
         signature: Some(arkret_wire::test_support::structural_only_event_signature(
             &event_digest,
         )),
@@ -1580,7 +1577,6 @@ pub async fn assert_applet_formal_commit_transaction_contract(
                 event: event.clone(),
                 commit,
                 producer_signer_fact: fact,
-                content_backup_source: None,
                 mls_state: None,
                 welcomes: vec![],
                 recipient_queue_capacity: 0,
@@ -3682,7 +3678,6 @@ fn account_status_fixture_proof(
         audience: None,
         proof_purpose: None,
         signature: Some(arkret_canonical::base64url_encode([0_u8; 64])),
-        jws: None,
     }
 }
 

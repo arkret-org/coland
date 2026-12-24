@@ -1,7 +1,7 @@
 use super::{
-    AuthorityCommitTransaction, BackupSeriesEraseProgressRecord, PersistenceError,
+    AuthorityCommitTransaction, PersistenceError,
     PersistenceResult, RecoveryPolicyRecord, RecoverySessionRecord, SecurityTransactionRecord,
-    SecurityTransactionStepAttemptRecord, SecurityTransactionStepOutcomeRecord, async_trait,
+    async_trait,
 };
 
 /// The complete terminal recovery unit admitted under one PCR stream-head and
@@ -18,242 +18,22 @@ pub struct RecoveryUnitCommitWrite {
     pub queued_at: arkret_canonical::Timestamp,
 }
 
-/// One accepted SecurityRotation revoke proposal. The command result belongs
-/// to a later worker decision; this write may only publish a pending proposal.
 #[derive(Clone, Debug)]
-pub struct RevokeProposalCommitWrite {
-    pub transaction: SecurityTransactionRecord,
+pub struct SeriesEraseWrite {
+    pub account: arkret_wire::AccountId,
+    pub device: arkret_wire::DeviceId,
+    pub series: arkret_wire::BackupSeriesId,
+    pub request: arkret_wire::RequestId,
+    pub digest: String,
+}
+
+/// AA signature verified at authenticated self ingress. The PCR writer
+/// rechecks the bound device generation, target, event and time under lock.
+#[derive(Clone, Debug)]
+pub struct DeviceRevokeWrite {
+    pub approval: arkret_wire::DeviceRevokeApproval,
     pub commit: AuthorityCommitTransaction,
     pub queued_at: arkret_canonical::Timestamp,
-}
-
-/// One immutable worker decision for the exact accepted revoke proposal.
-/// Accepted carries the first durable step outcome; rejected terminates the
-/// transaction without any accepted step.
-#[derive(Clone, Debug)]
-pub struct RevokeCommandTerminalWrite {
-    pub transaction: SecurityTransactionRecord,
-    pub step_outcome: Option<SecurityTransactionStepOutcomeRecord>,
-}
-
-impl RevokeCommandTerminalWrite {
-    pub fn validate(&self) -> PersistenceResult<()> {
-        use arkret_models_crypto::{
-            SecurityRotationRevokeCommandDecision, SecurityTransactionStep,
-            SecurityTransactionTerminalOutcome,
-        };
-
-        let resource = self.transaction.rotation()?;
-        resource
-            .validate_structural()
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        let outcome = resource.revoke_command_outcome.as_ref().ok_or_else(|| {
-            PersistenceError::SchemaViolation("revoke command outcome is missing".to_owned())
-        })?;
-        match outcome.outcome {
-            SecurityRotationRevokeCommandDecision::Accepted => {
-                let step = self.step_outcome.as_ref().ok_or_else(|| {
-                    PersistenceError::SchemaViolation(
-                        "accepted revoke requires its durable step outcome".to_owned(),
-                    )
-                })?;
-                if step.transaction_id != resource.transaction_id.as_str()
-                    || step.step != SecurityTransactionStep::Revoke
-                    || step.response
-                        != serde_json::to_value(resource)
-                            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
-                    || resource.accepted_steps.is_empty()
-                {
-                    return Err(PersistenceError::SchemaViolation(
-                        "accepted revoke step differs from prepared unit or terminal resource"
-                            .to_owned(),
-                    ));
-                }
-            }
-            SecurityRotationRevokeCommandDecision::Rejected => {
-                if self.step_outcome.is_some()
-                    || !resource.accepted_steps.is_empty()
-                    || !matches!(
-                        resource.terminal_outcome,
-                        Some(
-                            SecurityTransactionTerminalOutcome::Aborted { .. }
-                                | SecurityTransactionTerminalOutcome::Expired { .. }
-                        )
-                    )
-                {
-                    return Err(PersistenceError::SchemaViolation(
-                        "rejected revoke must atomically abort or expire without accepted step"
-                            .to_owned(),
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-impl RevokeProposalCommitWrite {
-    pub fn validate(&self) -> PersistenceResult<()> {
-        let resource = self.transaction.rotation()?;
-        resource
-            .validate_structural()
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        let plan = &resource.prepared_plan;
-        let proposal = resource.revoke_proposal.as_ref().ok_or_else(|| {
-            PersistenceError::SchemaViolation("revoke proposal binding is missing".to_owned())
-        })?;
-        if resource.revoke_command_outcome.is_some()
-            || resource.terminal_outcome.is_some()
-            || !resource.accepted_steps.is_empty()
-            || plan.revoke_unit.request.event != self.commit.event
-            || proposal.proposal_event_id != self.commit.event.event_id
-            || proposal.covering_commit_id != self.commit.commit.commit_id
-            || self.commit.event.actor_id
-                != arkret_wire::ActorId::account(resource.account_id.clone())
-            || self.commit.event.kind != arkret_wire::EventKind::DeviceRevoke
-        {
-            return Err(PersistenceError::SchemaViolation(
-                "revoke proposal unit differs from its prepared Event or covering Commit"
-                    .to_owned(),
-            ));
-        }
-        let suite = arkret_canonical::canonical::digest_suite(
-            self.commit.event.event_id.digest_suite_code().as_str(),
-        )
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        self.commit
-            .event
-            .verify_event_id_matches_content_with_digest_suite(suite)
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        self.commit
-            .validate()
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))
-    }
-}
-
-/// SecurityRotation `upload_new_material`: every planned replacement envelope
-/// of the prepared `new_backup_envelopes` and `accepted_steps[1]` become
-/// visible in one durable write. The unit re-derives the envelopes from the
-/// frozen plan; the caller supplies no bytes of its own.
-#[derive(Clone, Debug)]
-pub struct RotationUploadCommitWrite {
-    pub transaction: SecurityTransactionRecord,
-    pub step_outcome: SecurityTransactionStepOutcomeRecord,
-}
-
-/// SecurityRotation `switch_authoritative_pointer`: the prepared
-/// `ak.key_backup.active_series` Event, the Station-signed covering Commit,
-/// the typed pointer and `accepted_steps[2]` become visible in one durable
-/// write through the registered same-cut pointer unit.
-#[derive(Clone, Debug)]
-pub struct RotationPointerSwitchWrite {
-    pub transaction: SecurityTransactionRecord,
-    pub step_outcome: SecurityTransactionStepOutcomeRecord,
-    pub commit: AuthorityCommitTransaction,
-    pub queued_at: arkret_canonical::Timestamp,
-}
-
-/// A verified AA approval bound to one immutable registration and one
-/// exact paused prefix. Only the Station can authorize the actual window.
-#[derive(Clone, Debug)]
-pub struct RotationContinuationWrite {
-    pub transaction: SecurityTransactionRecord,
-    pub request: arkret_models_crypto::SecurityTransactionContinueRequestBody,
-}
-fn single_backup_rotation(
-    plan: &arkret_models_crypto::SecurityRotationPlan,
-) -> PersistenceResult<&arkret_models_crypto::BackupRotationPlan> {
-    match plan.backup_rotations.as_slice() {
-        [rotation] => Ok(rotation),
-        _ => Err(PersistenceError::SchemaViolation(
-            "security rotation plan must carry exactly one secret_storage rotation".to_owned(),
-        )),
-    }
-}
-
-/// Shared shape of a worker step outcome: it appends exactly `step` at
-/// `index`, is acceptored by the Station and is stored
-/// with the resulting resource as its first response.
-fn validate_worker_step_outcome(
-    transaction: &SecurityTransactionRecord,
-    step_outcome: &SecurityTransactionStepOutcomeRecord,
-    step: arkret_models_crypto::SecurityTransactionStep,
-    index: usize,
-) -> PersistenceResult<()> {
-    let resource = transaction.rotation()?;
-    let accepted = resource.accepted_steps.get(index);
-    if resource.accepted_steps.len() != index + 1
-        || resource.terminal_outcome.is_some()
-        || resource
-            .step_order()
-            .ok()
-            .and_then(|order| order.get(index).copied())
-            != Some(step)
-        || step_outcome.step != step
-        || step_outcome.transaction_id != resource.transaction_id.as_str()
-        || step_outcome.canonical_request != transaction.canonical_request
-        || step_outcome.participant_outcome.is_some()
-        || step_outcome.response
-            != serde_json::to_value(resource)
-                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
-        || accepted.is_none_or(|accepted| {
-            !matches!(
-                accepted.acceptor,
-                arkret_models_crypto::SecurityTransactionAcceptor::Principal { ref principal_id }
-                    if *principal_id == resource.account_id.station_id
-            )
-        })
-    {
-        return Err(PersistenceError::SchemaViolation(format!(
-            "rotation {step:?} outcome differs from its durable result or resource"
-        )));
-    }
-    Ok(())
-}
-
-impl RotationUploadCommitWrite {
-    pub fn validate(&self) -> PersistenceResult<()> {
-        let resource = self.transaction.rotation()?;
-        resource
-            .validate_structural()
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        validate_worker_step_outcome(
-            &self.transaction,
-            &self.step_outcome,
-            arkret_models_crypto::SecurityTransactionStep::UploadNewMaterial,
-            1,
-        )
-    }
-}
-
-impl RotationPointerSwitchWrite {
-    pub fn validate(&self) -> PersistenceResult<()> {
-        let resource = self.transaction.rotation()?;
-        resource
-            .validate_structural()
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        let plan = &resource.prepared_plan;
-        let rotation = single_backup_rotation(plan)?;
-        if rotation.active_series_unit.request.event != self.commit.event
-            || self.commit.event.event_id != rotation.binding.active_series_event_id
-            || self.commit.event.kind != arkret_wire::EventKind::KeyBackupActiveSeries
-            || self.commit.event.actor_id
-                != arkret_wire::ActorId::account(resource.account_id.clone())
-        {
-            return Err(PersistenceError::SchemaViolation(
-                "rotation switch differs from its prepared active-series Event".to_owned(),
-            ));
-        }
-        self.commit
-            .validate()
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        validate_worker_step_outcome(
-            &self.transaction,
-            &self.step_outcome,
-            arkret_models_crypto::SecurityTransactionStep::SwitchAuthoritativePointer,
-            2,
-        )
-    }
 }
 
 impl RecoveryUnitCommitWrite {
@@ -266,13 +46,7 @@ impl RecoveryUnitCommitWrite {
             serde_json::from_slice(&self.transaction.canonical_request).map_err(|e| {
                 PersistenceError::SchemaViolation(format!("invalid single Recovery request: {e}"))
             })?;
-        let arkret_models_crypto::SecurityTransactionCreateRequestBody::Recovery(request) =
-            &request
-        else {
-            return Err(PersistenceError::SchemaViolation(
-                "Recovery unit contains another request branch".into(),
-            ));
-        };
+        let arkret_models_crypto::SecurityTransactionCreateRequestBody::Recovery(request) = &request;
         completion
             .validate_for_request(request)
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
@@ -609,15 +383,10 @@ pub trait SecurityTransactionStore: Send + Sync {
         &self,
         _reader: &crate::HumanPcrHistoryReader,
     ) -> PersistenceResult<arkret_wire::RecoveryCompletionAttestation>;
-    async fn commit_revoke_command_terminal(
+    async fn erase_superseded_series(&self, write: SeriesEraseWrite) -> PersistenceResult<()>;
+    async fn commit_device_revoke(
         &self,
-        write: RevokeCommandTerminalWrite,
-    ) -> PersistenceResult<SecurityTransactionRecord>;
-    /// Commits the exact prepared revoke Event/StreamCommit, immutable proposal
-    /// dot and transaction binding in one PCR authority transaction.
-    async fn commit_revoke_proposal(
-        &self,
-        write: RevokeProposalCommitWrite,
+        write: DeviceRevokeWrite,
     ) -> PersistenceResult<arkret_wire::StreamCommit>;
     /// Atomically queues and commits the ordered PCR recovery Event pair and
     /// installs the immutable completed Recovery resource. An error leaves zero accepted Event,
@@ -626,85 +395,11 @@ pub trait SecurityTransactionStore: Send + Sync {
         &self,
         write: RecoveryUnitCommitWrite,
     ) -> PersistenceResult<SecurityTransactionRecord>;
-    /// Persists the canonical request and initial resource atomically.
-    ///
-    /// Rotation-only preparation. Recovery must use the indivisible unit.
-    async fn create(
-        &self,
-        record: SecurityTransactionRecord,
-    ) -> PersistenceResult<SecurityTransactionRecord>;
     async fn get(
         &self,
         transaction_id: &str,
     ) -> PersistenceResult<Option<SecurityTransactionRecord>>;
-    async fn update(&self, record: SecurityTransactionRecord) -> PersistenceResult<()>;
-    /// Live SecurityRotation transactions whose next step is one the durable
-    /// rotation worker owns (`revoke`, `upload_new_material`,
-    /// `switch_authoritative_pointer`, `erase_old_material`), oldest first. The list carries no
-    /// authority; every transition rechecks its own preconditions.
-    async fn rotations_awaiting_worker(&self, limit: u32) -> PersistenceResult<Vec<String>>;
-    /// Stores the planned replacement envelopes, re-verified against the
-    /// authorizing device at the confirmed PCR cut, and accepts
-    /// `upload_new_material` in one PostgreSQL transaction.
-    async fn commit_rotation_upload(
-        &self,
-        write: RotationUploadCommitWrite,
-    ) -> PersistenceResult<SecurityTransactionRecord>;
-    /// Admits the prepared active-series Event through the same-cut pointer
-    /// unit and accepts `switch_authoritative_pointer` in one PostgreSQL
-    /// transaction.
-    async fn commit_rotation_pointer_switch(
-        &self,
-        write: RotationPointerSwitchWrite,
-    ) -> PersistenceResult<SecurityTransactionRecord>;
-    /// Renew the window against the locked durable prefix.
-    async fn commit_rotation_continuation(
-        &self,
-        write: RotationContinuationWrite,
-    ) -> PersistenceResult<SecurityTransactionRecord>;
-    async fn step_outcome(
-        &self,
-        transaction_id: &str,
-        step: arkret_models_crypto::SecurityTransactionStep,
-    ) -> PersistenceResult<Option<SecurityTransactionStepOutcomeRecord>>;
-    async fn step_attempt(
-        &self,
-        transaction_id: &str,
-        step: arkret_models_crypto::SecurityTransactionStep,
-    ) -> PersistenceResult<Option<SecurityTransactionStepAttemptRecord>>;
-    /// Durably fixes the first canonical request bytes before a participant
-    /// side effect. Identical retries return the first attempt; different
-    /// bytes conflict.
-    async fn begin_step(
-        &self,
-        attempt: SecurityTransactionStepAttemptRecord,
-    ) -> PersistenceResult<SecurityTransactionStepAttemptRecord>;
-    /// Atomically appends exactly one accepted step, persists its first
-    /// response, and advances the authoritative resource. A byte-identical
-    /// replay returns the stored outcome; different bytes conflict.
-    async fn accept_step(
-        &self,
-        record: SecurityTransactionRecord,
-        outcome: SecurityTransactionStepOutcomeRecord,
-    ) -> PersistenceResult<SecurityTransactionStepOutcomeRecord>;
-    async fn backup_erase_progress(
-        &self,
-        transaction_id: &str,
-    ) -> PersistenceResult<Option<BackupSeriesEraseProgressRecord>>;
-    /// Fixes the first complete erase request and its initial all-remaining
-    /// progress before the first object deletion.
-    async fn begin_backup_erase(
-        &self,
-        progress: BackupSeriesEraseProgressRecord,
-    ) -> PersistenceResult<BackupSeriesEraseProgressRecord>;
-    /// Persists a monotonic progress snapshot. Implementations must serialize
-    /// concurrent updates for the same transaction.
-    async fn update_backup_erase(
-        &self,
-        progress: BackupSeriesEraseProgressRecord,
-    ) -> PersistenceResult<BackupSeriesEraseProgressRecord>;
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum SecurityTransactionFirstWriteDecision {
@@ -729,167 +424,6 @@ pub fn classify_security_transaction_first_write(
                 .to_owned(),
         )),
     }
-}
-
-#[doc(hidden)]
-pub fn validate_backup_erase_progress_initial(
-    progress: &BackupSeriesEraseProgressRecord,
-) -> PersistenceResult<()> {
-    if progress.transaction_id.is_empty() || progress.canonical_request.is_empty() {
-        return Err(PersistenceError::SchemaViolation(
-            "backup erase progress requires a transaction and request".to_owned(),
-        ));
-    }
-    let request: crate::BackupSeriesEraseWorkerRequest =
-        serde_json::from_slice(&progress.canonical_request)
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let canonical_request = arkret_canonical::canonical_json_bytes(&request)
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    if progress.canonical_request != canonical_request {
-        return Err(PersistenceError::SchemaViolation(
-            "backup erase progress request must use canonical JSON".to_owned(),
-        ));
-    }
-    if progress.transaction_id != request.transaction_id.as_str() {
-        return Err(PersistenceError::SchemaViolation(
-            "backup erase progress transaction differs from its canonical request".to_owned(),
-        ));
-    }
-    progress.outcome.validate_for_request(&request)?;
-    Ok(())
-}
-
-#[doc(hidden)]
-pub fn validate_backup_erase_progress_update(
-    existing: &BackupSeriesEraseProgressRecord,
-    proposed: &BackupSeriesEraseProgressRecord,
-) -> PersistenceResult<()> {
-    if existing.transaction_id != proposed.transaction_id
-        || existing.canonical_request != proposed.canonical_request
-    {
-        return Err(PersistenceError::Conflict(
-            "backup erase progress changed its immutable request".to_owned(),
-        ));
-    }
-    validate_backup_erase_progress_initial(proposed)?;
-    validate_backup_erase_progress_initial(existing)?;
-    let previous = &existing.outcome.series_records[0];
-    let next = &proposed.outcome.series_records[0];
-    if existing.outcome.status == crate::BackupSeriesEraseStatus::Complete
-        && proposed.outcome != existing.outcome
-    {
-        return Err(PersistenceError::Conflict(
-            "completed backup erase progress cannot change".to_owned(),
-        ));
-    }
-    if !previous
-        .erased_backups
-        .iter()
-        .all(|object| next.erased_backups.contains(object))
-        || !next
-            .remaining_backups
-            .iter()
-            .all(|object| previous.remaining_backups.contains(object))
-    {
-        return Err(PersistenceError::Conflict(
-            "backup erase progress cannot restore erased material".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-#[doc(hidden)]
-pub fn validate_security_transaction_update(
-    existing: &SecurityTransactionRecord,
-    proposed: &SecurityTransactionRecord,
-) -> PersistenceResult<()> {
-    let current = existing.rotation()?;
-    let next = proposed.rotation()?;
-    if existing.canonical_request != proposed.canonical_request
-        || current.transaction_id != next.transaction_id
-        || current.kind != next.kind
-        || current.account_id != next.account_id
-        || current.authorizing_device_id != next.authorizing_device_id
-        || current.expires_at != next.expires_at
-        || current.created_at != next.created_at
-        || current.request_digest != next.request_digest
-        || current.prepared_plan != next.prepared_plan
-        || current.prepared_plan_digest != next.prepared_plan_digest
-    {
-        return Err(PersistenceError::Conflict(
-            "security transaction immutable request, identity, or plan changed".to_owned(),
-        ));
-    }
-    if current == next {
-        return Ok(());
-    }
-    if current.terminal_outcome.is_some() {
-        return Err(PersistenceError::Conflict(
-            "terminal security transaction cannot change".to_owned(),
-        ));
-    }
-    if current.revoke_proposal != next.revoke_proposal
-        || (current.revoke_command_outcome.is_some()
-            && current.revoke_command_outcome != next.revoke_command_outcome)
-    {
-        return Err(PersistenceError::Conflict(
-            "security rotation revoke proposal requires its Event/Commit unit and command result is immutable".to_owned(),
-        ));
-    }
-    if next.accepted_steps.len() < current.accepted_steps.len()
-        || next.accepted_steps.len() > current.accepted_steps.len() + 1
-        || !next
-            .accepted_steps
-            .starts_with(current.accepted_steps.as_slice())
-    {
-        return Err(PersistenceError::Conflict(
-            "security transaction accepted steps must advance by at most one immutable step"
-                .to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-#[doc(hidden)]
-pub fn validate_security_transaction_step_accept(
-    existing: &SecurityTransactionRecord,
-    proposed: &SecurityTransactionRecord,
-    attempt: &SecurityTransactionStepAttemptRecord,
-    outcome: &SecurityTransactionStepOutcomeRecord,
-) -> PersistenceResult<()> {
-    proposed
-        .resource
-        .validate_structural()
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let transaction_id = proposed.resource.transaction_id().as_str();
-    if attempt.transaction_id != transaction_id
-        || outcome.transaction_id != transaction_id
-        || attempt.step != outcome.step
-    {
-        return Err(PersistenceError::SchemaViolation(
-            "security transaction step records belong to different transactions or steps"
-                .to_owned(),
-        ));
-    }
-    if attempt.canonical_request != outcome.canonical_request {
-        return Err(PersistenceError::Conflict(format!(
-            "security transaction step {:?} outcome changed the durable request bytes",
-            outcome.step
-        )));
-    }
-    validate_security_transaction_update(existing, proposed)?;
-    if proposed.rotation()?.accepted_steps.len() != existing.rotation()?.accepted_steps.len() + 1
-        || existing
-            .rotation()?
-            .next_required_step()
-            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
-            != Some(outcome.step)
-    {
-        return Err(PersistenceError::SchemaViolation(
-            "accepted step outcome must match the single appended transaction step".to_owned(),
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

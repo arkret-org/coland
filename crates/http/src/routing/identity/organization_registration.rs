@@ -242,7 +242,7 @@ async fn parse_registration_body<T: DeserializeOwned>(req: &mut Request) -> Resu
                 && serde_json::from_value::<OrganizationRegistrationScope>(scope.clone()).is_err()
             {
                 return Err(crate::app_error!(
-                    UnsupportedOrganizationRegistrationScope,
+                    Unsupported,
                     "organization registration scope is unsupported",
                 ));
             }
@@ -253,7 +253,7 @@ async fn parse_registration_body<T: DeserializeOwned>(req: &mut Request) -> Resu
 }
 
 fn indistinguishable_not_found() -> AppError {
-    crate::app_error!(DidNotFound, "organization registration was not found",)
+    crate::app_error!(NotFound, "organization registration was not found",)
 }
 
 fn map_error(error: OrganizationRegistrationError) -> AppError {
@@ -264,22 +264,22 @@ fn map_error(error: OrganizationRegistrationError) -> AppError {
         }
         OrganizationRegistrationErrorCode::DidNotFound => indistinguishable_not_found(),
         OrganizationRegistrationErrorCode::ChallengeInvalid => {
-            crate::app_error!(OrganizationRegistrationChallengeInvalid, detail)
+            crate::app_error!(InvalidRequest, detail)
         }
         OrganizationRegistrationErrorCode::ControlProofInvalid => {
-            crate::app_error!(OrganizationRegistrationControlProofInvalid, detail,)
+            crate::app_error!(SignatureInvalid, detail,)
         }
         OrganizationRegistrationErrorCode::QuorumNotMet => {
-            crate::app_error!(OrganizationRegistrationQuorumNotMet, detail)
+            crate::app_error!(InvalidRequest, detail)
         }
         OrganizationRegistrationErrorCode::ScopeUnsupported => {
-            crate::app_error!(UnsupportedOrganizationRegistrationScope, detail)
+            crate::app_error!(Unsupported, detail)
         }
         OrganizationRegistrationErrorCode::Revoked => {
-            crate::app_error!(OrganizationRegistrationRevoked, detail)
+            crate::app_error!(FailedPrecondition, detail)
         }
         OrganizationRegistrationErrorCode::Stale => {
-            crate::app_error!(OrganizationRegistrationStale, detail)
+            crate::app_error!(FailedPrecondition, detail)
         }
         OrganizationRegistrationErrorCode::Internal => AppError::internal(detail),
     }

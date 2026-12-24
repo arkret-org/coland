@@ -19,8 +19,8 @@ const DEADLINES: &str = "
         WHERE a.service_id=$1
       AND NOT EXISTS(SELECT 1 FROM realm_bootstrap_current_states lifecycle WHERE lifecycle.realm_id=a.realm_id
         AND (lifecycle.state_family='realm_tombstone'
-            OR lifecycle.state_family='realm_archive' AND lifecycle.value->>'archived'='true'
-            OR lifecycle.state_family='realm_freeze' AND lifecycle.value->>'frozen'='true'))
+            OR lifecycle.state_family='realm_lifecycle' AND lifecycle.value->>'archived'='true'
+            OR lifecycle.state_family='realm_lifecycle' AND lifecycle.value->>'frozen'='true'))
       AND NOT EXISTS(SELECT 1 FROM stream_commits change_commit
         JOIN canonical_events change_event ON change_event.pk=change_commit.event_pk
         WHERE change_commit.realm_id=a.realm_id AND change_commit.governance_generation=a.generation

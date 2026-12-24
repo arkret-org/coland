@@ -872,7 +872,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         "principal_resolution_events",
         "pcr_device_generation_current_states",
         "pcr_device_authorization_current_states",
-        "pcr_device_revocation_proposals",
+        "pcr_device_revocations",
         "actor_profile_current_states",
         "actor_profile_result_versions",
         "consent_current_states",
@@ -894,7 +894,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
     tables["canonical_events"] = serde_json::json!([{"envelope":f.unit.transactions[0].event}]);
     let archive = serde_json::json!({"format":"postgres-native-v1","holder_account_id":account,"realm_id":tail.require_realm_id().expect("Realm commit").clone(),"tables":tables});
     let bytes = arkret_canonical::canonical_json_bytes(&archive).unwrap();
-    let manifest = arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest {
+    let manifest = arkret_models_kernel::authority_commit::PrivateHandoffManifest {
         realm_id: tail.require_realm_id().expect("Realm commit").clone(),
         governance_generation: 0,
         final_stream_heads_digest: arkret_wire::Hash::new(
@@ -937,7 +937,7 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         "format":"realm-management-postgres-v1","realm_id":tail.require_realm_id().expect("Realm commit").clone(),"tables":{}
     }))
     .unwrap();
-    let management = arkret_models_kernel::authority_commit::ManagementPrivateHandoffManifest {
+    let management = arkret_models_kernel::authority_commit::PrivateHandoffManifest {
         realm_id: tail
             .require_realm_id()
             .expect("Realm commit")

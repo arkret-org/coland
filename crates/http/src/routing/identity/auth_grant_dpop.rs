@@ -1269,7 +1269,9 @@ pub(crate) mod tests {
 
     use super::*;
 
-    async fn read_mock_http_request(stream: &mut tokio::net::TcpStream) -> (Vec<u8>, Vec<u8>) {
+    pub(in crate::routing::identity) async fn read_mock_http_request(
+        stream: &mut tokio::net::TcpStream,
+    ) -> (Vec<u8>, Vec<u8>) {
         let mut request = Vec::new();
         let mut content_length = None;
         let mut header_end = None;

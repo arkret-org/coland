@@ -125,8 +125,3 @@ workspace = true
 [[test]]
 name = "development_boundary"
 required-features = ["test-support"]
-
-[[test]]
-name = "authority_forward_producer_evidence"
-path = "../server/tests/authority_forward_producer_evidence.rs"
-required-features = ["test-support", "conformance-harness"]

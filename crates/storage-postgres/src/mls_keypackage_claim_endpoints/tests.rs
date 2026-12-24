@@ -126,7 +126,7 @@ fn fixture() -> (
         claim_id: claim_id.to_string(),
         keypackage_ref: package.keypackage_ref.to_string(),
         actor_id: ActorId::account(account.clone()),
-        principal_id: account.principal_id,
+        principal_id: Some(account.principal_id),
         device_id: Some(device),
         agent_id: None,
         agent_verification_method: None,

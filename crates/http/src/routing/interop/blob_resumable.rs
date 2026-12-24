@@ -288,14 +288,23 @@ async fn request_owner(
         .require_private_account_owner(account)
         .await
     {
-        let diagnostic=error.conflict_code().map(|code|code.as_str())
-            .filter(|code|arkret_wire::error_codes::problem_projection(code).is_some())
+        let diagnostic = error
+            .conflict_code()
+            .map(|code| code.as_str())
+            .filter(|code| arkret_wire::error_codes::problem_projection(code).is_some())
             .unwrap_or(arkret_wire::ErrorCode::INTERNAL_ERROR);
-        let problem=arkret_wire::Problem::from_code(diagnostic,error.to_string());
-        let status=if problem.error_code()==Some(arkret_wire::ErrorCode::AccountStateBlocked){
-            arkret_wire::ErrorCode::AccountStateBlocked.http_status_in(arkret_wire::ErrorStatusContext::ProtectedResource)
-        } else {problem.status};
-        crate::error::render_problem_envelope(res,StatusCode::from_u16(status).expect("registered HTTP status"),problem.with_status(status));
+        let problem = arkret_wire::Problem::from_code(diagnostic, error.to_string());
+        let status = if problem.error_code() == Some(arkret_wire::ErrorCode::AccountStateBlocked) {
+            arkret_wire::ErrorCode::AccountStateBlocked
+                .http_status_in(arkret_wire::ErrorStatusContext::ProtectedResource)
+        } else {
+            problem.status
+        };
+        crate::error::render_problem_envelope(
+            res,
+            StatusCode::from_u16(status).expect("registered HTTP status"),
+            problem,
+        );
         return None;
     }
     // This reuses the existing original-credential/current-native verifier.

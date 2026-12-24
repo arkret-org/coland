@@ -1562,18 +1562,15 @@ async fn native_stream_scan(
             {
                 unavailable()
             } else {
-                crate::error::AppError::new(
-                    ErrorCode::TemporarilyUnavailable,
-                    "stream read is unavailable",
-                )
+                crate::app_error!(TemporarilyUnavailable, "stream read is unavailable",)
             }
         })?;
     let outcome = match result {
         coland_storage::AccountStreamScan::Page(outcome) => outcome,
         coland_storage::AccountStreamScan::NotAuthorized => return Err(unavailable()),
         coland_storage::AccountStreamScan::Unproved(_) => {
-            return Err(crate::error::AppError::new(
-                ErrorCode::TemporarilyUnavailable,
+            return Err(crate::app_error!(
+                TemporarilyUnavailable,
                 "the caller's readable interval cannot be proved at this cut",
             ));
         }

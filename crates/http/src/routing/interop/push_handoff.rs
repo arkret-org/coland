@@ -31,6 +31,8 @@ use crate::state::AppState;
 const GATEWAY_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const REVOKE_RETRY_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const REVOKE_RETRY_BATCH_LIMIT: usize = 64;
+const EXPIRY_MAX_PAGES: usize = 16;
+const EXPIRY_PASS_BUDGET: Duration = Duration::from_millis(250);
 
 pub(super) struct PublicPushRegistration<'a> {
     pub account_id: AccountId,
@@ -310,41 +312,79 @@ where
     Ok(confirmed)
 }
 
+// One in-flight page at a time. Check the budget between transactions, never
+// cancel a committed prefix just because a slow page used the remaining time.
+async fn sweep_expiry_pages<F, Fut>(
+    cursor: &mut Option<PushRegistrationHandoffExpiryCursor>,
+    mut fetch: F,
+) where
+    F: FnMut(Option<PushRegistrationHandoffExpiryCursor>) -> Fut,
+    Fut: Future<
+        Output = coland_services::ServiceResult<coland_storage::PushRegistrationHandoffExpiryPage>,
+    >,
+{
+    let start = tokio::time::Instant::now();
+    for _ in 0..EXPIRY_MAX_PAGES {
+        let Ok(page) = fetch(cursor.clone()).await else {
+            tracing::warn!(
+                worker = "public_push_revoke_retry",
+                stage = "expire_public_push_registrations",
+                "public Push Gateway expiry sweep could not load its bounded page"
+            );
+            break;
+        };
+        *cursor = page.next_cursor;
+        if page.failed > 0 {
+            tracing::warn!(
+                worker = "public_push_revoke_retry",
+                stage = "expire_public_push_registrations",
+                scanned = page.scanned,
+                expired = page.expired.len(),
+                failed = page.failed,
+                "public Push Gateway expiry sweep completed with isolated failures"
+            );
+        }
+        tracing::debug!(
+            worker = "public_push_revoke_retry",
+            stage = "expire_public_push_registrations",
+            scanned = page.scanned,
+            expired = page.expired.len(),
+            failed = page.failed,
+            wrapped = cursor.is_none(),
+            elapsed_ms = start.elapsed().as_millis(),
+            "public Push Gateway expiry page completed"
+        );
+        if cursor.is_none() || start.elapsed() >= EXPIRY_PASS_BUDGET {
+            break;
+        }
+        tokio::task::yield_now().await;
+        if start.elapsed() >= EXPIRY_PASS_BUDGET {
+            break;
+        }
+    }
+}
+
 async fn retry_awaiting_revocations_once(
     state: &AppState,
     expiry_cursor: &mut Option<PushRegistrationHandoffExpiryCursor>,
     revoke_cursor: &mut Option<PushRegistrationHandoffRetryCursor>,
 ) -> Result<coland_services::push_handoff::RevokeRetryReport, AppError> {
     let source_station_id = state.service_core_id();
-    match state
-        .push_handoffs()
-        .expire_public_push_registrations(
-            &source_station_id,
-            arkret_canonical::Timestamp::now(),
-            expiry_cursor.as_ref(),
-            REVOKE_RETRY_BATCH_LIMIT,
-        )
-        .await
-    {
-        Ok(page) => {
-            *expiry_cursor = page.next_cursor;
-            if page.failed > 0 {
-                tracing::warn!(
-                    worker = "public_push_revoke_retry",
-                    stage = "expire_public_push_registrations",
-                    scanned = page.scanned,
-                    expired = page.expired.len(),
-                    failed = page.failed,
-                    "public Push Gateway expiry sweep completed with isolated failures"
-                );
-            }
+    sweep_expiry_pages(expiry_cursor, |after| {
+        let source_station_id = source_station_id.clone();
+        async move {
+            state
+                .push_handoffs()
+                .expire_public_push_registrations(
+                    &source_station_id,
+                    Timestamp::now(),
+                    after.as_ref(),
+                    REVOKE_RETRY_BATCH_LIMIT,
+                )
+                .await
         }
-        Err(_) => tracing::warn!(
-            worker = "public_push_revoke_retry",
-            stage = "expire_public_push_registrations",
-            "public Push Gateway expiry sweep could not load its bounded page"
-        ),
-    }
+    })
+    .await;
     retry_revoked_handoff_page(
         revoke_cursor,
         REVOKE_RETRY_BATCH_LIMIT,
@@ -1000,6 +1040,57 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn expiry_sweep_yields_at_page_and_time_budgets_and_resumes_after_failures() {
+        let mut cursor = None;
+        let now = Timestamp::now();
+        let mut pages = 0;
+        sweep_expiry_pages(&mut cursor, |after| {
+            assert_eq!(
+                after.map(|c| c.registration_id),
+                (pages > 0).then(|| pages.to_string())
+            );
+            pages += 1;
+            std::future::ready(Ok(coland_storage::PushRegistrationHandoffExpiryPage {
+                scanned: REVOKE_RETRY_BATCH_LIMIT,
+                next_cursor: Some(PushRegistrationHandoffExpiryCursor {
+                    created_through: now,
+                    created_at: now,
+                    registration_id: pages.to_string(),
+                }),
+                ..Default::default()
+            }))
+        })
+        .await;
+        assert_eq!(pages, EXPIRY_MAX_PAGES);
+        let saved = cursor.clone();
+        sweep_expiry_pages(&mut cursor, |_| async {
+            Err(coland_services::ServiceError::Database("offline".into()))
+        })
+        .await;
+        assert_eq!(cursor, saved);
+
+        let mut calls = 0;
+        sweep_expiry_pages(&mut cursor, |after| {
+            calls += 1;
+            async move {
+                tokio::time::advance(EXPIRY_PASS_BUDGET).await;
+                Ok(coland_storage::PushRegistrationHandoffExpiryPage {
+                    next_cursor: after,
+                    ..Default::default()
+                })
+            }
+        })
+        .await;
+        assert_eq!(calls, 1);
+        sweep_expiry_pages(&mut cursor, |after| {
+            assert_eq!(after, saved);
+            std::future::ready(Ok(Default::default()))
+        })
+        .await;
+        assert!(cursor.is_none());
+    }
 
     fn device_authorization(
         source: &DidCoreId,

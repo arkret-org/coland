@@ -64,7 +64,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         claim_id: claim_id.to_string(),
         keypackage_ref,
         actor_id: ActorId::account(actor.clone()),
-        principal_id: actor.principal_id.clone(),
+        principal_id: Some(actor.principal_id.clone()),
         device_id: None,
         agent_id: Some(actor.principal_id.clone()),
         agent_verification_method: Some(method),

@@ -173,19 +173,98 @@ fn device_pairing_not_found() -> AppError {
 mod tests {
     use super::*;
 
-    #[test]
-    fn public_handoff_handlers_have_no_local_pairing_store_access() {
-        let source = include_str!("device_pairing_open.rs");
-        let production = source
-            .split("#[cfg(test)]")
-            .next()
-            .expect("production source precedes tests");
-        assert!(!production.contains(".stage("));
-        assert!(production.contains(".resolve(state, &body, authenticated_account_id)"));
-        assert!(production.contains(".status(state, &body)"));
-        assert!(!production.contains(".device_pairings()"));
-        assert!(!production.contains("DevicePairingState"));
-        assert!(!production.contains("DevicePairingRecord"));
+    #[tokio::test]
+    async fn open_pairing_reads_forward_only_the_valid_body_and_do_not_cache_authority_state() {
+        use salvo::test::{ResponseExt as _, TestClient};
+        use serde_json::json;
+        use tokio::io::AsyncWriteExt as _;
+
+        use crate::routing::identity::auth_grant_dpop::tests::read_mock_http_request;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = crate::config::AppConfig::test_default();
+        config.development_mode = true;
+        config.seed_demo_data = false;
+        config.account_authority_url = Some(format!("http://{}", listener.local_addr().unwrap()));
+        config.register_test_internal_authority_channel("pairing-test");
+        let service = salvo::Service::new(
+            open_router().hoop(salvo::affix_state::inject(AppState::new(config, None))),
+        );
+        let resolve = json!({"pairing_token": "A".repeat(32)});
+        let status = json!({
+            "device_pairing_request_id": "device_pairing_request:01999999-0000-7000-8000-00000000feed",
+            "pairing_code": "ABCD2345",
+        });
+        // The same status key must call the authority on every read, even after a
+        // success. A backend failure must not replay a cached success.
+        let expected = [
+            ("resolutions", resolve.clone(), "404 Not Found", "{}"),
+            (
+                "status-queries",
+                status.clone(),
+                "200 OK",
+                r#"{"state":"expired"}"#,
+            ),
+            (
+                "status-queries",
+                status.clone(),
+                "503 Service Unavailable",
+                "{}",
+            ),
+        ];
+        let authority = tokio::spawn(async move {
+            for (operation, body, code, answer) in expected {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (headers, request) = read_mock_http_request(&mut stream).await;
+                let headers = String::from_utf8(headers).unwrap();
+                assert!(headers.starts_with(&format!(
+                    "POST /_coauth/internal/device-pairing/{operation} HTTP/"
+                )));
+                assert!(
+                    headers
+                        .lines()
+                        .any(|h| h.eq_ignore_ascii_case("authorization: Bearer pairing-test"))
+                );
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&request).unwrap(),
+                    body
+                );
+                let response = format!(
+                    "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let response = TestClient::post("http://server/device-pairings/resolve")
+            .json(&json!({"pairing_token":"short"}))
+            .send(&service)
+            .await;
+        assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
+        let response = TestClient::post("http://server/device-pairings/resolve")
+            .json(&resolve)
+            .send(&service)
+            .await;
+        assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
+        let mut response = TestClient::post("http://server/device-pairings/status")
+            .json(&status)
+            .send(&service)
+            .await;
+        assert_eq!(response.status_code, Some(StatusCode::OK));
+        assert_eq!(
+            response.take_json::<serde_json::Value>().await.unwrap(),
+            json!({"state":"expired"})
+        );
+        let response = TestClient::post("http://server/device-pairings/status")
+            .json(&status)
+            .send(&service)
+            .await;
+        assert_eq!(response.status_code, Some(StatusCode::SERVICE_UNAVAILABLE));
+        tokio::time::timeout(std::time::Duration::from_secs(5), authority)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[test]

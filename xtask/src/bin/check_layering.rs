@@ -279,6 +279,19 @@ fn check_sources(root: &std::path::Path, path: &std::path::Path, errors: &mut Ve
         return;
     }
     let source = std::fs::read_to_string(path).unwrap();
+    if root.ends_with("crates/services") && path.starts_with(root.join("src")) {
+        match syn::parse_file(&source) {
+            Ok(file) => {
+                for marker in exposed_transport_markers(&file.items) {
+                    errors.push(format!(
+                        "{} exposes transport marker {marker}",
+                        path.display()
+                    ));
+                }
+            }
+            Err(error) => errors.push(format!("{}: {error}", path.display())),
+        }
+    }
     for (line, raw) in source.lines().enumerate() {
         let declaration = raw.trim_start();
         if !(declaration.starts_with("#[path") || declaration.starts_with("include!(")) {
@@ -298,5 +311,123 @@ fn check_sources(root: &std::path::Path, path: &std::path::Path, errors: &mut Ve
                 line + 1
             ));
         }
+    }
+}
+
+// The package graph rejects adapter dependencies. Inspect public declarations
+// separately so internal durable cursors may still use private serde codecs.
+fn exposed_transport_markers(items: &[syn::Item]) -> BTreeSet<String> {
+    use syn::Item;
+    use syn::Visibility::Public;
+    use syn::punctuated::Punctuated;
+    use syn::visit::Visit;
+
+    #[derive(Default)]
+    struct Surface(BTreeSet<String>);
+    impl<'ast> Visit<'ast> for Surface {
+        fn visit_path(&mut self, path: &'ast syn::Path) {
+            for segment in &path.segments {
+                let name = segment.ident.to_string();
+                if matches!(
+                    name.as_str(),
+                    "salvo"
+                        | "salvo_oapi"
+                        | "Extractible"
+                        | "ToSchema"
+                        | "Serialize"
+                        | "Deserialize"
+                ) {
+                    self.0.insert(name);
+                }
+            }
+            syn::visit::visit_path(self, path);
+        }
+
+        fn visit_meta_list(&mut self, list: &'ast syn::MetaList) {
+            if (list.path.is_ident("derive") || list.path.is_ident("cfg_attr"))
+                && let Ok(items) =
+                    list.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+            {
+                for item in &items {
+                    self.visit_meta(item);
+                }
+            }
+        }
+
+        fn visit_field(&mut self, field: &'ast syn::Field) {
+            if matches!(field.vis, Public(_)) {
+                self.visit_type(&field.ty);
+            }
+        }
+
+        fn visit_variant(&mut self, variant: &'ast syn::Variant) {
+            for field in &variant.fields {
+                self.visit_type(&field.ty);
+            }
+        }
+
+        fn visit_block(&mut self, _: &'ast syn::Block) {}
+    }
+
+    let mut surface = Surface::default();
+    for item in items {
+        match item {
+            Item::Mod(module) => {
+                if let Some((_, nested)) = &module.content {
+                    surface.0.extend(exposed_transport_markers(nested));
+                }
+            }
+            Item::Struct(v) if matches!(v.vis, Public(_)) => surface.visit_item_struct(v),
+            Item::Enum(v) if matches!(v.vis, Public(_)) => surface.visit_item_enum(v),
+            Item::Type(v) if matches!(v.vis, Public(_)) => surface.visit_item_type(v),
+            Item::Fn(v) if matches!(v.vis, Public(_)) => surface.visit_signature(&v.sig),
+            Item::Trait(v) if matches!(v.vis, Public(_)) => surface.visit_item_trait(v),
+            Item::Impl(v) => {
+                for method in &v.items {
+                    if let syn::ImplItem::Fn(f) = method
+                        && matches!(f.vis, Public(_))
+                    {
+                        surface.visit_signature(&f.sig);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    surface.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_boundary_inspects_public_declarations_and_ignores_comments_and_private_payloads() {
+        let file = syn::parse_file(
+            r#"
+            // salvo::ToSchema Serialize Deserialize
+            #[derive(serde::Serialize)]
+            struct Cursor;
+            pub fn load() { let _ = "Extractible"; }
+        "#,
+        )
+        .unwrap();
+        assert!(exposed_transport_markers(&file.items).is_empty());
+        let file = syn::parse_file(
+            r#"
+            pub mod added {
+                #[derive(serde::Serialize)]
+                #[cfg_attr(feature = "openapi", derive(ToSchema))]
+                pub struct Output;
+                pub fn read(req: &salvo::Request) {}
+                pub trait Port { fn load<T: serde::Deserialize<'static>>(&self); }
+            }
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            exposed_transport_markers(&file.items),
+            BTreeSet::from(["Serialize", "ToSchema", "salvo", "Deserialize"].map(String::from))
+        );
     }
 }

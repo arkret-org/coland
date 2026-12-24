@@ -131,9 +131,7 @@ impl ServiceError {
     pub fn protocol(code: arkret_wire::ErrorCode, detail: impl std::fmt::Display) -> Self {
         match code {
             arkret_wire::ErrorCode::SchemaViolation => Self::SchemaViolation(detail.to_string()),
-            arkret_wire::ErrorCode::Unsupported => {
-                Self::UnsupportedEventKind(detail.to_string())
-            }
+            arkret_wire::ErrorCode::Unsupported => Self::UnsupportedEventKind(detail.to_string()),
             code => Self::Conflict(format!("{}: {detail}", code.as_str())),
         }
     }
@@ -166,36 +164,3 @@ impl From<coland_storage::PersistenceError> for ServiceError {
 }
 
 pub type ServiceResult<T> = Result<T, ServiceError>;
-
-#[cfg(test)]
-mod boundary_tests {
-    #[test]
-    fn public_use_case_types_stay_transport_agnostic() {
-        for source in [
-            include_str!("delivery.rs"),
-            include_str!("authorization.rs"),
-            include_str!("events.rs"),
-            include_str!("federation.rs"),
-            include_str!("governance.rs"),
-            include_str!("hydration.rs"),
-            include_str!("identity.rs"),
-            include_str!("jobs.rs"),
-            include_str!("projection.rs"),
-            include_str!("runtime_guards.rs"),
-            include_str!("sync.rs"),
-        ] {
-            for forbidden in [
-                "salvo::",
-                "Extractible",
-                "ToSchema",
-                "Serialize",
-                "Deserialize",
-            ] {
-                assert!(
-                    !source.contains(forbidden),
-                    "application use-case source contains transport marker {forbidden}"
-                );
-            }
-        }
-    }
-}

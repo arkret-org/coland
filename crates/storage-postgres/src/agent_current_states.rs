@@ -446,21 +446,34 @@ mod tests {
     }
 
     #[test]
-    fn agent_key_replacement_removes_only_named_authorize_dot() {
+    fn agent_key_current_identifies_all_active_dots_but_not_revocations() {
         let old_event =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x11; 32]);
         let other_event =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x22; 32]);
-        let mut entries = vec![
-            json!({"tag_id":format!("{}:1",old_event),"value":{"verification_method":"did:web:agent.example#old"}}),
-            json!({"tag_id":format!("{}:1",other_event),"value":{"verification_method":"did:web:agent.example#other"}}),
-            json!({"tag_id":format!("{}:1",arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[0x33;32])),"value":{"revoked_by":"did:web:controller.example"}}),
-        ];
-        assert!(remove_authorization(&mut entries, &old_event));
-        assert_eq!(entries.len(), 2);
-        assert_eq!(active_event_id(&entries[0]), Some(other_event.as_str()));
-        assert!(active_event_id(&entries[1]).is_none());
-        assert!(!remove_authorization(&mut entries, &old_event));
+        let revoke_event =
+            arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x33; 32]);
+        let revocation = json!({
+            "tag_id": format!("{revoke_event}:1"),
+            "value": {"revoked_by": "ak:did_core:web:controller.example"},
+        });
+        let entries = authorization_entries(json!({"authorizations": [
+            {"tag_id":format!("{old_event}:1"),"value":{"verification_method":"did:web:agent.example#old"}},
+            revocation,
+            {"tag_id":format!("{other_event}:1"),"value":{"verification_method":"did:web:agent.example#other"}},
+        ]}))
+        .unwrap();
+        // Rotation supersedes every active dot. A retained revoke dot must
+        // never count as a live authorization on a subsequent revoke.
+        assert_eq!(
+            entries
+                .iter()
+                .filter_map(active_event_id)
+                .collect::<Vec<_>>(),
+            [old_event.as_str(), other_event.as_str()]
+        );
+        assert_eq!(entries[1], revocation);
+        assert_eq!(active_event_id(&entries[1]), None);
     }
 
     #[test]

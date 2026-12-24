@@ -3282,6 +3282,10 @@ CREATE INDEX push_hard_logout_journal_pending_idx
     ON public.push_hard_logout_journal (grant_token_digest)
     WHERE auth_side_confirmed = TRUE AND completed_at IS NULL;
 
+CREATE INDEX push_registration_handoff_active_sweep_idx
+    ON public.push_registration_handoff_intents (source_station_id, created_at, registration_id)
+    WHERE desired_state = 'active';
+
 CREATE INDEX push_registration_handoff_retry_idx
     ON public.push_registration_handoff_intents (source_station_id, updated_at, registration_id)
     WHERE status = 'awaiting_receipt';

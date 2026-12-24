@@ -15,6 +15,7 @@ path = "src/bin/check_layering.rs"
 
 [dependencies]
 serde_json.workspace = true
+syn = { version = "2", features = ["full", "visit"] }
 
 [lints]
 workspace = true

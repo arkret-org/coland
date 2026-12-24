@@ -35,24 +35,24 @@ pub(crate) fn map_persistence_error(error: PersistenceError) -> AppError {
             }
             if let Some(rest) = message.strip_prefix("duplicate_conflict:") {
                 let detail = rest.trim();
-                let mut err = AppError::new(ErrorCode::DuplicateConflict, detail);
+                let mut err = crate::app_error!(DuplicateConflict, detail);
                 if detail.starts_with("agent_request_already_approved:") {
                     err = err.with_reason_code(ReasonCode::AGENT_REQUEST_ALREADY_APPROVED);
                 }
                 err
             } else if let Some(rest) = message.strip_prefix("failed_precondition:") {
                 let detail = rest.trim();
-                let mut err = AppError::new(ErrorCode::FailedPrecondition, detail);
+                let mut err = crate::app_error!(FailedPrecondition, detail);
                 if detail.starts_with("agent_request_terminal_closed:") {
                     err = err.with_reason_code(ReasonCode::AGENT_REQUEST_TERMINAL_CLOSED);
                 }
                 err
             } else if let Some(rest) = message.strip_prefix("temporarily_unavailable:") {
-                AppError::new(ErrorCode::TemporarilyUnavailable, rest.trim())
+                crate::app_error!(TemporarilyUnavailable, rest.trim())
             } else if let Some(rest) = message.strip_prefix("dependency_missing:") {
-                AppError::new(ErrorCode::StreamResyncRequired, rest.trim())
+                crate::app_error!(StreamResyncRequired, rest.trim())
             } else if let Some(rest) = message.strip_prefix("cas_conflict:") {
-                AppError::new(ErrorCode::CasConflict, rest.trim())
+                crate::app_error!(CasConflict, rest.trim())
             } else {
                 AppError::conflict(message)
             }
@@ -89,14 +89,14 @@ pub(crate) async fn verify_home_request_attestation_at_station(
         super::evidence::fetch_service_resolution(state, &attestation.home_station_id, None)
             .await
             .map_err(|_| {
-                AppError::new(
-                    ErrorCode::TemporarilyUnavailable,
+                crate::app_error!(
+                    TemporarilyUnavailable,
                     "home Station DID resolution is unavailable",
                 )
             })?;
     history
         .validate_shape(&attestation.home_station_id, now)
-        .map_err(|e| AppError::new(ErrorCode::SignatureInvalid, e.to_string()))?;
+        .map_err(|e| crate::app_error!(SignatureInvalid, e.to_string()))?;
     if !matches!(
         history.method_history_evidence,
         arkret_models_identity::ResolutionMethodHistoryEvidence::DidWebDocument { .. }
@@ -106,7 +106,7 @@ pub(crate) async fn verify_home_request_attestation_at_station(
             &attestation.home_station_id,
             now,
         )
-        .map_err(|e| AppError::new(ErrorCode::SignatureInvalid, e.to_string()))?;
+        .map_err(|e| crate::app_error!(SignatureInvalid, e.to_string()))?;
     }
     let document = &history.normalized_did_document;
     arkret_identity::validate_verification_method_relationship(
@@ -115,12 +115,12 @@ pub(crate) async fn verify_home_request_attestation_at_station(
         &document.id,
         arkret_identity::DidVerificationRelationship::AssertionMethod,
     )
-    .map_err(|e| AppError::new(ErrorCode::SignatureInvalid, e.to_string()))?;
+    .map_err(|e| crate::app_error!(SignatureInvalid, e.to_string()))?;
     let verifying_key = arkret_identity::jws::resolve_ed25519_pubkey_from_document(
         document,
         attestation.verification_method.as_str(),
     )
-    .map_err(|e| AppError::new(ErrorCode::SignatureInvalid, e.to_string()))?;
+    .map_err(|e| crate::app_error!(SignatureInvalid, e.to_string()))?;
     let key_material = arkret_signatures::PublicKeyMaterial::Ed25519Raw {
         bytes: verifying_key.to_bytes().to_vec(),
     };
@@ -131,7 +131,7 @@ pub(crate) async fn verify_home_request_attestation_at_station(
         &attestation.verification_method,
         &key_material,
     )
-    .map_err(|e| AppError::new(ErrorCode::SignatureInvalid, e.to_string()))
+    .map_err(|e| crate::app_error!(SignatureInvalid, e.to_string()))
 }
 
 /// Verify and stage `submission.request_attestation` before `ak.agent.action_approve`
@@ -444,8 +444,8 @@ fn validate_returned_decision(
             if request_event_id != &attestation.request_event_id
                 || *committed_at > attestation.request_expires_at
             {
-                return Err(AppError::new(
-                    ErrorCode::FailedPrecondition,
+                return Err(crate::app_error!(
+                    FailedPrecondition,
                     "governance Station returned an invalid Approved decision for this request",
                 ));
             }
@@ -458,8 +458,8 @@ fn validate_returned_decision(
             if request_event_id != &attestation.request_event_id
                 || *committed_at <= attestation.request_expires_at
             {
-                return Err(AppError::new(
-                    ErrorCode::FailedPrecondition,
+                return Err(crate::app_error!(
+                    FailedPrecondition,
                     "governance Station returned an invalid ClosedExpired decision before request expiry",
                 ));
             }
@@ -551,8 +551,8 @@ pub(super) async fn settle_self_agent_action_request(
     };
 
     if local_row.workflow_state == "rejected" {
-        return Err(AppError::new(
-            ErrorCode::FailedPrecondition,
+        return Err(crate::app_error!(
+            FailedPrecondition,
             "Agent action request was privately rejected",
         ));
     }

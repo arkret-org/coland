@@ -47,6 +47,9 @@ pub struct PushRegistrationHandoffRetryCursor {
 /// head after reaching the end so the failed row remains observable.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PushRegistrationHandoffExpiryCursor {
+    /// Freeze the admission horizon for this pass so new registrations cannot
+    /// keep the scan from returning to a conflicting or newly expired prefix.
+    pub created_through: Timestamp,
     pub created_at: Timestamp,
     pub registration_id: String,
 }

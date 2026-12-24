@@ -1761,18 +1761,19 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         let page_limit = limit.min(1_000);
         let limit = i64::try_from(page_limit).map_err(PersistenceError::database)?;
         let mut conn = pg_conn(&self.pool).await?;
+        let created_through = after.map_or(now, |cursor| cursor.created_through);
         let query = if after.is_some() {
             format!(
                 "SELECT {HANDOFF_COLUMNS} FROM push_registration_handoff_intents \
                  WHERE source_station_id=$1 AND desired_state='active' \
-                   AND (created_at > $2 OR (created_at = $2 AND registration_id > $3)) \
-                 ORDER BY created_at, registration_id LIMIT $4"
+                   AND (created_at, registration_id) > ($2, $3) AND created_at <= $4 \
+                 ORDER BY created_at, registration_id LIMIT $5"
             )
         } else {
             format!(
                 "SELECT {HANDOFF_COLUMNS} FROM push_registration_handoff_intents \
                  WHERE source_station_id=$1 AND desired_state='active' \
-                 ORDER BY created_at, registration_id LIMIT $2"
+                   AND created_at <= $2 ORDER BY created_at, registration_id LIMIT $3"
             )
         };
         let rows = if let Some(after) = after {
@@ -1780,6 +1781,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 .bind::<Text, _>(source_station_id)
                 .bind::<Timestamptz, _>(after.created_at)
                 .bind::<Text, _>(&after.registration_id)
+                .bind::<Timestamptz, _>(created_through)
                 .bind::<BigInt, _>(limit)
                 .load::<HandoffIntentRow>(&mut *conn)
                 .await
@@ -1787,6 +1789,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         } else {
             sql_query(query)
                 .bind::<Text, _>(source_station_id)
+                .bind::<Timestamptz, _>(created_through)
                 .bind::<BigInt, _>(limit)
                 .load::<HandoffIntentRow>(&mut *conn)
                 .await
@@ -1796,6 +1799,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
 
         let next_cursor = if rows.len() == page_limit {
             rows.last().map(|row| PushRegistrationHandoffExpiryCursor {
+                created_through,
                 created_at: row.created_at,
                 registration_id: row.registration_id.clone(),
             })
@@ -4432,8 +4436,35 @@ mod tests {
         assert_eq!(first.expired.len(), 63);
         let cursor = first.next_cursor.expect("a full page advances its cursor");
 
+        assert_eq!(cursor.created_through, expiry);
+
+        // Admit another active row between pages. The next pass should pick
+        // it up, but this sweep must wrap even under continuous insertions.
+        let later = expiry + jiff::SignedDuration::from_secs(1);
+        let new_request = active_request_expiring_at(
+            "registration_0000000000000041",
+            &source.founding_device_id,
+            "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
+            "provider-token",
+            later + jiff::SignedDuration::from_secs(1),
+        );
+        let mut new_route = requests[0].1.clone();
+        new_route.push_route_id = "expiry-route-new".to_owned();
+        store
+            .ensure_desired_intent(
+                &station_id,
+                &new_route,
+                &authorization,
+                &client_input_digest('e'),
+                &new_request,
+                None,
+                later,
+            )
+            .await
+            .unwrap();
+        let next_now = later + jiff::SignedDuration::from_secs(2);
         let second = store
-            .expire_public_push_registrations(&station_id, expiry, Some(&cursor), 64)
+            .expire_public_push_registrations(&station_id, next_now, Some(&cursor), 64)
             .await
             .unwrap();
         assert_eq!(second.scanned, 1);
@@ -4442,6 +4473,19 @@ mod tests {
         assert_eq!(
             second.expired[0].registration_id,
             requests[64].0.registration_id().clone()
+        );
+        assert!(second.next_cursor.is_none());
+        let wrapped = store
+            .expire_public_push_registrations(&station_id, next_now, None, 64)
+            .await
+            .unwrap();
+        assert_eq!(
+            (wrapped.scanned, wrapped.failed, wrapped.expired.len()),
+            (2, 1, 1)
+        );
+        assert_eq!(
+            &wrapped.expired[0].registration_id,
+            new_request.registration_id()
         );
         assert_eq!(
             store

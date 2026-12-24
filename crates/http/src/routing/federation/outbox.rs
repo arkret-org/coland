@@ -487,6 +487,36 @@ pub(crate) async fn signed_peer_request(
     .await
 }
 
+/// Bind the exact disclosure to both the resolved Station route and its response identity.
+pub(crate) async fn scan_exact_response(
+    state: &AppState,
+    peer_id: &str,
+    body: &[u8],
+) -> Result<Vec<u8>, String> {
+    let target = super::resolved_peer_target(state, peer_id, "station", false).await?;
+    let (response, _, headers) = signed_peer_exchange_to_target(
+        state,
+        peer_id,
+        &target,
+        "/_arkret/peer/current-state/exact",
+        body,
+        None,
+        2 * 1024 * 1024,
+    )
+    .await?;
+    if response.status != 200 || !matches_scan_source(&headers, peer_id) {
+        return Err("revision_unavailable".to_owned());
+    }
+    Ok(response.body)
+}
+
+fn matches_scan_source(headers: &reqwest::header::HeaderMap, peer_id: &str) -> bool {
+    let values = headers.get_all("source-service-id");
+    let mut sources = values.iter();
+    sources.next().and_then(|value| value.to_str().ok()) == Some(peer_id)
+        && sources.next().is_none()
+}
+
 pub(crate) async fn signed_peer_command(
     state: &AppState,
     peer_id: &str,
@@ -2572,6 +2602,19 @@ fn is_retryable_status(status: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_exact_requires_one_current_governor_source() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        let governor = "ak:did_core:web:g1.example";
+        assert!(!matches_scan_source(&headers, governor));
+        headers.insert("source-service-id", "ak:did_core:web:g0.example".parse().unwrap());
+        assert!(!matches_scan_source(&headers, governor));
+        headers.insert("source-service-id", governor.parse().unwrap());
+        assert!(matches_scan_source(&headers, governor));
+        headers.append("source-service-id", governor.parse().unwrap());
+        assert!(!matches_scan_source(&headers, governor));
+    }
 
     #[test]
     fn transport_backoff_doubles_caps_at_one_hour_and_carries_jitter() {

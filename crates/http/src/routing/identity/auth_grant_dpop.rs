@@ -2420,6 +2420,7 @@ pub(crate) mod tests {
         let device_id = DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000001").unwrap();
         SessionGrantValidationMetadata {
             metadata: arkret_models_identity::SessionGrantMetadata {
+                principal_control_realm_id: None,
                 id: SessionGrantId::new("ak:session_grant:0196419b-0000-7000-8000-000000000001")
                     .unwrap(),
                 issuer_id: station.clone(),

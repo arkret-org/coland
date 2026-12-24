@@ -588,6 +588,12 @@ pub(super) async fn peer_exact_current_state(req: &mut Request, depot: &Depot, r
     match result {
         Ok(SelfExactCurrentRead::Answer(outcome)) => {
             no_store(res);
+            if res
+                .add_header("source-service-id", state.service_id().as_str(), true)
+                .is_err()
+            {
+                return not_found(res);
+            }
             res.render(Json(outcome));
         }
         Ok(SelfExactCurrentRead::NotFound) => not_found(res),

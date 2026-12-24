@@ -77,6 +77,9 @@ impl AuthArgs {
     ) -> Result<SessionRecord, AppError> {
         match authenticated_session_inner(state, req).await {
             Ok(session) => Ok(session),
+            Err((salvo::http::StatusCode::CONFLICT, "recovery_evidence_unbound", message)) => {
+                Err(AppError::conflict(message).with_rejection_code("recovery_evidence_unbound"))
+            }
             Err((_status, code, message)) => {
                 let typed = coland_http::error::ErrorCode::from_wire(code);
                 let mut error = AppError::from_rejection(

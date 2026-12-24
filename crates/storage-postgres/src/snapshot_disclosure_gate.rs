@@ -2061,6 +2061,7 @@ fn disclose_proved_rows(
         })
         .collect::<std::collections::BTreeMap<_, _>>();
     let mut private_applet_policies = std::collections::BTreeSet::new();
+    let mut agent_policies = std::collections::BTreeSet::new();
     let mut mimi_binding_scopes = std::collections::BTreeMap::new();
     let inline_messages = material
         .current_state_entries
@@ -2225,6 +2226,20 @@ fn disclose_proved_rows(
                         ));
                     }
                     private_applet_policies.insert(policy_id.clone());
+                } else if value.get("policy_kind").and_then(serde_json::Value::as_str)
+                    == Some("agent")
+                {
+                    agent_policies.insert(policy_id.clone());
+                }
+                // Check the source before disclosure removes private Applet rows.
+                if private_applet_policies.len()
+                    > arkret_wire::RealmStateSnapshot::MANAGEMENT_POLICY_SLOTS
+                    || agent_policies.len()
+                        > arkret_wire::RealmStateSnapshot::MANAGEMENT_POLICY_SLOTS
+                {
+                    return Err(rejected(
+                        "management Policy family exceeds permanent slot limit",
+                    ));
                 }
                 Some(source_stream_ref.clone())
             }

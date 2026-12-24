@@ -548,6 +548,11 @@ async fn read_management_policy_domains_at_cut(
         }
         current.insert(row.policy_id.clone(), row);
     }
+    if ids.len() > arkret_wire::RealmStateSnapshot::MANAGEMENT_POLICY_SLOTS {
+        return Err(refused(
+            "Management Policy family exceeds permanent slot limit",
+        ));
+    }
     let mut policies = Vec::new();
     for id in ids {
         let chain = management_chain(
@@ -809,6 +814,7 @@ pub(crate) async fn read_management_policy_exact_in_connection(
     let Some(kind) = management_kind else {
         return Ok(ManagementPolicyCurrentRead::NotFound);
     };
+    read_management_policy_domains_at_cut(conn, realm, false, &kind, None, None).await?;
     let chain = management_chain(&history, realm, &kind)?;
     let leaf = chain
         .last()
@@ -1021,11 +1027,6 @@ async fn check_policy_cas_in_connection(
         .last()
         .map(|row| policy_revision(row).map(|r| r.commit_id))
         .transpose()?;
-    if payload.expected_commit_id.as_ref() != Some(&revision) {
-        return Err(refused(
-            "Management Policy expected_commit_id differs from current",
-        ));
-    }
     // The Realm authorization lock is already held. Count distinct validated
     // current ids across scopes, not revisions or individual review rules.
     if current.is_none()
@@ -1033,10 +1034,15 @@ async fn check_policy_cas_in_connection(
         && read_management_policy_domains_at_cut(conn, &event_realm_id, false, &kind, None, None)
             .await?
             .len()
-            >= 6
+            >= arkret_wire::RealmStateSnapshot::MANAGEMENT_POLICY_SLOTS
     {
         return Err(PersistenceError::Conflict(
             coland_storage::ConflictCode::StateEntryLimitExceeded.to_string(),
+        ));
+    }
+    if payload.expected_commit_id.as_ref() != Some(&revision) {
+        return Err(refused(
+            "Management Policy expected_commit_id differs from current",
         ));
     }
     Ok(())
@@ -1605,6 +1611,21 @@ async fn commit_in_connection_inner(
             let payload: PolicySetStatePayload = payload(event)?;
             payload.validate().map_err(schema)?;
             let value = serde_json::to_value(&payload.value).map_err(schema)?;
+            if context == PolicyWriteContext::AcceptedReplica
+                && payload.expected_commit_id.is_some()
+            {
+                crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &event_realm_id)
+                    .await?;
+                let full = sql_query("SELECT (COUNT(*) >= $4) AS present FROM policy_current_states WHERE realm_id=$1 AND value->>'policy_kind'=$2 AND policy_id<>$3")
+                    .bind::<Text,_>(event_realm_id.as_str())
+                    .bind::<Text,_>(value["policy_kind"].as_str().ok_or_else(|| refused("missing policy family"))?)
+                    .bind::<Text,_>(payload.policy_id.as_str())
+                    .bind::<BigInt,_>(arkret_wire::RealmStateSnapshot::MANAGEMENT_POLICY_SLOTS as i64)
+                    .get_result::<Present>(&mut *conn).await.map_err(PersistenceError::database)?.present;
+                if full {
+                    return Err(refused("Replicated Policy exceeds permanent slot limit"));
+                }
+            }
             let count = if context == PolicyWriteContext::Admission
                 && let Some(expected) = &payload.expected_commit_id
             {
@@ -1873,15 +1894,30 @@ mod scoped_current_tests {
             error.conflict_code(),
             Some(coland_storage::ConflictCode::StateEntryLimitExceeded)
         );
-        accepted(
-            &mut conn,
-            &policy(Some(&head), "6"),
-            scope,
-            7,
-            Some(&head),
-            89,
-        )
-        .await;
+        // Replay also has to reject an extra slot even though it skips admission CAS.
+        assert!(
+            commit_replica_in_connection(&mut conn, &event, &commit)
+                .await
+                .is_err()
+        );
+        let mut replacement = json!(policy(Some(&head), "6"));
+        replacement["value"]["rules"][0]["effect"] = json!("allow");
+        replacement["value"]["expires_at"] = json!("2026-10-13T00:00:00.000Z");
+        let replacement: PolicySetStatePayload = serde_json::from_value(replacement).unwrap();
+        let updated = accepted(&mut conn, &replacement, scope.clone(), 7, Some(&head), 89).await;
+        let commit = basis(&event, 8, Some(&updated), 90);
+        let error = check_policy_cas_in_connection(&mut conn, &event, &commit, &seventh)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.conflict_code(),
+            Some(coland_storage::ConflictCode::StateEntryLimitExceeded)
+        );
+        let mut applet = json!(seventh);
+        applet["value"]["policy_kind"] = json!("applet");
+        applet["value"]["rules"] = json!([{"rule_id":"baseline","kind":"applet","effect":"allow","applet_target":{"kind":"all"},"applet_operations":["join"]}]);
+        let applet: PolicySetStatePayload = serde_json::from_value(applet).unwrap();
+        accepted(&mut conn, &applet, scope, 8, Some(&updated), 91).await;
         assert_eq!(
             read_scoped_agent_management_policies_in_connection(&mut conn, &realm())
                 .await

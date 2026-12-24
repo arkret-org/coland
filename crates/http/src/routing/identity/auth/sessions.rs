@@ -335,6 +335,26 @@ async fn enforce_recovery_session_grant_operation(
             "recovery session grant scope omits this operation",
         ));
     }
+    let authority = state
+        .principal_directory()
+        .principal_resolution_by_account_id(&grant.account_id)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "PCR authority unavailable",
+            )
+        })?;
+    if authority.as_ref().is_none_or(|record| {
+        Some(&record.pcr_realm_id) != grant.principal_control_realm_id.as_ref()
+    }) {
+        return Err((
+            StatusCode::CONFLICT,
+            "recovery_evidence_unbound",
+            "recovery grant does not bind the Account PCR",
+        ));
+    }
     let pre_proof = matches!(
         operation,
         arkret_wire::ServiceOperationId::SELF_RECOVERY_POLICY_RESOURCE_GET_V1
@@ -364,7 +384,8 @@ async fn enforce_recovery_session_grant_operation(
     // A lost create response can be read back only through the original
     // grant. submit_recovery_unit checks exact canonical bytes before replay.
     let completed_replay = recovery.state == coland_storage::RecoverySessionLifecycle::Completed
-        && operation == arkret_wire::ServiceOperationId::SELF_SECURITY_TRANSACTION_COMMAND_CREATE_V1;
+        && operation
+            == arkret_wire::ServiceOperationId::SELF_SECURITY_TRANSACTION_COMMAND_CREATE_V1;
     if (!completed_replay && recovery.state != coland_storage::RecoverySessionLifecycle::Verified)
         || recovery.expires_at <= now()
         || recovery.principal_id.as_str() != session.actor

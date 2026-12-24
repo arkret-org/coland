@@ -445,34 +445,53 @@ async fn converge(
     else {
         return Ok(());
     };
-    let authority = commits
-        .current_authority(realm_id)
+    // A former governor can relay a nonce-bound successor bundle. Never use
+    // the route from the cache as authority for the next scan.
+    let mut located = super::authority_locator::scan_authority(state, realm_id)
         .await
-        .map_err(|error| error.to_string())?
-        .ok_or("the held Realm has no recorded governing Station")?;
-    let governance = authority.service_id;
-    let mut located = crate::routing::realm_join::resolve_verified_authority_of_service(
-        state,
-        realm_id,
-        &governance,
-    )
-    .await
-    .map_err(|error| error.message)?;
-    // An installed anchor is verified durable prefix evidence. Requiring a
-    // new join bootstrap for every gap would prevent consuming the terminal
-    // membership Commit after that member's current join has ended.
-    let anchored = match &anchor.anchored_head {
-        Some(head) => head.clone(),
-        None => anchor_stream(state, &anchor, &governance, &mut located).await?,
+        .map_err(temporary)?;
+    let mut relocated = false;
+    let (governance, floor_passed) = loop {
+        let authority = located.current_authority();
+        let governance = authority.service_id.clone();
+        if governance == state.service_core_id() {
+            return Err("revision_unavailable".into());
+        }
+        commits
+            .record_remote_authority(&authority, &state.service_core_id())
+            .await
+            .map_err(temporary)?;
+        // An installed anchor remains durable prefix evidence after membership ends.
+        let anchored = match &anchor.anchored_head {
+            Some(head) => head.clone(),
+            None => anchor_stream(state, &anchor, &governance, &mut located).await?,
+        };
+        match fill_to_head(state, realm_id, &governance, &anchored, &mut located, None).await {
+            Ok(()) => break (governance, false),
+            Err(reason) if reason == "scan_floor_passed" => break (governance, true),
+            Err(reason) if !relocated && reason == "revision_unavailable" => {
+                let next = super::authority_locator::scan_authority(state, realm_id)
+                    .await
+                    .map_err(|_| reason.clone())?;
+                if next.authority.current_generation() <= authority.generation {
+                    return Err(reason);
+                }
+                // Re-read the durable cursor in fill_to_head. Never reuse the
+                // previous page or its already fetched exact responses.
+                located = next;
+                relocated = true;
+            }
+            Err(reason) => return Err(reason),
+        }
     };
-    fill_to_head(state, realm_id, &governance, &anchored, &mut located, None).await?;
     // Grant and policy replicas invalidate the previous authorization cut.
     // Holding their Commit chain cannot reconstruct the governing inputs
     // deliberately omitted from a member bootstrap. Refresh the signed cut
     // through the same nonce-bound, exact-opening-join bootstrap verifier.
     // Fill first so a terminal membership Commit is still held even when a
     // fresh bootstrap correctly refuses the no-longer-current opening join.
-    if (refresh_pending && anchor.anchored_head.is_some())
+    if floor_passed
+        || (refresh_pending && anchor.anchored_head.is_some())
         || commits
             .replica_authorization_head(stream)
             .await
@@ -510,6 +529,9 @@ async fn converge(
         }
         if let Some(error) = failure {
             return Err(error);
+        }
+        if floor_passed {
+            return Err("revision_unavailable".into());
         }
     }
     Ok(())
@@ -1836,10 +1858,28 @@ async fn fill_to_head(
             direction: StreamScanDirection::After(Some(held.stream_position)),
             limit: SCAN_PAGE_LIMIT,
         };
+        if governance != located.authority.current_service_id()
+            || state
+                .authority_commits()
+                .current_authority(realm_id)
+                .await
+                .map_err(temporary)?
+                .as_ref()
+                != Some(&located.current_authority())
+        {
+            return Err("revision_unavailable".to_owned());
+        }
         let body = post_peer(state, governance, SCAN_PATH, &request, SCAN_MAX_BYTES).await?;
         let page: arkret_models_kernel::authority_commit::PeerStreamScanResponseBody =
             serde_json::from_slice(&body).map_err(temporary)?;
         page.validate_for_request(&request).map_err(temporary)?;
+        if page
+            .readable_floor
+            .as_ref()
+            .is_some_and(|floor| held.stream_position < floor.oldest_position)
+        {
+            return Err("scan_floor_passed".into());
+        }
         if page.committed_events.is_empty() {
             if target.is_some() {
                 return Err("the peer scan ended before the signed Snapshot head".into());
@@ -1848,7 +1888,8 @@ async fn fill_to_head(
         }
         verify_scanned_page(state, realm_id, located, &held, &page).await?;
         require_scanned_snapshot_target(&page, target)?;
-        let mut baselines = scan_redaction_baselines(state, governance, anchored, &page).await?;
+        let mut baselines =
+            scan_redaction_baselines(state, governance, located, anchored, &page).await?;
         let mut index = 0;
         let mut facts = page.producer_signer_facts.iter();
         while index < page.committed_events.len() {
@@ -2070,6 +2111,9 @@ pub(crate) async fn ensure_forwarded_target(
             direction: StreamScanDirection::After(Some(held.stream_position)),
             limit: SCAN_PAGE_LIMIT,
         };
+        if governance != located.authority.current_service_id() {
+            return Err("revision_unavailable".to_owned());
+        }
         let body = post_peer(state, governance, SCAN_PATH, &request, SCAN_MAX_BYTES).await?;
         require_forward_source(state, session, event, located).await?;
         total_bytes = total_bytes
@@ -2085,7 +2129,8 @@ pub(crate) async fn ensure_forwarded_target(
         for item in &page.committed_events {
             validate_forward_scan_target(item, event, expected)?;
         }
-        let mut baselines = scan_redaction_baselines(state, governance, anchored, &page).await?;
+        let mut baselines =
+            scan_redaction_baselines(state, governance, located, anchored, &page).await?;
         let mut facts = page.producer_signer_facts.iter();
         for item in &page.committed_events {
             let commit = item.commit();
@@ -2273,6 +2318,9 @@ async fn open_forwarded_join(
                 )),
                 limit: 1,
             };
+            if governance != located.authority.current_service_id() {
+                return Err("revision_unavailable".to_owned());
+            }
             let body = post_peer(state, governance, SCAN_PATH, &request, SCAN_MAX_BYTES).await?;
             require_forward_source(state, session, event, located).await?;
             *total_bytes = total_bytes
@@ -2602,6 +2650,7 @@ async fn require_forward_visibility(
 async fn scan_redaction_baselines(
     state: &AppState,
     governance: &DidCoreId,
+    located: &LocatedRealmAuthority,
     anchored: &CommitStreamHead,
     page: &arkret_models_kernel::authority_commit::PeerStreamScanResponseBody,
 ) -> Result<std::collections::BTreeMap<u64, Box<arkret_wire::CurrentState>>, String> {
@@ -2675,12 +2724,11 @@ async fn scan_redaction_baselines(
             requester_account_id: anchor.member_account_id,
             selector: request.selector.clone(),
         };
-        let bytes = post_peer(
+        let body = arkret_canonical::canonical_json_bytes(&peer).map_err(|_| unavailable())?;
+        let bytes = crate::routing::federation::outbox::scan_exact_response(
             state,
-            governance,
-            "/_arkret/peer/current-state/exact",
-            &peer,
-            2 * 1024 * 1024,
+            governance.as_str(),
+            &body,
         )
         .await
         .map_err(|_| unavailable())?;
@@ -2691,7 +2739,12 @@ async fn scan_redaction_baselines(
         let response: ExactCurrentStateReadResponseBody =
             serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
         response
-            .validate_for_request(&request, commit.governance_generation)
+            .validate_scan_redaction(
+                &request,
+                located.authority.current_generation(),
+                commit,
+                &view.event,
+            )
             .map_err(|_| unavailable())?;
         let ExactCurrentStateReadResponseBody::Present {
             current_state: ExactCurrentState::ObjectRedaction(entry),
@@ -2700,29 +2753,6 @@ async fn scan_redaction_baselines(
         else {
             return Err(unavailable());
         };
-        let tag = arkret_models_kernel::exact_current_state::CanonicalEventDot::new(
-            view.event.event_id.clone(),
-            0,
-        )
-        .map_err(|_| unavailable())?;
-        if entry.revision.stream_position < commit.stream_position
-            || (entry.revision.stream_position == commit.stream_position
-                && entry.revision.commit_id != commit.commit_id)
-            || !entry.value.assertions.iter().any(|e| {
-                e.tag_id == tag
-                    && serde_json::json!(e.value) == serde_json::json!(view.event.payload)
-            })
-        {
-            return Err(unavailable());
-        }
-        entry
-            .value
-            .validate_at_revision(target, &entry.revision)
-            .map_err(|_| unavailable())?;
-        entry
-            .value
-            .validate_realm(realm_id)
-            .map_err(|_| unavailable())?;
         rows.insert(
             commit.stream_position,
             Box::new(arkret_wire::CurrentState::Value {
@@ -2733,6 +2763,21 @@ async fn scan_redaction_baselines(
                 value: serde_json::to_value(entry.value).map_err(|_| unavailable())?,
             }),
         );
+    }
+    // No page item has been installed yet. A handoff invalidates every answer.
+    let realm = anchored
+        .stream_ref
+        .require_realm_id()
+        .map_err(|_| unavailable())?;
+    if state
+        .authority_commits()
+        .current_authority(realm)
+        .await
+        .map_err(|_| unavailable())?
+        .as_ref()
+        != Some(&located.current_authority())
+    {
+        return Err(unavailable());
     }
     Ok(rows)
 }

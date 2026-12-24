@@ -2050,6 +2050,7 @@ async fn owned_consumer_http_for_endpoint_with_storage(
     );
     let grant = SessionGrantValidationMetadata {
             metadata: arkret_models_identity::SessionGrantMetadata {
+        principal_control_realm_id: None,
         id:arkret_identifiers::SessionGrantId::new(format!("ak:session_grant:{}",uuid::Uuid::now_v7())).unwrap(),
         issuer_id:state.service_core_id(), account_id:agent.clone(),device_id:None,
         audience_id:state.service_core_id(),scopes:{let mut actions=scope.actions.clone();actions.sort();actions.dedup();actions},

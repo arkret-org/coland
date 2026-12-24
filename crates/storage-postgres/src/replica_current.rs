@@ -1516,6 +1516,15 @@ async fn apply_scan_redaction(
     if let Some(old) = prior {
         let previous: ObjectRedactionCurrentValue =
             serde_json::from_value(old.value).map_err(malformed)?;
+        // A later cut may omit fields, but cannot repopulate a field that
+        // was absent at the previous cut, even when the allow-list permits it.
+        if let (Some(before), Some(after)) = (&previous.redacted_message, &current.redacted_message)
+            && ["created_at", "created_by", "updated_at", "updated_by"].iter().any(|key| {
+                after.get(*key).is_some_and(|v| before.get(*key) != Some(v))
+            })
+        {
+            return Err(unavailable());
+        }
         if !previous.assertions.iter().all(|a| {
             current.assertions.iter().any(|b| {
                 a.tag_id == b.tag_id && serde_json::json!(a.value) == serde_json::json!(b.value)

@@ -1796,6 +1796,60 @@ pub(crate) async fn require_revoke_devices(
     Ok(())
 }
 
+/// Return only the policy signer's historical authorization, never the active
+/// directory. A subsequent revocation does not erase an accepted signature.
+pub(crate) async fn recovery_policy_evidence(
+    pool: &PgPool,
+    policy: &arkret_models_crypto::RecoveryPolicy,
+    accepted_at: Timestamp,
+    at: Timestamp,
+) -> PersistenceResult<(EndpointAuthBundle, Vec<EndpointCapabilityCert>)> {
+    let mut conn = pg_conn(pool).await?;
+    let (_, ledger) = snapshot(&mut conn, &policy.account_id, at, false)
+        .await?
+        .ok_or_else(|| invalid("missing recovery policy ledger"))?;
+    let generation = policy
+        .publishing_generation(&ledger.root)
+        .map_err(invalid)?;
+    let anchor = &generation.certificate;
+    let (_, signer) = policy
+        .signature_proof
+        .verification_method
+        .as_str()
+        .split_once('#')
+        .ok_or_else(|| invalid("invalid policy signer"))?;
+    if signer == anchor.anchor_device_id.as_str()
+        || (anchor.device_generation > 1
+            && !signer.starts_with("ak:device:")
+            && anchor.initial_recovery_policy == policy.endpoint_projection().map_err(invalid)?)
+    {
+        return Ok((ledger.root, vec![]));
+    }
+    // Reconstruct at acceptance, not at the current cut. Later generation
+    // changes and revocations may have removed this grant from the live set.
+    let (_, historical) = snapshot(&mut conn, &policy.account_id, accepted_at, false)
+        .await?
+        .ok_or_else(|| invalid("missing policy signer history"))?;
+    let mut matching = historical.grants.iter().filter(|grant| {
+        grant.generation == anchor.device_generation
+            && grant.active(accepted_at)
+            && subject_device(&grant.subject).is_some_and(|id| id.as_str() == signer)
+            && !grant.path.is_empty()
+            && grant.path.iter().all(|cert| {
+                cert.not_before <= policy.issued_at && policy.issued_at < cert.expires_at
+            })
+    });
+    let grant = matching
+        .next()
+        .ok_or_else(|| invalid("missing historical policy signer path"))?;
+    if matching.next().is_some() {
+        return Err(invalid("ambiguous policy signer path"));
+    }
+    historical.verified_entry(grant, accepted_at)?;
+    anchor.validate_path(&grant.path).map_err(invalid)?;
+    Ok((ledger.root, grant.path.clone()))
+}
+
 pub(crate) async fn current_bundle(
     pool: &PgPool,
     account: &AccountId,

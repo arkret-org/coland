@@ -39,7 +39,7 @@ const TABLES: &[(&str, &str)] = &[
     // Personal Sidecar inventory stays at the account home Station.
     (
         "canonical_events",
-        "t.realm_id=$1 AND (t.scope_ref->>'kind'='realm_control' OR (NOT EXISTS(SELECT 1 FROM sidecar_current_states sc WHERE sc.sidecar_id=t.realm_id) AND t.kind='ak.mls.commit' AND t.state<>'committed' AND EXISTS(SELECT 1 FROM idempotency_keys k WHERE k.source_event_pk=t.pk)))",
+        "t.realm_id=$1 AND (t.scope_ref->>'kind'='realm_control' OR (t.kind='ak.policy.set' AND t.state='committed' AND t.envelope#>>'{payload,value,policy_kind}' IN ('agent','applet')) OR (NOT EXISTS(SELECT 1 FROM sidecar_current_states sc WHERE sc.sidecar_id=t.realm_id) AND t.kind='ak.mls.commit' AND t.state<>'committed' AND EXISTS(SELECT 1 FROM idempotency_keys k WHERE k.source_event_pk=t.pk)))",
     ),
     (
         "idempotency_keys",
@@ -47,7 +47,7 @@ const TABLES: &[(&str, &str)] = &[
     ),
     (
         "stream_commits",
-        "t.realm_id=$1 AND t.stream_ref->>'kind'='realm_control'",
+        "t.realm_id=$1 AND (t.stream_ref->>'kind'='realm_control' OR EXISTS(SELECT 1 FROM canonical_events e WHERE e.pk=t.event_pk AND e.realm_id=t.realm_id AND e.kind='ak.policy.set' AND e.state='committed' AND e.envelope#>>'{payload,value,policy_kind}' IN ('agent','applet')))",
     ),
     (
         "content_originals",
@@ -89,6 +89,7 @@ const TABLES: &[(&str, &str)] = &[
     ("realm_ghost_private_signer_facts", "t.realm_id=$1"),
     ("management_private_handoff_imports", "t.realm_id=$1"),
     ("agent_action_request_terminals", "t.realm_id=$1"),
+    ("policy_current_states", "t.realm_id=$1 AND t.value->>'policy_kind' IN ('agent','applet')"),
     ("agent_action_approval_current_states", "t.realm_id=$1"),
     ("realm_actor_operation_outcomes", "t.realm_id=$1"),
     (
@@ -317,6 +318,7 @@ async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResu
         .await
         .map_err(PersistenceError::database)?;
 
+    crate::policy_current_states::require_management_governance_cut(conn, realm).await?;
     crate::realm_claim_source::validate_archive(conn, realm).await?;
     crate::mls_keypackage_consume::validate_archive(conn, realm).await?;
     validate_blob_uploads(conn, realm).await?;

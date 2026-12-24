@@ -507,6 +507,23 @@ impl coland_storage::EndpointAuthorityStore for PgPersistenceStore {
         )
         .await
     }
+    async fn recovery_policy_evidence(
+        &self,
+        policy: &arkret_models_crypto::RecoveryPolicy,
+        accepted_at: arkret_canonical::Timestamp,
+        at: arkret_canonical::Timestamp,
+    ) -> coland_storage::PersistenceResult<(
+        arkret_wire::EndpointAuthBundle,
+        Vec<arkret_wire::EndpointCapabilityCert>,
+    )> {
+        crate::endpoint_authority::recovery_policy_evidence(
+            &self.authority_commits.pool,
+            policy,
+            accepted_at,
+            at,
+        )
+        .await
+    }
     async fn current_endpoint_auth_bundle(
         &self,
         account: &arkret_wire::AccountId,

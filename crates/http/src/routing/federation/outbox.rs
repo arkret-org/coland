@@ -474,6 +474,45 @@ pub(crate) async fn signed_peer_request(
     body: &[u8],
     max_response_bytes: usize,
 ) -> Result<PeerSubmitResponse, String> {
+    if path == "/_arkret/peer/current-state/exact" {
+        let unavailable = || "revision_unavailable".to_owned();
+        let governor =
+            arkret_wire::DidCoreId::new(peer_id.to_owned()).map_err(|_| unavailable())?;
+        let route = super::resolved_peer_route(state, peer_id, "station", false)
+            .await
+            .map_err(|_| unavailable())?;
+        if route.service_id() != &governor
+            || route.route.service_kind() != "station"
+            || !route.is_routable_at(arkret_canonical::Timestamp::now())
+            || !route.base_url().starts_with("https://")
+        {
+            return Err(unavailable());
+        }
+        // The pinned egress client rejects redirects. The response headers
+        // are only a consistency check on that authenticated exchange.
+        let target = ResolvedFederationPeerTarget {
+            base_url: route.base_url().trim_end_matches('/').to_owned(),
+            trust_domain: route.trust_domain.to_string(),
+        };
+        let (response, _, headers) = signed_peer_exchange_to_target(
+            state,
+            peer_id,
+            &target,
+            path,
+            body,
+            None,
+            max_response_bytes,
+        )
+        .await
+        .map_err(|_| unavailable())?;
+        if response.status == 200 {
+            if !route.is_routable_at(arkret_canonical::Timestamp::now()) {
+                return Err(unavailable());
+            }
+            validate_exact_source(&headers, &governor, route.service_id())?;
+        }
+        return Ok(response);
+    }
     let peer_target = super::resolved_peer_target(state, peer_id, "station", false).await?;
     signed_peer_request_to_target(
         state,
@@ -487,34 +526,20 @@ pub(crate) async fn signed_peer_request(
     .await
 }
 
-/// Bind the exact disclosure to both the resolved Station route and its response identity.
-pub(crate) async fn scan_exact_response(
-    state: &AppState,
-    peer_id: &str,
-    body: &[u8],
-) -> Result<Vec<u8>, String> {
-    let target = super::resolved_peer_target(state, peer_id, "station", false).await?;
-    let (response, _, headers) = signed_peer_exchange_to_target(
-        state,
-        peer_id,
-        &target,
-        "/_arkret/peer/current-state/exact",
-        body,
-        None,
-        2 * 1024 * 1024,
+fn validate_exact_source(
+    headers: &reqwest::header::HeaderMap,
+    governor: &arkret_wire::DidCoreId,
+    authenticated_endpoint: &arkret_wire::DidCoreId,
+) -> Result<(), String> {
+    arkret_models_applet::exact_current_state::validate_peer_exact_source(
+        governor,
+        authenticated_endpoint,
+        headers
+            .get_all("source-service-id")
+            .iter()
+            .map(|value| value.as_bytes()),
     )
-    .await?;
-    if response.status != 200 || !matches_scan_source(&headers, peer_id) {
-        return Err("revision_unavailable".to_owned());
-    }
-    Ok(response.body)
-}
-
-fn matches_scan_source(headers: &reqwest::header::HeaderMap, peer_id: &str) -> bool {
-    let values = headers.get_all("source-service-id");
-    let mut sources = values.iter();
-    sources.next().and_then(|value| value.to_str().ok()) == Some(peer_id)
-        && sources.next().is_none()
+    .map_err(|_| "revision_unavailable".to_owned())
 }
 
 pub(crate) async fn signed_peer_command(
@@ -2604,16 +2629,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scan_exact_requires_one_current_governor_source() {
+    fn exact_source_checks_authenticated_endpoint_and_optional_single_field() {
         let mut headers = reqwest::header::HeaderMap::new();
-        let governor = "ak:did_core:web:g1.example";
-        assert!(!matches_scan_source(&headers, governor));
-        headers.insert("source-service-id", "ak:did_core:web:g0.example".parse().unwrap());
-        assert!(!matches_scan_source(&headers, governor));
-        headers.insert("source-service-id", governor.parse().unwrap());
-        assert!(matches_scan_source(&headers, governor));
-        headers.append("source-service-id", governor.parse().unwrap());
-        assert!(!matches_scan_source(&headers, governor));
+        let governor = arkret_wire::DidCoreId::new("ak:did_core:web:g1.example").unwrap();
+        let former = arkret_wire::DidCoreId::new("ak:did_core:web:g0.example").unwrap();
+        assert!(validate_exact_source(&headers, &governor, &governor).is_ok());
+        for value in [
+            former.as_str(),
+            "ak:did_core:web:h.example",
+            "invalid",
+            "ak:did_core:web:g1.example, ak:did_core:web:g1.example",
+        ] {
+            headers.insert("source-service-id", value.parse().unwrap());
+            assert!(validate_exact_source(&headers, &governor, &governor).is_err());
+        }
+        headers.insert("source-service-id", governor.as_str().parse().unwrap());
+        assert!(validate_exact_source(&headers, &governor, &governor).is_ok());
+        assert!(validate_exact_source(&headers, &governor, &former).is_err());
+        headers.append("source-service-id", governor.as_str().parse().unwrap());
+        assert!(validate_exact_source(&headers, &governor, &governor).is_err());
     }
 
     #[test]

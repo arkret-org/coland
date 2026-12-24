@@ -156,6 +156,7 @@ pub(crate) async fn prepare_approval_methods(
             arkret_wire::ApprovalContext::Grant { .. }
                 | arkret_wire::ApprovalContext::RealmGovernance {}
                 | arkret_wire::ApprovalContext::ListWip { .. }
+                | arkret_wire::ApprovalContext::Management { .. }
         );
         if dual && signature.input.approver_did.method() == "webvh" {
             crate::jws_verify::enforce_high_risk_did_freshness(

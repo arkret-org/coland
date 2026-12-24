@@ -635,58 +635,57 @@ fn redaction_with_strand_target_ref_flips_to_redacted() {
     assert!(state.strands[strand_id].state.is_terminal());
 }
 
-/// Preflight rejects `ak.redaction` against an already-terminal
-/// Strand with `strand_already_terminal`.
 #[test]
 fn redaction_preflight_requires_strict_tightening() {
-    let mut state = ProjectionState::new();
-    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
-    let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
-    let strand_id = "ak:strand:Af26wSYmVuaAU2oycakc40XzzWvvIBtczB9u8WHCju7C";
+    for explicit in [false, true] {
+        let mut state = ProjectionState::new();
+        let hlc =
+            ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
+        let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
+        let strand_id = "ak:strand:Af26wSYmVuaAU2oycakc40XzzWvvIBtczB9u8WHCju7C";
 
-    // Materialise + redact a Strand once (legal first redaction).
-    state.apply(
-        &make_operation(
-            arkret_wire::EventKind::StrandCreate,
-            realm_id,
-            serde_json::json!({
-                "object": {
-                    "id": strand_id,
-                    "realm_id": realm_id,
-                    "metadata": { "title": "Strand" },
-                    "created_by": account_actor("ak:did_core:web:alice.example"),
-                }
+        // Both terminal encodings close the same target.
+        state.apply(
+            &make_operation(
+                arkret_wire::EventKind::StrandCreate,
+                realm_id,
+                serde_json::json!({
+                    "object": {
+                        "id": strand_id,
+                        "realm_id": realm_id,
+                        "metadata": { "title": "Strand" },
+                        "created_by": account_actor("ak:did_core:web:alice.example"),
+                    }
+                }),
+            ),
+            &hlc,
+        );
+        let omitted = serde_json::json!({"target_ref":strand_id});
+        let empty = serde_json::json!({"target_ref":strand_id,"preserve":[]});
+        let redact = |payload| make_operation(arkret_wire::EventKind::Redaction, realm_id, payload);
+        state.apply(
+            &redact(if explicit {
+                empty.clone()
+            } else {
+                omitted.clone()
             }),
-        ),
-        &hlc,
-    );
-    state.apply(
-        &make_operation(
-            arkret_wire::EventKind::Redaction,
-            realm_id,
-            serde_json::json!({
-                "target_ref": strand_id,
-            }),
-        ),
-        &hlc,
-    );
-    assert_eq!(
-        state.strands[strand_id].state,
-        ObjectLifecycleState::Redacted
-    );
-
-    // Second redaction against the now-Redacted Strand → preflight rejects.
-    let second_redact = make_operation(
-        arkret_wire::EventKind::Redaction,
-        realm_id,
-        serde_json::json!({
-            "target_ref": strand_id,
-        }),
-    );
-    assert_eq!(
-        state.check_redaction_target_transition(&second_redact),
-        Err("redaction_preserve_not_strict_subset")
-    );
+            &hlc,
+        );
+        assert_eq!(
+            state.strands[strand_id].state,
+            ObjectLifecycleState::Redacted
+        );
+        for next in [
+            omitted,
+            empty,
+            serde_json::json!({"target_ref":strand_id,"preserve":["created_at"]}),
+        ] {
+            assert_eq!(
+                state.check_redaction_target_transition(&redact(next)),
+                Err("redaction_preserve_not_strict_subset")
+            );
+        }
+    }
 }
 
 // ── Strand tracks update ──

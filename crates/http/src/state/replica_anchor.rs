@@ -2763,13 +2763,24 @@ async fn scan_redaction_baselines(
             selector: request.selector.clone(),
         };
         let body = arkret_canonical::canonical_json_bytes(&peer).map_err(|_| unavailable())?;
-        let bytes = crate::routing::federation::outbox::scan_exact_response(
+        let expiry = located
+            .authority
+            .current_assertion_expires_at()
+            .filter(|expiry| *expiry > crate::wire::now())
+            .ok_or_else(unavailable)?;
+        let response = crate::routing::federation::outbox::signed_peer_request(
             state,
             governance.as_str(),
+            "/_arkret/peer/current-state/exact",
             &body,
+            2 * 1024 * 1024,
         )
         .await
         .map_err(|_| unavailable())?;
+        if response.status != 200 || crate::wire::now() >= expiry {
+            return Err(unavailable());
+        }
+        let bytes = response.body;
         bytes_used += bytes.len();
         if bytes_used > SCAN_MAX_BYTES {
             return Err(unavailable());

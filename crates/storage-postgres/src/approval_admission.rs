@@ -267,7 +267,7 @@ fn validate_candidate_with_operation_digest<'a>(
 }
 
 /// Historical method qualification is shared by Event and operation targets.
-fn historical_key(
+pub(crate) fn historical_key(
     method: &coland_storage::ApprovalHistoricalMethod,
     crypt_code: &str,
     accepted_at: arkret_canonical::Timestamp,
@@ -279,6 +279,7 @@ fn historical_key(
             arkret_wire::ApprovalContext::Grant { .. }
                 | arkret_wire::ApprovalContext::RealmGovernance {}
                 | arkret_wire::ApprovalContext::ListWip { .. }
+                | arkret_wire::ApprovalContext::Management { .. }
         )
     {
         let basis = method

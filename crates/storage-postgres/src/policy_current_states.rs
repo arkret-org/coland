@@ -875,6 +875,108 @@ pub(crate) async fn read_management_policy_exact_in_connection(
     })
 }
 
+/// Only an authoritative cut can establish that a permanent slot is free.
+/// Reconstruct both families before a write or handoff, even when updating
+/// an existing id. Never include the missing id or count in a public error.
+pub(crate) async fn require_management_governance_cut(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+) -> PersistenceResult<()> {
+    let unavailable = || {
+        PersistenceError::Conflict(
+            "revision_unavailable: incomplete management governance evidence".to_owned(),
+        )
+    };
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm)
+        .await
+        .map_err(|_| unavailable())?;
+    // After promotion, the frozen digest belongs to that transition, not
+    // today's advancing current. Revalidate the retained import receipt.
+    #[derive(QueryableByName)]
+    struct Activation {
+        #[diesel(sql_type=BigInt)]
+        generation: i64,
+        #[diesel(sql_type=diesel::sql_types::Nullable<Jsonb>)]
+        certificate: Option<Value>,
+        #[diesel(sql_type=diesel::sql_types::Nullable<Jsonb>)]
+        manifest: Option<Value>,
+    }
+    let activation = sql_query(
+        "SELECT a.generation,h.handoff_json AS certificate,i.manifest FROM realm_authorities a
+         LEFT JOIN realm_authority_handoffs h ON h.handoff_id=a.last_handoff_ref AND h.realm_id=a.realm_id
+         AND h.to_generation=a.generation AND h.to_service_id=a.service_id
+         LEFT JOIN management_private_handoff_imports i ON i.handoff_id=h.handoff_id AND i.realm_id=a.realm_id
+         WHERE a.realm_id=$1")
+        .bind::<Text,_>(realm.as_str()).get_result::<Activation>(&mut *conn).await.map_err(|_| unavailable())?;
+    if activation.generation > 0 {
+        let certificate: arkret_wire::RealmAuthorityHandoff =
+            serde_json::from_value(activation.certificate.ok_or_else(unavailable)?)
+                .map_err(|_| unavailable())?;
+        let manifest: arkret_models_kernel::authority_commit::PrivateHandoffManifest =
+            serde_json::from_value(activation.manifest.ok_or_else(unavailable)?)
+                .map_err(|_| unavailable())?;
+        if certificate.realm_id != *realm
+            || certificate.to_generation != activation.generation as u64
+        {
+            return Err(unavailable());
+        }
+        manifest
+            .validate_handoff(&certificate)
+            .map_err(|_| unavailable())?;
+    }
+    // The policy reader proves the Realm stream below. If the associated
+    // control stream exists, prove every Commit there too, including rows
+    // whose canonical Event has disappeared. Neither check filters by kind.
+    if sql_query("SELECT EXISTS(SELECT 1 FROM stream_commits WHERE realm_id=$1 AND stream_ref->>'kind'='realm_control') AS present")
+        .bind::<Text, _>(realm.as_str()).get_result::<Present>(&mut *conn).await.map_err(|_| unavailable())?.present
+    {
+        let control = StreamRef::RealmControl { realm_id: realm.clone() };
+        require_complete_policy_stream(conn, realm, &control, None).await.map_err(|_| unavailable())?;
+    }
+    for kind in [PolicyKind::Agent, PolicyKind::Applet] {
+        Box::pin(read_management_policy_domains_at_cut(
+            conn, realm, false, &kind, None, None,
+        ))
+        .await
+        .map_err(|_| unavailable())?;
+    }
+    #[derive(QueryableByName)]
+    struct Original {
+        #[diesel(sql_type=Jsonb)]
+        envelope: Value,
+        #[diesel(sql_type=Jsonb)]
+        commit_json: Value,
+    }
+    let originals = sql_query("SELECT e.envelope,c.commit_json FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND e.kind='ak.policy.set' AND e.state='committed' ORDER BY c.stream_key,c.stream_position")
+        .bind::<Text,_>(realm.as_str()).load::<Original>(&mut *conn).await.map_err(|_| unavailable())?;
+    for original in originals {
+        let event: Event = serde_json::from_value(original.envelope).map_err(|_| unavailable())?;
+        let commit: StreamCommit =
+            serde_json::from_value(original.commit_json).map_err(|_| unavailable())?;
+        event
+            .verify_event_id_matches_content_with_digest_suite(
+                realm.digest_suite_code().digest_suite(),
+            )
+            .map_err(|_| unavailable())?;
+        commit
+            .validate_content_address()
+            .map_err(|_| unavailable())?;
+        if event.event_id != commit.event_ref || event.realm_id().as_ref() != Some(realm) {
+            return Err(unavailable());
+        }
+        // Loading a bound historical fact also verifies the original signature.
+        Box::pin(
+            crate::producer_signer_keys::producer_source_for_commit_in_connection(
+                conn, &event, &commit,
+            ),
+        )
+        .await
+        .map_err(|_| unavailable())?
+        .ok_or_else(unavailable)?;
+    }
+    Ok(())
+}
+
 /// Admission only: replay reducers install accepted history without redoing CAS.
 async fn check_policy_cas_in_connection(
     conn: &mut AsyncPgConnection,
@@ -1502,6 +1604,10 @@ pub(crate) async fn admit_in_connection(
         EventKind::PolicySet => {
             let value: PolicySetStatePayload = payload(event)?;
             value.validate().map_err(schema)?;
+            if matches!(&value.value, PolicySetValue::Governance(p) if matches!(p.policy_kind, PolicyKind::Agent | PolicyKind::Applet))
+            {
+                Box::pin(require_management_governance_cut(conn, &event_realm_id)).await?;
+            }
             check_policy_cas_in_connection(conn, event, commit, &value).await?;
             if let PolicySetValue::Governance(document) = value.value {
                 // Do not acknowledge a restriction that the current read and
@@ -1866,6 +1972,52 @@ mod scoped_current_tests {
 
     // Imported accepted history tests the real PostgreSQL reader/writer/CAS,
     // not producer authentication or enabling the closed management gates.
+    #[tokio::test]
+    async fn visible_current_cannot_replace_private_management_recovery_evidence() {
+        let database = TestDatabase::lease().await;
+        let mut conn = database.pool().get().await.unwrap();
+        sql_query("BEGIN").execute(&mut conn).await.unwrap();
+        let genesis = seed(&mut conn).await;
+        require_management_governance_cut(&mut conn, &realm())
+            .await
+            .unwrap();
+        let candidate = policy(None, "1");
+        let event = fixture(
+            EventKind::PolicySet,
+            arkret_wire::ScopeRef::realm(realm()),
+            json!(candidate),
+            90,
+        );
+        let commit = basis(&event, 1, Some(&genesis), 91);
+        // Recovered current with no corresponding chain must not establish a slot.
+        commit_in_connection(&mut conn, &event, &commit)
+            .await
+            .unwrap();
+        let missing = require_management_governance_cut(&mut conn, &realm())
+            .await
+            .unwrap_err();
+        assert!(missing.to_string().contains("revision_unavailable"));
+        assert!(!missing.to_string().contains(candidate.policy_id.as_str()));
+        // Even a matching projection cannot compensate for a missing historical signature.
+        insert(&mut conn, &event, &commit).await;
+        assert!(
+            require_management_governance_cut(&mut conn, &realm())
+                .await
+                .is_err()
+        );
+        sql_query("DELETE FROM policy_current_states WHERE realm_id=$1")
+            .bind::<Text, _>(realm().as_str())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert!(
+            require_management_governance_cut(&mut conn, &realm())
+                .await
+                .is_err()
+        );
+        sql_query("ROLLBACK").execute(&mut conn).await.unwrap();
+    }
+
     #[tokio::test]
     async fn seventh_management_policy_is_refused_but_a_revision_fits() {
         let database = TestDatabase::lease().await;

@@ -126,6 +126,8 @@ pub(super) async fn recovery_policy_get(
         evaluated_at: None,
         authority_stream_head: None,
         current_device_generation: None,
+        current_endpoint_auth_bundle: None,
+        policy_signer_capability_path: None,
         publication_authority_context: None,
         publication_authority_context_digest: None,
     };
@@ -133,6 +135,32 @@ pub(super) async fn recovery_policy_get(
         let at =
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let (generation, head, context) = recovery_snapshot(state, &active, at).await?;
+        let policy = response
+            .active_policy
+            .as_ref()
+            .and_then(|s| s.policy.as_ref())
+            .ok_or_else(|| AppError::conflict("missing accepted policy original"))?;
+        let (bundle, path) = state
+            .endpoint_authority()
+            .recovery_policy_evidence(policy, active.accepted_at, at)
+            .await
+            .map_err(|_| AppError::conflict("policy signer evidence unavailable"))?;
+        // Fence the independently backed authority reads against the same
+        // confirmed PCR cut. Never combine evidence straddling a rotation.
+        let confirmed = crate::routing::identity::device_generation::load_confirmed_device_history(
+            state,
+            &active.account_id,
+        )
+        .await
+        .map_err(super::session_endpoints::recovery_proof_authority_error)?
+        .ok_or_else(|| AppError::conflict("no confirmed PCR generation"))?;
+        if confirmed.confirmed_head() != &head || confirmed.generation() != generation {
+            return Err(AppError::conflict(
+                "PCR changed during recovery policy read",
+            ));
+        }
+        response.current_endpoint_auth_bundle = Some(bundle);
+        response.policy_signer_capability_path = Some(path);
         response.evaluated_at = Some(at);
         response.current_device_generation = Some(generation);
         response.authority_stream_head = Some(head);

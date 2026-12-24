@@ -613,9 +613,8 @@ pub(crate) fn require_active_caller(
     Ok(())
 }
 
-/// A historical approved_at root does not become invalid when its DID rotates.
-/// Recheck the independent current administrator/Account lifecycle at this cut;
-/// retain the verified historical key and signature without reinterpreting it.
+/// Each selected Account must independently hold explicit current authority.
+/// Root ownership alone cannot satisfy a management vote.
 async fn current_administrator(
     conn: &mut AsyncPgConnection,
     request: &ManagementCandidate<'_>,
@@ -628,14 +627,9 @@ async fn current_administrator(
         return Ok(None);
     }
     let scope = &request.effective_scope;
-    let Some(basis) = crate::approval_admission::qualify_management_administrator(
-        conn,
-        scope,
-        actor,
-        at,
-        request.management_operation != ManagementOperation::MapGhost,
-    )
-    .await?
+    let Some(basis) =
+        crate::approval_admission::qualify_management_administrator(conn, scope, actor, at, false)
+            .await?
     else {
         return Ok(None);
     };
@@ -659,19 +653,20 @@ fn selected_approver(
     policy_id: &str,
     principal: &arkret_wire::DidCoreId,
 ) -> PersistenceResult<ActorId> {
-    let mut actors = requirements
-        .iter()
-        .filter(|(id, _)| id.as_str() == policy_id)
-        .flat_map(|(_, requirement)| &requirement.approver_actor_ids)
-        .filter(|actor| actor.signing_principal_id() == Some(principal));
-    let selected = actors.next();
-    match selected {
-        Some(actor) if actors.all(|other| other == actor) => Ok(actor.clone()),
-        _ => Err(refused(
+    ManagementReviewRequirement::selected_approver(
+        requirements
+            .iter()
+            .filter(|(id, _)| id.as_str() == policy_id)
+            .map(|(_, requirement)| requirement),
+        principal,
+    )
+    .cloned()
+    .map_err(|_| {
+        refused(
             "capability_denied",
             "management approver or Policy version does not match",
-        )),
-    }
+        )
+    })
 }
 
 /// Resolve only the accounts to observe. The write transaction reselects all
@@ -801,7 +796,7 @@ async fn qualify(
     let beneficiary = beneficiary(request)?;
     let mut result = Vec::new();
     let mut principals = std::collections::BTreeSet::new();
-    let mut designated = std::collections::BTreeMap::new();
+    let mut nonces = std::collections::BTreeSet::new();
     for method in methods {
         let vote = &method.signature;
         let arkret_wire::ApprovalContext::Management {
@@ -826,6 +821,7 @@ async fn qualify(
                 "management approval needs authenticated native control history",
             )
         })?;
+        crate::approval_admission::historical_key(method, "signature_invalid", at)?;
         if control.public_key() != &method.public_key
             || control.method() != &vote.proof.verification_method
             || control.principal()
@@ -899,13 +895,10 @@ async fn qualify(
                 "requester, producer and beneficiary cannot approve",
             ));
         }
-        if designated
-            .insert(principal.clone(), selected_actor.clone())
-            .is_some_and(|prior| prior != selected_actor)
-        {
+        if !nonces.insert((principal.clone(), vote.input.nonce.as_str())) {
             return Err(refused(
-                "capability_denied",
-                "management principal names different Accounts",
+                "duplicate_conflict",
+                "management votes must use independent nonces",
             ));
         }
         let basis = current_administrator(conn, request, &selected_actor, at, current)
@@ -1196,6 +1189,29 @@ pub(crate) async fn prepare_admission_in_connection(
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
+    if event.applet_id.is_some()
+        || matches!(
+            event.kind,
+            EventKind::AgentInteractionSet
+                | EventKind::RealmActorCreate
+                | EventKind::RealmGhostCreate
+        )
+        || (event.kind == EventKind::MemberState
+            && event.payload.contains_key("agent_controller_binding"))
+        || prepared.is_some_and(|p| {
+            p.methods.iter().any(|m| {
+                matches!(
+                    m.signature.input.approval_context,
+                    arkret_wire::ApprovalContext::Management { .. }
+                )
+            })
+        })
+    {
+        Box::pin(
+            crate::policy_current_states::require_management_governance_cut(conn, &event_realm_id),
+        )
+        .await?;
+    }
     if let Some(candidate) = crate::realm_actor_control::creation(event)? {
         applet::require_creation_original(conn, event, &candidate).await?;
     }

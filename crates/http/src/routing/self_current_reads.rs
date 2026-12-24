@@ -86,6 +86,18 @@ fn render_unresolved(res: &mut Response, code: ErrorCode, operation: &str, reaso
         reason,
         "self current read is not provable at this cut"
     );
+    if operation == ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1
+        && code == ErrorCode::TemporarilyUnavailable
+    {
+        return crate::error::render_problem_envelope(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            arkret_wire::problem_details::Problem::from_code(
+                arkret_wire::ReasonCode::REVISION_UNAVAILABLE,
+                "the current governing basis cannot be confirmed at this cut",
+            ),
+        );
+    }
     crate::error::render_error_code(
         code,
         res,
@@ -141,9 +153,9 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
     // and the entire new answer. Never deliver the unfenced first answer.
     let mut retries = 2;
     loop {
-        let authority = if let Some(realm_id) = request.stream_ref.realm_id() {
-            Some(match exact_governor(state, realm_id).await {
-                Ok(authority) => authority,
+        let (authority, expires_at) = if let Some(realm_id) = request.stream_ref.realm_id() {
+            match exact_governor(state, realm_id).await {
+                Ok((authority, lease)) => (Some(authority), lease),
                 Err(reason) => {
                     return render_unresolved(
                         res,
@@ -152,9 +164,9 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
                         &reason,
                     );
                 }
-            })
+            }
         } else {
-            None
+            (None, None)
         };
         let result = if let Some(authority) = authority
             .as_ref()
@@ -197,6 +209,14 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
                     );
                 }
             };
+            if expires_at.is_none_or(|expiry| expiry <= crate::wire::now()) {
+                return render_unresolved(
+                    res,
+                    ErrorCode::TemporarilyUnavailable,
+                    ServiceOperationId::SELF_CURRENT_STATE_READ_EXACT_V1,
+                    "the verified governing assertion expired during the peer read",
+                );
+            }
             if response.status == 404 {
                 return not_found(res);
             }
@@ -485,7 +505,13 @@ async fn resolve_media_binding(
 async fn exact_governor(
     state: &AppState,
     realm: &arkret_wire::RealmId,
-) -> Result<coland_storage::CurrentRealmAuthority, String> {
+) -> Result<
+    (
+        coland_storage::CurrentRealmAuthority,
+        Option<arkret_canonical::Timestamp>,
+    ),
+    String,
+> {
     use arkret_models_kernel::governance::realm_join_intake::{
         AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
     };
@@ -496,7 +522,7 @@ async fn exact_governor(
         .map_err(|error| error.to_string())?;
     if let Some(current) = &observed {
         if current.service_id == state.service_core_id() {
-            return Ok(current.clone());
+            return Ok((current.clone(), None));
         }
     }
     let hints = observed
@@ -532,7 +558,7 @@ async fn exact_governor(
             .await
             .map_err(|error| error.to_string())?;
     }
-    Ok(current)
+    Ok((current, located.authority.current_assertion_expires_at()))
 }
 
 #[handler]

@@ -161,6 +161,19 @@ impl coland_storage::EndpointAuthorityStore for FaultInjectingStore {
     ) -> coland_storage::PersistenceResult<coland_storage::EndpointReconfirmation> {
         self.inner.endpoint_reconfirmation(request, key).await
     }
+    async fn recovery_policy_evidence(
+        &self,
+        policy: &arkret_models_crypto::RecoveryPolicy,
+        accepted_at: arkret_canonical::Timestamp,
+        at: arkret_canonical::Timestamp,
+    ) -> coland_storage::PersistenceResult<(
+        arkret_wire::EndpointAuthBundle,
+        Vec<arkret_wire::EndpointCapabilityCert>,
+    )> {
+        self.inner
+            .recovery_policy_evidence(policy, accepted_at, at)
+            .await
+    }
     async fn current_endpoint_auth_bundle(
         &self,
         account: &arkret_wire::AccountId,

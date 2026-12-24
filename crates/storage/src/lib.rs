@@ -904,6 +904,15 @@ pub trait EndpointAuthorityStore: Send + Sync {
         request: &arkret_wire::EndpointReconfirmationExchangeRequestBody,
         key: &str,
     ) -> PersistenceResult<EndpointReconfirmation>;
+    async fn recovery_policy_evidence(
+        &self,
+        policy: &arkret_models_crypto::RecoveryPolicy,
+        accepted_at: arkret_canonical::Timestamp,
+        at: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<(
+        arkret_wire::EndpointAuthBundle,
+        Vec<arkret_wire::EndpointCapabilityCert>,
+    )>;
     async fn current_endpoint_auth_bundle(
         &self,
         account: &arkret_wire::AccountId,

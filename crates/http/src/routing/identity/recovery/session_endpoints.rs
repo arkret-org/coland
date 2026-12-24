@@ -1825,7 +1825,7 @@ fn trusted_recovery_service_proof_body(
     }
 }
 
-fn recovery_proof_authority_error(message: impl Into<String>) -> AppError {
+pub(super) fn recovery_proof_authority_error(message: impl Into<String>) -> AppError {
     crate::app_error!(SignatureInvalid, message.into())
         .with_internal_reason("recovery_proof_authority_invalid")
 }

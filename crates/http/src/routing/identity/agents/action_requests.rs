@@ -664,8 +664,13 @@ async fn reconcile_remote(
         &a.target_realm_id,
         &authority.service_id,
     )
-    .await?
-    .current_authority();
+    .await?;
+    let expiry = located
+        .authority
+        .current_assertion_expires_at()
+        .filter(|expiry| *expiry > Timestamp::now())
+        .ok_or_else(revision_unavailable)?;
+    let located = located.current_authority();
     if located.service_id != authority.service_id || located.generation != authority.generation {
         return Err(revision_unavailable());
     }
@@ -688,6 +693,9 @@ async fn reconcile_remote(
     };
     let outcome: ExactCurrentStateReadResponseBody =
         peer_answer(state, authority, "/_arkret/peer/current-state/exact", &peer).await?;
+    if Timestamp::now() >= expiry {
+        return Err(revision_unavailable());
+    }
     outcome
         .validate_for_request(&request, authority.generation)
         .map_err(|_| revision_unavailable())?;

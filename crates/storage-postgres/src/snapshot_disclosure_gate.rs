@@ -2229,6 +2229,13 @@ fn disclose_proved_rows(
                 } else if value.get("policy_kind").and_then(serde_json::Value::as_str)
                     == Some("agent")
                 {
+                    crate::policy_current_states::validate_disclosed_shared_policy(
+                        &material.realm_id,
+                        policy_id,
+                        source_stream_ref,
+                        value,
+                    )
+                    .map_err(rejected)?;
                     agent_policies.insert(policy_id.clone());
                 }
                 // Check the source before disclosure removes private Applet rows.
@@ -2310,11 +2317,12 @@ fn disclose_proved_rows(
                     // private. Snapshot §3 and current-state §3 include only
                     // rows disclosed to the requester, never a redacted value.
                     CurrentSelector::AgentActionApproval { .. } => false,
-                    // managed-governance section 1 restricts Applet Policy
+                    // managed-governance section 1 restricts management Policy
                     // reads to authorized writers. Ordinary member snapshots
                     // must not enumerate these validated private rows.
                     CurrentSelector::Policy { policy_id }
-                        if private_applet_policies.contains(policy_id) =>
+                        if private_applet_policies.contains(policy_id)
+                            || agent_policies.contains(policy_id) =>
                     {
                         false
                     }
@@ -3945,7 +3953,7 @@ mod tests {
     }
 
     #[test]
-    fn realm_agent_policy_current_is_disclosed_without_changing_signed_bytes() {
+    fn ordinary_member_snapshot_hides_agent_policy_current() {
         let (caller, mut material, facts) = joined_fixture();
         let policy_id =
             arkret_wire::PolicyId::new("ak:policy:0198ff00-0000-7000-8000-000000000001").unwrap();
@@ -3957,8 +3965,8 @@ mod tests {
         let policy = row(CurrentSelector::Policy { policy_id }, 1, value);
         material.current_state_entries.push(policy.clone());
         let disclosed = disclose_to_account(material, &caller, &facts).unwrap();
-        assert!(disclosed.current_state_entries.contains(&policy));
-        // Governance current remains available below the caller's content floor.
+        assert!(!disclosed.current_state_entries.contains(&policy));
+        // A content floor never grants permission to enumerate hidden policies.
         let CurrentState::Value { revision, .. } = &policy;
         assert!(revision.stream_position < facts.caller_floor.as_ref().unwrap().oldest_position);
     }
@@ -3987,33 +3995,28 @@ mod tests {
     fn applet_policy_is_private_without_blocking_ordinary_member_snapshots() {
         {
             let (caller, mut material, facts) = joined_fixture();
-            let policy_id =
-                arkret_wire::PolicyId::new("ak:policy:0198ff00-0000-7000-8000-000000000001")
-                    .unwrap();
-            let scope = arkret_wire::ScopeRef::realm(realm_id());
-            let value = json!({"schema":"ak.schema.policy.v1","id":policy_id,
-                "realm_id":realm_id(),"policy_kind":"applet",
-                "rules":[{"rule_id":"execute","kind":"applet","effect":"deny",
-                    "applet_target":{"kind":"all"},"applet_operations":["execute"]}],
-                "default_effect":"allow","created_by":ActorId::account(caller.clone()),
-                "created_at":"2026-10-19T10:00:00.000Z"});
-            let _ = &scope;
-            let policy = row(
-                CurrentSelector::Policy {
-                    policy_id: policy_id.clone(),
-                },
-                1,
-                value,
-            );
-            material.current_state_entries.push(policy);
+            let baseline = disclose_to_account(material.clone(), &caller, &facts).unwrap();
+            for n in 1..=6 {
+                let policy_id = arkret_wire::PolicyId::new(format!(
+                    "ak:policy:0198ff00-0000-7000-8000-{n:012}"
+                ))
+                .unwrap();
+                let value = json!({"schema":"ak.schema.policy.v1","id":policy_id,
+                    "realm_id":realm_id(),"policy_kind":"applet",
+                    "rules":[{"rule_id":"execute","kind":"applet","effect":"deny",
+                        "applet_target":{"kind":"all"},"applet_operations":["execute"]}],
+                    "default_effect":"allow","created_by":ActorId::account(caller.clone()),
+                    "created_at":"2026-10-19T10:00:00.000Z"});
+                material.current_state_entries.push(row(
+                    CurrentSelector::Policy { policy_id },
+                    1,
+                    value,
+                ));
+            }
             let disclosed = disclose_to_account(material.clone(), &caller, &facts).unwrap();
-            assert!(
-                !disclosed
-                    .current_state_entries
-                    .iter()
-                    .any(|row| matches!(row,
-                CurrentState::Value { selector: CurrentSelector::Policy { policy_id: id }, .. }
-                    if id == &policy_id))
+            assert_eq!(
+                disclosed.current_state_entries,
+                baseline.current_state_entries
             );
             let CurrentState::Value { value, .. } =
                 material.current_state_entries.last_mut().unwrap();

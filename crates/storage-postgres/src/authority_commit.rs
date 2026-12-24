@@ -3602,6 +3602,9 @@ impl PgAuthorityCommitStore {
                 created_at: snapshot.created_at,
                 signature: snapshot.signature.clone(),
             };
+            arkret_models_kernel::authority_commit::validate_management_policy_cut(
+                &handoff.realm_id, &originals, &assembled.current_state_entries,
+            ).map_err(invalid)?;
             assembled.validate_coverage().map_err(invalid)?;
             verify_snapshot_content_id(&assembled)?;
             if assembled.manifest().map_err(invalid)? != *snapshot

@@ -26,7 +26,8 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
     let claim_id =
         KeypackageClaimId::new(format!("ak:keypackage_claim:{}", uuid::Uuid::now_v7())).unwrap();
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let expires_at = now + jiff::SignedDuration::from_hours(1);
+    // The peer receipt and portable MLS proof share the same short claim window.
+    let expires_at = now + jiff::SignedDuration::from_mins(4);
     let request: arkret_models_crypto::PeerKeyPackagesClaimFields = serde_json::from_value(json!({
         "claim_request_token": request_id, "requester_account_id": actor,
         "intended_scope": scope,
@@ -37,9 +38,10 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         "target_agent_key_authorize_event_id": authorization
     }))
     .unwrap();
+    request.validate_shape().unwrap();
     let digest = Hash::new(arkret_canonical::canonical_sha256(&request).unwrap()).unwrap();
-    let keypackage_ref =
-        arkret_canonical::sha256_digest(format!("reservation-package-{index}").as_bytes());
+    let package = format!("reservation-package-{index}");
+    let keypackage_ref = arkret_canonical::sha256_digest(package.as_bytes());
     let proof = coland_test_support::signed_claim::issue(
         None,
         &scope,
@@ -59,6 +61,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         "did:web:queue-station.example#authority",
         &[83; 32],
     );
+    proof.validate_shape().unwrap();
     let record = KeyPackageClaimRecord {
         claim_attestation: proof,
         claim_id: claim_id.to_string(),
@@ -69,7 +72,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         agent_id: Some(actor.principal_id.clone()),
         agent_verification_method: Some(method),
         // This queue-port test does not parse MLS TLS or issue a native claim.
-        keypackage: "AQIDBA".into(),
+        keypackage: arkret_canonical::base64url_encode(package.as_bytes()),
         capabilities: vec![ARKRET_CONTENT_V1.into()],
         device_authorize_event_id: None,
         agent_key_authorize_event_id: Some(authorization),
@@ -77,6 +80,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         revocation_status: None,
         last_resort: None,
     };
+    record.validate_shape().unwrap();
     let mut receipt = PeerKeyPackageClaimReceipt {
         claim_request_token: request_id.clone(),
         request_digest: digest.clone(),
@@ -98,6 +102,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         &arkret_models_crypto::peer_keypackage_claim_receipt_signing_bytes(&receipt).unwrap(),
     )
     .unwrap();
+    assert!(receipt.is_live_at(now));
     let outcome = KeyPackagesClaimResponseBody {
         endpoint_auth_bundles: Vec::new(),
         claims: vec![record],

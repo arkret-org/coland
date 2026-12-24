@@ -165,73 +165,53 @@ mod realm_device_enrollment_isolation_tests {
             arkret_canonical::DigestSuite::Sha256,
             [0x71; 32],
         ));
-        let principal =
-            arkret_wire::DidCoreId::new("ak:did_core:webvh:z6mkappletmanagedbot").unwrap();
-        let native = arkret_wire::ActorId::realm(
-            arkret_wire::RealmActorId::new(realm.clone(), principal.clone()).unwrap(),
-        );
-        let key = SigningKey::from_bytes(&[0x37; 32]);
-        let public =
-            arkret_canonical::ed25519_pubkey_to_did_key_multibase(key.verifying_key().as_bytes());
-        let mut hpke = vec![0xec, 0x01];
-        hpke.extend([0x44; 32]);
-        let applet =
-            arkret_wire::AppletId::new("ak:applet:01904100-0000-7000-8000-00000000a001").unwrap();
-        let mut payload: DeviceAuthorizePayload = serde_json::from_value(serde_json::json!({
-            "device_id":"ak:device:01904100-0000-7000-8000-00000000d001",
-            "device_public_key_did":format!("did:key:{public}"),
-            "hpke_key":arkret_canonical::encode_multibase_base58btc(hpke),
-            "algorithms":[arkret_wire::HpkeSuiteId::X25519_AEAD_CHACHA20POLY1305_V1],
-            "device_key_algorithm":"Ed25519","authorized_by":principal,
-            "scopes":[{"effective_scope":{"kind":"realm","realm_id":realm},"actions":["ak.event.read"]}],
-            "not_before":"2026-10-20T00:00:00.000Z","expires_at":"2026-12-15T00:00:00.000Z",
-            "authorization_binding_kind":"realm_managed_delegation","authorized_device_generation":1,
-            "device_signature":"AA","applet_id":applet,
-            "expected_control_commit_id":arkret_wire::StreamCommitId::from_digest([42;32]),
-            "expected_device_commit_id":null
-        })).unwrap();
-        let input = payload
-            .realm_device_possession_signature_input(&native)
-            .unwrap();
+        // Start with a valid Account possession proof. A Bot has no independent
+        // signing principal and cannot borrow this Account's enrollment.
+        let mut payload: DeviceAuthorizePayload = serde_json::from_value(
+            arkret_schema_conformance::registration_authorization_example().unwrap(),
+        )
+        .unwrap();
+        let account = &payload
+            .account_generation_certificate
+            .as_ref()
+            .unwrap()
+            .account_id;
+        let input = payload.device_possession_signature_input(account).unwrap();
+        let key = SigningKey::from_bytes(&[2; 32]);
         payload.device_signature = SignatureMaterial::NonEmptyString(
             arkret_wire::NonEmptyString::new(arkret_canonical::base64url_encode(
                 key.sign(&input).to_bytes(),
             ))
             .unwrap(),
         );
+        arkret_signatures::verify_device_authorize_possession(&payload, account).unwrap();
         let (actor, scope) = if as_account {
             (
                 arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                    principal,
-                    arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+                    arkret_wire::DidCoreId::new("ak:did_core:webvh:z6mkborrower").unwrap(),
+                    account.station_id.clone(),
                 )),
                 arkret_wire::ScopeRef::Realm { realm_id: realm },
             )
         } else {
+            let creation = arkret_wire::EventId::from_digest(
+                arkret_canonical::DigestSuite::Sha256,
+                [0x72; 32],
+            );
+            let bot = arkret_wire::RealmActorId::from_creation(realm.clone(), &creation);
             (
-                native,
+                arkret_wire::ActorId::realm(bot),
                 arkret_wire::ScopeRef::RealmControl { realm_id: realm },
             )
         };
-        let mut event = arkret_wire::test_support::raw_event_for_actor_at(
+        arkret_wire::test_support::raw_event_for_actor_at(
             arkret_wire::EventKind::DeviceAuthorize.as_str(),
             scope,
             actor,
-            serde_json::to_value(payload).unwrap(),
-            "2026-10-21T00:00:00.000Z".parse().unwrap(),
+            serde_json::to_value(&payload).unwrap(),
+            payload.not_before,
         )
-        .unwrap();
-        event.applet_id = Some(applet);
-        if as_account {
-            event.authorization_ref = Some(
-                arkret_wire::GrantId::from_event_id(&arkret_wire::EventId::from_digest(
-                    arkret_canonical::DigestSuite::Sha256,
-                    [43; 32],
-                ))
-                .into(),
-            );
-        }
-        event
+        .unwrap()
     }
 
     #[tokio::test]
@@ -241,24 +221,33 @@ mod realm_device_enrollment_isolation_tests {
             (false, "device authorization requires an account actor"),
             (
                 true,
-                "device authorization binding is not a closed v1 variant",
+                "root_anchored authorization is outside a closed identity-anchor unit",
             ),
         ] {
             let event = candidate(as_account);
+            assert_eq!(event.actor_id.signing_principal_id().is_some(), as_account);
             let envelope = serde_json::to_value(&event)
                 .unwrap()
                 .as_object()
                 .unwrap()
                 .clone();
-            let error = validate_device_authorization_binding(
-                &state,
-                &envelope,
-                event.actor_id.signing_principal_id().unwrap().as_str(),
-                &[],
-            )
-            .await
-            .unwrap_err();
-            assert!(format!("{error:?}").contains(reason), "{error:?}");
+            let actor_id = event
+                .actor_id
+                .signing_principal_id()
+                .map_or_else(|| event.actor_id.to_string(), ToString::to_string);
+            let error = validate_device_authorization_binding(&state, &envelope, &actor_id, &[])
+                .await
+                .unwrap_err();
+            assert_eq!(error.status, StatusCode::CONFLICT);
+            assert_eq!(error.code, "failed_precondition");
+            assert_eq!(error.message, reason);
         }
+    }
+
+    #[test]
+    fn ordinary_enrollment_rejects_retired_realm_managed_delegation() {
+        let mut payload = arkret_schema_conformance::registration_authorization_example().unwrap();
+        payload["authorization_binding_kind"] = serde_json::json!("realm_managed_delegation");
+        assert!(serde_json::from_value::<DeviceAuthorizePayload>(payload).is_err());
     }
 }

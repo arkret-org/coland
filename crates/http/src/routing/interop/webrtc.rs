@@ -24,8 +24,6 @@ use arkret_models_collaboration::objects::media::{
     ConsentAdmissionCut, MediaBackendToken, MediaIceConfigurationRequestBody,
     MediaIceConfigurationResponseBody, MediaIceCredentialType, MediaIceMode, MediaIceServer,
 };
-#[cfg(test)]
-use arkret_models_kernel::events_payloads::realm::RealmMediaServicePayload;
 use arkret_models_kernel::events_payloads::realm::RealmMediaServiceValue;
 use arkret_models_kernel::objects::media_types::MediaBackendKind;
 use arkret_wire::{CapabilityActionId, DidUrl, XExtensionMap};
@@ -1399,9 +1397,7 @@ impl CallMediaCells {
             )
             .await
             .map_err(|e| crate::app_error!(TemporarilyUnavailable, e.to_string()))?
-            .ok_or_else(|| {
-                crate::app_error!(NotFound, "Call has no visible accepted source")
-            })?;
+            .ok_or_else(|| crate::app_error!(NotFound, "Call has no visible accepted source"))?;
         if matches!(
             accepted.lifecycle,
             arkret_models_collaboration::events_payloads::call::CallLifecycleState::Ended
@@ -1536,22 +1532,6 @@ pub(crate) async fn prepare_verified_roster_participant(
     arkret_signatures::media::VerifiedCallParticipant::verify(event, &descriptor.service_id, &key)
         .map(|verified| verified.map(|verified| verified.with_issuer_history(issuer.evidence)))
         .map_err(|e| coland_services::ServiceError::Conflict(e.to_string()))
-}
-
-#[cfg(test)]
-fn decode_media_service_descriptor(value: Value) -> Result<RealmMediaServiceValue, AppError> {
-    let payload = serde_json::from_value::<RealmMediaServicePayload>(value).map_err(|error| {
-        focus_unavailable_error(format!(
-            "projected realm media_service epoch is malformed: {error}"
-        ))
-    })?;
-    let descriptor = payload.value;
-    descriptor.validate().map_err(|error| {
-        focus_unavailable_error(format!(
-            "projected realm media_service epoch is malformed: {error}"
-        ))
-    })?;
-    Ok(descriptor)
 }
 
 fn media_service_epoch_from_descriptor(
@@ -2220,20 +2200,24 @@ mod tests {
         }
     }
 
+    // The accepted RealmSettingsUpdate projection exposes settings.media_service.
+    fn projected_media_service() -> Value {
+        json!({
+            "service_id": "ak:did_core:web:media.example",
+            "foci": [{
+                "focus_id": "fra-1",
+                "focus_kind": "livekit",
+                "token_endpoint": "https://media.example/_arkret/self/calls/media-tokens/issue",
+                "connect_url": "wss://media.example"
+            }]
+        })
+    }
+
     #[test]
     fn media_epoch_accepts_spec_focus_id_without_private_prefix() {
-        let descriptor = decode_media_service_descriptor(json!({
-            "value": {
-                "service_id": "ak:did_core:webvh:z6mkfixturemedia",
-                "foci": [{
-                    "focus_id": "fra-1",
-                    "focus_kind": "livekit",
-                    "token_endpoint": "https://media.example/_arkret/self/calls/media-tokens/issue",
-                    "connect_url": "wss://media.example"
-                }]
-            }
-        }))
-        .expect("valid projected media descriptor");
+        let descriptor: RealmMediaServiceValue =
+            serde_json::from_value(projected_media_service()).unwrap();
+        descriptor.validate().unwrap();
         let epoch = media_service_epoch_from_descriptor(descriptor)
             .expect("spec focus ids are not required to use a private prefix");
 
@@ -2298,25 +2282,26 @@ mod tests {
         }
     }
 
-    /// `media-service-binding.md` §2: `token_endpoint` and `connect_url` are
-    /// normative required fields. A descriptor carrying provider issuance
-    /// configuration instead is not a usable focus and must fail decode rather
-    /// than be silently read as an empty one.
     #[test]
     fn a_focus_without_the_normative_endpoints_fails_closed() {
-        let descriptor = decode_media_service_descriptor(json!({
-            "value": {
-                "service_id": "ak:did_core:webvh:z6mkfixturemedia",
-                "foci": [{
-                    "focus_id": "fra-1",
-                    "focus_kind": "livekit",
-                    "issuer_kid": "did:webvh:z6mkfixture:media.example#key-1",
-                    "audience": "livekit-demo",
-                    "ttl_seconds": 300
-                }]
-            }
-        }));
-        assert!(descriptor.is_err());
+        for field in ["token_endpoint", "connect_url"] {
+            let mut descriptor = projected_media_service();
+            descriptor["foci"][0].as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<RealmMediaServiceValue>(descriptor).is_err());
+        }
+    }
+
+    #[test]
+    fn projected_focus_rejects_private_issuer_configuration() {
+        for (field, value) in [
+            ("issuer_kid", json!("did:web:media.example#key-1")),
+            ("audience", json!("livekit-demo")),
+            ("ttl_seconds", json!(300)),
+        ] {
+            let mut descriptor = projected_media_service();
+            descriptor["foci"][0][field] = value;
+            assert!(serde_json::from_value::<RealmMediaServiceValue>(descriptor).is_err());
+        }
     }
 
     /// v1 has a normative backend binding for `livekit` and `arkret_native`

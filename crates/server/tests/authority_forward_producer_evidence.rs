@@ -403,14 +403,28 @@ fn peer(source: &DidCoreId) -> AuthenticatedPeerContext {
     }
 }
 
-fn refusal_code(result: Result<AuthoritySubmitResponseBody, ServiceError>) -> String {
-    match result.expect_err("the forward must be refused") {
-        ServiceError::SchemaViolation(_) => "schema_violation".to_owned(),
-        ServiceError::UnsupportedEventKind(_) => "unsupported_event_kind".to_owned(),
-        error => error
-            .conflict_code()
-            .map(|code| code.as_str().to_owned())
-            .unwrap_or_else(|| format!("{error:?}")),
+/// The vector names a diagnostic reason or a base code. This admission API
+/// returns ServiceError before HTTP rendering, so pin both the registered
+/// category and the failing check when several reasons share a category.
+fn assert_refusal(
+    name: &str,
+    result: Result<AuthoritySubmitResponseBody, ServiceError>,
+    selector: &str,
+    check: Option<&str>,
+) {
+    let (expected, ..) = arkret_wire::problem_projection(selector).expect("registered outcome");
+    let error = result.expect_err("the forward must be refused");
+    let actual = match &error {
+        ServiceError::SchemaViolation(_) => arkret_wire::ErrorCode::SchemaViolation,
+        ServiceError::Conflict(detail) => detail
+            .split_once(": ")
+            .and_then(|(code, _)| arkret_wire::ErrorCode::from_wire(code))
+            .unwrap_or_else(|| panic!("unregistered refusal for {name}: {error:?}")),
+        _ => panic!("unexpected refusal for {name}: {error:?}"),
+    };
+    assert_eq!(actual, expected, "variant {name}: {error:?}");
+    if let Some(check) = check {
+        assert!(error.detail().contains(check), "variant {name}: {error:?}");
     }
 }
 
@@ -489,7 +503,11 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
             ),
             (
                 "service_producer_carries_evidence",
-                producer_event(&a, &realm_id, "key-1", created_at, "service"),
+                {
+                    let mut service = human("service");
+                    service.actor_id = arkret_wire::ActorId::service(a.service_id.clone());
+                    sign_event(service, a.method.clone(), a.signing_key.to_bytes())
+                },
                 Some(evidence(&a, core(&a, at), at)),
                 source.clone(),
                 at,
@@ -705,7 +723,27 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
                 instant,
             )
             .await;
-            assert_eq!(refusal_code(result), expected, "variant {name}");
+            let check = match name {
+                "human_producer_without_evidence" => Some("requires producer_device_evidence"),
+                "service_producer_carries_evidence" => Some("producer_device_evidence is forbidden"),
+                // The liveness TTL cannot extend past the certificate. A
+                // certificate already expired at admission fails freshness first.
+                "evidence_expired" | "authorization_window_expired_before_now" => {
+                    Some("producer device liveness attestation is outside the admission clock window")
+                }
+                "authorization_window_not_yet_valid" => {
+                    Some("device authorization window does not cover the Event created_at")
+                }
+                "liveness_ttl_exceeds_30s" => Some("0 < expires_at - attested_at <= 30000ms"),
+                "liveness_expires_at_exceeds_min_chain_cert_expires_at" => {
+                    Some("expires_at exceeds min_chain_cert_expires_at")
+                }
+                "forward_forbids_owner_transfer_acceptance_intent_digest" => {
+                    Some("forbids owner_transfer_acceptance_intent_digest")
+                }
+                _ => None,
+            };
+            assert_refusal(name, result, expected, check);
             assert_nothing_written(&state, &event).await;
         }
 
@@ -992,7 +1030,6 @@ fn genesis_event(
                 0,
             )
             .unwrap(),
-            "created_at": arkret_canonical::format_timestamp_canonical(created_at),
         }),
         created_at,
     )
@@ -1002,19 +1039,6 @@ fn genesis_event(
         DidUrl::new(format!("{}#{DEVICE}", station.principal_did())).unwrap(),
         DEVICE_SEED,
     )
-}
-
-/// The registered code a refusal carries, including a protocol code that is
-/// no persistence conflict code.
-fn protocol_code(result: Result<AuthoritySubmitResponseBody, ServiceError>) -> String {
-    match result.expect_err("the forward must be refused") {
-        ServiceError::SchemaViolation(_) => "schema_violation".to_owned(),
-        ServiceError::Conflict(detail) => detail
-            .split_once(": ")
-            .map_or(detail.as_str(), |(code, _)| code)
-            .to_owned(),
-        error => format!("{error:?}"),
-    }
 }
 
 /// encryption-and-audit.md §5.1.2 and
@@ -1039,6 +1063,8 @@ fn forwarded_mls_public_material_is_checked_before_any_write() {
         let group_info = b"forwarded GroupInfo".to_vec();
         let tree = b"forwarded ratchet tree".to_vec();
         let genesis = genesis_event(&a, &realm_id, created_at, &group_info, &tree);
+        arkret_event_draft::validate_event_for_submit(&genesis)
+            .expect("the signed Genesis must reach public material validation");
         let with_material = |event: &Event, group_info: &[u8], tree: &[u8]| {
             forward_with_material(
                 event.clone(),
@@ -1060,33 +1086,41 @@ fn forwarded_mls_public_material_is_checked_before_any_write() {
                     &[&a],
                 ),
                 "schema_violation",
+                "authority_forward of ak.mls.genesis requires mls_group_state_material",
             ),
             (
                 "other_kind_with_material",
                 profile.clone(),
                 with_material(&profile, &group_info, &tree),
                 "schema_violation",
+                "mls_group_state_material is forbidden unless the Event is ak.mls.genesis",
             ),
             (
                 "material_does_not_address_the_refs",
                 genesis.clone(),
                 with_material(&genesis, &group_info, b"another ratchet tree"),
                 "digest_mismatch",
+                "MLS publication differs from original signed Blob ref",
             ),
             (
                 "addressed_material_is_no_public_group_state",
                 genesis.clone(),
                 with_material(&genesis, &group_info, &tree),
                 "schema_violation",
+                "MLS Genesis public state is invalid",
             ),
         ];
-        for (name, event, request, expected) in cases {
+        for (name, event, request, expected, check) in cases {
             let result =
                 coland_http::test_admit_authority_forward(&state, &source, request, at).await;
-            assert_eq!(protocol_code(result), expected, "variant {name}");
+            assert_refusal(name, result, expected, Some(check));
             assert_nothing_written(&state, &event).await;
         }
-        for bytes in [&group_info, &tree] {
+        for bytes in [
+            group_info.as_slice(),
+            tree.as_slice(),
+            b"another ratchet tree",
+        ] {
             let blob_ref = format!("ak:blob:{}", arkret_canonical::sha256_digest(bytes));
             assert!(
                 state

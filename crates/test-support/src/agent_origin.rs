@@ -155,7 +155,7 @@ pub fn agent_key_authorization(
     controller: &DidCoreId,
     fragment: &str,
     runtime_seed: [u8; 32],
-    expected_control:&arkret_wire::StreamCommitId,
+    expected_control: &arkret_wire::StreamCommitId,
     at: arkret_canonical::Timestamp,
 ) -> serde_json::Value {
     let method = format!("{agent_did}#{fragment}");
@@ -250,6 +250,8 @@ pub fn station_successor(
     .unwrap();
     commit
 }
+
+const ORIGIN_RUNTIME_SEED: [u8; 32] = [0x61; 32];
 
 pub struct OriginFixture {
     pub _lease: coland_storage_postgres::test_database::TestDatabase,
@@ -361,7 +363,9 @@ impl OriginFixture {
             {
                 let mut payload = serde_json::json!({"status_changed_at":arkret_canonical::format_timestamp_canonical(at)});
                 match kind {
-                    EventKind::AgentDeactivate => payload["expected_status"] = serde_json::json!(previous),
+                    EventKind::AgentDeactivate => {
+                        payload["expected_status"] = serde_json::json!(previous)
+                    }
                     EventKind::AgentPause => assert_eq!(previous, "active"),
                     EventKind::AgentResume => assert_eq!(previous, "paused"),
                     _ => panic!("unsupported lifecycle event"),
@@ -763,43 +767,40 @@ impl OriginFixture {
     }
     pub async fn authorize(&self) -> AuthorityCommitTransaction {
         let at = self.genesis.commit.committed_at;
+        let agent_pcr = self
+            .genesis
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
         let mut payload = agent_key_authorization(
             &self.agent_did,
             &self.controller.history.account.principal_id,
             "runtime",
-            [0x61; 32],
+            ORIGIN_RUNTIME_SEED,
             &self.genesis.commit.commit_id,
             at,
         );
         payload["audience"] = serde_json::json!([self.station]);
-        let event = agent_control_event(
+        // Sign the runtime proof and countersign the capability with the founding
+        // device before the controller signs the complete authorization Event.
+        let event = crate::sidecar_agent::agent_control_event_with_seed(
             &self.controller.history,
             &self.agent,
-            &self
-                .genesis
-                .event
-                .require_realm_id()
-                .expect("Realm fixture"),
+            &agent_pcr,
             self.genesis.event.event_id.as_str(),
-            EventKind::AgentKeyAuthorize,
             payload,
             at,
+            ORIGIN_RUNTIME_SEED,
         );
         let mut commit = station_successor(&self.genesis.commit, &event, &self.station_did, 1);
         origin_seal(&mut commit, &self.method, &self.issuer);
-        let claim = arkret_signatures::agent::build_agent_runtime_key_claim(
-            &SigningKey::from_bytes(&[0x61; 32]),
-            self.agent.clone(),
-            self.controller.history.account.clone(),
-            self.genesis
-                .event
-                .require_realm_id()
-                .expect("Realm fixture"),
-            None,
+        let claim = crate::sidecar_agent::first_runtime_key_claim_with_seed(
+            &self.agent,
+            &self.controller.history.account,
+            &agent_pcr,
             at,
-            at + SignedDuration::from_mins(5),
-        )
-        .unwrap();
+            ORIGIN_RUNTIME_SEED,
+        );
         let tx = origin_tx(event, commit, &self.station);
         self.stage(&tx).await;
         PgActorProfileStore {
@@ -832,7 +833,7 @@ impl OriginFixture {
         device_history_fixture::sign_event(
             event,
             DidUrl::new(format!("{}#runtime", self.agent_did)).unwrap(),
-            [0x61; 32],
+            ORIGIN_RUNTIME_SEED,
         )
     }
 }

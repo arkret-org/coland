@@ -735,7 +735,7 @@ async fn accepted_forward_witness_recovery_scenario() {
         &governor,
         &governor.unit.transactions[disclosure_index - 1],
         EventKind::RealmSettingsUpdate,
-        serde_json::to_value(disclosure).unwrap(),
+        serde_json::to_value(&disclosure).unwrap(),
         governor.unit.transactions[disclosure_index]
             .commit
             .committed_at,
@@ -779,7 +779,7 @@ async fn accepted_forward_witness_recovery_scenario() {
             )
             .await
             .unwrap(),
-        Some(disclosure)
+        Some(disclosure.settings.plaintext_visible_services)
     );
     let human = historical_human::HumanFixture::new(&origin_pool, origin.service_did()).await;
     let session = authenticated_context(&origin_pool, &human).await;
@@ -1617,7 +1617,7 @@ async fn opening_join_recovery(all_history: bool) {
         &governor,
         &governor.unit.transactions[disclosure_index - 1],
         EventKind::RealmSettingsUpdate,
-        serde_json::to_value(disclosure).unwrap(),
+        serde_json::to_value(&disclosure).unwrap(),
         governor.unit.transactions[disclosure_index]
             .commit
             .committed_at,
@@ -1661,7 +1661,7 @@ async fn opening_join_recovery(all_history: bool) {
             )
             .await
             .unwrap(),
-        Some(disclosure)
+        Some(disclosure.settings.plaintext_visible_services)
     );
     let human = historical_human::HumanFixture::new(&origin_pool, origin.service_did()).await;
     let session = authenticated_context(&origin_pool, &human).await;
@@ -2511,7 +2511,7 @@ fn accepted_own_leave_scenario(
             &governor,
             &governor.unit.transactions[disclosure_index - 1],
             EventKind::RealmSettingsUpdate,
-            serde_json::to_value(disclosure).unwrap(),
+            serde_json::to_value(&disclosure).unwrap(),
             governor.unit.transactions[disclosure_index]
                 .commit
                 .committed_at,
@@ -2560,7 +2560,7 @@ fn accepted_own_leave_scenario(
                 )
                 .await
                 .unwrap(),
-            Some(disclosure)
+            Some(disclosure.settings.plaintext_visible_services)
         );
         let human = historical_human::HumanFixture::new(&origin_pool, origin.service_did()).await;
         let session = authenticated_context(&origin_pool, &human).await;

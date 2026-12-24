@@ -5775,57 +5775,80 @@ mod trust_binding_tests {
             ))
         };
         let device = "ak:device:01964137-0000-7000-8000-000000000021";
-        let at = now();
+        let at = arkret_canonical::normalize_timestamp_canonical(now());
+        let expires_at = at + jiff::SignedDuration::from_mins(2);
         let scope = arkret_wire::ScopeRef::Realm {
-            realm_id: arkret_wire::RealmId::new(format!(
-                "ak:realm:{}",
-                arkret_canonical::base64url_encode([1u8; 33])
-            ))
-            .unwrap(),
+            realm_id: "ak:realm:ARaz6Z8HFGLoPkpji4ac9NxCUjXT81HDezufw7yJGiju"
+                .parse()
+                .unwrap(),
         };
-        let authorization =
-            arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [67; 32]);
-        let record = KeyPackageClaimRecord {
-            claim_attestation: coland_test_support::signed_claim::issue(
+        let claim = |actor_id: arkret_wire::ActorId,
+                     endpoint: arkret_wire::EndpointId,
+                     authorization: arkret_wire::EventId,
+                     claim_id: &str| {
+            let principal_id = actor_id.signing_principal_id().cloned();
+            let keypackage_ref = arkret_canonical::sha256_digest([0_u8]);
+            let claim_attestation = coland_test_support::signed_claim::issue(
                 None,
                 &scope,
                 &account(station),
-                &account(station),
-                arkret_wire::EndpointId::Device {
-                    device_id: arkret_wire::DeviceId::new(device).unwrap(),
-                },
+                &actor_id,
+                endpoint.clone(),
                 &authorization,
                 &arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([13; 32]))
                     .unwrap(),
                 arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"request")).unwrap(),
-                &arkret_wire::KeypackageClaimId::new(
-                    "ak:keypackage_claim:01964137-0000-7000-8000-000000000022",
-                )
-                .unwrap(),
-                &format!("sha256:{}", "2".repeat(64)),
+                &arkret_wire::KeypackageClaimId::new(claim_id.to_owned()).unwrap(),
+                &keypackage_ref,
                 arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([17; 32]))
                     .unwrap(),
                 at,
-                at + jiff::SignedDuration::from_mins(2),
+                expires_at,
                 "did:web:claim-read-station.example#authority",
                 &[19; 32],
-            ),
-            claim_id: "ak:keypackage_claim:01964137-0000-7000-8000-000000000022".to_owned(),
-            keypackage_ref: format!("sha256:{}", "2".repeat(64)),
-            actor_id: account(station),
-            principal_id: arkret_wire::DidCoreId::new("ak:did_core:web:claim-owner.example")
-                .unwrap(),
-            device_id: Some(arkret_wire::DeviceId::new(device).unwrap()),
-            agent_id: None,
-            agent_verification_method: None,
-            keypackage: "AA".to_owned(),
-            capabilities: Vec::new(),
-            device_authorize_event_id: Some(authorization),
-            agent_key_authorize_event_id: None,
-            expires_at: at + jiff::SignedDuration::from_mins(2),
-            revocation_status: None,
-            last_resort: None,
+            );
+            claim_attestation.validate_shape().unwrap();
+            let mut record = KeyPackageClaimRecord {
+                claim_attestation,
+                claim_id: claim_id.to_owned(),
+                keypackage_ref,
+                actor_id,
+                principal_id,
+                device_id: None,
+                agent_id: None,
+                agent_verification_method: None,
+                keypackage: "AA".to_owned(),
+                capabilities: vec!["ak.content.v1".to_owned()],
+                device_authorize_event_id: None,
+                agent_key_authorize_event_id: None,
+                expires_at,
+                revocation_status: None,
+                last_resort: None,
+            };
+            match endpoint {
+                arkret_wire::EndpointId::Device { device_id } => {
+                    record.device_id = Some(device_id);
+                    record.device_authorize_event_id = Some(authorization);
+                }
+                arkret_wire::EndpointId::AgentRuntime {
+                    verification_method,
+                } => {
+                    record.agent_id = record.principal_id.clone();
+                    record.agent_verification_method = Some(verification_method);
+                    record.agent_key_authorize_event_id = Some(authorization);
+                }
+            }
+            record.validate_shape().unwrap();
+            record
         };
+        let record = claim(
+            account(station),
+            arkret_wire::EndpointId::Device {
+                device_id: arkret_wire::DeviceId::new(device).unwrap(),
+            },
+            arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [67; 32]),
+            "ak:keypackage_claim:01964137-0000-7000-8000-000000000022",
+        );
         let owner = ClaimReader::Device {
             actor: account(station),
             device_id: device.to_owned(),
@@ -5847,18 +5870,17 @@ mod trust_binding_tests {
         let agent = "ak:did_core:web:claim-agent.example";
         let method = "did:web:claim-agent.example#runtime";
         let authorize = "ak:event:ARELvWOpF6BRrks3DlbQy-9XIE6aAQQumDQp7fA4ApeM";
-        let agent_record = KeyPackageClaimRecord {
-            actor_id: arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+        let agent_record = claim(
+            arkret_wire::ActorId::account(arkret_wire::AccountId::new(
                 arkret_wire::DidCoreId::new(agent).unwrap(),
                 arkret_wire::DidCoreId::new(station).unwrap(),
             )),
-            principal_id: arkret_wire::DidCoreId::new(agent).unwrap(),
-            device_id: None,
-            agent_id: Some(arkret_wire::DidCoreId::new(agent).unwrap()),
-            agent_verification_method: Some(arkret_wire::DidUrl::new(method).unwrap()),
-            agent_key_authorize_event_id: Some(arkret_wire::EventId::new(authorize).unwrap()),
-            ..record.clone()
-        };
+            arkret_wire::EndpointId::AgentRuntime {
+                verification_method: arkret_wire::DidUrl::new(method).unwrap(),
+            },
+            arkret_wire::EventId::new(authorize).unwrap(),
+            "ak:keypackage_claim:01964137-0000-7000-8000-000000000024",
+        );
         let runtime = ClaimReader::Agent {
             agent_id: agent.to_owned(),
             verification_method: method.to_owned(),

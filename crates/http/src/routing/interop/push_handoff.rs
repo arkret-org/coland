@@ -1012,6 +1012,7 @@ fn handoff_unavailable(stage: &'static str, _error: impl std::fmt::Display) -> A
         TemporarilyUnavailable,
         "public Push Gateway registration is unavailable",
     )
+    .with_reason_code(arkret_wire::ReasonCode::PUSH_GATEWAY_UNREACHABLE)
     .with_private_detail(stage)
 }
 
@@ -1421,17 +1422,26 @@ mod tests {
                 .operation_specific_errors();
         let not_onboarded =
             handoff_unavailable("Gateway origin is not onboarded", "https://push.example");
-        assert!(
-            register_codes.contains(&OperationSpecificError::Code(not_onboarded.code)),
-            "register must report a registered push Gateway failure"
-        );
-        assert_ne!(not_onboarded.code, ErrorCode::StreamResyncRequired);
+        let reason = arkret_wire::ReasonCode::PushGatewayUnreachable;
+        assert_eq!(not_onboarded.code, ErrorCode::TemporarilyUnavailable);
+        assert_eq!(not_onboarded.http_status().as_u16(), 503);
+        assert_eq!(not_onboarded.reason_code.as_deref(), Some(reason.as_str()));
+        assert!(register_codes.contains(&OperationSpecificError::Reason(reason)));
 
         let unregister = unregistration_error(handoff_unavailable(
             "Gateway request failed",
             "simulated timeout",
         ));
         assert_eq!(unregister.code, ErrorCode::TemporarilyUnavailable);
+        assert_eq!(unregister.http_status().as_u16(), 503);
+        assert_eq!(unregister.reason_code, None);
+        assert!(
+            !arkret_wire::ServiceOperationId::EdgePushDeviceRegistrationCommandUnregisterV1
+                .operation_specific_errors()
+                .contains(&OperationSpecificError::Reason(
+                    arkret_wire::ReasonCode::PushGatewayUnreachable
+                ))
+        );
         assert_eq!(
             unregister.private_detail.as_deref(),
             Some("Gateway request failed")

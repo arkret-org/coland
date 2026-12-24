@@ -303,7 +303,11 @@ async fn install_endpoint(
         .map_err(|e| AppError::schema_violation(e.to_string()))?;
     let recomputed_plan =
         build_install_plan(state, &commit.applet_package, &intent, Some(basis)).await?;
-    if commit.plan_digest != recomputed_plan.compute_plan_digest().map_err(|error| AppError::internal(error.to_string()))? {
+    if commit.plan_digest
+        != recomputed_plan
+            .compute_plan_digest()
+            .map_err(|error| AppError::internal(error.to_string()))?
+    {
         return Err(
             AppError::conflict("install plan digest does not match recomputed plan")
                 .with_rejection_code("applet_install_plan_mismatch"),
@@ -1689,14 +1693,11 @@ mod revoke_saga_tests {
         }
     }
 
-    fn managed_actor(principal: &str) -> arkret_wire::ActorId {
-        arkret_wire::ActorId::realm(
-            arkret_wire::RealmActorId::new(
-                arkret_wire::RealmId::new(REALM_ID).unwrap(),
-                arkret_wire::DidCoreId::new(principal).unwrap(),
-            )
-            .unwrap(),
-        )
+    fn managed_bot() -> arkret_wire::ActorId {
+        arkret_wire::ActorId::realm(arkret_wire::RealmActorId::from_creation(
+            arkret_wire::RealmId::new(REALM_ID).unwrap(),
+            &arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [77; 32]),
+        ))
     }
 
     fn current_join_event(
@@ -1715,12 +1716,15 @@ mod revoke_saga_tests {
         event.applet_id = Some(arkret_wire::AppletId::new(APPLET_ID).unwrap());
         event.authorization_ref = Some(arkret_wire::AuthorizationRef::new(grant).unwrap());
         event
+            .refresh_content_bound_identity_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
+            .unwrap();
+        event
     }
 
     #[test]
     fn exact_current_membership_generation_is_removed_and_cross_realm_winner_is_refused() {
         let target_scope = realm_scope();
-        let member = managed_actor("ak:did_core:webvh:z6mkfixtureBot");
+        let member = managed_bot();
         let managed = std::collections::BTreeSet::from([member.clone()]);
         let reason = arkret_wire::ReasonCode::from_wire("requested_by_admin");
         let event = current_join_event(target_scope.clone(), &member, TARGET_GRANT);
@@ -1762,7 +1766,7 @@ mod revoke_saga_tests {
     #[test]
     fn managed_actor_invite_acceptance_is_a_current_join_generation() {
         let scope = realm_scope();
-        let member = managed_actor("ak:did_core:webvh:z6mkfixtureBot");
+        let member = managed_bot();
         let reason = arkret_wire::ReasonCode::from_wire("requested_by_admin");
         let mut accept = arkret_wire::test_support::raw_event_for_actor_at(
             EventKind::InviteAccept.as_str(),
@@ -1815,17 +1819,22 @@ mod revoke_saga_tests {
     }
 
     #[test]
-    fn exact_install_membership_rejects_missing_ghost_projection_and_ignores_other_applet() {
+    fn exact_install_membership_rejects_missing_gateway_projection_and_ignores_other_applet() {
         let scope = realm_scope();
-        let ghost = managed_actor("ak:did_core:webvh:z6mkfixtureGhost");
+        let gateway = managed_bot();
+        let ghost = arkret_wire::ActorId::ghost(arkret_wire::RealmGhostId::from_creation(
+            arkret_wire::RealmId::new(REALM_ID).unwrap(),
+            &arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [79; 32]),
+        ));
         let reason = arkret_wire::ReasonCode::from_wire("requested_by_admin");
-        let event = current_join_event(scope.clone(), &ghost, TARGET_GRANT);
+        let event = current_join_event(scope.clone(), &gateway, TARGET_GRANT);
+        // A represented Ghost does not supply the gateway's own membership.
         assert!(
             classify_current_managed_membership(
                 APPLET_ID,
                 &scope,
-                &std::collections::BTreeSet::new(),
-                &ghost.to_string(),
+                &std::collections::BTreeSet::from([ghost]),
+                &gateway.to_string(),
                 event.event_id.as_str(),
                 &event,
                 &reason,
@@ -1833,7 +1842,7 @@ mod revoke_saga_tests {
             .is_err()
         );
 
-        let mut other_applet = current_join_event(scope.clone(), &ghost, TARGET_GRANT);
+        let mut other_applet = current_join_event(scope.clone(), &gateway, TARGET_GRANT);
         other_applet.applet_id = Some(
             arkret_wire::AppletId::new("ak:applet:01904100-0000-7000-8000-000000000002".to_owned())
                 .unwrap(),
@@ -1842,8 +1851,8 @@ mod revoke_saga_tests {
             classify_current_managed_membership(
                 APPLET_ID,
                 &scope,
-                &std::collections::BTreeSet::from([ghost.clone()]),
-                &ghost.to_string(),
+                &std::collections::BTreeSet::from([gateway.clone()]),
+                &gateway.to_string(),
                 other_applet.event_id.as_str(),
                 &other_applet,
                 &reason,
@@ -1856,7 +1865,7 @@ mod revoke_saga_tests {
     #[test]
     fn revoke_submissions_bind_the_full_admin_and_member_actors() {
         let actor = admin_actor("ak:did_core:web:service-a.example");
-        let member = managed_actor("ak:did_core:webvh:z6mkfixtureBot");
+        let member = managed_bot();
         let scope = arkret_wire::ScopeRef::Realm {
             realm_id: arkret_wire::RealmId::new(
                 "ak:realm:AXqIXbu56hFXteZXtkBsqJxy_puV4mhSv1U0ZkUldxAL",
@@ -1901,15 +1910,19 @@ mod revoke_saga_tests {
             .is_err()
         );
         let original = request.membership_state_events[0].event.payload.clone();
+        assert!(member.signing_principal_id().is_none());
+        let bot = member.as_realm_actor_id().unwrap();
+        let other_realm = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [78; 32],
+        ));
         for wrong in [
-            json!(member.signing_principal_id().unwrap()),
-            json!(arkret_wire::ActorId::service(
-                member.signing_principal_id().unwrap().clone()
+            json!(bot.bot_id),
+            json!(arkret_wire::ActorId::realm(
+                arkret_wire::RealmActorId::new(other_realm, bot.bot_id.clone()).unwrap()
             )),
-            json!(arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                member.signing_principal_id().unwrap().clone(),
-                arkret_wire::DidCoreId::new("ak:did_core:web:service-b.example").unwrap(),
-            ))),
+            json!(arkret_wire::ActorId::service(plan.service_id.clone())),
+            json!(actor),
         ] {
             request.membership_state_events[0]
                 .event

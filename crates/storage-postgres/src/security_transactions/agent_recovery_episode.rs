@@ -38,13 +38,13 @@ pub(super) fn endpoint(event: &Event) -> PersistenceResult<(ContentEndpoint, Str
     }
     let key = arkret_signatures::agent::validate_agent_runtime_public_key(
         &payload.public_key,
-        &payload.verification_method,
+        &payload.public_key.verification_method,
     )
     .map_err(unavailable)?;
     let replacement = ContentEndpoint {
         actor_id: event.actor_id.clone(),
         endpoint: EndpointId::AgentRuntime {
-            verification_method: payload.verification_method,
+            verification_method: payload.public_key.verification_method,
         },
         authorization_event_ref: event.event_id.clone(),
         signature_key_base64url: arkret_canonical::base64url_encode(key.raw_public_key),
@@ -193,7 +193,7 @@ pub(super) async fn current(
             .map_err(coland_storage::PersistenceError::wire_validation)?,
         &payload.agent_id,
         cut,
-        &payload.verification_method,
+        &payload.public_key.verification_method,
         arkret_canonical::Timestamp::now(),
     )
     .await?;

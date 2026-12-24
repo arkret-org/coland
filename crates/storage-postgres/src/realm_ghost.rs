@@ -561,10 +561,7 @@ pub(crate) async fn read(
         .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(stream))
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let (purpose, material) = match request {
-        RealmGhostMaterialRequestBody::Current {
-            selectors: [selector],
-            ..
-        } => {
+        RealmGhostMaterialRequestBody::Current { selector, .. } => {
             let row = sql_query("SELECT jsonb_build_object('current',g.value,'commit',c.commit_json,
                     'mapping',jsonb_build_object('protocol',g.protocol,'instance_id',g.instance_id,'external_user_id',g.external_user_id),
                     'creation',origin.commit_json) AS value
@@ -653,7 +650,7 @@ pub(crate) async fn read(
             (
                 RealmActorMaterialPurpose::Current,
                 RealmGhostMaterial::Current {
-                    entries: [RealmActorMaterialCurrentEntry::Present {
+                    entry: RealmActorMaterialCurrentEntry::Present {
                         current_state: CurrentState::Value {
                             selector: selector.clone(),
                             revision: CurrentRevision {
@@ -663,7 +660,7 @@ pub(crate) async fn read(
                             value: row.value["current"].clone(),
                         },
                         source_ref: source,
-                    }],
+                    },
                 },
             )
         }

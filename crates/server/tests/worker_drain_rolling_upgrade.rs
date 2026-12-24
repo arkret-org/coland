@@ -596,7 +596,6 @@ fn spawn_peer_intercept_proxy(peer_addr: SocketAddr) -> (SocketAddr, Arc<ProxySt
                     let resp_body = serde_json::to_string(
                         &PeerAuthoritySubmitResponseBody::CommittedReplication(
                             PeerCommittedReplicationResponseBody {
-                                branch: CommittedReplicationBranch::CommittedReplication,
                                 replication_outcomes: vec![outcome],
                             },
                         ),

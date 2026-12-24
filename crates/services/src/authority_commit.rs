@@ -11,7 +11,7 @@ use arkret_models_collaboration::authority_commit::{
     PeerRegisteredAtomicUnitResponseBody, RegisteredAtomicUnitAdmissionOutcome,
 };
 use arkret_models_kernel::authority_commit::{
-    AccountDeviceHistoricalSignerFact, AuthorityForwardBranch,
+    AccountDeviceHistoricalSignerFact,
     AuthorityRealmAuthorityHandoffRequestBody, DirectConversationFoundingAcceptanceOutcome,
     DirectConversationFoundingUnitSubmission, HistoricalProducerSignerFact,
     OrdinaryRealmBootstrapAcceptanceOutcome, OrdinaryRealmBootstrapUnitSubmission,
@@ -1578,7 +1578,6 @@ fn authority_forward_outcome(
 ) -> ServiceResult<PeerAuthoritySubmitResponseBody> {
     let outcome =
         PeerAuthoritySubmitResponseBody::AuthorityForward(PeerAuthorityForwardResponseBody {
-            branch: AuthorityForwardBranch::AuthorityForward,
             response_body:
                 arkret_models_kernel::authority_commit::ForwardedAuthorityResponseBody::Ordinary(
                     outcome,
@@ -1812,7 +1811,6 @@ pub trait AuthorityProtocolPort: Send + Sync {
             PeerAuthoritySubmitRequestBody::AuthorityForwardDirectConversation(value) => {
                 let outcome = self.submit_peer_forward_direct(peer, value).await?;
                 PeerAuthoritySubmitResponseBody::AuthorityForward(PeerAuthorityForwardResponseBody {
-                    branch: AuthorityForwardBranch::AuthorityForward,
                     response_body: arkret_models_kernel::authority_commit::ForwardedAuthorityResponseBody::DirectConversationFounding(Box::new(outcome)),
                 })
             }
@@ -1822,7 +1820,6 @@ pub trait AuthorityProtocolPort: Send + Sync {
                 )
             }
             PeerAuthoritySubmitRequestBody::RegisteredAtomicUnit(value) => {
-                let branch = value.branch;
                 let unit = match value.unit {
                     PeerRegisteredAtomicUnit::DirectConversationFounding(unit) => {
                         RegisteredAtomicUnitAdmissionOutcome::DirectConversationFounding(
@@ -1837,7 +1834,6 @@ pub trait AuthorityProtocolPort: Send + Sync {
                 };
                 PeerAuthoritySubmitResponseBody::RegisteredAtomicUnit(
                     PeerRegisteredAtomicUnitResponseBody {
-                        branch,
                         outcome: unit,
                     },
                 )

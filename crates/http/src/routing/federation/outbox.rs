@@ -2966,7 +2966,6 @@ mod tests {
         })
         .to_string();
         let partial = serde_json::json!({
-            "submission_kind": "committed_replication",
             "replication_outcomes": [
                 {"status": "stored"},
                 {"status": "rejected", "reason_code": "dependency_missing"}
@@ -2986,7 +2985,6 @@ mod tests {
         assert_ne!(retry.idempotency_key, "old-key");
 
         let stored = serde_json::json!({
-            "submission_kind": "committed_replication",
             "replication_outcomes": [{"status": "stored"}, {"status": "duplicate"}]
         })
         .to_string();
@@ -3014,7 +3012,6 @@ mod tests {
                 .is_none()
         );
         let short = serde_json::json!({
-            "submission_kind": "committed_replication",
             "replication_outcomes": [{"status": "rejected", "reason_code": "dependency_missing"}]
         })
         .to_string();

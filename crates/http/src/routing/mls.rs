@@ -2294,7 +2294,7 @@ async fn verify_local_claim_participant_authorization(
             })?;
         if !matches!(
             facet.status,
-            arkret_models_crypto::keys::DeviceStatus::Active
+            crate::routing::identity::device_signing::DeviceStatus::Active
         ) || facet
             .device_authorize_event_id
             .as_ref()

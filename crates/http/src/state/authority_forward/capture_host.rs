@@ -174,7 +174,7 @@ async fn forward(
             EventAdmissionSubmission::new(event.clone()),
             None,
             None,
-            vec![],
+            None,
         )?,
     );
     let body = arkret_canonical::canonical_json_bytes(&request)?;

@@ -26,6 +26,7 @@ pub(super) async fn accept(
 ) -> PersistenceResult<Admission> {
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let account = inventory
+        .replacement
         .actor_id
         .as_account_id()
         .ok_or_else(|| unavailable("missing owning Station"))?;
@@ -262,7 +263,7 @@ pub(in super::super) async fn verify_retained(
         || !inventory
             .entries
             .contains(&source.attestation.inventory_entry)
-        || request.authorization_event_ref != inventory.authorization_event_ref
+        || request.authorization_event_ref != inventory.replacement.authorization_event_ref
         || source.attestation.inventory_entry.effective_scope != *scope
         || source.attestation.inventory_entry.genesis_event_ref != *genesis
         || json!(retired.cleanup) != json!(item)
@@ -278,6 +279,7 @@ pub(in super::super) async fn verify_retained(
         .is_some()
     {
         let home = &inventory
+            .replacement
             .actor_id
             .as_account_id()
             .ok_or_else(|| unavailable("missing private holder"))?

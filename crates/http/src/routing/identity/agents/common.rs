@@ -638,7 +638,7 @@ async fn active_agent_key_authorizations(
         }
         result.push(
             arkret_models_kernel::governance::agent_artifacts::AgentKeyAuthorizationState {
-                verification_method: payload.verification_method,
+                verification_method: payload.public_key.verification_method,
                 key_id: payload.key_id,
                 authorized_event_ref: EventId::new(event_ref)
                     .map_err(|error| AppError::internal(error.to_string()))?,

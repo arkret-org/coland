@@ -23,7 +23,7 @@ fn signed<T: DeserializeOwned>(
         &(governor.sign)(&bytes),
     )
     .map_err(unavailable)?;
-    unsigned["signature"] = json!(signature);
+    unsigned["signature"] = json!(signature.signature);
     serde_json::from_value(unsigned).map_err(unavailable)
 }
 
@@ -63,8 +63,6 @@ pub(super) fn retire(
         bytes.extend(arkret_canonical::canonical_json_bytes(&json!({"effective_scope":entry.effective_scope,
             "genesis_event_id":entry.genesis_event_ref,"terminal_event_ref":terminal_ref,"nonce_base64url":auth.nonce_base64url})).map_err(unavailable)?);
         body["terminal_source_digest"] = json!(arkret_canonical::sha256_digest(bytes));
-    } else {
-        body["remaining_old_leaf_count"] = json!(0);
     }
     let cleanup = ContentRetiredScopeCleanup {
         retirement_proof: signed(governor, b"ak.mls.scope_retirement.v1\n", body)?,
@@ -204,7 +202,7 @@ pub(crate) fn verify_original_retirement(
     if !arkret_signatures::proof::verify_detached_ed25519_signature(
         &key,
         &proof.signing_bytes().map_err(unavailable)?,
-        signature.signature.as_str(),
+        signature.as_str(),
     ) {
         return Err(unavailable(
             "governor's archived retirement signature changed",

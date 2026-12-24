@@ -487,8 +487,6 @@ async fn certified_mls_leaf_key_binds_to_native_device_and_survives_member_updat
     let forged = payload
         .with_recovery_binding(arkret_models_crypto::ContentRecoveryBinding {
             replacement: prepared.endpoint.clone(),
-            authorization_event_ref: prepared.endpoint.authorization_event_ref.clone(),
-            base_group_state_ref: prepared.request.authority_commit.event.event_id.clone(),
             expected_epoch: 0,
             inventory_digest: arkret_wire::Hash::new(format!("sha256:{}", "77".repeat(32)))
                 .unwrap(),

@@ -220,7 +220,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         })?;
         let event = crate::managed_forward_source::event(request)?;
         let evidence = crate::managed_forward_source::device(request)?;
-        let service_resolutions = crate::managed_forward_source::resolutions(request)?;
+        let producer_service_resolution = crate::managed_forward_source::resolutions(request)?;
         let bundles = match request {
             arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => v.endpoint_auth_bundles.as_slice(),
             arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => v.endpoint_auth_bundles.as_slice(),
@@ -247,7 +247,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             bundles
         };
         let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-            (evidence, service_resolutions, bundles_slice),
+            (evidence, producer_service_resolution, bundles_slice),
             event,
             &producer.account_id.station_id,
             &source.destination_service_id,
@@ -262,10 +262,10 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?
         .into_fact();
         let reference =
-            coland_storage::forwarded_producer_device_evidence_ref(evidence, service_resolutions)?;
+            coland_storage::forwarded_producer_device_evidence_ref(evidence, producer_service_resolution)?;
         let body = serde_json::to_value(coland_storage::ForwardEvidenceArchive {
             evidence: evidence.clone(),
-            service_resolutions: service_resolutions.to_vec(),
+            producer_service_resolution: producer_service_resolution.clone(),
         })
         .map_err(PersistenceError::database)?;
         let mut conn = pg_conn(&self.pool).await?;
@@ -351,7 +351,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         for row in rows {
             let coland_storage::ForwardEvidenceArchive {
                 evidence,
-                service_resolutions,
+                producer_service_resolution,
             } = serde_json::from_value(row.evidence_json).map_err(PersistenceError::database)?;
             let attestation = &evidence.endpoint_liveness_attestation;
             let source = &evidence.event_authorization;
@@ -368,7 +368,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             // Verify at the retained issuance time, never with today's device key.
             // The verified governing Commit pins the exact accepted source digest.
             let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                (&evidence, &service_resolutions, std::slice::from_ref(&entry)),
+                (&evidence, &producer_service_resolution, std::slice::from_ref(&entry)),
                 event,
                 &producer.account_id.station_id,
                 governance,
@@ -403,14 +403,14 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         row.map(|row| {
             let coland_storage::ForwardEvidenceArchive {
                 evidence,
-                service_resolutions,
+                producer_service_resolution,
             } = serde_json::from_value(row.evidence_json).map_err(PersistenceError::database)?;
             evidence
-                .validate_binding(account, device, &service_resolutions)
+                .validate_binding(account, device, &producer_service_resolution)
                 .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
             if coland_storage::forwarded_producer_device_evidence_ref(
                 &evidence,
-                &service_resolutions,
+                &producer_service_resolution,
             )? != *reference
                 || evidence
                     .event_authorization
@@ -432,7 +432,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         &self,
         event: &arkret_wire::Event,
         evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
-        service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
+        producer_service_resolution: &Option<arkret_models_identity::AuthenticatedServiceResolution>,
     ) -> PersistenceResult<SignerEvidenceRef> {
         let producer = event
             .account_device_producer()
@@ -453,7 +453,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             .digest_suite();
         let verified =
             arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                (evidence, service_resolutions, std::slice::from_ref(&entry)),
+                (evidence, producer_service_resolution, std::slice::from_ref(&entry)),
                 event,
                 &producer.account_id.station_id,
                 &source.destination_service_id,
@@ -464,10 +464,10 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
         let fact = verified.into_fact();
         let reference =
-            coland_storage::forwarded_producer_device_evidence_ref(evidence, service_resolutions)?;
+            coland_storage::forwarded_producer_device_evidence_ref(evidence, producer_service_resolution)?;
         let body = serde_json::to_value(coland_storage::ForwardEvidenceArchive {
             evidence: evidence.clone(),
-            service_resolutions: service_resolutions.to_vec(),
+            producer_service_resolution: producer_service_resolution.clone(),
         })
         .map_err(PersistenceError::database)?;
         let mut conn = pg_conn(&self.pool).await?;
@@ -522,7 +522,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             }
             Ok(())
         }).await.map_err(retention_transaction_error)?;
-        coland_storage::forwarded_producer_device_evidence_ref(evidence, service_resolutions)
+        coland_storage::forwarded_producer_device_evidence_ref(evidence, producer_service_resolution)
     }
 
     async fn retain_current(
@@ -886,7 +886,7 @@ pub(crate) async fn retain_forwarded_producer_evidence_in_connection(
     if commit.event_ref != event.event_id
         || coland_storage::forwarded_producer_device_evidence_ref(
             &retained.evidence,
-            &retained.service_resolutions,
+            &retained.producer_service_resolution,
         )? != retained.evidence_ref
     {
         return Err(invalid(
@@ -928,7 +928,7 @@ pub(crate) async fn retain_forwarded_producer_evidence_in_connection(
         .ok_or_else(|| invalid("signer evidence ref is not a string"))?;
     let body = serde_json::to_value(coland_storage::ForwardEvidenceArchive {
         evidence: retained.evidence.clone(),
-        service_resolutions: retained.service_resolutions.clone(),
+        producer_service_resolution: retained.producer_service_resolution.clone(),
     })
     .map_err(PersistenceError::database)?;
     sql_query(

@@ -36,9 +36,6 @@ pub(super) async fn native_inventory(
     arkret_wire::RealmId,
     arkret_wire::StreamCommit,
 )> {
-    if r.authorization_event_ref != r.replacement.authorization_event_ref {
-        return Err(invalid("binding has a different replacement authorization"));
-    }
     replacement_inventory(conn, event, &r.replacement, Some(&r.inventory_digest)).await
 }
 
@@ -109,9 +106,9 @@ pub(super) async fn replacement_inventory(
     .ok_or_else(|| invalid("has no exact prepared inventory"))?;
     let inv: ContentRecoveryInventory =
         serde_json::from_slice(&active.canonical_bytes).map_err(invalid)?;
-    if inv.actor_id != event.actor_id
+    if inv.replacement.actor_id != event.actor_id
         || &inv.replacement != replacement
-        || &inv.authorization_event_ref != auth
+        || &inv.replacement.authorization_event_ref != auth
         || arkret_crypto::content_history::recovery_inventory_digest(&inv)
             .map_err(invalid)?
             .as_str()
@@ -613,7 +610,7 @@ pub(crate) async fn prepared_pcr_signer(
         WHERE e.state='prepared' AND e.security_completed_at IS NULL AND e.authorization_event_ref=$1
           AND e.actor_id=$2 AND e.replacement=$3 AND i.inventory_digest=$4",
     )
-    .bind::<Text, _>(binding.authorization_event_ref.as_str())
+    .bind::<Text, _>(binding.replacement.authorization_event_ref.as_str())
     .bind::<Jsonb, _>(json!(event.actor_id))
     .bind::<Jsonb, _>(json!(binding.replacement))
     .bind::<Text, _>(binding.inventory_digest.as_str())

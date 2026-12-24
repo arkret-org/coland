@@ -59,7 +59,7 @@ pub(super) fn verify_forwarded_producer(
     source: &DidCoreId,
     event: &Event,
     evidence: Option<&ForwardAccountDeviceSignerEvidence>,
-    service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
+    producer_service_resolution: &Option<arkret_models_identity::AuthenticatedServiceResolution>,
     bundles: &[arkret_wire::EndpointAuthBundleEntry],
     body_digest: &arkret_wire::Hash,
     now: Timestamp,
@@ -80,7 +80,7 @@ pub(super) fn verify_forwarded_producer(
     };
     let verified =
         arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-            (evidence, service_resolutions, bundles),
+            (evidence, producer_service_resolution, bundles),
             event,
             source,
             &state.service_core_id(),
@@ -139,7 +139,7 @@ pub(super) fn verify_forwarded_producer(
     )
     .map_err(wire_refusal)?;
     let mut retained =
-        ForwardedProducerDeviceEvidence::new(evidence.clone(), service_resolutions.to_vec(), fact)?;
+        ForwardedProducerDeviceEvidence::new(evidence.clone(), producer_service_resolution.clone(), fact)?;
     retained.endpoint_auth_bundle = Some(entry.clone());
     Ok(Some(retained))
 }
@@ -149,7 +149,7 @@ pub(super) async fn resolve_forwarded_producer(
     peer: &AuthenticatedPeerContext,
     event: &Event,
     device: Option<&ForwardAccountDeviceSignerEvidence>,
-    service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
+    producer_service_resolution: &Option<arkret_models_identity::AuthenticatedServiceResolution>,
     bundles: &[arkret_wire::EndpointAuthBundleEntry],
     agent: Option<&arkret_models_identity::AgentProducerEvidence>,
     body_digest: &arkret_wire::Hash,
@@ -170,7 +170,7 @@ pub(super) async fn resolve_forwarded_producer(
         &peer.source_service_id,
         event,
         device,
-        service_resolutions,
+        producer_service_resolution,
         bundles,
         body_digest,
         now,
@@ -187,7 +187,6 @@ pub(super) async fn resolve_forwarded_producer(
             agent,
             &peer.source_service_id,
             now,
-            None,
         )
         .map_err(|error| {
             ServiceError::protocol(
@@ -337,7 +336,6 @@ fn needs_content_source(event: &Event) -> ServiceResult<bool> {
             .is_some())
 }
 
-
 pub(crate) async fn admit_forwarded_event(
     state: &AppState,
     peer: &AuthenticatedPeerContext,
@@ -438,7 +436,7 @@ pub(crate) async fn admit_forwarded_event(
         peer,
         event,
         request.producer_device_evidence.as_ref(),
-        &request.service_resolutions,
+        &request.producer_service_resolution,
         &producer_entries,
         request.producer_agent_evidence.as_ref(),
         &arkret_models_kernel::authority_commit::authority_forward_body_digest(&request)
@@ -622,7 +620,7 @@ pub(crate) async fn admit_forwarded_mls(
         peer,
         event,
         request.producer_device_evidence.as_ref(),
-        &request.service_resolutions,
+        &request.producer_service_resolution,
         &producer_entries,
         request.producer_agent_evidence.as_ref(),
         &arkret_models_kernel::authority_commit::authority_forward_body_digest(&request)
@@ -808,11 +806,7 @@ async fn fresh_device_request_inner(
         };
         bundles.clear();
         if let Some(agent) = evidence {
-            let original = agent
-                .agent_authority_state_evidence
-                .state
-                .as_ref()
-                .ok_or_else(|| temporarily_unavailable("missing accepted Agent authorization"))?;
+            let original = &agent.agent_authority_state_evidence.state;
             let controller = arkret_wire::AccountId::new(
                 original.authorization.controller_principal_id.clone(),
                 state.service_core_id(),
@@ -847,13 +841,12 @@ async fn fresh_device_request_inner(
         super::authority_agent_grant::prepare_owned_forward_scope(state, event, crate::wire::now())
             .await?;
     let resolutions = match request {
-        PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => &mut v.service_resolutions,
-        PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => &mut v.service_resolutions,
+        PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => &mut v.producer_service_resolution,
+        PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => &mut v.producer_service_resolution,
         _ => unreachable!("checked branch"),
     };
     {
-        resolutions.clear();
-        resolutions.push(
+        *resolutions = Some(
             crate::routing::system::service_resolution::current_authenticated_service_resolution(
                 state,
             )
@@ -918,7 +911,6 @@ async fn fresh_device_request_inner(
     .map_err(wire_refusal)?;
     let evidence = ForwardAccountDeviceSignerEvidence {
         endpoint_liveness_attestation: attestation,
-        service_resolution_index: 0,
         event_authorization: prepared.event_authorization,
     };
     match request {
@@ -944,7 +936,7 @@ pub(crate) async fn fresh_non_managed_device_evidence(
     event: &Event,
     destination: &DidCoreId,
     body_digest: &arkret_wire::Hash,
-    service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
+    producer_service_resolution: &Option<arkret_models_identity::AuthenticatedServiceResolution>,
 ) -> ServiceResult<Option<ForwardAccountDeviceSignerEvidence>> {
     let Some(producer) = event.account_device_producer().map_err(wire_refusal)? else {
         return Ok(None);
@@ -991,14 +983,13 @@ pub(crate) async fn fresh_non_managed_device_evidence(
     .map_err(wire_refusal)?;
     let evidence = ForwardAccountDeviceSignerEvidence {
         endpoint_liveness_attestation: attestation,
-        service_resolution_index: 0,
         event_authorization: prepared.event_authorization,
     };
     // Same original PCR lock re-prepares every immutable field and checks the
     // fresh projection before retaining the complete signed origin root.
     state
         .device_credentials()
-        .retain_forward_current_signer_evidence(event, &evidence, service_resolutions)
+        .retain_forward_current_signer_evidence(event, &evidence, producer_service_resolution)
         .await?;
     Ok(Some(evidence))
 }
@@ -1160,7 +1151,7 @@ pub(crate) async fn fresh_producer_agent_evidence(
     // A forwarded resolution observes the attested PCR head. A later Contact
     // commit can advance that head without changing the key authorization.
     let signer = arkret_models_identity::authenticated_signer_resolution_evidence::build_agent_signer_evidence(
-        original.agent_id.clone(),original.authorization.verification_method.clone(),
+        original.authorization.agent_id.clone(),original.authorization.public_key.verification_method.clone(),
         serde_json::from_value(serde_json::to_value(jwk).map_err(temporarily_unavailable)?)
             .map_err(temporarily_unavailable)?,
         original.source_commit_id.clone(),issued_at,
@@ -1189,8 +1180,7 @@ pub(crate) async fn fresh_producer_agent_evidence(
                 arkret_wire::SchemaId::AGENT_AUTHORITY_STATE_EVIDENCE_V1,
             )
             .map_err(temporarily_unavailable)?,
-            state: Some(original),
-            state_digest,
+            state: original,
             attestation,
         },
         controller_account_gate_attestation: gate,
@@ -1201,7 +1191,6 @@ pub(crate) async fn fresh_producer_agent_evidence(
         &evidence,
         &state.service_core_id(),
         crate::wire::now(),
-        None,
     )
     .map_err(|error| {
         ServiceError::protocol(
@@ -1333,8 +1322,6 @@ async fn require_live_forward(
     Ok(())
 }
 
-
-
 async fn forward_self_event_inner(
     state: &AppState,
     governance: &DidCoreId,
@@ -1355,14 +1342,14 @@ async fn forward_self_event_inner(
     if let Some(material) = &material {
         verify_mls_public_material(&submission.event, material)?;
     }
-    let mut service_resolutions = Vec::new();
+    let mut producer_service_resolution = None;
     let mut request = PeerAuthorityForwardEventRequestBody {
         session_anchor_at: session.and_then(crate::routing::session_budget::anchor),
         endpoint_auth_bundles: Vec::new(),
         branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: inner,
         mls_group_state_material: material,
-        service_resolutions,
+        producer_service_resolution,
         producer_device_evidence: None,
         producer_agent_evidence: None,
         successor_device_evidence: if submission.event.kind
@@ -1478,7 +1465,7 @@ pub(super) async fn forward_self_mls(
         // projection has advanced. Re-establish this reader's signed cut.
         let base = state
             .authority_commits()
-            .committed_event(&recovery.base_group_state_ref)
+            .committed_event(payload.base_group_state_ref())
             .await?
             .ok_or_else(|| temporarily_unavailable("recovery base original not yet replicated"))?;
         let account = submission
@@ -1512,6 +1499,7 @@ pub(super) async fn forward_self_mls(
         let candidate = super::authority_mls_unit::local_recovery_source(
             state,
             &submission.commit_event,
+            payload.base_group_state_ref(),
             recovery,
         )
         .await?;
@@ -1525,7 +1513,7 @@ pub(super) async fn forward_self_mls(
         verify_mls_public_material(&submission.commit_event, &public)?;
         None
     };
-    let mut service_resolutions = Vec::new();
+    let mut producer_service_resolution = None;
     let mut request = PeerAuthorityForwardMlsRequestBody {
         session_anchor_at: crate::routing::session_budget::anchor(session),
         endpoint_auth_bundles: Vec::new(),
@@ -1533,7 +1521,7 @@ pub(super) async fn forward_self_mls(
         mls_submission: submission.clone().for_origin_forward(source),
         mls_group_state_material: public,
         mls_add_claim_sources: forward_claim_sources(state, governance, &submission).await?,
-        service_resolutions,
+        producer_service_resolution,
         producer_device_evidence: None,
         producer_agent_evidence: None,
     };
@@ -1885,7 +1873,7 @@ async fn recover_pending_mls_forward(
     let mut probe = forward.clone();
     probe.producer_device_evidence = None;
     probe.producer_agent_evidence = None;
-    probe.service_resolutions.clear();
+    probe.producer_service_resolution = None;
     probe.validate_replay_shape().map_err(wire_refusal)?;
     if !probe.is_original_result_probe() {
         return Err(ServiceError::SchemaViolation(

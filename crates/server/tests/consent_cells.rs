@@ -117,9 +117,7 @@ async fn opaque_consent_request_does_not_create_a_pending_cell() {
     assert_eq!(requested.status_code.unwrap(), StatusCode::OK);
     assert_eq!(
         requested.take_json::<Value>().await.unwrap(),
-        serde_json::json!({
-            "accepted_for_processing": true,
-        })
+        serde_json::json!({})
     );
 
     let mut response = TestClient::get("http://server/_arkret/self/consents")

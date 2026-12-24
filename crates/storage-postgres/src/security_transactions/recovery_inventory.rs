@@ -53,9 +53,8 @@ impl Document {
         let inventory: ContentRecoveryInventory =
             serde_json::from_slice(&self.canonical_bytes).map_err(invalid)?;
         if &inventory.replacement != replacement
-            || inventory.actor_id != replacement.actor_id
             || &inventory.pcr_cut != cut
-            || inventory.authorization_event_ref != *authorization
+            || inventory.replacement.authorization_event_ref != *authorization
             || arkret_canonical::canonical_json_bytes(&inventory).map_err(invalid)?
                 != self.canonical_bytes
             || arkret_crypto::content_history::recovery_inventory_digest(&inventory)
@@ -406,9 +405,7 @@ async fn prepare(
         return Ok(false);
     }
     let inventory = ContentRecoveryInventory {
-        actor_id: replacement.actor_id.clone(),
         replacement,
-        authorization_event_ref: authorization.clone(),
         pcr_cut: cut,
         entries,
     };
@@ -418,7 +415,7 @@ async fn prepare(
     let sha = arkret_canonical::sha256_hex(&bytes);
     let reference = format!("ak:blob:sha256:{sha}");
     let inserted=sql_query("INSERT INTO blobs(id,sha256,media_type,uploaded_by,size_bytes,storage_backend,storage_key,visibility) VALUES($1,$2,'application/json',$3,$4,'recovery_inventory',$5,'device_bound') ON CONFLICT DO NOTHING")
-        .bind::<Text,_>(&reference).bind::<Text,_>(&sha).bind::<Text,_>(inventory.actor_id.to_string()).bind::<BigInt,_>(i64::try_from(bytes.len()).map_err(invalid)?)
+        .bind::<Text,_>(&reference).bind::<Text,_>(&sha).bind::<Text,_>(inventory.replacement.actor_id.to_string()).bind::<BigInt,_>(i64::try_from(bytes.len()).map_err(invalid)?)
         .bind::<Text,_>(authorization.as_str()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if inserted != 1 {
         return Err(invalid("Blob address already reserved"));

@@ -4137,7 +4137,7 @@ fn agent_key_authorization(
         endpoint_subject: arkret_wire::EndpointSubject::OwnedAgentRuntime {
             agent_id: payload.agent_id.clone(),
             key_id: arkret_wire::AgentKeyId::new(payload.key_id.as_str()).unwrap(),
-            verification_method: payload.verification_method.clone(),
+            verification_method: payload.public_key.verification_method.clone(),
             signing_key: payload.public_key.key.clone(),
             agent_key_scope_digest: Hash::new(
                 arkret_canonical::canonical_sha256(&payload.agent_key_scope).unwrap(),
@@ -4633,7 +4633,6 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
                     .unwrap()
                     .clone(),
                 agent_pcr.clone(),
-                None,
                 t0,
                 t0 + jiff::SignedDuration::from_mins(5),
             )

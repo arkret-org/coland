@@ -178,18 +178,12 @@ pub(crate) async fn retain_in_connection(
         evidence,
         &account.station_id,
         at,
-        None,
     )
     .map_err(invalid)?;
     check_origin_cut(
         conn,
         event,
-        verified
-            .evidence()
-            .agent_authority_state_evidence
-            .state
-            .as_ref()
-            .unwrap(),
+        &verified.evidence().agent_authority_state_evidence.state,
     )
     .await?;
     let full = serde_json::to_value(verified.evidence()).map_err(invalid)?;
@@ -276,7 +270,6 @@ async fn validate_control_source(
             if attestation
                 .owner_transfer_acceptance_intent_digest
                 .is_some()
-                || !projection.device_status.is_active()
                 || !covers(event.created_at)
                 || !covers(commit.committed_at)
                 || attestation.attested_at > commit.committed_at
@@ -306,7 +299,6 @@ async fn validate_control_source(
                 agent_evidence,
                 &account.station_id,
                 commit.committed_at,
-                None,
             )
             .map_err(invalid)?
             .key()
@@ -646,6 +638,7 @@ pub(crate) async fn assemble_state_in_connection(
         .filter(|entry| {
             entry
                 .get("value")
+                .and_then(|v| v.get("public_key"))
                 .and_then(|v| v.get("verification_method"))
                 .and_then(Value::as_str)
                 == Some(proof.verification_method.as_str())
@@ -808,21 +801,18 @@ pub(crate) async fn assemble_state_in_connection(
     };
     let state = AgentAuthorityState {
         authority_id: account.station_id.clone(),
-        agent_id: account.principal_id.clone(),
         source_commit_id: source.commit_id.clone(),
         pcr_genesis_event: genesis.0.clone(),
         key_authorization_event: authorized.0.clone(),
         authorization: AgentKeyAuthorization {
             agent_id: parsed.agent_id.clone(),
             agent_key_id: parsed.agent_key_id.clone(),
-            verification_method: parsed.verification_method.clone(),
             public_key: AgentRuntimePublicKey {
                 kty: parsed.public_key.kty.clone(),
                 verification_method: parsed.verification_method.clone(),
                 algorithm: parsed.public_key.algorithm.clone(),
                 key: parsed.public_key.key.clone(),
             },
-            public_key_digest: parsed.public_key_digest.clone(),
             controller_principal_id: parsed.controller_principal_id.clone(),
             accepted_commit_id: authorized.1.commit_id.clone(),
             accepted_at: authorized.1.committed_at,

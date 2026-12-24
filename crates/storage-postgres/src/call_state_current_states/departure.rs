@@ -206,7 +206,7 @@ pub(super) async fn lost(
                       AND ka.state='committed' AND ka.kind='ak.agent.key.authorize'
                     WHERE k.agent_id=s.agent_id AND k.realm_id=s.realm_id
                       AND k.agent_key_id=ka.envelope#>>'{payload,key_id}'
-                      AND ka.envelope#>'{payload,verification_method}'=$3
+                      AND ka.envelope#>'{payload,public_key,verification_method}'=$3
                       AND (k.value->>'tag_id' IS DISTINCT FROM ((ka.envelope->>'event_id')||':1')
                         OR (ka.envelope#>>'{payload,expires_at}')::timestamptz<=$4)
                 )) LIMIT 1 FOR SHARE OF s")
@@ -219,10 +219,14 @@ pub(super) async fn lost(
         }
     }
     if let Some(project) = project {
-        if matches!(participant.endpoint, arkret_wire::EndpointId::AgentRuntime { .. }) {
+        if matches!(
+            participant.endpoint,
+            arkret_wire::EndpointId::AgentRuntime { .. }
+        ) {
             let scope = join.stream_ref.scope_ref();
             let key = crate::mls_group_current_states::scope_key(&scope)?;
-            let Some(group) = crate::mls_group_current_states::locked_group(conn, &key).await? else {
+            let Some(group) = crate::mls_group_current_states::locked_group(conn, &key).await?
+            else {
                 return Ok(false);
             };
             let active = sql_query("SELECT binding AS payload FROM mls_endpoint_current_bindings

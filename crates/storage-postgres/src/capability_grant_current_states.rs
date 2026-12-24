@@ -1109,7 +1109,7 @@ async fn require_direct_agent_grant_scope(
         )
         .map_err(|_| invalid())?;
     if key.agent_id != account.principal_id
-        || key.verification_method.as_str() != auth_method
+        || key.public_key.verification_method.as_str() != auth_method
         || key.expires_at.is_some_and(|expiry| expiry <= at)
     {
         return Err(invalid());
@@ -1148,7 +1148,7 @@ async fn require_disclosed_grant_scope(
             .clone(),
         agent_id: account.principal_id.clone(),
         authorization_ref: evidence.accepted_authorization_ref().clone(),
-        verification_method: authorization.verification_method,
+        verification_method: authorization.public_key.verification_method,
     };
     let scope = crate::account_content_delivery::authorizing_key_scope_in_connection(
         conn,

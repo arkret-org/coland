@@ -161,7 +161,7 @@ pub(crate) async fn endpoint_current_in_connection(
                         serde_json::from_value(entry["value"].clone()).map_err(PersistenceError::database)?;
                     if payload.agent_id != account.principal_id
                         || payload.key_id.as_str() != key.agent_key_id
-                        || payload.verification_method != verification_method
+                        || payload.public_key.verification_method != verification_method
                         || payload
                             .expires_at
                             .is_some_and(|expiry| expiry <= arkret_canonical::Timestamp::now())

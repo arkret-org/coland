@@ -1,7 +1,6 @@
 //! Device possession, directory, and recovery-policy verification helpers.
 
 use arkret_identifiers::EventId;
-use arkret_models_crypto::DeviceStatus;
 use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use coland_services::identity::{DeviceIdentity, FindDeviceQuery};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -15,6 +14,12 @@ pub fn validate_device_authorize_binding(
 ) -> Result<(), &'static str> {
     arkret_signatures::verify_device_authorize_possession(payload, subject_account_id)
         .map_err(|_| "device_authorize_device_signature_invalid")
+}
+/// Station-local lifecycle, folded before publishing a verified projection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeviceStatus {
+    Active,
+    Revoked,
 }
 
 pub(crate) struct DeviceSigningDirectoryFacet {

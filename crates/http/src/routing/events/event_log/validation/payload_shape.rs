@@ -11,7 +11,19 @@ pub(super) fn validate_pre_schema_wire_shape(
     payload: &Value,
 ) -> Result<(), EventValidationError> {
     reject_carried_event_derived_object_id(kind, payload)?;
-    if let Some(reason) = arkret_wire::patch::strand_payload_rejection_reason(kind, payload) {
+    let strand_reason = match kind {
+        arkret_wire::event_kind_str::STRAND_STAGE_SET
+        | arkret_wire::event_kind_str::STRAND_UPDATE
+            if payload.get("stage_changed_at").is_some() =>
+        {
+            Some(arkret_wire::ReasonCode::UNKNOWN_FIELD)
+        }
+        arkret_wire::event_kind_str::STRAND_UPDATE => payload
+            .get("patch")
+            .and_then(arkret_wire::patch::strand_update_patch_rejection_reason),
+        _ => None,
+    };
+    if let Some(reason) = strand_reason {
         let mut error = event_validation_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             arkret_wire::ErrorCode::SCHEMA_VIOLATION,

@@ -773,13 +773,7 @@ pub(crate) async fn plan_realm_fanout_in_connection(
             .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(crate::mls_group_current_states::scope_key(&event.scope_ref)?)
             .get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         requires_grant = required.payload == true;
-        if requires_grant
-            && source.is_none_or(|s| {
-                s.mls_join_keypackage_grant
-                    .as_ref()
-                    .is_none_or(|grant| grant.post_join_claim_max_count != 1)
-            })
-        {
+        if requires_grant && source.is_none_or(|s| s.mls_join_keypackage_grant.is_none()) {
             return Err(PersistenceError::Conflict(
                 "mls_join_grant_required: ordinary encrypted join requires its one-use grant"
                     .into(),

@@ -133,7 +133,7 @@ pub async fn fresh_request(
     state: &AppState,
     original: &EventAdmissionSubmission,
 ) -> ServiceResult<PeerAuthorityForwardEventRequestBody> {
-    let mut service_resolutions = Vec::new();
+    let mut producer_service_resolution = None;
     let mut endpoint_auth_bundles = Vec::new();
     let evidence = if original
         .event
@@ -166,10 +166,9 @@ pub async fn fresh_request(
         )
         .map_err(invalid)?;
         endpoint_auth_bundles.push(prepared.endpoint_bundle);
-        service_resolutions.push(resolution);
+        producer_service_resolution = Some(resolution);
         Some(arkret_models_identity::ForwardAccountDeviceSignerEvidence {
             endpoint_liveness_attestation: attestation,
-            service_resolution_index: 0,
             event_authorization: prepared.event_authorization,
         })
     } else {
@@ -179,7 +178,7 @@ pub async fn fresh_request(
         original.clone(),
         None,
         evidence,
-        service_resolutions,
+        producer_service_resolution,
     )
     .map_err(invalid)?;
     request.endpoint_auth_bundles = endpoint_auth_bundles;

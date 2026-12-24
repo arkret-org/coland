@@ -42,7 +42,7 @@ pub struct PreparedAccountDeviceForwardSource {
 pub struct ForwardedProducerDeviceEvidence {
     pub endpoint_auth_bundle: Option<arkret_wire::EndpointAuthBundleEntry>,
     pub evidence: arkret_models_identity::ForwardAccountDeviceSignerEvidence,
-    pub service_resolutions: Vec<arkret_models_identity::AuthenticatedServiceResolution>,
+    pub producer_service_resolution: Option<arkret_models_identity::AuthenticatedServiceResolution>,
     pub producer_signer_fact:
         arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
     pub evidence_ref: SignerEvidenceRef,
@@ -52,14 +52,14 @@ impl ForwardedProducerDeviceEvidence {
     /// Address the complete object exactly as the evidence ref rule requires.
     pub fn new(
         evidence: arkret_models_identity::ForwardAccountDeviceSignerEvidence,
-        service_resolutions: Vec<arkret_models_identity::AuthenticatedServiceResolution>,
+        producer_service_resolution: Option<arkret_models_identity::AuthenticatedServiceResolution>,
         producer_signer_fact: arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
     ) -> PersistenceResult<Self> {
-        let evidence_ref = forwarded_producer_device_evidence_ref(&evidence, &service_resolutions)?;
+        let evidence_ref = forwarded_producer_device_evidence_ref(&evidence, &producer_service_resolution)?;
         Ok(Self {
             endpoint_auth_bundle: None,
             evidence,
-            service_resolutions,
+            producer_service_resolution,
             evidence_ref,
             producer_signer_fact,
         })
@@ -71,11 +71,11 @@ impl ForwardedProducerDeviceEvidence {
 /// or a signature-verification operation.
 pub fn forwarded_producer_device_evidence_ref(
     evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
-    service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
+    producer_service_resolution: &Option<arkret_models_identity::AuthenticatedServiceResolution>,
 ) -> PersistenceResult<SignerEvidenceRef> {
     let bytes = arkret_canonical::canonical::canonical_json_bytes(&ForwardEvidenceArchive {
         evidence: evidence.clone(),
-        service_resolutions: service_resolutions.to_vec(),
+        producer_service_resolution: producer_service_resolution.clone(),
     })
     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     SignerEvidenceRef::new(format!(
@@ -155,7 +155,7 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
         &self,
         event: &arkret_wire::Event,
         evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
-        service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
+        producer_service_resolution: &Option<arkret_models_identity::AuthenticatedServiceResolution>,
     ) -> PersistenceResult<SignerEvidenceRef>;
 
     async fn retain_current(
@@ -177,5 +177,5 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
 #[serde(deny_unknown_fields)]
 pub struct ForwardEvidenceArchive {
     pub evidence: arkret_models_identity::ForwardAccountDeviceSignerEvidence,
-    pub service_resolutions: Vec<arkret_models_identity::AuthenticatedServiceResolution>,
+    pub producer_service_resolution: Option<arkret_models_identity::AuthenticatedServiceResolution>,
 }

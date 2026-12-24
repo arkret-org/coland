@@ -73,7 +73,7 @@ async fn forwarded_evidence_is_retained_with_the_first_commit_or_not_at_all() {
     let evidence = forward.producer_device_evidence.unwrap();
     let attestation = &evidence.endpoint_liveness_attestation;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        (&evidence, &forward.service_resolutions, &forward.endpoint_auth_bundles),
+        (&evidence, &forward.producer_service_resolution, &forward.endpoint_auth_bundles),
         &request.authority_commit.event,
         &origin.pcr.history.account.station_id,
         &governing.pcr.history.account.station_id,
@@ -90,7 +90,7 @@ async fn forwarded_evidence_is_retained_with_the_first_commit_or_not_at_all() {
     request.authority_commit.commit.committed_at = attested_at;
     request.self_producer_guard = None;
     let mut retained =
-        ForwardedProducerDeviceEvidence::new(evidence, forward.service_resolutions, fact).unwrap();
+        ForwardedProducerDeviceEvidence::new(evidence, forward.producer_service_resolution, fact).unwrap();
     retained.endpoint_auth_bundle = bundle_entry;
     request.forwarded_producer_evidence = Some(retained.clone());
     request.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(

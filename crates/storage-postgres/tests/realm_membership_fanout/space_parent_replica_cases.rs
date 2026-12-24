@@ -511,7 +511,7 @@ async fn snapshot_forwarded_request(
     let evidence = forward.producer_device_evidence.unwrap();
     let attestation = &evidence.endpoint_liveness_attestation;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        (&evidence, &forward.service_resolutions, &forward.endpoint_auth_bundles),
+        (&evidence, &forward.producer_service_resolution, &forward.endpoint_auth_bundles),
         &request.authority_commit.event,
         &request
             .authority_commit
@@ -538,7 +538,7 @@ async fn snapshot_forwarded_request(
     .unwrap();
     let mut retained = coland_storage::ForwardedProducerDeviceEvidence::new(
         evidence,
-        forward.service_resolutions,
+        forward.producer_service_resolution,
         fact,
     )
     .unwrap();

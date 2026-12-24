@@ -69,7 +69,7 @@ async fn product(
             || original.event.executed_by != Some(ActorId::account(owner.clone()))
             || key.agent_key_scope != *scope
             || key.expires_at.is_some_and(|expiry| expiry <= query.at)
-            || !matches!(query.sender_endpoint, Some((EndpointId::AgentRuntime{verification_method},_)) if verification_method==&key.verification_method)
+            || !matches!(query.sender_endpoint, Some((EndpointId::AgentRuntime{verification_method},_)) if verification_method==&key.public_key.verification_method)
         {
             return Ok(None);
         }

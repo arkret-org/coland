@@ -46,7 +46,7 @@ pub(super) async fn merge(
     let winners = sql_query(
         "SELECT COALESCE(r.event_ref,e.envelope->>'event_id') AS reference,
              CASE WHEN r.event_ref=e.envelope->>'event_id'
-                 AND r.authorization_event_ref=e.envelope#>>'{payload,recovery_binding,authorization_event_id}' THEN r.step END AS step,
+                 AND r.authorization_event_ref=e.envelope#>>'{payload,recovery_binding,replacement,authorization_event_id}' THEN r.step END AS step,
              r.recovery_source,r.producer_signer_fact
          FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk
          LEFT JOIN content_recovery_group_commits r ON r.commit_id=c.commit_id AND r.scope_key=$2
@@ -89,7 +89,7 @@ pub(super) async fn merge(
         }
         match winner.step.as_deref() {
             Some("remove")
-                if externals.get(&binding.authorization_event_ref)
+                if externals.get(&binding.replacement.authorization_event_ref)
                     == Some(mls.base_group_state_ref()) =>
             {
                 continue;
@@ -152,7 +152,7 @@ pub(super) async fn merge(
             return Ok(false);
         };
         if externals
-            .insert(binding.authorization_event_ref.clone(), id)
+            .insert(binding.replacement.authorization_event_ref.clone(), id)
             .is_some()
         {
             return Ok(false);

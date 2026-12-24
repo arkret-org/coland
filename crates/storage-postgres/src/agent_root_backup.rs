@@ -279,7 +279,7 @@ async fn current(
         || custodian.as_account_id().map(|a| &a.principal_id)
             != Some(&provision.controller_principal_id)
         || key.agent_id != endpoint.agent_id
-        || key.verification_method != endpoint.verification_method
+        || key.public_key.verification_method != endpoint.verification_method
         || !arkret_wire::ProtocolTimeToleranceScenario::AgentAuthorization
             .accepts_at(key.issued_at, now)
     {
@@ -396,7 +396,8 @@ pub(crate) async fn sidecar_context(
         )
         .await?
         .ok_or_else(denied)?;
-        if activation.commit.stream_position != 2 || activation.event.scope_ref != scope
+        if activation.commit.stream_position != 2
+            || activation.event.scope_ref != scope
             || activation.commit.stream_ref != create.commit.stream_ref
             || activation.commit.event_ref != group.genesis_event_ref
             || activation.event.as_mls_genesis().is_err()

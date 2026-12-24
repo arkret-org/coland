@@ -264,7 +264,7 @@ fn certify_runtime(
         endpoint_subject: arkret_wire::EndpointSubject::OwnedAgentRuntime {
             agent_id: payload.agent_id,
             key_id: arkret_wire::AgentKeyId::new(payload.key_id.as_str()).unwrap(),
-            verification_method: payload.verification_method,
+            verification_method: payload.public_key.verification_method,
             signing_key: payload.public_key.key,
             agent_key_scope_digest: arkret_wire::Hash::new(
                 arkret_canonical::canonical_sha256(&payload.agent_key_scope).unwrap(),
@@ -306,7 +306,6 @@ pub fn first_runtime_key_claim_with_seed(
         agent.clone(),
         controller.clone(),
         agent_pcr_id.clone(),
-        None,
         at,
         at + jiff::SignedDuration::from_mins(5),
     )

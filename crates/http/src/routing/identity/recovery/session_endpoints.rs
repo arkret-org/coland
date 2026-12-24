@@ -1414,8 +1414,6 @@ pub(super) async fn recovery_session_proof_submit(
     // A 2xx reply already means the proof verified and the session entered
     // `verified`, so the outcome echoes neither `state` nor `verification`.
     json_ok(RecoverySessionProofSubmitResponseBody {
-        recovery_session_id: RecoverySessionId::new(updated.recovery_session_id.clone())
-            .map_err(|error| stored_recovery_type_error("recovery_session_id", error))?,
         proof_summary,
     })
 }
@@ -1455,8 +1453,6 @@ fn replay_attempt(
         }
         if &stored == request {
             return Ok(Some(RecoverySessionProofSubmitResponseBody {
-                recovery_session_id: RecoverySessionId::new(record.recovery_session_id.clone())
-                    .map_err(|error| stored_recovery_type_error("recovery_session_id", error))?,
                 proof_summary: recovery_proof_summary(record)
                     .ok_or_else(|| AppError::conflict("verified proof summary unavailable"))?,
             }));

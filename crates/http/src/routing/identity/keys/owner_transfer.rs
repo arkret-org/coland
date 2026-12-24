@@ -213,7 +213,7 @@ pub(crate) async fn successor_evidence(
     let bundle_entry = outcome
         .endpoint_auth_bundles
         .iter()
-        .find(|entry| entry.endpoint_bundle_id == row.endpoint_bundle_id)
+        .find(|entry| entry.endpoint_bundle_id == row.endpoint_liveness_attestation.endpoint_bundle_id)
         .ok_or_else(missing)?;
     if !super::attested_row_is_current(row, bundle_entry, generation) {
         return Err(missing());

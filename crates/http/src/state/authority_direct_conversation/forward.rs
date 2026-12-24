@@ -54,7 +54,7 @@ async fn freeze(
     check_anchor(facts, &authority)?;
     let first = &unit.events[0].event;
     let mut bundles = Vec::new();
-    let mut resolutions = Vec::new();
+    let mut resolutions = None;
     let agent = fresh_producer_agent_evidence(state, first).await?;
     let device = if let Some(source) = &agent {
         bundles.push(
@@ -75,7 +75,7 @@ async fn freeze(
                 .endpoint_auth_bundle_by_id(&origin.endpoint_bundle_id)
                 .await?,
         );
-        resolutions.push(
+        resolutions = Some(
             crate::routing::system::service_resolution::current_authenticated_service_resolution(
                 state,
             )
@@ -131,7 +131,7 @@ async fn freeze(
                 producer_agent_evidence: agent,
             },
             endpoint_auth_bundles: bundles,
-            service_resolutions: resolutions,
+            producer_service_resolution: resolutions,
         },
     ));
     request.validate().map_err(wire_refusal)?;
@@ -293,7 +293,7 @@ pub(in crate::state) async fn accept(
         direct_founding_device_forward_body_digest(
             &forward.unit.http_body(),
             authority,
-            &request.service_resolutions,
+            &request.producer_service_resolution,
             &request.endpoint_auth_bundles,
             request.session_anchor_at,
         )
@@ -330,7 +330,7 @@ pub(in crate::state) async fn accept(
             peer,
             &item.event,
             device,
-            &request.service_resolutions,
+            &request.producer_service_resolution,
             std::slice::from_ref(entry),
             forward.producer_agent_evidence.as_ref(),
             &hash,

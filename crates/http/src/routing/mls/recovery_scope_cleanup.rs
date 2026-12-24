@@ -250,7 +250,7 @@ impl OriginSigner {
             self.method.as_str(),
             &self.key.sign(&bytes).to_bytes(),
         )
-        .map_err(|error| unavailable(error.to_string()))?;
+        .map_err(|error| unavailable(error.to_string()))?.signature;
         Ok(Source {
             predecessor_authorization_event_refs: reservation
                 .predecessor_authorization_event_refs

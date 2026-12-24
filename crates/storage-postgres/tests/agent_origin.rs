@@ -548,7 +548,6 @@ async fn agent_origin_current_pause_rejects_prepared_gate_intent_without_retaini
         &carrier,
         &f.station,
         key.commit.committed_at,
-        None,
     )
     .unwrap();
     let original = store
@@ -777,7 +776,7 @@ fn complete_carrier(
         registration.control_key_digest
     );
     let receipt: AccountBindingReceipt = serde_json::from_value(serde_json::json!({
-        "binding_state":"bound", "binding_kind":"identity_creation",
+        "binding_kind":"identity_creation",
         "account_authority_id":f.station, "account_subject":accepted_binding.account_subject,
         "principal_id":principal.account.principal_id, "did":principal.did,
         "did_version_id":registration.did_version_id, "control_key_digest":registration.control_key_digest,
@@ -793,18 +792,10 @@ fn complete_carrier(
         arkret_wire::Hash::new(arkret_canonical::canonical_sha256(&receipt).unwrap()).unwrap();
     let basis = serde_json::json!({"kind":"account_binding_default","binding_revision":1,
         "binding_receipt_digest":receipt_digest});
-    let basis_digest = arkret_wire::Hash::new(
-        arkret_canonical::canonical_sha256(
-            &serde_json::json!({"principal_id":principal.account.principal_id,
-            "accepted_id":f.station,"status":"active","basis":basis}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
     let mut gate: ControllerAccountGateAttestation = serde_json::from_value(serde_json::json!({
         "schema":ControllerAccountGateAttestation::SCHEMA_ID,
-        "principal_id":principal.account.principal_id,"eligibility":"active","status":"active",
-        "basis":basis,"basis_digest":basis_digest,"authority_id":f.station,
+        "principal_id":principal.account.principal_id,"status":"active",
+        "basis":basis,"authority_id":f.station,
         "verification_method":f.method,"issued_at":arkret_canonical::format_timestamp_canonical(at),
         "expires_at":arkret_canonical::format_timestamp_canonical(at+SignedDuration::from_secs(120)),
         "proof":{"signature":"A".repeat(86)}
@@ -832,7 +823,7 @@ fn complete_carrier(
     let jwk =
         arkret_signatures::jwk::JsonWebKey::ed25519(state.authorization.public_key.key.clone());
     let signer=arkret_models_identity::authenticated_signer_resolution_evidence::build_agent_signer_evidence(
-        state.agent_id.clone(),state.authorization.verification_method.clone(),
+        state.authorization.agent_id.clone(),state.authorization.public_key.verification_method.clone(),
         serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap(),
         state.authorization.accepted_commit_id.clone(),state.authorization.accepted_at).unwrap();
     AgentProducerEvidence {
@@ -848,8 +839,7 @@ fn complete_carrier(
                 arkret_wire::SchemaId::AGENT_AUTHORITY_STATE_EVIDENCE_V1,
             )
             .unwrap(),
-            state: Some(state),
-            state_digest: digest,
+            state,
             attestation,
         },
         controller_account_gate_attestation: gate,
@@ -872,7 +862,7 @@ async fn agent_origin_complete_retained_carrier_replay_and_bad_gate_have_no_auth
     let state = store.prepare_agent_origin_state(&event, at).await.unwrap();
     let evidence = complete_carrier(&f, state, at);
     arkret_identity::agent_authority_evidence::verify_forwarded_agent_producer(
-        &event, &evidence, &f.station, at, None,
+        &event, &evidence, &f.station, at,
     )
     .unwrap();
     let mut wrong = evidence.clone();
@@ -933,7 +923,7 @@ async fn agent_origin_complete_retained_carrier_replay_and_bad_gate_have_no_auth
     let reopened: arkret_models_identity::AgentProducerEvidence =
         serde_json::from_value(stored[0].value.clone()).unwrap();
     arkret_identity::agent_authority_evidence::verify_forwarded_agent_producer(
-        &event, &reopened, &f.station, at, None,
+        &event, &reopened, &f.station, at,
     )
     .unwrap();
     assert_eq!(
@@ -942,7 +932,11 @@ async fn agent_origin_complete_retained_carrier_replay_and_bad_gate_have_no_auth
     );
     drop(conn);
     let mut incomplete = evidence.clone();
-    incomplete.agent_authority_state_evidence.state = None;
+    incomplete
+        .agent_authority_state_evidence
+        .state
+        .commits
+        .clear();
     assert!(
         store
             .retain_agent_forward_evidence_at_same_cut(&event, &incomplete, at)

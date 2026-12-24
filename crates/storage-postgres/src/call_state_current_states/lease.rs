@@ -304,7 +304,7 @@ impl Leg<'_> {
                 .as_agent_key_authorize()
                 .map_err(PersistenceError::database)?;
             if details.agent_key_authorization_ref != authorization
-                || key.verification_method != *verification_method
+                || key.public_key.verification_method != *verification_method
                 || !details.realm_ids.contains(&realm)
             {
                 return Ok(None);

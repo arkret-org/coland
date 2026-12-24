@@ -253,7 +253,7 @@ pub(crate) async fn bound_native_key_scope(
                 .map_err(coland_storage::PersistenceError::wire_validation)?
         || event.actor_id != ActorId::account(agent.clone())
         || event.executed_by != Some(ActorId::account(controller.clone()))
-        || key.verification_method != *method
+        || key.public_key.verification_method != *method
         || !arkret_wire::ProtocolTimeToleranceScenario::AgentAuthorization
             .accepts_at(key.issued_at, at)
         || key.expires_at.is_some_and(|expiry| at >= expiry)
@@ -406,15 +406,9 @@ pub(crate) async fn require_forwarded_message_source(
         evidence,
         &session.account_id.station_id,
         at,
-        None,
     )
     .map_err(unavailable)?;
-    let state = verified
-        .evidence()
-        .agent_authority_state_evidence
-        .state
-        .as_ref()
-        .ok_or_else(|| unavailable("missing Agent authority"))?;
+    let state = &verified.evidence().agent_authority_state_evidence.state;
     let scope = session
         .scope_details
         .as_ref()
@@ -449,7 +443,7 @@ pub(crate) async fn require_forwarded_message_source(
         &session.account_id,
         &controller,
         &scope.agent_key_authorization_ref,
-        &state.authorization.verification_method,
+        &state.authorization.public_key.verification_method,
         at,
     )
     .await?;

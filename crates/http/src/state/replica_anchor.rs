@@ -2613,7 +2613,7 @@ fn own_runtime_recovery_receipt(
     payload.recovery_binding().is_some_and(|binding| {
         binding.replacement.actor_id == event.actor_id
             && &session.account_id.principal_id == agent_id
-            && &binding.authorization_event_ref == agent_key_authorization_ref
+            && &binding.replacement.authorization_event_ref == agent_key_authorization_ref
             && matches!(&binding.replacement.endpoint,
                 arkret_wire::EndpointId::AgentRuntime { verification_method: method }
                 if method == verification_method)

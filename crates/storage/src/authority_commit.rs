@@ -1615,7 +1615,6 @@ fn validate_mls_installation(
                 || base.current_mls_commit_event_ref != *payload.base_group_state_ref()
                 || base.epoch != payload.base_epoch()
                 || state.epoch != payload.next_epoch()
-                || payload.covered_key_access_revision() != binding.key_access_revision()
             {
                 return Err(mismatch());
             }

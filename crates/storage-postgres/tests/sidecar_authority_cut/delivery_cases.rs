@@ -184,7 +184,9 @@ async fn owned_agent_delivery_cut_scenario(expiry_case: DeliveryExpiryCase) {
             stream_position: key_commit.stream_position,
         },
         verification_method: arkret_wire::DidUrl::new(
-            key_event.payload["verification_method"].as_str().unwrap(),
+            key_event.payload["public_key"]["verification_method"]
+                .as_str()
+                .unwrap(),
         )
         .unwrap(),
     });

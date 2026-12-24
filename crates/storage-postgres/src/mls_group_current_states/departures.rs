@@ -227,8 +227,7 @@ pub(super) async fn require_current_claim_generation(
         let grant: arkret_wire::MlsJoinKeypackageGrant =
             serde_json::from_value(original.payload).map_err(PersistenceError::database)?;
         let proof = &source.claim_attestation;
-        if grant.post_join_claim_max_count != 1
-            || grant.effective_scope != proof.intended_scope
+        if grant.effective_scope != proof.intended_scope
             || grant.effective_scope.canonical_mls_group_id().ok().as_ref()
                 != Some(&proof.mls_group_id)
             || grant.target.actor_id != proof.actor_id

@@ -32,7 +32,7 @@ use arkret_mls::{
     MlsVerifiedAddProposalLeaf,
 };
 use arkret_models_crypto::{
-    KeyOperationSignature, KeyPackageClaimRecord, KeyPackagesClaimResponseBody, MlsCommitPayload,
+    KeyPackageClaimRecord, KeyPackagesClaimResponseBody, MlsCommitPayload,
 };
 use arkret_models_kernel::authority_commit::{MlsAddClaimSource, MlsGroupStateMaterial};
 use arkret_models_kernel::events_payloads::mls::MlsGenesisPayload;
@@ -176,13 +176,13 @@ pub(super) async fn admit_private_commit(
                     || account.station_id != selector.station_id
             })
             || !matches!(&recovery.replacement.endpoint,EndpointId::Device{device_id} if device_id.as_str()==selector.device_id)
-            || selector.authorization_ref.event_id != recovery.authorization_event_ref
+            || selector.authorization_ref.event_id != recovery.replacement.authorization_event_ref
         {
             return Err(failed_precondition(
                 "private recovery must bind the exact home controller",
             ));
         }
-        Some(local_recovery_source(state, event, recovery).await?)
+        Some(local_recovery_source(state, event, payload.base_group_state_ref(), recovery).await?)
     } else {
         None
     };
@@ -365,14 +365,14 @@ async fn admit_mls_event_inner(
                     ) => {
                         &account.principal_id == agent_id
                             && method == verification_method
-                            && authorization_ref.event_id == recovery.authorization_event_ref
+                            && authorization_ref.event_id == recovery.replacement.authorization_event_ref
                     }
                     (EndpointId::Device { device_id }, guard) => {
                         guard.human_device_selector().is_some_and(|selector| {
                             selector.principal_id == account.principal_id
                                 && selector.station_id == account.station_id
                                 && selector.authorization_ref.event_id
-                                    == recovery.authorization_event_ref
+                                    == recovery.replacement.authorization_event_ref
                                 && device_id.as_str() == selector.device_id
                         })
                     }
@@ -389,7 +389,7 @@ async fn admit_mls_event_inner(
                         "recovery differs from the authenticated local replacement",
                     ));
                 }
-                Some(local_recovery_source(state, event, recovery).await?)
+                Some(local_recovery_source(state, event, payload.base_group_state_ref(), recovery).await?)
             } else {
                 None
             };
@@ -803,6 +803,7 @@ async fn verify_commit(
 pub(super) async fn local_recovery_source(
     state: &AppState,
     event: &Event,
+    base: &arkret_wire::EventId,
     recovery: &arkret_models_crypto::ContentRecoveryBinding,
 ) -> ServiceResult<arkret_models_kernel::content_history::ContentRecoverySource> {
     let method = format!("{}#station-signing", state.service_did());
@@ -812,17 +813,13 @@ pub(super) async fn local_recovery_source(
             event_ref: event.event_id.clone(),
             replacement: recovery.replacement.clone(),
             effective_scope: event.scope_ref.clone(),
-            base_group_state_ref: recovery.base_group_state_ref.clone(),
+            base_group_state_ref: base.clone(),
             previous_epoch: recovery.expected_epoch,
             inventory_digest: recovery.inventory_digest.clone(),
             verification_method: arkret_wire::DidUrl::new(method.clone()).map_err(schema)?,
             attested_at: now,
             expires_at: now + jiff::SignedDuration::from_mins(5),
-            signature: KeyOperationSignature {
-                kid: arkret_wire::NonEmptyString::new(method.clone()).map_err(schema)?,
-                signature_algorithm: None,
                 signature: Base64UrlString::new("AA").map_err(schema)?,
-            },
         },
         origin_resolution:
             crate::routing::system::service_resolution::current_authenticated_service_resolution(
@@ -836,7 +833,7 @@ pub(super) async fn local_recovery_source(
         &method,
         &source.signing_payload_bytes().map_err(schema)?,
     )
-    .map_err(schema)?;
+    .map_err(schema)?.signature;
     source.validate_submission_binding(event).map_err(schema)?;
     arkret_identity::content_scope_cleanup::verify_mls_recovery_source(&source).map_err(schema)?;
     Ok(source)
@@ -1011,7 +1008,6 @@ async fn prepare_commit(
             && extension.base_group_state_ref() == Some(&group.current_mls_commit_event_ref)
             && previous_epoch == group.epoch
             && epoch == payload.next_epoch()
-            && payload.covered_key_access_revision() == extension.key_access_revision()
             && arkret_mls::verify_next_epoch_governance_binding(&group_id, group.epoch, &extension)
                 .is_ok()
         {

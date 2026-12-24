@@ -42,20 +42,42 @@ pub(super) async fn grant_welcome_permission(
     genesis: &arkret_wire::EventId,
 ) -> coland_storage::AuthorityCommitTransaction {
     let agent = cut.desired_agents.first().unwrap();
-    let view=PgAuthorityCommitStore {pool:pool.clone()}.sidecar_views_for_controller(
-        &cut.controller_account_id,Some(&cut.source_realm_id),device
-    ).await.unwrap().into_iter().find(|v|v.sidecar.id==cut.realm_id).unwrap();
-    assert_eq!(view.mls_context.genesis_event_ref,*genesis);
-    let expected_commit_id=view.current_permissions.unwrap().into_iter().find(|p|p.agent_account_id==agent.agent_account_id).unwrap().permission_commit_id;
-    let payload=arkret_models_collaboration::events_payloads::sidecar::SidecarPermissionSetPayload{
-        agent_account_id:agent.agent_account_id.clone(),
-        controller_join_event_id:cut.controller_join_event_ref.clone(),
-        agent_join_event_id:agent.agent_join_event_ref.clone(),
-        admission_generation:agent.admission_generation,
-        expected_commit_id,reply_allowed:true,call_initiate_allowed:false,
-        allowed_call_media:arkret_models_collaboration::call_invitation::CallInvitationMedia{audio:false,video:false,screen:false},
-        recording_allowed:false,transcription_allowed:false,
-    };
+    let view = PgAuthorityCommitStore { pool: pool.clone() }
+        .sidecar_views_for_controller(
+            &cut.controller_account_id,
+            Some(&cut.source_realm_id),
+            device,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|v| v.sidecar.id == cut.realm_id)
+        .unwrap();
+    assert_eq!(view.mls_context.genesis_event_ref, *genesis);
+    let expected_commit_id = view
+        .current_permissions
+        .unwrap()
+        .into_iter()
+        .find(|p| p.agent_account_id == agent.agent_account_id)
+        .unwrap()
+        .permission_commit_id;
+    let payload =
+        arkret_models_collaboration::events_payloads::sidecar::SidecarPermissionSetPayload {
+            agent_account_id: agent.agent_account_id.clone(),
+            controller_join_event_id: cut.controller_join_event_ref.clone(),
+            agent_join_event_id: agent.agent_join_event_ref.clone(),
+            admission_generation: agent.admission_generation,
+            expected_commit_id,
+            reply_allowed: true,
+            call_initiate_allowed: false,
+            allowed_call_media: arkret_models_collaboration::call_invitation::CallInvitationMedia {
+                audio: false,
+                video: false,
+                screen: false,
+            },
+            recording_allowed: false,
+            transcription_allowed: false,
+        };
     payload.validate().unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
         .max(head.commit.committed_at);
@@ -233,7 +255,9 @@ pub(super) async fn owned_welcome_held_delivery_scenario(
         let payload = arkret_models_collaboration::events_payloads::agent::AgentKeyRevokePayload {
             agent_id: agent.principal_id.clone(),
             key_id: arkret_wire::NonEmptyString::new(
-                key_event.payload["verification_method"].as_str().unwrap(),
+                key_event.payload["public_key"]["verification_method"]
+                    .as_str()
+                    .unwrap(),
             )
             .unwrap(),
             revoked_by: controller.principal_id.clone(),

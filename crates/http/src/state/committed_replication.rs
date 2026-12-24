@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use arkret_models_kernel::authority_commit::{
-    CommittedEventReplicationOutcome, CommittedEventSubmission, CommittedReplicationBranch,
+    CommittedEventReplicationOutcome, CommittedEventSubmission,
     PeerCommittedReplicationRequestBody, PeerCommittedReplicationResponseBody,
 };
 use arkret_models_kernel::governance::membership_invite::{
@@ -720,7 +720,6 @@ pub(super) async fn receive(
         super::replica_anchor::spawn_converge_stream(state, stream);
     }
     Ok(PeerCommittedReplicationResponseBody {
-        branch: CommittedReplicationBranch::CommittedReplication,
         replication_outcomes,
     })
 }

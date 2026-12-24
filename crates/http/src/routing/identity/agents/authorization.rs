@@ -134,7 +134,7 @@ pub(crate) fn accepted_agent_keys(
                     }
                     let key = arkret_signatures::agent::validate_agent_runtime_public_key(
                         &payload.public_key,
-                        &payload.verification_method,
+                        &payload.public_key.verification_method,
                     )
                     .map_err(|error| {
                         AppError::internal(format!("accepted Agent raw key is invalid: {error}"))
@@ -221,7 +221,7 @@ pub(crate) async fn qualified_agent_scope_evidence(
         || source.event.actual_signer().as_account_id() != Some(&binding.controller_account)
         || key.accountable_principal_id != binding.controller_account.principal_id
         || key.agent_id != guard.agent_id
-        || key.verification_method != guard.verification_method
+        || key.public_key.verification_method != guard.verification_method
     {
         return Err(AppError::capability_denied(
             "Agent direct scope source differs from the current key",

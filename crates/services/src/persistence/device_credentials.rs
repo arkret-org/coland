@@ -43,11 +43,11 @@ impl DeviceCredentials<'_> {
         &self,
         event: &arkret_wire::Event,
         evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
-        service_resolutions: &[arkret_models_identity::AuthenticatedServiceResolution],
+        producer_service_resolution: &Option<arkret_models_identity::AuthenticatedServiceResolution>,
     ) -> PersistenceResult<arkret_wire::SignerEvidenceRef> {
         self.persistence
             .account_device_signer_evidence()
-            .retain_forward_current(event, evidence, service_resolutions)
+            .retain_forward_current(event, evidence, producer_service_resolution)
             .await
     }
 

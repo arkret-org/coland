@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
 use crate::wire::{
-    DeviceKeyView, DeviceStatus, KeysQueryRequestBody, KeysQueryResponseBody, PeerDeviceKeyView,
+    DeviceKeyView, KeysQueryRequestBody, KeysQueryResponseBody, PeerDeviceKeyView,
 };
 
 mod owner_transfer;
@@ -78,10 +78,6 @@ pub(crate) async fn attested_device_record(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| AppError::internal(error.to_string()))?;
     Ok(Some(PeerDeviceKeyView {
-        endpoint_bundle_id: evidence
-            .endpoint_liveness_attestation
-            .endpoint_bundle_id
-            .clone(),
         signer_evidence_ref,
         trust_algorithms,
         endpoint_liveness_attestation: evidence.endpoint_liveness_attestation,
@@ -190,7 +186,7 @@ async fn current_local_device(
     use arkret_wire::ActorId;
     use coland_services::ServiceError;
 
-    if account_id.station_id != state.service_core_id() || facet.status != DeviceStatus::Active {
+    if account_id.station_id != state.service_core_id() || facet.status != super::device_signing::DeviceStatus::Active {
         return Ok(None);
     }
     let actor = ActorId::account(account_id.clone());
@@ -402,9 +398,6 @@ async fn verified_remote_device_projection(
         return None;
     }
     let attestation = &record.endpoint_liveness_attestation;
-    if attestation.endpoint_bundle_id != record.endpoint_bundle_id {
-        return None;
-    }
     let entry = bundles
         .iter()
         .find(|entry| entry.endpoint_bundle_id == attestation.endpoint_bundle_id)?;
@@ -910,7 +903,7 @@ pub(crate) async fn current_device_projection_for_signer(
         };
         let bundle_entry = state
             .endpoint_authority()
-            .endpoint_auth_bundle_by_id(&record.endpoint_bundle_id)
+            .endpoint_auth_bundle_by_id(&record.endpoint_liveness_attestation.endpoint_bundle_id)
             .await
             .ok()?;
         if !attested_row_is_current(&record, &bundle_entry, &generation) {
@@ -1068,10 +1061,6 @@ async fn peer_keys_query(
                     device_keys: BTreeMap::from([(
                         recovered.device_id,
                         PeerDeviceKeyView {
-                            endpoint_bundle_id: evidence
-                                .endpoint_liveness_attestation
-                                .endpoint_bundle_id
-                                .clone(),
                             signer_evidence_ref: reference,
                             trust_algorithms,
                             endpoint_liveness_attestation: evidence.endpoint_liveness_attestation,
@@ -1136,7 +1125,7 @@ async fn peer_keys_query(
                     entry
                         .device_keys
                         .values()
-                        .map(|key| &key.endpoint_bundle_id)
+                        .map(|key| &key.endpoint_liveness_attestation.endpoint_bundle_id)
                 })
                 .collect(),
         )

@@ -119,7 +119,7 @@ pub async fn prepare(
     at: Timestamp,
 ) -> OrganizationPcrGovernanceChangeAdmissionWrite {
     let request =
-        PeerAuthorityForwardEventRequestBody::new(submission, None, None, Vec::new()).unwrap();
+        PeerAuthorityForwardEventRequestBody::new(submission, None, None, None).unwrap();
     let (method, seed) = fixture.governor_signer();
     let key = ed25519_dalek::SigningKey::from_bytes(&seed);
     let transaction = application(pool.clone())

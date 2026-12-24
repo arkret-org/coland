@@ -226,7 +226,7 @@ pub(crate) async fn require_local_requester_signature(
                     .map_err(denied)?;
             if full.event.kind != EventKind::AgentKeyAuthorize
                 || payload.agent_id != *requester_agent_id
-                || payload.verification_method != *verification_method
+                || payload.public_key.verification_method != *verification_method
                 || payload.public_key.algorithm.as_str() != "Ed25519"
             {
                 return Err(denied(
@@ -409,7 +409,7 @@ pub(crate) async fn agent(
             .map_err(denied)?;
     if full.event.kind != EventKind::AgentKeyAuthorize
         || payload.agent_id != *id
-        || payload.verification_method != *method
+        || payload.public_key.verification_method != *method
     {
         return Err(denied(
             "claim Agent original differs from its exact current method",

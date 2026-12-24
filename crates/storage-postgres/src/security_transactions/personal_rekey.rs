@@ -73,13 +73,12 @@ async fn verify_remote_removal(
         .recovery_binding()
         .ok_or_else(|| invalid("missing Remove binding"))?;
     let (joined, predecessor) =
-        original_in_scope(conn, &binding.base_group_state_ref, &removed.scope_ref).await?;
+        original_in_scope(conn, remove.base_group_state_ref(), &removed.scope_ref).await?;
     let external = joined.as_mls_commit().map_err(invalid)?;
     let previous = external
         .recovery_binding()
         .ok_or_else(|| invalid("missing External binding"))?;
     if previous.replacement != binding.replacement
-        || previous.authorization_event_ref != binding.authorization_event_ref
         || previous.inventory_digest != binding.inventory_digest
         || previous.expected_epoch.checked_add(1) != Some(binding.expected_epoch)
         || external.next_epoch() != binding.expected_epoch
@@ -116,7 +115,7 @@ pub(crate) async fn finish_root(
              JOIN canonical_events ev ON ev.envelope->>'event_id'=$3
              WHERE e.authorization_event_ref=$1 AND e.actor_id=$2 AND e.state='prepared'
              AND e.security_completed_at IS NULL AND ev.kind='ak.mls.commit'
-             AND ev.envelope->'payload'->'recovery_binding'->>'authorization_event_id'=$1
+             AND ev.envelope->'payload'->'recovery_binding'->'replacement'->>'authorization_event_id'=$1
              AND NOT EXISTS(SELECT 1 FROM content_recovery_scope_results r
                 WHERE r.authorization_event_ref=e.authorization_event_ref AND r.scope_key=$4)",
         )

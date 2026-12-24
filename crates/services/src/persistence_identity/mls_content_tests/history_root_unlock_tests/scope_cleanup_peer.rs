@@ -128,7 +128,7 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
             method.as_str(),
             &key.sign(&bytes).to_bytes(),
         )
-        .unwrap();
+        .unwrap().signature;
         Ok(Source {
             predecessor_authorization_event_refs: r.predecessor_authorization_event_refs.clone(),
             superseded_endpoints: r.superseded_endpoints.clone(),

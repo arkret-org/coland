@@ -1586,7 +1586,6 @@ async fn blob_presign(
     json_ok(BlobPresignResponseBody {
         url,
         expires_at,
-        purpose: Some(purpose.to_owned()),
     })
 }
 

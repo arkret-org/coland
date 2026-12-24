@@ -163,7 +163,7 @@ async fn verify_self_event_producer_key_inner(
                 )
                 .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
             if authorized.agent_id != *agent_id
-                || authorized.verification_method != *verification_method
+                || authorized.public_key.verification_method != *verification_method
                 || (delegated_agent
                     && committed.event.executed_by.as_ref() != Some(&event.actor_id))
             {
@@ -194,7 +194,7 @@ async fn verify_self_event_producer_key_inner(
             }
             let accepted = arkret_signatures::agent::validate_agent_runtime_public_key(
                 &authorized.public_key,
-                &authorized.verification_method,
+                &authorized.public_key.verification_method,
             )
             .map_err(|error| rejected(error.to_string()))?;
             if current != accepted.raw_public_key {

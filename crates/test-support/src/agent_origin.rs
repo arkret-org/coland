@@ -169,7 +169,6 @@ pub fn agent_key_authorization(
     let value = serde_json::json!({
         "agent_id": arkret_wire::project_did_to_core_id(agent_did).unwrap(),
         "key_id": fragment,
-        "verification_method": method,
         "public_key": {
             "kty": "OKP",
             "verification_method": method,

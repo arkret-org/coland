@@ -46,7 +46,6 @@ fn reply(result: coland_storage::PersistenceResult<EndpointReconfirmation>) -> J
     })?;
     let response = Record {
         candidate: record.candidate,
-        candidate_digest: record.candidate_digest,
         current_endpoint_auth_bundle: record.current_endpoint_auth_bundle,
         candidate_pop_signature: record.candidate_pop_signature,
     };

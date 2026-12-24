@@ -195,7 +195,7 @@ pub async fn test_fresh_producer_forward_request(
 > {
     use arkret_models_collaboration::authority_commit::*;
     use arkret_models_kernel::authority_commit::*;
-    let mut service_resolutions = Vec::new();
+    let mut producer_service_resolution = None;
     let mut request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
         PeerAuthorityForwardEventRequestBody {
             session_anchor_at: None,
@@ -203,7 +203,7 @@ pub async fn test_fresh_producer_forward_request(
             branch: AuthorityForwardBranch::AuthorityForward,
             event_submission: arkret_wire::EventAdmissionSubmission::new(event.clone()),
             mls_group_state_material: None,
-            service_resolutions,
+            producer_service_resolution,
             producer_device_evidence: None,
             producer_agent_evidence: None,
 

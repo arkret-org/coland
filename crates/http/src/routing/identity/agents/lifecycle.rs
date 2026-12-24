@@ -580,7 +580,7 @@ pub(super) async fn get_agent(
             .last()
             .ok_or_else(|| AppError::capability_denied("missing runtime capability"))?;
         if payload.endpoint_capability_certificate.as_ref() != Some(leaf)
-            || &payload.verification_method != verification_method
+            || &payload.public_key.verification_method != verification_method
             || !matches!(&leaf.endpoint_subject,arkret_wire::EndpointSubject::OwnedAgentRuntime{agent_id,verification_method:method,signing_key,..} if agent_id==session_agent_id&&method==verification_method&&signing_key==&payload.public_key.key)
         {
             return Err(AppError::capability_denied(

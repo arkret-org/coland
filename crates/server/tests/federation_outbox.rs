@@ -162,7 +162,6 @@ fn committed_replication_payload() -> String {
 fn replication_outcome(record: CommittedEventReplicationOutcome) -> String {
     serde_json::to_string(&PeerAuthoritySubmitResponseBody::CommittedReplication(
         PeerCommittedReplicationResponseBody {
-            branch: CommittedReplicationBranch::CommittedReplication,
             replication_outcomes: vec![record],
         },
     ))

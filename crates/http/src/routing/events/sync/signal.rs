@@ -494,7 +494,7 @@ async fn resolve_local_signal_device_key(
         })?;
     if !matches!(
         facet.status,
-        arkret_models_crypto::keys::DeviceStatus::Active
+        crate::routing::identity::device_signing::DeviceStatus::Active
     ) || facet.device_authorize_event_id.is_none()
         || !facet
             .authorized_device_generation

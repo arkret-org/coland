@@ -1317,7 +1317,7 @@ pub(crate) async fn agent(
             };
             if agent_id != &p.agent_id
                 || key_id.as_str() != p.key_id.as_str()
-                || verification_method != &p.verification_method
+                || verification_method != &p.public_key.verification_method
                 || signing_key != &p.public_key.key
                 || agent_key_scope_digest.as_str()
                     != arkret_canonical::canonical_sha256(&p.agent_key_scope).map_err(invalid)?
@@ -2065,7 +2065,6 @@ async fn exchange(
             verify_response_binding(
                 &EndpointReconfirmationResponseBody {
                     candidate: candidate.clone(),
-                    candidate_digest: digest.clone(),
                     current_endpoint_auth_bundle: ledger.root.clone(),
                     candidate_pop_signature: Some(signature.clone()),
                 },
@@ -2086,7 +2085,6 @@ async fn exchange(
         verify_response_binding(
             &EndpointReconfirmationResponseBody {
                 candidate: candidate.clone(),
-                candidate_digest: digest.clone(),
                 current_endpoint_auth_bundle: ledger.root.clone(),
                 candidate_pop_signature: pop.clone(),
             },
@@ -2102,7 +2100,7 @@ async fn exchange(
             sql_query("DELETE FROM endpoint_reconfirmation_replays WHERE account_key=$1 AND expires_at < $2")
                 .bind::<Text,_>(&account_key).bind::<Timestamptz,_>(now).execute(conn).await?;
             let original = EndpointReconfirmationResponseBody {
-                candidate: candidate.clone(), candidate_digest: digest.clone(),
+                candidate: candidate.clone(),
                 current_endpoint_auth_bundle: ledger.root.clone(), candidate_pop_signature: pop.clone(),
             };
             #[derive(diesel::QueryableByName)]

@@ -466,7 +466,7 @@ impl PgAuthorityCommitStore {
                 branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission: original.clone(),
                 mls_group_state_material: None,
-                service_resolutions: Vec::new(),
+                producer_service_resolution: None,
                 producer_device_evidence: None,
                 producer_agent_evidence: None,
                 successor_device_evidence: None,

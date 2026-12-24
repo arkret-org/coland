@@ -134,7 +134,7 @@ pub(super) async fn verified_scope_cleanup(
           SELECT to_jsonb(NOT EXISTS(SELECT 1 FROM prior WHERE pending AND NOT id=ANY($4))
             AND NOT EXISTS(SELECT unnest($4::text[]) EXCEPT SELECT id FROM prior)) AS payload")
           .bind::<Jsonb,_>(json!(binding.replacement.actor_id)).bind::<Jsonb,_>(json!(entry))
-          .bind::<Text,_>(binding.authorization_event_ref.as_str()).bind::<diesel::sql_types::Array<Text>,_>(ids)
+          .bind::<Text,_>(binding.replacement.authorization_event_ref.as_str()).bind::<diesel::sql_types::Array<Text>,_>(ids)
           .get_result::<JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
         if row.payload != true {
             return Err(unavailable());

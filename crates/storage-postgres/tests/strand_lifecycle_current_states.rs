@@ -745,7 +745,7 @@ async fn foreign_station_stage_request(
     let evidence = forward.producer_device_evidence.unwrap();
     let attestation = &evidence.endpoint_liveness_attestation;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        (&evidence, &forward.service_resolutions, &forward.endpoint_auth_bundles),
+        (&evidence, &forward.producer_service_resolution, &forward.endpoint_auth_bundles),
         &request.authority_commit.event,
         &account.station_id,
         &previous.expected_authority.service_id,
@@ -763,7 +763,7 @@ async fn foreign_station_stage_request(
     request.self_producer_guard = None;
     let mut retained = coland_storage::ForwardedProducerDeviceEvidence::new(
         evidence,
-        forward.service_resolutions,
+        forward.producer_service_resolution,
         fact,
     )
     .unwrap();

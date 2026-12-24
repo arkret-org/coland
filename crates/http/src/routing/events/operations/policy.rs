@@ -429,7 +429,7 @@ async fn validate_agent_grant_ceiling(
         .map_err(|_| "agent_requested_scope_commitment_invalid")?;
     if current.commit.commit_id != reference.commit_id
         || key.agent_id.as_str() != record.id.as_str()
-        || key.verification_method != method
+        || key.public_key.verification_method != method
     {
         return Err("agent_requested_scope_commitment_invalid");
     }

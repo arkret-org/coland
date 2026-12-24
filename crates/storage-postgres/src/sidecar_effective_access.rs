@@ -229,7 +229,7 @@ async fn endpoints_in_connection(
             };
             for entry in entries {
                 if entry
-                    .pointer("/value/verification_method")
+                    .pointer("/value/public_key/verification_method")
                     .and_then(Value::as_str)
                     .is_none()
                 {
@@ -256,7 +256,7 @@ async fn endpoints_in_connection(
                 };
                 let event = arkret_wire::EventId::new(dot).map_err(PersistenceError::database)?;
                 if endpoint.is_some_and(|(_, method, reference)| {
-                    method != &authorization.verification_method
+                    method != &authorization.public_key.verification_method
                         || reference.is_some_and(|dot| dot != &event)
                 }) {
                     continue;
@@ -273,7 +273,7 @@ async fn endpoints_in_connection(
                     &actor,
                     &cut.controller_account_id,
                     &arkret_wire::EndpointId::AgentRuntime {
-                        verification_method: authorization.verification_method.clone(),
+                        verification_method: authorization.public_key.verification_method.clone(),
                     },
                     &event,
                     &arkret_wire::Base64UrlString::new(key_bytes.to_owned())
@@ -299,7 +299,7 @@ async fn endpoints_in_connection(
                         agent_account_id: desired.agent_account_id.clone(),
                         admission_generation: desired.admission_generation,
                         endpoint: arkret_wire::EndpointId::AgentRuntime {
-                            verification_method: authorization.verification_method,
+                            verification_method: authorization.public_key.verification_method,
                         },
                         authorization_event_ref: event,
                         history_floor: floor.oldest_position,

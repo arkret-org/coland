@@ -81,7 +81,7 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
         event_submission: EventAdmissionSubmission::new(event.clone()),
         mls_group_state_material: None,
         producer_device_evidence: None,
-        service_resolutions: vec![resolution.clone()],
+        producer_service_resolution: Some(resolution.clone()),
         producer_agent_evidence: None,
         successor_device_evidence: None,
     };
@@ -111,7 +111,6 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
                 &ed25519_dalek::SigningKey::from_bytes(&prepared.did_key_seed),
             )
             .unwrap(),
-        service_resolution_index: 0,
         event_authorization: AccountDeviceEventAuthorization {
             event_id: event.event_id.clone(),
             verification_method: event
@@ -199,8 +198,6 @@ fn answer(status: u16, body: serde_json::Value) -> PeerSubmitResponse {
 fn forward_outcome(outcome: AuthoritySubmitResponseBody) -> serde_json::Value {
     serde_json::to_value(PeerAuthoritySubmitResponseBody::AuthorityForward(
         arkret_models_kernel::authority_commit::PeerAuthorityForwardResponseBody {
-            branch:
-                arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
             response_body:
                 arkret_models_kernel::authority_commit::ForwardedAuthorityResponseBody::Ordinary(
                     outcome,

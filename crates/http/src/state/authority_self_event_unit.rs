@@ -805,13 +805,7 @@ async fn prepare_self_event_unit(
                 HistoricalProducerSignerFact,
             };
             let evidence = producer.evidence();
-            let original = evidence
-                .agent_authority_state_evidence
-                .state
-                .as_ref()
-                .ok_or_else(|| {
-                    ServiceError::SchemaViolation("missing verified Agent authority state".into())
-                })?;
+            let original = &evidence.agent_authority_state_evidence.state;
             let entry = producer.endpoint_authority().ok_or_else(|| {
                 ServiceError::SchemaViolation("missing verified Agent certificate".into())
             })?;
@@ -824,7 +818,11 @@ async fn prepare_self_event_unit(
                     kind: AgentRuntimeHistoricalSignerFactKind::AgentRuntime,
                     event_ref: event.event_id.clone(),
                     actor_id: arkret_wire::ActorId::account(producer.account().clone()),
-                    verification_method: original.authorization.verification_method.clone(),
+                    verification_method: original
+                        .authorization
+                        .public_key
+                        .verification_method
+                        .clone(),
                     public_key_base64url: arkret_canonical::base64url_encode(key),
                     authorization_event_ref: original.key_authorization_event.event_id.clone(),
                     accepted_at: arkret_canonical::normalize_timestamp_canonical(committed_at),

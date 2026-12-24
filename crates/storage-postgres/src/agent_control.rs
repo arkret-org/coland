@@ -250,10 +250,11 @@ async fn validate_agent_key_authorize_in_connection(
     }
     let validated_pk = arkret_signatures::agent::validate_agent_runtime_public_key(
         &payload.public_key,
-        &payload.verification_method,
+        &payload.public_key.verification_method,
     )
     .map_err(|error| schema(&error.to_string()))?;
     let method_did = payload
+        .public_key
         .verification_method
         .as_str()
         .split_once('#')
@@ -316,7 +317,10 @@ async fn validate_agent_key_authorize_in_connection(
         let entries = arkret_models_identity::agent_key_witnesses(&row.value)
             .ok_or_else(|| corrupt("Agent current key entries are malformed"))?;
         for entry in entries {
-            if entry.pointer("/value/verification_method").is_none() {
+            if entry
+                .pointer("/value/public_key/verification_method")
+                .is_none()
+            {
                 continue;
             }
             let prior: AgentKeyAuthorizePayload =
@@ -333,7 +337,7 @@ async fn validate_agent_key_authorize_in_connection(
 
     let is_same_key_renewal = active_authorizations.iter().any(|(prior, _)| {
         prior.key_id == payload.key_id
-            && prior.verification_method == payload.verification_method
+            && prior.public_key.verification_method == payload.public_key.verification_method
             && prior.public_key.key == payload.public_key.key
     });
     if force_same_key_renewal && !is_same_key_renewal {
@@ -843,9 +847,7 @@ async fn admit_agent_control_in_connection(
             auth.event_id.clone(),
         )
         .await?;
-        Some(ProfileRootCustody {
-            endpoint,
-        })
+        Some(ProfileRootCustody { endpoint })
     } else {
         None
     };
@@ -910,7 +912,7 @@ async fn admit_agent_control_in_connection(
     if let Some((payload, validated_pk)) = authorized_key_update {
         let jwk = arkret_signatures::jwk::JsonWebKey::ed25519(payload.public_key.key.clone());
         let evidence = arkret_models_identity::authenticated_signer_resolution_evidence::build_agent_signer_evidence(
-            payload.agent_id.clone(), payload.verification_method.clone(),
+            payload.agent_id.clone(), payload.public_key.verification_method.clone(),
             serde_json::from_value(serde_json::to_value(jwk).map_err(corrupt)?).map_err(corrupt)?,
             commit.commit_id.clone(), commit.committed_at,
         ).map_err(corrupt)?;
@@ -931,7 +933,7 @@ async fn admit_agent_control_in_connection(
              WHERE id=$6 AND principal_control_realm_id=$7",
         )
         .bind::<Text, _>(event.event_id.as_str())
-        .bind::<Text, _>(payload.verification_method.as_str())
+        .bind::<Text, _>(payload.public_key.verification_method.as_str())
         .bind::<Text, _>(validated_pk.public_key_digest.as_str())
         .bind::<Jsonb, _>(material)
         .bind::<diesel::sql_types::Timestamptz, _>(commit.committed_at)

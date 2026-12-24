@@ -289,7 +289,6 @@ fn evidence(
         core.bundle,
         ForwardAccountDeviceSignerEvidence {
             endpoint_liveness_attestation: attestation,
-            service_resolution_index: 0,
             event_authorization: core.event_authorization,
         },
         station.resolution(resolved_at),
@@ -349,14 +348,14 @@ fn forward_with_material(
         branch: AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(event.clone()),
         mls_group_state_material: material,
-        service_resolutions: Vec::new(),
+        producer_service_resolution: None,
         producer_device_evidence: None,
         producer_agent_evidence: None,
         successor_device_evidence: None,
     };
     if let Some((bundle, mut evidence, resolution)) = evidence {
         request.endpoint_auth_bundles = vec![bundle.clone()];
-        request.service_resolutions.push(resolution);
+        request.producer_service_resolution = Some(resolution);
         let method = evidence
             .endpoint_liveness_attestation
             .verification_method
@@ -531,7 +530,6 @@ fn governance_station_refuses_every_evidence_negative_with_zero_writes() {
                         foreign_core.bundle,
                         ForwardAccountDeviceSignerEvidence {
                             endpoint_liveness_attestation: attestation,
-                            service_resolution_index: 0,
                             event_authorization: foreign_core.event_authorization,
                         },
                         a.resolution(at),
@@ -877,7 +875,7 @@ let second=second_request.producer_device_evidence.as_ref().expect("a human-devi
             second.endpoint_liveness_attestation.attested_at
                 > first.endpoint_liveness_attestation.attested_at
         );
-        for (issued,table) in [(first,&first_request.service_resolutions),(second,&second_request.service_resolutions)] {
+        for (issued,table) in [(first,&first_request.producer_service_resolution),(second,&second_request.producer_service_resolution)] {
             let reference = coland_storage::forwarded_producer_device_evidence_ref(issued,table).unwrap();
             let retained = forwarder
                 .test_persistence()
@@ -1167,7 +1165,7 @@ async fn serve_controller_gate_stub(
     aa_key: SigningKey,
 ) {
     use arkret_models_identity::agent_signer_evidence::{
-        AgentAttestationProof, ControllerAccountEligibility, ControllerAccountGateAttestation,
+        AgentAttestationProof, ControllerAccountGateAttestation,
         ControllerAccountGateAttestationIssueResponseBody, ControllerAccountGateBasis,
         ControllerAccountGateIssuanceInput, ControllerAccountStatus,
     };
@@ -1229,7 +1227,6 @@ async fn serve_controller_gate_stub(
             )
             .unwrap(),
             principal_id,
-            eligibility: ControllerAccountEligibility::Active,
             status: ControllerAccountStatus::Active,
             basis: ControllerAccountGateBasis::AccountBindingDefault {
                 binding_revision: 1,
@@ -1238,8 +1235,6 @@ async fn serve_controller_gate_stub(
                 ))
                 .unwrap(),
             },
-            basis_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"placeholder"))
-                .unwrap(),
             authority_id: station_id,
             verification_method: DidUrl::new(format!("{station_did}#account-authority")).unwrap(),
             issued_at,
@@ -1248,7 +1243,6 @@ async fn serve_controller_gate_stub(
                 signature: NonEmptyString::new("A".repeat(86)).unwrap(),
             },
         };
-        gate.basis_digest = gate.expected_basis_digest().unwrap();
         arkret_signatures::agent_evidence::sign_controller_account_gate_attestation(
             &mut gate, &aa_key,
         )
@@ -1454,7 +1448,6 @@ fn origin_fresh_producer_agent_evidence_gate_state_machine_and_same_cut_persiste
             &evidence,
             &fixture.station,
             at,
-            None,
         )
         .unwrap();
         let final_cut = agent_origin_cut(&fixture.pool).await;
@@ -1530,7 +1523,7 @@ fn governance_admit_authority_forward_verifies_producer_agent_evidence_before_re
             branch: AuthorityForwardBranch::AuthorityForward,
             event_submission: EventAdmissionSubmission::new(event.clone()),
             mls_group_state_material: None,
-            service_resolutions: Vec::new(),
+            producer_service_resolution: None,
             producer_device_evidence: None,
             producer_agent_evidence: Some(evidence),
             successor_device_evidence: None,

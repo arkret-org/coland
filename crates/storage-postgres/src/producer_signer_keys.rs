@@ -187,7 +187,7 @@ pub(crate) async fn retain_in_connection(
         || source_commit.stream_position != authorization_ref.stream_position
         || source_commit.event_ref != source_event.event_id
         || payload.agent_id != *agent_id
-        || payload.verification_method != *verification_method
+        || payload.public_key.verification_method != *verification_method
     {
         return Err(PersistenceError::Conflict(
             "Agent historical authorization coordinate differs".into(),
@@ -1189,11 +1189,27 @@ pub(crate) async fn retain_prepared_applet_in_connection(
         return Ok(());
     }
     let created_subject = if event.kind == arkret_wire::EventKind::RealmActorUpdate {
-        let bot_id = serde_json::from_value(event.payload.get("bot_id").cloned().unwrap_or_default()).map_err(PersistenceError::database)?;
-        Some(arkret_wire::ActorId::realm(arkret_wire::RealmActorId::new(event_realm_id.clone(), bot_id).map_err(coland_storage::PersistenceError::wire_validation)?))
+        let bot_id =
+            serde_json::from_value(event.payload.get("bot_id").cloned().unwrap_or_default())
+                .map_err(PersistenceError::database)?;
+        Some(arkret_wire::ActorId::realm(
+            arkret_wire::RealmActorId::new(event_realm_id.clone(), bot_id)
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        ))
     } else if event.kind == arkret_wire::EventKind::RealmActorStatusSet {
-        Some(serde_json::from_value(event.payload.get("target_actor_id").cloned().unwrap_or_default()).map_err(PersistenceError::database)?)
-    } else { crate::realm_actor_control::creation(event)?.map(|candidate| candidate.actor_id) };
+        Some(
+            serde_json::from_value(
+                event
+                    .payload
+                    .get("target_actor_id")
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+            .map_err(PersistenceError::database)?,
+        )
+    } else {
+        crate::realm_actor_control::creation(event)?.map(|candidate| candidate.actor_id)
+    };
     let governed_subject: Option<arkret_wire::ActorId> =
         if crate::realm_actor_governance::is_command(event) {
             Some(
@@ -1949,30 +1965,54 @@ pub(crate) async fn retain_prepared_producer_in_connection(
         arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::AccountDevice(
             fact,
         ) => retain_prepared_account_device_in_connection(conn, event, commit, fact).await,
-        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::Service(
-            fact,
-        ) if !matches!(commit.stream_ref, arkret_wire::StreamRef::RealmControl { .. }) => retain_prepared_service_in_connection(conn, event, commit, fact).await,
-        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::CallService(_) | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) => {
+        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::Service(fact)
+            if !matches!(
+                commit.stream_ref,
+                arkret_wire::StreamRef::RealmControl { .. }
+            ) =>
+        {
+            retain_prepared_service_in_connection(conn, event, commit, fact).await
+        }
+        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::CallService(_)
+        | arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::RealmDevice(_) => {
             validate_producer_fact_binding(event, commit, Some(fact))?;
-            retain_outcome_in_connection(conn, event, commit, producer_fact_outcome(fact, commit)?).await?;
+            retain_outcome_in_connection(conn, event, commit, producer_fact_outcome(fact, commit)?)
+                .await?;
             let written = sql_query("UPDATE producer_signer_keys SET producer_source_fact=$2 WHERE commit_id=$1 AND producer_source_fact IS NULL")
                 .bind::<Text,_>(commit.commit_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(fact).map_err(PersistenceError::database)?)
                 .execute(&mut *conn).await.map_err(PersistenceError::database)?;
             if written != 1 {
-                return Err(PersistenceError::Conflict("Realm Device original signer source was already frozen".into()));
+                return Err(PersistenceError::Conflict(
+                    "Realm Device original signer source was already frozen".into(),
+                ));
             }
             Ok(())
         }
-        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::AgentRuntime(runtime) => {
+        arkret_models_kernel::authority_commit::HistoricalProducerSignerFact::AgentRuntime(
+            runtime,
+        ) => {
             validate_producer_fact_binding(event, commit, Some(fact))?;
             let recovery = arkret_event_draft::EventPayloadExt::as_mls_commit(event)
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-            let replacement = recovery.recovery_binding().map(|binding| &binding.replacement)
-                .ok_or_else(|| PersistenceError::SchemaViolation("Agent historical fact requires an MLS recovery".into()))?;
-            if replacement.actor_id != runtime.actor_id || replacement.authorization_event_ref != runtime.authorization_event_ref
+            let replacement = recovery
+                .recovery_binding()
+                .map(|binding| &binding.replacement)
+                .ok_or_else(|| {
+                    PersistenceError::SchemaViolation(
+                        "Agent historical fact requires an MLS recovery".into(),
+                    )
+                })?;
+            if replacement.actor_id != runtime.actor_id
+                || replacement.authorization_event_ref != runtime.authorization_event_ref
                 || replacement.signature_key_base64url != runtime.public_key_base64url
-                || replacement.endpoint != (arkret_wire::EndpointId::AgentRuntime { verification_method: runtime.verification_method.clone() }) {
-                return Err(PersistenceError::Conflict("Agent historical fact differs from its recovery endpoint".into()));
+                || replacement.endpoint
+                    != (arkret_wire::EndpointId::AgentRuntime {
+                        verification_method: runtime.verification_method.clone(),
+                    })
+            {
+                return Err(PersistenceError::Conflict(
+                    "Agent historical fact differs from its recovery endpoint".into(),
+                ));
             }
             // Replica signers retain the minimal Commit-bound fact without exposing
             // a generic key query. An independently established local answer survives.
@@ -1982,7 +2022,8 @@ pub(crate) async fn retain_prepared_producer_in_connection(
                         actor: runtime.actor_id.clone(),
                         verification_method: runtime.verification_method.clone(),
                         committed_event_ref: arkret_models_identity::HistoricalTargetRef {
-                            event_id: event.event_id.clone(), commit_id: commit.commit_id.clone(),
+                            event_id: event.event_id.clone(),
+                            commit_id: commit.commit_id.clone(),
                             stream_position: commit.stream_position,
                         },
                     },
@@ -1995,7 +2036,11 @@ pub(crate) async fn retain_prepared_producer_in_connection(
                 .bind::<Jsonb,_>(serde_json::to_value(unavailable).map_err(PersistenceError::database)?)
                 .bind::<Jsonb,_>(serde_json::to_value(fact).map_err(PersistenceError::database)?)
                 .execute(conn).await.map_err(PersistenceError::database)?;
-            if written != 1 { return Err(PersistenceError::Conflict("Agent original signer source differs".into())); }
+            if written != 1 {
+                return Err(PersistenceError::Conflict(
+                    "Agent original signer source differs".into(),
+                ));
+            }
             Ok(())
         }
         _ => retain_prepared_applet_in_connection(conn, event, commit, fact).await,

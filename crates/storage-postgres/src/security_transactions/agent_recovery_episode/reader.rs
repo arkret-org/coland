@@ -159,7 +159,7 @@ async fn qualify_runtime(
         arkret_event_draft::EventPayloadExt::as_agent_key_authorize(&event).map_err(unavailable)?;
     if key.agent_id != runtime.agent_id
         || key.accountable_principal_id != owner.principal_id
-        || key.verification_method != runtime.verification_method
+        || key.public_key.verification_method != runtime.verification_method
         || cut.commit_id != commit.commit_id
         || cut.stream_ref != commit.stream_ref
         || cut.stream_position != commit.stream_position

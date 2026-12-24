@@ -424,7 +424,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     let at = arkret_canonical::Timestamp::now();
     let method = format!("{}#runtime-1", f.agent_did);
     let authorize=f.control(EventKind::AgentKeyAuthorize,serde_json::json!({
-        "agent_id":f.agent.principal_id,"key_id":method,"verification_method":method,
+        "agent_id":f.agent.principal_id,"key_id":method,
         "public_key":{"kty":"OKP","verification_method":method,"algorithm":"Ed25519","key":arkret_canonical::base64url_encode(SigningKey::from_bytes(&[97;32]).verifying_key().as_bytes())},
         "accountable_principal_id":f.pcr.history.account.principal_id,
         "agent_key_scope":{"actions":["ak.self.events.command.submit.v1"],"resources":[{"kind":"operation","operation":"ak.self.events.command.submit.v1"}]},
@@ -434,7 +434,10 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     f.accept(authorize).await;
     let revoke=f.control(EventKind::AgentKeyRevoke,serde_json::json!({"agent_id":f.agent.principal_id,"key_id":method,"revoked_by":f.pcr.history.account.principal_id,"revoked_at":arkret_canonical::format_timestamp_canonical(at)}));
     f.accept(revoke).await;
-    let pause=f.control(EventKind::AgentPause,serde_json::json!({"status_changed_at":arkret_canonical::format_timestamp_canonical(at)}));
+    let pause = f.control(
+        EventKind::AgentPause,
+        serde_json::json!({"status_changed_at":arkret_canonical::format_timestamp_canonical(at)}),
+    );
     f.accept(pause).await;
     assert!(
         f.state
@@ -568,7 +571,7 @@ async fn complete_database_digest(pool: &PgPool) -> serde_json::Value {
 #[tokio::test]
 async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effects() {
     use arkret_models_kernel::authority_commit::{
-        PrivateHandoffManifest, PeerAuthorityForwardEventRequestBody,
+        PeerAuthorityForwardEventRequestBody, PrivateHandoffManifest,
     };
     use arkret_wire::{
         CommitStreamHead, DetachedSignatureContext, Hash, RealmAuthorityHandoff,
@@ -633,8 +636,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         replay_receipt: None,
     };
     let forward =
-        PeerAuthorityForwardEventRequestBody::new(submission, None, None, Vec::new())
-            .unwrap();
+        PeerAuthorityForwardEventRequestBody::new(submission, None, None, Vec::new()).unwrap();
     let error = super::super::authority_pcr::admit_forwarded(&f.state, &peer, &forward)
         .await
         .unwrap_err();
@@ -788,7 +790,12 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         .unwrap();
     handoff.validate_shape().unwrap();
     let error = store
-        .install_handoff_with_private_state(&handoff, &heads, &snapshot.manifest().unwrap(), &management)
+        .install_handoff_with_private_state(
+            &handoff,
+            &heads,
+            &snapshot.manifest().unwrap(),
+            &management,
+        )
         .await
         .unwrap_err();
     assert!(error.to_string().contains("Agent PCR"), "{error}");

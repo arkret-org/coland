@@ -22,12 +22,7 @@ pub(crate) async fn retain_in_connection(
     let endpoint = producer.endpoint_authority().ok_or_else(|| {
         PersistenceError::SchemaViolation("missing Agent certificate bundle".into())
     })?;
-    let original = producer
-        .evidence()
-        .agent_authority_state_evidence
-        .state
-        .as_ref()
-        .ok_or_else(|| PersistenceError::SchemaViolation("missing Agent state".into()))?;
+    let original = &producer.evidence().agent_authority_state_evidence.state;
     let controller = AccountId::new(
         original.authorization.controller_principal_id.clone(),
         producer.account().station_id.clone(),

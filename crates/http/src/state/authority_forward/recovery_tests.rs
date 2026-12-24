@@ -126,7 +126,7 @@ async fn foreign_request(
     let unsigned = arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
         session_anchor_at: None,
         endpoint_auth_bundles: Vec::new(),
-        service_resolutions: Vec::new(),
+        producer_service_resolution: None,
         branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
         event_submission: EventAdmissionSubmission::new(request.authority_commit.event.clone()),
         producer_device_evidence: None,
@@ -155,7 +155,7 @@ async fn foreign_request(
         "attestation predates the forwarded event"
     );
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-        (&evidence, &forward.service_resolutions, &forward.endpoint_auth_bundles),
+        (&evidence, &forward.producer_service_resolution, &forward.endpoint_auth_bundles),
         &request.authority_commit.event,
         &joining.pcr.history.account.station_id,
         &governor.pcr.history.account.station_id,
@@ -172,7 +172,7 @@ async fn foreign_request(
     request.authority_commit.commit.committed_at = attested_at;
     request.self_producer_guard = None;
     let mut retained =
-        ForwardedProducerDeviceEvidence::new(evidence, forward.service_resolutions, fact).unwrap();
+        ForwardedProducerDeviceEvidence::new(evidence, forward.producer_service_resolution, fact).unwrap();
     retained.endpoint_auth_bundle = bundle_entry;
     request.forwarded_producer_evidence = Some(retained);
     historical_human::seal_commit(
@@ -2758,7 +2758,7 @@ fn accepted_own_leave_scenario(
                         .iter()
                         .cloned()
                         .collect(),
-                    service_resolutions: terminal.forwarded_producer_evidence.as_ref().unwrap().service_resolutions.clone(),
+                    producer_service_resolution: terminal.forwarded_producer_evidence.as_ref().unwrap().producer_service_resolution.clone(),
                     branch: arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                     event_submission: original,
                     producer_device_evidence: Some(terminal.forwarded_producer_evidence.as_ref().unwrap().evidence.clone()),

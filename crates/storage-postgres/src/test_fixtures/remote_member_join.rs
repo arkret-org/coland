@@ -29,7 +29,7 @@ pub async fn prepare_remote_member_join(
             event_submission: submission.clone(),
             mls_group_state_material: None,
             producer_device_evidence: None,
-            service_resolutions: vec![service_resolution.clone()],
+            producer_service_resolution: Some(service_resolution.clone()),
             producer_agent_evidence: None,
             successor_device_evidence: None,
         },
@@ -68,14 +68,13 @@ pub async fn prepare_remote_member_join(
     .unwrap();
     let evidence = arkret_models_identity::ForwardAccountDeviceSignerEvidence {
         endpoint_liveness_attestation: attestation,
-        service_resolution_index: 0,
         event_authorization: source.event_authorization,
     };
     let attested_at = evidence.endpoint_liveness_attestation.attested_at;
     let fact = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
         (
             &evidence,
-            std::slice::from_ref(&service_resolution),
+            &Some(service_resolution.clone()),
             std::slice::from_ref(&source.endpoint_bundle),
         ),
         &tx.event,
@@ -99,7 +98,7 @@ pub async fn prepare_remote_member_join(
     ordinary_realm::seal_final_commit(&mut tx.commit);
     join.self_producer_guard = None;
     let mut retained =
-        ForwardedProducerDeviceEvidence::new(evidence, vec![service_resolution], fact).unwrap();
+        ForwardedProducerDeviceEvidence::new(evidence, Some(service_resolution), fact).unwrap();
     retained.endpoint_auth_bundle = Some(source.endpoint_bundle);
     join.forwarded_producer_evidence = Some(retained);
     join.realm_fanout_source = Some(submission);

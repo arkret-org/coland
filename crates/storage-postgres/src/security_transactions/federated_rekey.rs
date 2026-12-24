@@ -55,14 +55,14 @@ pub(crate) async fn origin_entry(
         return Err(invalid("missing group"));
     };
     let group: MlsGroupValue = serde_json::from_value(value).map_err(invalid)?;
+    let payload = event.as_mls_commit().map_err(invalid)?;
     if group.effective_scope != entry.effective_scope
         || group.genesis_event_ref != entry.genesis_event_ref
-        || group.current_mls_commit_event_ref != r.base_group_state_ref
+        || &group.current_mls_commit_event_ref != payload.base_group_state_ref()
         || group.epoch != r.expected_epoch
     {
         return Err(invalid("held group differs from recovery base"));
     }
-    let payload = event.as_mls_commit().map_err(invalid)?;
     let binding = payload.governance_binding();
     let cut = arkret_mls::MlsGovernanceBindingPublicState::new(
         event.scope_ref.clone(),
@@ -88,7 +88,7 @@ pub(crate) async fn origin_entry(
     }
     let (join, _) = super::content_recovery_source::original_in_scope(
         conn,
-        &r.base_group_state_ref,
+        payload.base_group_state_ref(),
         &event.scope_ref,
     )
     .await?;
@@ -103,7 +103,7 @@ pub(crate) async fn origin_entry(
     let source: ContentRecoverySource = serde_json::from_value(frozen.payload).map_err(invalid)?;
     source.validate_submission_binding(&join).map_err(invalid)?;
     if join.actor_id != event.actor_id
-        || prev.authorization_event_ref != r.authorization_event_ref
+        || prev.replacement.authorization_event_ref != r.replacement.authorization_event_ref
         || !arkret_mls::recovery_commit_is_external(
             &arkret_canonical::base64url_decode(prior.commit_base64url()).map_err(invalid)?,
             event
@@ -247,14 +247,14 @@ pub(super) async fn governor_entry(
         .ok_or_else(|| invalid("no accepted governor group"))?;
     let installed=sql_query("SELECT e.envelope AS payload FROM content_recovery_group_commits c JOIN canonical_events e ON e.envelope->>'event_id'=c.event_ref
         WHERE c.authorization_event_ref=$1 AND c.scope_key=$2 AND c.step='external' AND e.state='committed'")
-        .bind::<Text,_>(r.authorization_event_ref.as_str()).bind::<Text,_>(&key).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+        .bind::<Text,_>(r.replacement.authorization_event_ref.as_str()).bind::<Text,_>(&key).get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(row) = installed {
         let original: Event = serde_json::from_value(row.payload).map_err(invalid)?;
         let payload = original.as_mls_commit().map_err(invalid)?;
         let prior = payload
             .recovery_binding()
             .ok_or_else(|| invalid("missing accepted binding"))?;
-        if original.event_id != r.base_group_state_ref
+        if &original.event_id != event.as_mls_commit().map_err(invalid)?.base_group_state_ref()
             || prior.inventory_digest != r.inventory_digest
             || prior.replacement != r.replacement
         {

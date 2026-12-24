@@ -665,7 +665,6 @@ impl DeviceFixture {
                     &ed25519_dalek::SigningKey::from_bytes(&self.base.native.producer.did_key_seed),
                 )
                 .unwrap(),
-            service_resolution_index: 0,
             event_authorization: prepared.event_authorization,
         };
         let mut request =

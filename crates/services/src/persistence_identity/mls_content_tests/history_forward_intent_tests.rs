@@ -32,7 +32,7 @@ async fn source(
             ratchet_tree_base64url: arkret_canonical::base64url_encode(tree),
         }),
         producer_device_evidence: None,
-        service_resolutions: Vec::new(),
+        producer_service_resolution: None,
         producer_agent_evidence: None,
 
         successor_device_evidence: None,
@@ -50,7 +50,7 @@ async fn source(
     )
     .unwrap();
     let archive = PgAccountDeviceSignerEvidenceArchive::new(pool.clone());
-    request.service_resolutions.push(resolution);
+    request.producer_service_resolution = Some(resolution);
     let mut prepared = archive
         .prepare_non_managed_forward_current(
             event,
@@ -76,7 +76,6 @@ async fn source(
                 &key,
             )
             .unwrap(),
-        service_resolution_index: 0,
         event_authorization: prepared.event_authorization,
     });
     request.validate().unwrap();
@@ -169,7 +168,7 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
             arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"changed-body")).unwrap();
         assert!(
             archive
-                .retain_forward_current(event, &bad, &request.service_resolutions)
+                .retain_forward_current(event, &bad, &request.producer_service_resolution)
                 .await
                 .is_err()
         );
@@ -211,7 +210,7 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
                 .await
         } else {
             archive
-                .retain_forward_current(event, evidence, &request.service_resolutions)
+                .retain_forward_current(event, evidence, &request.producer_service_resolution)
                 .await
         };
         writer.batch_execute("DROP TRIGGER test_forward_source_writer_abort ON account_device_signer_evidence; DROP FUNCTION test_forward_source_writer_abort();")
@@ -241,7 +240,7 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
                 .unwrap()
         } else {
             archive
-                .retain_forward_current(event, evidence, &request.service_resolutions)
+                .retain_forward_current(event, evidence, &request.producer_service_resolution)
                 .await
                 .unwrap()
         };
@@ -252,7 +251,7 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
         assert_eq!(retained["attempt_count"], 0);
         assert_eq!(
             archive
-                .retain_forward_current(event, evidence, &request.service_resolutions)
+                .retain_forward_current(event, evidence, &request.producer_service_resolution)
                 .await
                 .unwrap(),
             reference

@@ -14,7 +14,7 @@ pub(super) async fn exercise(
 ) {
     let entry = &inventory.entries[0];
     let mut request = ContentRecoveryScopeCleanupRequestBody {
-        authorization_event_ref: inventory.authorization_event_ref.clone(),
+        authorization_event_ref: inventory.replacement.authorization_event_ref.clone(),
         inventory_digest: arkret_crypto::content_history::recovery_inventory_digest(inventory)
             .unwrap(),
         effective_scope: entry.effective_scope.clone(),

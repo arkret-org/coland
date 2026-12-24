@@ -230,7 +230,7 @@ pub(crate) async fn read(
             match request {
                 RealmActorMaterialRequestBody::Event { target, .. }
                     if target == &guard.authority.authorization_ref => {}
-                RealmActorMaterialRequestBody::Current { selectors, .. } if matches!(selectors.as_slice(),[CurrentSelector::RealmActorState {actor_id}] if actor_id == actor) =>
+                RealmActorMaterialRequestBody::Current { selector, .. } if matches!(selector,CurrentSelector::RealmActorState {actor_id} if actor_id == actor) =>
                     {}
                 _ => return Err(hidden()),
             }
@@ -279,46 +279,40 @@ pub(crate) async fn read(
             commit_id: commit.commit_id,
         });
     let (purpose, result) = match request {
-        RealmActorMaterialRequestBody::Current { selectors, .. } => {
+        RealmActorMaterialRequestBody::Current { selector, .. } => {
             if head.is_none() {
                 return Err(unavailable("private control head unavailable"));
             }
-            let mut entries = Vec::new();
-            for selector in selectors {
-                let current = crate::realm_actor_control::optional_current_source(
-                    conn,
-                    actor,
-                    json!(selector),
-                )
-                .await
-                .map_err(|_| unavailable("private current source unavailable"))?;
-                if let Some((value, source)) = current {
-                    let (original, _) =
-                        crate::realm_actor_control::original(conn, &source)
-                            .await
-                            .map_err(|_| unavailable("private current original unavailable"))?;
-                    validate_realm_actor_current_writer(selector, &original).map_err(|_| {
-                        unavailable("private current writer does not produce this selector")
-                    })?;
 
-                    entries.push(RealmActorMaterialCurrentEntry::Present {
-                        current_state: CurrentState::Value {
-                            selector: selector.clone(),
-                            revision: arkret_wire::CurrentRevision {
-                                commit_id: source.commit_id.clone(),
-                                stream_position: source.stream_position,
-                            },
-                            value,
+            let current =
+                crate::realm_actor_control::optional_current_source(conn, actor, json!(selector))
+                    .await
+                    .map_err(|_| unavailable("private current source unavailable"))?;
+            let entry = if let Some((value, source)) = current {
+                let (original, _) = crate::realm_actor_control::original(conn, &source)
+                    .await
+                    .map_err(|_| unavailable("private current original unavailable"))?;
+                validate_realm_actor_current_writer(selector, &original).map_err(|_| {
+                    unavailable("private current writer does not produce this selector")
+                })?;
+
+                RealmActorMaterialCurrentEntry::Present {
+                    current_state: CurrentState::Value {
+                        selector: selector.clone(),
+                        revision: arkret_wire::CurrentRevision {
+                            commit_id: source.commit_id.clone(),
+                            stream_position: source.stream_position,
                         },
-                        source_ref: source,
-                    });
-                } else {
-                    return Err(hidden());
+                        value,
+                    },
+                    source_ref: source,
                 }
-            }
+            } else {
+                return Err(hidden());
+            };
             (
                 RealmActorMaterialPurpose::Current,
-                RealmActorMaterial::Current { entries },
+                RealmActorMaterial::Current { entry },
             )
         }
         RealmActorMaterialRequestBody::Event { target, .. } => {

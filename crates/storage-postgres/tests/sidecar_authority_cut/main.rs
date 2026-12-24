@@ -1555,7 +1555,9 @@ async fn owned_consumer_fixture_with_constraints(
                 stream_position: committed.stream_position,
             },
             verification_method: arkret_wire::DidUrl::new(
-                key.payload["verification_method"].as_str().unwrap(),
+                key.payload["public_key"]["verification_method"]
+                    .as_str()
+                    .unwrap(),
             )
             .unwrap(),
         };

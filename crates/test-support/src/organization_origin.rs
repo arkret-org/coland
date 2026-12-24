@@ -185,7 +185,7 @@ impl OrganizationFixture {
             request:PeerAuthorityForwardEventRequestBody {
             session_anchor_at: None,
             endpoint_auth_bundles:Vec::new(),
-            service_resolutions:Vec::new(),branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            producer_service_resolution:None,branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission:EventAdmissionSubmission::new(event),mls_group_state_material:None,
 producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
             },source_service_id:station,organization_log_entries:entries,organization_witness_records:vec![],

@@ -548,7 +548,7 @@ pub(crate) async fn authorizing_key_scope_in_connection(
         || current.event.actual_signer().as_account_id() != Some(&binding.controller_account)
         || key.agent_id != endpoint.agent_id
         || key.accountable_principal_id != binding.controller_account.principal_id
-        || key.verification_method != endpoint.verification_method
+        || key.public_key.verification_method != endpoint.verification_method
     {
         return Err(unavailable(
             "current Agent direct key differs from its exact endpoint",
@@ -2066,7 +2066,8 @@ async fn revalidate_projection_inputs_in_connection(
             Entry::MemberJoinOrigin(row) => (&request.stream_ref, &row.revision),
             Entry::Sidecar(row) => (&request.stream_ref, &row.revision),
             Entry::ModerationState(row) => (&request.stream_ref, &row.revision),
-            // The controller and owner reads above were re-evaluated against the locked private ledger.
+            // The controller and owner reads above were re-evaluated against the locked private
+            // ledger.
             Entry::AgentActionRequestDecision(_) => continue,
             Entry::AgentInteraction(row) => (&request.stream_ref, &row.revision),
             Entry::CapabilityGrant(row) => (&request.stream_ref, &row.revision),
@@ -2983,7 +2984,7 @@ fn require_replicated_mls_delivery_cut<'a>(
             let binding = payload.recovery_binding().ok_or_else(denied)?;
             if binding.replacement.actor_id != actor
                 || binding.replacement.endpoint != physical
-                || binding.authorization_event_ref != endpoint.authorization_ref.event_id
+                || binding.replacement.authorization_event_ref != endpoint.authorization_ref.event_id
             {
                 return Err(denied());
             }

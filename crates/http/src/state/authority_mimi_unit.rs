@@ -36,7 +36,7 @@ pub(crate) async fn commit_mimi_event(
             source,
             event,
             Some(evidence),
-            &request.service_resolutions,
+            &request.producer_service_resolution,
             &[entry],
             &digest,
             arkret_canonical::Timestamp::now(),
@@ -53,7 +53,6 @@ pub(crate) async fn commit_mimi_event(
             authority,
             source,
             arkret_canonical::Timestamp::now(),
-            None,
         )
         .map_err(|error| {
             ServiceError::protocol(

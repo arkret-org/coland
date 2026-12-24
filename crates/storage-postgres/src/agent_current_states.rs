@@ -98,7 +98,11 @@ fn authorization_entries(value: Value) -> PersistenceResult<Vec<Value>> {
 }
 
 fn active_event_id(entry: &Value) -> Option<&str> {
-    entry.get("value")?.get("verification_method")?.as_str()?;
+    entry
+        .get("value")?
+        .get("public_key")?
+        .get("verification_method")?
+        .as_str()?;
     entry
         .get("tag_id")?
         .as_str()?
@@ -463,7 +467,7 @@ mod tests {
             "value": {"revoked_by": "ak:did_core:web:controller.example"},
         });
         for id in [old_event, other_event] {
-            let entries=authorization_entries(json!({"tag_id":format!("{id}:1"),"value":{"verification_method":"did:web:agent.example#old"}})).unwrap();
+            let entries=authorization_entries(json!({"tag_id":format!("{id}:1"),"value":{"public_key":{"verification_method":"did:web:agent.example#old"}}})).unwrap();
             assert_eq!(active_event_id(&entries[0]), Some(id.as_str()));
         }
         assert_eq!(

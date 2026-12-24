@@ -570,7 +570,6 @@ fn agent_runtime_key_claim_verifies_pop_and_rejects_outer_expected_commit_id() {
         agent_account_id.clone(),
         controller_account_id,
         realm_id.clone(),
-        None,
         now,
         now + jiff::SignedDuration::from_secs(300),
     )

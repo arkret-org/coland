@@ -3,7 +3,7 @@ pub use arkret_models_collaboration::contact_operations::{
     ContactState, ContactView, DirectConversationSummary, DirectConversationSummaryState,
 };
 pub use arkret_models_crypto::{
-    DeviceKeyView, DeviceStatus, KeysQueryRequestBody, KeysQueryResponseBody, PeerDeviceKeyView,
+    DeviceKeyView, KeysQueryRequestBody, KeysQueryResponseBody, PeerDeviceKeyView,
 };
 pub use arkret_models_discovery::ops::HardeningStatus;
 use arkret_models_discovery::{
@@ -288,11 +288,6 @@ fn profile_limitations() -> Vec<Value> {
                 "ES256 / ES384 MemberIdentityProof.signature_algorithm"
             ],
             "reason": "non-Ed25519 and encrypted MemberIdentity proof forms are refused rather than shape-accepted"
-        }),
-        json!({
-            "area": "agents.runtime_attestation",
-            "status": "unsupported_fail_closed",
-            "reason": "runtime_attestation verifier/controller approval ledger is not wired; supplied attestations are rejected"
         }),
         json!({
             "area": "blob.presign",

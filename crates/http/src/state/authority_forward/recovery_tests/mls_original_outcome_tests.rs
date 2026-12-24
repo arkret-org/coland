@@ -322,7 +322,7 @@ async fn missing_mls_original_probe_never_admits_an_event_and_preserves_source_b
         let request = PeerAuthorityForwardMlsRequestBody {
             session_anchor_at: None,
             endpoint_auth_bundles: Vec::new(),
-            service_resolutions: Vec::new(),
+            producer_service_resolution: None,
             branch:
                 arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
             mls_submission: submission.clone().for_origin_forward(None),
@@ -414,7 +414,7 @@ async fn probe_write_footprint(pool: &PgPool) -> serde_json::Value {
 
 /// A real G refusal transaction supplies the known complete-unit result.
 /// Wrong/mixed proof families must fail closed before that result is read.
-/// The compact Agent object below is intentionally unauthentic negative input;
+/// The unrelated Agent fixture is intentionally bound to another producer;
 /// it is never used to establish an Agent or an accepted Event.
 #[tokio::test]
 async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
@@ -432,44 +432,16 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
         let outcome = store.finalize_mls_rejection(&submission.commit_event, &authority, reason, None, Some(&record)).await.unwrap();
         assert!(matches!(outcome, AuthoritySubmitResponseBody::Rejected {..}));
         assert!(context.replay(&state).await.unwrap().is_some());
-        let PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(ordinary) =
-            crate::state::authority_forward::tests::forwarded_request(0x7b) else { unreachable!() };
+        let PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(ordinary) = crate::state::authority_forward::tests::forwarded_request(0x7b) else { unreachable!() };
         let device = ordinary.producer_device_evidence.unwrap();
-        let attestation = &device.endpoint_liveness_attestation;
-        let bundle = ordinary.endpoint_auth_bundles.as_slice().first().unwrap();
-        let account_id = &bundle.bundle.account_id;
-        let issued_at = arkret_canonical::format_timestamp_canonical(attestation.attested_at);
-        let expires_at = arkret_canonical::format_timestamp_canonical(attestation.expires_at);
-        let digest = format!("sha256:{}", "0".repeat(64));
+        let fixture = arkret_schema_conformance::spec_json_artifact("fixtures/agent-authority-evidence-fixture.json").unwrap();
+        let case = &fixture["cases"][0];
         let agent: arkret_models_identity::AgentProducerEvidence = serde_json::from_value(serde_json::json!({
-            "endpoint_bundle_id": attestation.endpoint_bundle_id,
-            "authenticated_signer_evidence":{
-                "signer_kind":"agent", "subject_id":account_id.principal_id,
-                "verification_method":attestation.verification_method,
-                "public_key_jwk":{"kty":"OKP","crv":"Ed25519","x":arkret_canonical::base64url_encode([1u8;32])},
-                "authority_commit_id":device.event_authorization.authorization_ref.commit_id,
-                "resolved_at":issued_at
-            },
-            "agent_authority_state_evidence":{
-                "schema":arkret_wire::SchemaId::AGENT_AUTHORITY_STATE_EVIDENCE_V1,
-                "state_digest":digest,
-                "attestation":{
-                    "authority_id":account_id.station_id,
-                    "verification_method":attestation.verification_method,
-                    "state_digest":digest,"issued_at":issued_at,"expires_at":expires_at,
-                    "proof":{"kind":"detached_jws","jws":"invalid-negative-fixture"}
-                }
-            },
-            "controller_account_gate_attestation":{
-                "schema":arkret_models_identity::agent_signer_evidence::ControllerAccountGateAttestation::SCHEMA_ID,
-                "principal_id":account_id.principal_id,"eligibility":"active","status":"active",
-                "basis":{"kind":"account_binding_default","binding_revision":1,"binding_receipt_digest":digest},
-                "basis_digest":digest,"authority_id":account_id.station_id,
-                "verification_method":attestation.verification_method,
-                "issued_at":issued_at,"expires_at":expires_at,
-                "proof":{"kind":"detached_jws","jws":"invalid-negative-fixture"}
-            },
-            "authority_resolution":ordinary.service_resolutions[device.service_resolution_index as usize]
+            "endpoint_bundle_id":format!("ak:endpoint_bundle:{}", arkret_canonical::sha256_digest(case["authenticated_signer_evidence"]["verification_method"].as_str().unwrap())),
+            "authenticated_signer_evidence":case["authenticated_signer_evidence"],
+            "agent_authority_state_evidence":case["evidence"],
+            "controller_account_gate_attestation":case["controller_account_gate_attestation"],
+            "authority_resolution":case["evidence"]["state"]["authority_bundle"]["signer_histories"][0]
         })).unwrap();
         let peer = coland_services::authority_commit::AuthenticatedPeerContext {
             source_service_id: human.pcr.history.account.station_id.clone(), replay_receipt:None,
@@ -481,7 +453,7 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
             endpoint_auth_bundles:Vec::new(),
             branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 mls_submission:submission.clone().for_origin_forward(None),
-                mls_group_state_material:material.clone(),mls_add_claim_sources: None,                producer_device_evidence:include_device.then(||device.clone()), service_resolutions:if include_device{ordinary.service_resolutions.clone()}else{Vec::new()},
+                mls_group_state_material:material.clone(),mls_add_claim_sources: None,                producer_device_evidence:include_device.then(||device.clone()), producer_service_resolution:if include_device{ordinary.producer_service_resolution.clone()}else{None},
                 producer_agent_evidence:Some(agent.clone()),
             };
             assert!(!request.is_original_result_probe());

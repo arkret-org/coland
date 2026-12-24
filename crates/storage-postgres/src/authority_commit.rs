@@ -2152,10 +2152,8 @@ async fn commit_transaction_with_device_guard_inner(
         verified_unit,
         VerifiedPcrUnit::RealmActorCreation
             | VerifiedPcrUnit::RealmGhostCreation
-
             | VerifiedPcrUnit::RealmActorOwner
             | VerifiedPcrUnit::RealmActorGovernance
-
     ) {
         return Err(PersistenceError::Conflict("realm_control_atomic_unit_required".into()).into());
     }
@@ -2181,10 +2179,7 @@ async fn commit_transaction_with_device_guard_inner(
     // pointer unit; generic Event admission must not publish an unchecked
     // pointer.
     if transaction.event.kind == arkret_wire::EventKind::KeyBackupActiveSeries
-        && !matches!(
-            verified_unit,
-            VerifiedPcrUnit::KeyBackupPointer
-        )
+        && !matches!(verified_unit, VerifiedPcrUnit::KeyBackupPointer)
         && !(verified_unit == VerifiedPcrUnit::AgentControl
             && crate::agent_control::is_agent_control_event(&transaction.event))
     {
@@ -2212,9 +2207,7 @@ async fn commit_transaction_with_device_guard_inner(
             | arkret_wire::EventKind::IdentityAccountabilityGrant
     ) && !matches!(
         verified_unit,
-        VerifiedPcrUnit::ProfileOrAccountability
-            | VerifiedPcrUnit::Applet
-
+        VerifiedPcrUnit::ProfileOrAccountability | VerifiedPcrUnit::Applet
     ) && !(verified_unit == VerifiedPcrUnit::AgentControl
         && crate::agent_control::is_agent_control_event(&transaction.event))
     {
@@ -2836,7 +2829,7 @@ pub(crate) async fn check_agent_endpoint_current_in_connection(
             })?;
         for entry in entries {
             let Some(raw_method) = entry
-                .pointer("/value/verification_method")
+                .pointer("/value/public_key/verification_method")
                 .and_then(Value::as_str)
             else {
                 continue;
@@ -3717,8 +3710,7 @@ pub(crate) async fn commit_verified_realm_owner_in_connection(
 ) -> Result<AuthorityCommitWriteOutcome, PgTransactionError> {
     if !matches!(
         transaction.event.kind,
-        arkret_wire::EventKind::RealmActorStatusSet
-            | arkret_wire::EventKind::RealmActorUpdate
+        arkret_wire::EventKind::RealmActorStatusSet | arkret_wire::EventKind::RealmActorUpdate
     ) || transaction.event.applet_id.is_none()
         || !matches!(
             transaction.event.scope_ref,
@@ -3766,7 +3758,6 @@ pub(crate) async fn commit_realm_actor_governance_in_connection(
     )
     .await
 }
-
 
 const MIMI_BINDING_CURRENT_SQL: &str = "SELECT b.mimi_room_uri,b.realm_id,b.current_commit_id,b.current_stream_position,b.current_event_id,b.value,c.stream_ref AS source_stream_ref \
              FROM mimi_room_binding_current_states b LEFT JOIN stream_commits c \

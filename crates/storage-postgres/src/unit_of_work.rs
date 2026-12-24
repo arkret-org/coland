@@ -1064,7 +1064,7 @@ async fn commit_one_inner(
                     )
                 })?;
             let verified = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                (&retained.evidence, &retained.service_resolutions, std::slice::from_ref(&entry)),
+                (&retained.evidence, &retained.producer_service_resolution, std::slice::from_ref(&entry)),
                 event,
                 &producer.account_id.station_id,
                 &request.authority_commit.expected_authority.service_id,
@@ -1183,7 +1183,6 @@ async fn commit_one_inner(
             producer.evidence(),
             &producer.account().station_id,
             request.authority_commit.commit.committed_at,
-            None,
         )
         .map_err(|error| {
             PersistenceError::Conflict(format!(
@@ -1199,20 +1198,14 @@ async fn commit_one_inner(
             ),
         ) = request.authority_commit.producer_signer_fact.as_ref()
         {
-            let authority = verified
-                .evidence()
-                .agent_authority_state_evidence
-                .state
-                .as_ref()
-                .ok_or_else(|| {
-                    PersistenceError::Conflict("missing verified Agent authorization".into())
-                })?;
+            let authority = &verified.evidence().agent_authority_state_evidence.state;
             let key = verified
                 .key()
                 .ed25519_bytes()
                 .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             if fact.authorization_event_ref != authority.key_authorization_event.event_id
-                || fact.verification_method != authority.authorization.verification_method
+                || fact.verification_method
+                    != authority.authorization.public_key.verification_method
                 || fact.public_key_base64url != arkret_canonical::base64url_encode(key)
                 || fact.actor_id.as_account_id() != Some(verified.account())
             {

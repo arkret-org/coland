@@ -221,7 +221,7 @@ pub(crate) async fn require_author_current(
             .recover_device_projection(&entry)
             .map_err(denied)?;
         let verified = arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-            (&forwarded.evidence, &forwarded.service_resolutions, std::slice::from_ref(&entry)),
+            (&forwarded.evidence, &forwarded.producer_service_resolution, std::slice::from_ref(&entry)),
             event,
             &producer.account_id.station_id,
             &transaction.expected_authority.service_id,

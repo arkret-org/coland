@@ -140,7 +140,7 @@ async fn permanently_invalidated(
         let ended = sql_query("SELECT EXISTS(SELECT 1 FROM canonical_events a JOIN stream_commits ca ON ca.event_pk=a.pk
             JOIN stream_commits cb ON cb.stream_key=ca.stream_key AND cb.stream_position>ca.stream_position
             JOIN canonical_events b ON b.pk=cb.event_pk WHERE a.id=$1 AND a.kind='ak.agent.key.authorize' AND a.state='committed'
-            AND a.envelope#>>'{payload,agent_id}'=$2 AND a.envelope#>>'{payload,verification_method}'=$3
+            AND a.envelope#>>'{payload,agent_id}'=$2 AND a.envelope#>>'{payload,public_key,verification_method}'=$3
             AND b.state='committed' AND b.envelope#>>'{payload,agent_id}'=$2 AND
             ((b.kind='ak.agent.key.revoke' AND b.envelope#>>'{payload,key_id}'=a.envelope#>>'{payload,key_id}')
              OR (b.kind='ak.agent.key.authorize' AND b.envelope#>>'{payload,expected_control_commit_id}' IS NOT NULL))) AS present")

@@ -605,7 +605,7 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
             arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody {
             session_anchor_at: None,
             endpoint_auth_bundles:Vec::new(),
-            service_resolutions:Vec::new(),branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
+            producer_service_resolution:None,branch:arkret_models_kernel::authority_commit::AuthorityForwardBranch::AuthorityForward,
                 event_submission:submission,mls_group_state_material:None,                producer_device_evidence:None,producer_agent_evidence:None,successor_device_evidence:None,
             });
         // Production origin assembly decides current accepted Device status and

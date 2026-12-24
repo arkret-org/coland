@@ -932,7 +932,6 @@ impl CommittedAgent {
             endpoint_capability_certificate: Some(cert),
             agent_id,
             key_id: key_id.clone(),
-            verification_method: verification_method.clone(),
             public_key: arkret_models_identity::AgentRuntimePublicKey {
                 kty: arkret_wire::NonEmptyString::new("OKP").unwrap(),
                 verification_method: verification_method.clone(),
@@ -947,8 +946,6 @@ impl CommittedAgent {
             audience: vec![station.to_string()],
             issued_at: at,
             expires_at: Some(expires_at),
-            revocation_check_ref: None,
-            runtime_attestation: None,
             expected_control_commit_id: accepted_genesis.commit.commit_id,
         };
         let payload = serde_json::to_value(payload).unwrap();
@@ -967,7 +964,6 @@ impl CommittedAgent {
             agent_account.clone(),
             controller.account.clone(),
             pcr_realm_id.clone(),
-            None,
             at,
             at + SignedDuration::from_mins(5),
         )

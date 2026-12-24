@@ -108,7 +108,7 @@ fn verify_source(
             let destination =
                 arkret_wire::detached_signature_service_id(&commit.signature).map_err(refused)?;
             arkret_identity::account_device_signer_evidence::verify_forwarded_account_device_signer_fact(
-                (evidence, &request.service_resolutions, &request.endpoint_auth_bundles), event, source, &destination,
+                (evidence, &request.producer_service_resolution, &request.endpoint_auth_bundles), event, source, &destination,
                 &arkret_models_kernel::authority_commit::authority_forward_body_digest(request).map_err(refused)?,
                 event.event_id.digest_suite_code().digest_suite(), commit.committed_at,
             ).map_err(authority_error)?;

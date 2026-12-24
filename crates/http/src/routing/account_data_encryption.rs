@@ -6,12 +6,10 @@ use serde_json::{Map, Value};
 const EXACT_ENCRYPTED_ACCOUNT_DATA_KEYS: &[&str] = &[
     AccountDataKey::ACCOUNT_BLOCKLIST,
     AccountDataKey::CLIENT_UI_STATE,
-    AccountDataKey::COLLECTIONS_STICKERS,
     AccountDataKey::DND_SCHEDULE,
     AccountDataKey::PRESENCE_PREFERENCE,
     AccountDataKey::PRESENCE_VISIBILITY,
     AccountDataKey::PUSH_RULES,
-    AccountDataKey::PROFILE_PRIVATE_FIELDS,
     AccountDataKey::READ_RECEIPT_PREFERENCE,
 ];
 
@@ -412,7 +410,6 @@ mod tests {
         for key in [
             AccountDataKey::ACCOUNT_BLOCKLIST,
             AccountDataKey::CLIENT_UI_STATE,
-            AccountDataKey::COLLECTIONS_STICKERS,
             AccountDataKey::DND_SCHEDULE,
             AccountDataKey::PRESENCE_VISIBILITY,
             AccountDataKey::PRESENCE_PREFERENCE,

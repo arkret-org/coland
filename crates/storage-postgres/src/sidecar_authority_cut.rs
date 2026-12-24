@@ -405,7 +405,7 @@ async fn in_connection_for_state(
             for entry in entries {
                 if entry
                     .get("value")
-                    .and_then(|value| value.get("verification_method"))
+                    .and_then(|value| value.get("public_key")?.get("verification_method"))
                     .and_then(Value::as_str)
                     .is_none()
                 {
@@ -423,7 +423,7 @@ async fn in_connection_for_state(
                 }
                 arkret_signatures::agent::validate_agent_runtime_public_key(
                     &payload.public_key,
-                    &payload.verification_method,
+                    &payload.public_key.verification_method,
                 )
                 .map_err(PersistenceError::database)?;
                 let dot = entry

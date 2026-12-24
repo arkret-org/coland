@@ -22,7 +22,7 @@ async fn results(
     inv: &ContentRecoveryInventory,
 ) -> PersistenceResult<Option<ContentCleanupInventory>> {
     let rows = sql_query("SELECT jsonb_build_array(scope_key,scope_cleanup) AS payload FROM content_recovery_scope_results WHERE authorization_event_ref=$1 FOR SHARE")
-        .bind::<Text,_>(inv.authorization_event_ref.as_str()).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(inv.replacement.authorization_event_ref.as_str()).get_results::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
     let mut scope_results = BTreeMap::<String, ContentScopeCleanup>::new();
     for row in rows {
         let (key, result) = serde_json::from_value(row.payload).map_err(invalid)?;
@@ -65,7 +65,7 @@ pub(super) async fn read(
     reference: &BlobRef,
 ) -> PersistenceResult<Option<Vec<u8>>> {
     let doc = sql_query("SELECT d.canonical_bytes,d.cleanup_digest FROM content_recovery_cleanup_blobs d JOIN blobs b ON b.id=d.blob_ref WHERE d.authorization_event_ref=$1 AND d.blob_ref=$2 AND b.storage_backend='recovery_inventory' AND b.storage_key=$1 AND b.visibility='device_bound' AND NOT b.redacted AND NOT b.legal_hold FOR SHARE OF d,b")
-        .bind::<Text,_>(inv.authorization_event_ref.as_str()).bind::<Text,_>(reference.as_str())
+        .bind::<Text,_>(inv.replacement.authorization_event_ref.as_str()).bind::<Text,_>(reference.as_str())
         .get_result::<Document>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     let Some(doc) = doc else {
         return Ok(None);
@@ -108,13 +108,13 @@ pub(super) async fn publish(
         }
     } else {
         let inserted=sql_query("INSERT INTO blobs(id,sha256,media_type,uploaded_by,size_bytes,storage_backend,storage_key,visibility) VALUES($1,$2,'application/json',$3,$4,'recovery_inventory',$5,'device_bound') ON CONFLICT DO NOTHING")
-            .bind::<Text,_>(reference.as_str()).bind::<Text,_>(&sha).bind::<Text,_>(inv.actor_id.to_string()).bind::<BigInt,_>(i64::try_from(bytes.len()).map_err(invalid)?)
-            .bind::<Text,_>(inv.authorization_event_ref.as_str()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+            .bind::<Text,_>(reference.as_str()).bind::<Text,_>(&sha).bind::<Text,_>(inv.replacement.actor_id.to_string()).bind::<BigInt,_>(i64::try_from(bytes.len()).map_err(invalid)?)
+            .bind::<Text,_>(inv.replacement.authorization_event_ref.as_str()).execute(&mut *conn).await.map_err(PersistenceError::database)?;
         if inserted != 1 {
             return Err(invalid("address already reserved outside this episode"));
         }
         sql_query("INSERT INTO content_recovery_cleanup_blobs(blob_ref,authorization_event_ref,cleanup_digest,canonical_bytes) VALUES($1,$2,$3,$4)")
-            .bind::<Text,_>(reference.as_str()).bind::<Text,_>(inv.authorization_event_ref.as_str()).bind::<Text,_>(digest.as_str()).bind::<Binary,_>(&bytes)
+            .bind::<Text,_>(reference.as_str()).bind::<Text,_>(inv.replacement.authorization_event_ref.as_str()).bind::<Text,_>(digest.as_str()).bind::<Binary,_>(&bytes)
             .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     }
     Ok(Some((cleanup, reference, digest)))
@@ -199,7 +199,7 @@ pub(super) async fn confirm(
                     || commit.stream_ref != winning_commit.stream_ref
                     || commit.stream_position != winning_commit.stream_position
                     || payload.recovery_binding().is_none_or(|b| {
-                        b.authorization_event_ref != inv.authorization_event_ref
+                        b.replacement.authorization_event_ref != inv.replacement.authorization_event_ref
                             || b.replacement != inv.replacement
                     })
                 {
@@ -209,7 +209,7 @@ pub(super) async fn confirm(
                 }
                 roots(
                     conn,
-                    &inv.actor_id,
+                    &inv.replacement.actor_id,
                     effective_scope,
                     root_refs,
                     &event.event_id,
@@ -219,7 +219,7 @@ pub(super) async fn confirm(
         }
     }
     let updated=sql_query("UPDATE content_recovery_episodes SET security_completed_at=$2 WHERE authorization_event_ref=$1 AND state='prepared' AND security_completed_at IS NULL")
-        .bind::<Text,_>(inv.authorization_event_ref.as_str()).bind::<diesel::sql_types::Timestamptz,_>(at)
+        .bind::<Text,_>(inv.replacement.authorization_event_ref.as_str()).bind::<diesel::sql_types::Timestamptz,_>(at)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if updated != 1 {
         return Err(invalid("episode changed during confirmation"));

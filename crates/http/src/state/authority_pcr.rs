@@ -501,9 +501,8 @@ pub(crate) async fn submit_from_host(
             crate::wire::now(),
         )
         .await?;
-    let mut resolutions = Vec::new();
     let forward = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
-        PeerAuthorityForwardEventRequestBody::new(request.clone(), None, None, resolutions)
+        PeerAuthorityForwardEventRequestBody::new(request.clone(), None, None, None)
             .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?,
     );
     let bytes = arkret_canonical::canonical_json_bytes(&forward)

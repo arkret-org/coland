@@ -747,12 +747,15 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
             _ => unit.transactions[4].producer_signer_fact.is_some(),
         }),
         Origin::Forwarded(admission) => admission.producers.iter().all(|producer| match producer {
-            coland_storage::DirectForwardProducer::Agent(agent) => agent
-                .evidence()
-                .agent_authority_state_evidence
-                .state
-                .as_ref()
-                .is_some_and(|state| &state.key_authorization_event.event_id == creator_ref),
+            coland_storage::DirectForwardProducer::Agent(agent) => {
+                &agent
+                    .evidence()
+                    .agent_authority_state_evidence
+                    .state
+                    .key_authorization_event
+                    .event_id
+                    == creator_ref
+            }
             coland_storage::DirectForwardProducer::Device(_) => {
                 unit.transactions[4].producer_signer_fact.is_some()
             }

@@ -257,7 +257,9 @@ pub(crate) fn self_request_error(error: arkret_wire::WireError) -> AppError {
 pub(crate) fn self_result_error(error: arkret_wire::WireError) -> AppError {
     AppError::from_rejection(
         match error.error_code() {
-            Some(arkret_wire::ErrorCode::PayloadTooLarge) => arkret_wire::ErrorCode::PayloadTooLarge,
+            Some(arkret_wire::ErrorCode::PayloadTooLarge) => {
+                arkret_wire::ErrorCode::PayloadTooLarge
+            }
             _ => arkret_wire::ErrorCode::SchemaViolation,
         },
         error.to_string(),
@@ -692,8 +694,7 @@ async fn exact_visible_committed_event(
     {
         return false;
     }
-    if record.event.kind == arkret_wire::EventKind::RealmCreate
-    {
+    if record.event.kind == arkret_wire::EventKind::RealmCreate {
         let Ok(actor) = super::session_actor::validated_session_actor(state, session).await else {
             return false;
         };
@@ -764,7 +765,7 @@ async fn current_agent_key(
         revision,
         raw_key,
     } = active.pop()?;
-    if payload.verification_method != *selector.verification_method() {
+    if payload.public_key.verification_method != *selector.verification_method() {
         return None;
     }
     let record = state
@@ -780,7 +781,7 @@ async fn current_agent_key(
     let accepted_payload = AgentKeyAuthorizePayload::try_from(&record.event).ok()?;
     let accepted_key = arkret_signatures::agent::validate_agent_runtime_public_key(
         &accepted_payload.public_key,
-        &accepted_payload.verification_method,
+        &accepted_payload.public_key.verification_method,
     )
     .ok()?;
     if record.event.event_id != event_id
@@ -788,7 +789,7 @@ async fn current_agent_key(
         || record.commit.event_ref != event_id
         || accepted_payload.agent_id != *agent_id
         || accepted_payload.key_id != payload.key_id
-        || accepted_payload.verification_method != payload.verification_method
+        || accepted_payload.public_key.verification_method != payload.public_key.verification_method
         || accepted_key.raw_public_key != raw_key
         || serde_json::to_value(&accepted_payload).ok()? != serde_json::to_value(&payload).ok()?
         || revision_record.commit.commit_id != revision.commit_id

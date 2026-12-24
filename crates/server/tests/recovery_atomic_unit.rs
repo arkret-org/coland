@@ -11,7 +11,6 @@ use arkret_models_kernel::events_payloads::device_identity::{
     DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, DeviceReanchorPayload,
     device_authorize_payload_digest,
 };
-use arkret_models_kernel::events_payloads::signature::SignatureMaterial;
 use arkret_wire::*;
 use coland_storage::{
     RecoveryAuthorityContext, RecoveryPolicyPublicationWrite, RecoverySessionLifecycle,
@@ -792,24 +791,14 @@ async fn fixture_with_damage(
         )
         .unwrap(),
     ];
-    // Re-sign the possession transcript after binding this unique session.
     authorize_payload.recovery_session_id = Some(session_id.clone());
-    authorize_payload.device_signature = SignatureMaterial::NonEmptyString(
-        NonEmptyString::new(
-            signature(
-                replacement_seed,
-                &authorize_payload
-                    .device_possession_signature_input(&account)
-                    .unwrap(),
-            )
-            .to_string(),
-        )
-        .unwrap(),
-    );
     if matches!(damage, Some(RecoveryProofDamage::Possession)) {
-        authorize_payload.device_signature = SignatureMaterial::NonEmptyString(
-            NonEmptyString::new(arkret_canonical::base64url_encode([0; 64])).unwrap(),
-        );
+        authorize_payload
+            .account_generation_certificate
+            .as_mut()
+            .unwrap()
+            .anchor_device_pop_signature =
+            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0; 64])).unwrap();
     }
     let authorize_value = serde_json::to_value(&authorize_payload).unwrap();
     let root_key = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
@@ -899,6 +888,7 @@ async fn fixture_with_damage(
             challenge: challenge.to_string(),
             state: RecoverySessionLifecycle::Verified,
             proof_payload: Some(json!({"proof": proof})),
+            proof_failures: Default::default(),
             transaction_id: None,
             created_at: now,
             updated_at: now,

@@ -26,7 +26,7 @@ impl MemberIdentityStore for PgMemberIdentityStore {
         let mut conn = crate::pg_db(&self.pool);
         let rows = sql_query(
             "SELECT c.commit_json->>'event_id' AS event_id,e.realm_id AS realm_id,e.envelope AS raw_event \
-             FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk \
+             FROM member_identity_updates_current_states m JOIN stream_commits c ON c.commit_id=m.current_commit_id JOIN canonical_events e ON c.event_pk=e.pk AND e.realm_id=m.realm_id \
              WHERE e.kind='ak.member.identity.update' AND e.state='committed' \
                AND c.realm_id=e.realm_id AND c.stream_ref->>'kind'='realm' \
                AND c.stream_ref->>'realm_id'=e.realm_id ORDER BY c.commit_json->>'event_id'",
@@ -57,14 +57,6 @@ impl MemberIdentityStore for PgMemberIdentityStore {
                     },
                     payload_digest: arkret_canonical::canonical_sha256(carrier)
                         .map_err(PersistenceError::database)?,
-                    replaces: typed
-                        .replaces
-                        .into_iter()
-                        .map(|edge| coland_storage::MemberIdentityReplacementEdge {
-                            event_id: edge.event_id.to_string(),
-                            payload_digest: edge.payload_digest.to_string(),
-                        })
-                        .collect(),
                     raw_event: row.raw_event,
                 })
             })

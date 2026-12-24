@@ -308,7 +308,7 @@ async fn accepted_pair(
     Ok((e, c))
 }
 
-async fn stream_head_for(
+pub(crate) async fn stream_head_for(
     conn: &mut AsyncPgConnection,
     stream: &StreamRef,
 ) -> PersistenceResult<Option<CommitStreamHead>> {
@@ -643,7 +643,7 @@ async fn choose_installation_id(
     };
     let active = matches!(
         old["status"].as_str(),
-        Some("installed" | "partially_installed")
+        Some("installed")
     ) && old.get("revoked_at").is_none_or(serde_json::Value::is_null)
         && identity.as_ref().is_some_and(|i| {
             i.get("globally_fenced_at")
@@ -778,9 +778,7 @@ fn validate_finalized_refs(
                 || outcome.applet_id != input.package.applet_id
                 || outcome.registration_epoch != input.package.registration_epoch
                 || outcome.capability_grant_refs != grants
-                || outcome.e2ee_authorization_refs
-                    != body.e2ee_join_authorization_refs().map_err(rejected)?
-                || outcome.widget_policy_ref.is_some()
+                || outcome.validate_for_request(body).is_err()
             {
                 return Err(rejected(
                     "Service install outcome fabricates managed anchors",

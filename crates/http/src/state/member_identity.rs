@@ -1,28 +1,16 @@
 use std::collections::BTreeMap;
-#[cfg(test)]
-use std::collections::BTreeSet;
 
 pub use coland_storage::{MemberIdentityEventRecord, MemberIdentitySubjectKey};
 #[cfg(test)]
 use serde_json::Value;
 
-/// Disposable Realm/member identity projection. Hydration rebuilds every
-/// assertion from accepted canonical Events joined to their StreamCommits.
-/// The accepting domain writer owns the expected-state guard; inner display
-/// proofs and replacement edges remain consumer verification semantics.
+/// Disposable projection of the current accepted segment per subject.
 #[derive(Clone, Debug, Default)]
 pub struct MemberIdentityRegistry {
-    /// All accepted events, keyed by `event_id`.
-    events: BTreeMap<String, MemberIdentityEventRecord>,
-    /// Index from `(realm_id, actor_id, segment)` → event_ids that
-    /// landed against that cell subject, in arrival order.
-    by_subject: BTreeMap<MemberIdentitySubjectKey, Vec<String>>,
+    current: BTreeMap<MemberIdentitySubjectKey, MemberIdentityEventRecord>,
 }
 
 #[cfg(test)]
-/// Effective updates used by the accepted-state optimistic concurrency guard:
-/// each unreplaced update's Event ID with its exact signed payload.
-/// Concurrent unreplaced identity events remain separate entries.
 #[derive(Clone, Debug, Default)]
 struct MemberIdentitySnapshot {
     effective: Vec<(arkret_identifiers::EventId, Value)>,
@@ -36,64 +24,19 @@ impl MemberIdentityRegistry {
     /// Insert an accepted event. Replaces any prior entry under the same
     /// `event_id` (idempotent re-projection on replay).
     pub fn insert(&mut self, record: MemberIdentityEventRecord) {
-        let key = record.subject.clone();
-        let event_id = record.event_id.clone();
-        let bucket = self.by_subject.entry(key).or_default();
-        if !bucket.iter().any(|id| id == &event_id) {
-            bucket.push(event_id.clone());
-        }
-        self.events.insert(event_id, record);
+        self.current.insert(record.subject.clone(), record);
     }
 
     #[cfg(test)]
-    /// Build a [`MemberIdentitySnapshot`] across all segments under
-    /// `(realm_id, actor_id)`. Applies the replacement-edge filter per
-    /// MID-2/3, sorts by `(segment, event_id)`, and computes the
-    /// projection digest per MID-6.
     fn snapshot_for_actor(&self, realm_id: &str, actor_id: &str) -> Option<MemberIdentitySnapshot> {
-        let candidates: Vec<&MemberIdentityEventRecord> = self
-            .by_subject
-            .iter()
-            .filter(|(key, _)| key.realm_id == realm_id && key.actor_id == actor_id)
-            .flat_map(|(_, ids)| ids.iter().filter_map(|id| self.events.get(id.as_str())))
-            .collect();
-        if candidates.is_empty() {
+        let effective = self
+            .current
+            .values()
+            .filter(|r| r.subject.realm_id == realm_id && r.subject.actor_id == actor_id)
+            .collect::<Vec<_>>();
+        if effective.is_empty() {
             return None;
         }
-        // Drop events that any other valid replacement edge points at —
-        // "valid" meaning the edge's `payload_digest` matches the
-        // referenced event's stored digest AND the edge sits in the same
-        // `(realm_id, actor_id, segment)` cell as the referenced event.
-        let by_id: BTreeMap<&str, &MemberIdentityEventRecord> = candidates
-            .iter()
-            .map(|r| (r.event_id.as_str(), *r))
-            .collect();
-        let mut replaced = BTreeSet::<String>::new();
-        for record in &candidates {
-            for edge in &record.replaces {
-                let Some(referenced) = by_id.get(edge.event_id.as_str()) else {
-                    continue;
-                };
-                if referenced.subject != record.subject {
-                    continue; // cross-cell reference is a no-op edge
-                }
-                if referenced.payload_digest != edge.payload_digest {
-                    continue; // mismatched digest is a no-op edge
-                }
-                replaced.insert(edge.event_id.clone());
-            }
-        }
-        let mut effective: Vec<&MemberIdentityEventRecord> = candidates
-            .into_iter()
-            .filter(|r| !replaced.contains(r.event_id.as_str()))
-            .collect();
-        effective.sort_by(|a, b| {
-            a.subject
-                .segment
-                .cmp(&b.subject.segment)
-                .then_with(|| a.event_id.cmp(&b.event_id))
-        });
-
         let effective = effective
             .iter()
             .filter_map(|record| {
@@ -158,7 +101,6 @@ mod tests {
                 event_id: event_id.to_owned(),
                 subject: subject.clone(),
                 payload_digest: payload_digest.to_owned(),
-                replaces: Vec::new(),
                 raw_event: json!({
                     "payload": {
                         "identity_payload": {

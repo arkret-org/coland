@@ -7,12 +7,12 @@ pub trait ActorControlPort: Send + Sync {
     /// possession and producer proof under the PCR and installation locks.
     /// Accepted joined membership originals for the Applet's current Service,
     /// observed together with manager bindings at one durable Realm cut.
-    async fn applet_managed_membership_events(
+    async fn applet_revoke_inventory(
         &self,
-        realm: &arkret_wire::RealmId,
-        applet: &arkret_wire::AppletId,
+        selector: &crate::AppletWidgetInstallSelector,
         service: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<arkret_wire::CommittedEventFullView>>;
+        mode: arkret_wire::AppletRevokeMode,
+    ) -> PersistenceResult<crate::AppletRevokeInventory>;
 
     async fn applet_realm_actor_creations(
         &self,

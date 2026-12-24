@@ -699,7 +699,7 @@ CREATE TABLE public.applet_installations (
             'bot_accountability_grant_event', 'bot_profile_event', 'globally_fenced_at'
         ])
     ),
-    CONSTRAINT applet_installations_status_check CHECK ((record->>'status' = ANY (ARRAY['installed'::text, 'partially_installed'::text, 'revoking'::text, 'rejected'::text, 'revoked'::text])))
+    CONSTRAINT applet_installations_status_check CHECK ((record->>'status' = ANY (ARRAY['installed'::text, 'revoked'::text])))
 );
 
 CREATE INDEX applet_installations_owner_idx ON public.applet_installations USING btree ((record->>'owner_actor_id'));
@@ -3365,6 +3365,7 @@ CREATE TABLE public.recovery_sessions (
     challenge text NOT NULL,
     state text DEFAULT 'pending'::text NOT NULL,
     proof_payload jsonb,
+    proof_failures jsonb DEFAULT '{}'::jsonb NOT NULL CHECK (jsonb_typeof(proof_failures) = 'object'),
     transaction_id uuid,
     expires_at timestamp with time zone NOT NULL,
     created_at timestamp with time zone NOT NULL,
@@ -5368,9 +5369,9 @@ CREATE TABLE moderation_state_current_states (
  updated_at TIMESTAMPTZ NOT NULL,
  PRIMARY KEY(realm_id,target_ref),
  CHECK(jsonb_typeof(value)='object'),
- CHECK((value - 'assertions')='{}'::jsonb),
- CHECK(jsonb_typeof(value->'assertions')='array'),
- CHECK(jsonb_array_length(value->'assertions')>0)
+ CHECK((value - 'active_decisions')='{}'::jsonb),
+ CHECK(jsonb_typeof(value->'active_decisions')='array'),
+ CHECK(value ? 'active_decisions' AND jsonb_array_length(value->'active_decisions')<=2048)
 );
 
 -- `message_reactions` typed current: the canonically sorted keyed set of
@@ -5584,7 +5585,7 @@ CREATE TABLE agent_key_current_states (
  PRIMARY KEY(realm_id,current_key),
  UNIQUE(realm_id,agent_id,agent_key_id),
  CHECK(jsonb_typeof(value)='object'),
- CHECK(jsonb_typeof(value->'authorizations')='array')
+ CHECK(value='{}'::jsonb OR (value ?& ARRAY['tag_id','value'] AND value - ARRAY['tag_id','value']='{}'::jsonb))
 );
 -- A scheduled expiry is already a loss even if H receives no further
 -- events. Project it immediately and fold it into the durable counters
@@ -5605,7 +5606,7 @@ BEGIN
      JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
      JOIN agent_status_current_states st ON st.actor_id=e.envelope#>'{payload,member_actor_id}' AND st.value='"active"'::jsonb
      JOIN agent_key_current_states k ON k.realm_id=st.realm_id AND k.agent_id=st.agent_id
-     CROSS JOIN LATERAL jsonb_array_elements(k.value->'authorizations') a
+     CROSS JOIN LATERAL jsonb_array_elements(jsonb_build_array(k.value)) a
      WHERE s.sidecar_id=target_sidecar AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id)
        AND e.envelope#>'{payload,agent_controller_binding,controller_account_id}'=s.controller_account_id
        AND a#>>'{value,verification_method}' IS NOT NULL
@@ -6366,7 +6367,7 @@ CREATE TABLE actor_profile_realm_override_current_states (
     updated_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY(realm_id, actor_profile_id),
     CHECK(jsonb_typeof(value)='object'),
-    CHECK(jsonb_typeof(value->'assertions')='array')
+    CHECK(value - ARRAY['display_name','handle','agent_slug','avatar_blob_ref','accountable_principal_ids','profile_fields']='{}'::jsonb)
 );
 
 -- These projections are shared by local acceptance and replica installation.

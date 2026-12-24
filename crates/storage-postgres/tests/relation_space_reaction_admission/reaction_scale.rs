@@ -13,7 +13,8 @@ pub(super) fn batch(events: Vec<EventCommitRequest>) -> EventBatchCommitRequest 
         realm_organization_proof: None,
         event_approvals: None,
         mimi_mapping: None,
-        applet_authoring_preview: None,
+        applet_revoke: None,
+            applet_authoring_preview: None,
         agent_membership_cascade: None,
     }
 }

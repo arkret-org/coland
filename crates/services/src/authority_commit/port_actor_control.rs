@@ -1,15 +1,15 @@
 use super::*;
 
 impl AuthorityCommitApplication {
-    pub async fn applet_managed_membership_events(
+    pub async fn applet_revoke_inventory(
         &self,
-        realm: &arkret_wire::RealmId,
-        applet: &arkret_wire::AppletId,
+        selector: &coland_storage::AppletWidgetInstallSelector,
         service: &arkret_wire::DidCoreId,
-    ) -> ServiceResult<Vec<arkret_wire::CommittedEventFullView>> {
+        mode: arkret_wire::AppletRevokeMode,
+    ) -> ServiceResult<coland_storage::AppletRevokeInventory> {
         Ok(self
             .store()
-            .applet_managed_membership_events(realm, applet, service)
+            .applet_revoke_inventory(selector, service, mode)
             .await?)
     }
 

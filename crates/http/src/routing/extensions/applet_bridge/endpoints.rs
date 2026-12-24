@@ -4,19 +4,12 @@ use arkret_models_applet::{
     AppletCapabilityRevokeIntent, AppletInstallPrepareRequestBody,
     AppletInstallPrepareResponseBody, AppletInstallRequestBody, AppletInstallResponseBody,
     AppletManagedActorAuthoringRequest, AppletManagedMembershipRemoval,
-    AppletMembershipRemoveIntent, AppletPingResponseBody, AppletRevokeCommittedEventStatus,
-    AppletRevokeCommittedEventStep, AppletRevokeEffectRef, AppletRevokeEventEffectKind,
-    AppletRevokeLocalEffectKind, AppletRevokeLocalEffectRef, AppletRevokeLocalEffectStatus,
-    AppletRevokeLocalEffectStep, AppletRevokePlan, AppletRevokePreviewRequestBody,
-    AppletRevokePreviewResponseBody, AppletRevokeRequestBody, AppletRevokeResponseBody,
-    AppletRevokeSagaStatus, AppletRevokeStep, AppletRevokeSubmittedEventStatus,
-    AppletRevokeSubmittedEventStep, AppletTransactionRequestBody, AppletTransactionResponseBody,
+    AppletMembershipRemoveIntent, AppletPingResponseBody, AppletRevokePlan,
+    AppletRevokePreviewRequestBody, AppletRevokePreviewResponseBody, AppletRevokeRequestBody,
+    AppletRevokeResponseBody, AppletTransactionRequestBody, AppletTransactionResponseBody,
 };
 use arkret_models_discovery::ServiceDescribe;
-use arkret_models_kernel::governance::grant_constraint::{
-    CapabilityGrantStatus, CapabilitySubject,
-};
-use arkret_wire::{AppletRevokeMode, CommittedEventRef, EventId, EventKind};
+use arkret_wire::{AppletRevokeMode, EventKind};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use salvo::extract::JsonBody;
@@ -24,14 +17,13 @@ use salvo::http::StatusCode;
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
-use super::ghost::revoke_applet_record_after_admin_gate;
 use super::install::{
     build_install_plan, effective_scope_realm_id, register_package_install,
     registration_epoch_evidence_from_event, require_realm_admin, validate_applet_package,
     validate_formal_install_events, validate_preview_package,
 };
 use super::record::{
-    applet_id_param, applet_record, ensure_not_revoked, idempotency_key, persist_applet_record,
+    applet_id_param, applet_record, encode_applet_record, ensure_not_revoked, idempotency_key,
 };
 use super::signature::{VerifiedAppletServiceSignature, require_inbound_transaction_signature};
 use super::transaction::process_verified_transaction;
@@ -518,426 +510,119 @@ async fn revoke_install_inner(
         .map_err(|error| AppError::param_invalid(format!("revoke request invalid: {error}")))?;
     let request_digest = arkret_canonical::canonical_sha256(&request_value)
         .map_err(|error| AppError::param_invalid(format!("revoke request invalid: {error}")))?;
-    let mut record = crate::boxed_future(|| {
-        applet_record(
-            state,
-            &applet_id,
-            revoke.service_id.as_str(),
-            &revoke.effective_scope,
-        )
-    })
+    let admin_actor =
+        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
+    let operation = arkret_wire::ServiceOperationId::SELF_APPLET_COMMAND_REVOKE_V1;
+    let key = arkret_canonical::canonical_sha256(&(&applet_id, &idempotency_key))
+        .map_err(|e| AppError::param_invalid(e.to_string()))?;
+    let replay = || async {
+        let stored = state
+            .jobs()
+            .scoped_idempotency_record(&admin_actor, operation, &key)
+            .await
+            .map_err(|e| AppError::internal(e.to_string()))?;
+        stored
+            .map(|record| {
+                if record.request_hash != request_digest {
+                    return Err(AppError::conflict(
+                        "Applet revoke key is bound to another request",
+                    )
+                    .with_wire_code("duplicate_conflict"));
+                }
+                serde_json::from_value::<AppletRevokeResponseBody>(record.response_body)
+                    .map_err(|e| AppError::internal(e.to_string()))
+            })
+            .transpose()
+    };
+    if let Some(receipt) = replay().await? {
+        return json_ok(receipt);
+    }
+    let record = applet_record(
+        state,
+        &applet_id,
+        revoke.service_id.as_str(),
+        &revoke.effective_scope,
+    )
     .await?
     .ok_or_else(|| AppError::not_found("applet is not registered"))?;
     validate_revoke_scope(&record, &revoke.effective_scope)?;
     crate::boxed_future(|| require_realm_admin(state, &session, &revoke.effective_scope)).await?;
-    let admin_actor =
-        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
-    let admin_actor_key = admin_actor.to_string();
-
-    // A durable execution owns the idempotency decision. Exact replay resumes
-    // its persisted submissions even when the live projection has moved since
-    // preview; conflicting bytes fail before any plan rebuild or side effect.
-    let stored_outcome = load_stored_revoke_outcome(
-        record.revoke_execution.as_ref(),
-        state.service_id(),
-        &admin_actor_key,
-        &idempotency_key,
-        &request_digest,
-    )?;
-    let mut revoke_plan = None;
-
-    if stored_outcome.is_none() {
-        let preview = AppletRevokePreviewRequestBody {
-            service_id: revoke.service_id.clone(),
-            effective_scope: revoke.effective_scope.clone(),
-            reason_code: revoke.reason_code.clone(),
-            revoke_mode: revoke.revoke_mode,
-        };
-        let recomputed =
-            crate::boxed_future(|| build_revoke_plan(state, &record, &preview)).await?;
-        let recomputed_digest = arkret_canonical::canonical_sha256(&recomputed.revoke_plan)
-            .map_err(|error| AppError::internal(format!("revoke plan digest failed: {error}")))?;
-        if recomputed_digest != revoke.revoke_plan_digest.as_str() {
-            return Err(AppError::conflict("revoke plan changed; preview again")
-                .with_wire_code("failed_precondition"));
-        }
-        validate_revoke_submissions(&admin_actor, &recomputed.revoke_plan, &revoke)?;
-        revoke_plan = Some(recomputed.revoke_plan);
-    } else if let Some(execution) = record.revoke_execution.as_ref() {
-        revoke_plan = execution
-            .get("revoke_plan")
-            .filter(|value| !value.is_null())
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|error| {
-                AppError::internal(format!("stored revoke plan is invalid: {error}"))
-            })?;
-        if let Some(plan) = revoke_plan.as_ref() {
-            let digest = arkret_canonical::canonical_sha256(plan).map_err(|error| {
-                AppError::internal(format!("stored revoke plan digest failed: {error}"))
-            })?;
-            if digest != revoke.revoke_plan_digest.as_str() {
-                return Err(AppError::internal(
-                    "stored revoke plan disagrees with the exact request digest",
-                ));
-            }
-        }
-    }
-
-    let mut outcome = if let Some(stored_outcome) = stored_outcome {
-        stored_outcome
-    } else {
-        let mut steps = revoke
-            .capability_revoke_events
-            .iter()
-            .map(|submission| {
-                pending_revoke_event_step(
-                    AppletRevokeEventEffectKind::CapabilityRevokeEvent,
-                    submission.event.event_id.clone(),
-                )
-            })
-            .chain(revoke.membership_state_events.iter().map(|submission| {
-                pending_revoke_event_step(
-                    AppletRevokeEventEffectKind::MembershipStateEvent,
-                    submission.event.event_id.clone(),
-                )
-            }))
-            .collect::<Vec<_>>();
-        if let Some(plan) = revoke_plan.as_ref() {
-            for token_ref in &plan.widget_token_refs {
-                steps.push(AppletRevokeStep::LocalEffect(AppletRevokeLocalEffectStep {
-                    effect_kind: AppletRevokeLocalEffectKind::WidgetTokenInvalidation,
-                    effect_ref: arkret_models_applet::AppletRevokeLocalEffectRef::new(
-                        token_ref.clone(),
-                    )
-                    .map_err(|error| AppError::internal(error.to_string()))?,
-                    status: AppletRevokeLocalEffectStatus::Pending,
-                    reason_code: None,
-                }));
-            }
-        }
-        if revoke_mode_fences_runtime(revoke.revoke_mode) {
-            steps.push(AppletRevokeStep::LocalEffect(AppletRevokeLocalEffectStep {
-                effect_kind: AppletRevokeLocalEffectKind::LocalAppletFence,
-                effect_ref: applet_revoke_local_ref(applet_id.clone())?,
-                status: AppletRevokeLocalEffectStatus::Pending,
-                reason_code: None,
-            }));
-        }
-        let mut outcome = AppletRevokeResponseBody {
-            revoke_plan_digest: revoke.revoke_plan_digest.clone(),
-            status: AppletRevokeSagaStatus::InProgress,
-            steps,
-            revoked_refs: Default::default(),
-            rejections: Default::default(),
-        };
-        crate::boxed_future(|| {
-            persist_revoke_execution(
-                state,
-                &mut record,
-                &admin_actor_key,
-                &idempotency_key,
-                &request_digest,
-                &request_value,
-                revoke_plan.as_ref(),
-                &mut outcome,
-            )
-        })
-        .await?;
-        outcome
+    let stream = arkret_wire::StreamRef::Realm {
+        realm_id: record.portal_realm_id.clone(),
     };
-
-    if outcome.status == AppletRevokeSagaStatus::Complete {
-        return json_ok(outcome);
-    }
-
-    let submissions = revoke
-        .capability_revoke_events
-        .iter()
-        .cloned()
-        .chain(revoke.membership_state_events.iter().cloned())
-        .collect::<Vec<_>>();
-    for (index, submission) in submissions.into_iter().enumerate() {
-        if matches!(outcome.steps[index], AppletRevokeStep::CommittedEvent(_)) {
-            continue;
-        }
-        let submitted_event_id = submission.event.event_id.clone();
-        let effect_kind = revoke_event_effect_kind(&submission.event.kind)?;
-        if let Some(rejections) = outcome.rejections.as_option_mut() {
-            rejections.retain(|item| {
-                item.requested_scope.as_deref() != Some(submitted_event_id.as_str())
-            });
-        }
-        outcome.steps[index] = pending_revoke_event_step(effect_kind, submitted_event_id.clone());
-        // A retry of a rejected step is made durable as pending before the
-        // exact signed bytes are submitted again. The first attempt already
-        // persisted the same pending identity with the initial ledger.
-        crate::boxed_future(|| {
-            persist_revoke_execution(
-                state,
-                &mut record,
-                &admin_actor_key,
-                &idempotency_key,
-                &request_digest,
-                &request_value,
-                revoke_plan.as_ref(),
-                &mut outcome,
-            )
-        })
-        .await?;
-        if outcome.status == AppletRevokeSagaStatus::Complete {
-            return json_ok(outcome);
-        }
-        if matches!(outcome.steps[index], AppletRevokeStep::CommittedEvent(_)) {
-            continue;
-        }
-        if let Some(committed_event_ref) =
-            crate::boxed_future(|| durable_revoke_event_ref(state, &submitted_event_id)).await?
-        {
-            outcome.steps[index] =
-                AppletRevokeStep::CommittedEvent(AppletRevokeCommittedEventStep {
-                    effect_kind,
-                    committed_event_ref: committed_event_ref.clone(),
-                    status: AppletRevokeCommittedEventStatus::Duplicate,
-                    reason_code: None,
-                });
-            outcome
-                .revoked_refs
-                .make_present()
-                .push(AppletRevokeEffectRef::CommittedEvent(committed_event_ref));
-            crate::boxed_future(|| {
-                persist_revoke_execution(
-                    state,
-                    &mut record,
-                    &admin_actor_key,
-                    &idempotency_key,
-                    &request_digest,
-                    &request_value,
-                    revoke_plan.as_ref(),
-                    &mut outcome,
-                )
-            })
-            .await?;
-            continue;
-        }
-        match crate::boxed_future(|| {
-            crate::routing::events::event_log::submit_applet_revoke_event_submission(
-                state, &session, submission,
-            )
-        })
+    let head = state
+        .authority_commits()
+        .stream_head(&stream)
         .await
-        {
-            Ok(accepted) => {
-                let committed_event_ref = crate::boxed_future(|| {
-                    committed_revoke_event_ref(
-                        state,
-                        &submitted_event_id,
-                        accepted.event_id.as_str(),
-                    )
-                })
-                .await?;
-                let status = if accepted.duplicate {
-                    AppletRevokeCommittedEventStatus::Duplicate
-                } else {
-                    AppletRevokeCommittedEventStatus::Accepted
-                };
-                outcome.steps[index] =
-                    AppletRevokeStep::CommittedEvent(AppletRevokeCommittedEventStep {
-                        effect_kind,
-                        committed_event_ref: committed_event_ref.clone(),
-                        status,
-                        reason_code: None,
-                    });
-                outcome
-                    .revoked_refs
-                    .make_present()
-                    .push(AppletRevokeEffectRef::CommittedEvent(committed_event_ref));
+        .map_err(|e| AppError::internal(e.to_string()))?
+        .ok_or_else(|| AppError::conflict("Realm head unavailable"))?;
+    let preview = AppletRevokePreviewRequestBody {
+        service_id: revoke.service_id.clone(),
+        effective_scope: revoke.effective_scope.clone(),
+        reason_code: revoke.reason_code.clone(),
+        revoke_mode: revoke.revoke_mode,
+    };
+    let plan = match crate::boxed_future(|| build_revoke_plan(state, &record, &preview)).await {
+        Ok(preview) => preview.revoke_plan,
+        Err(error) => {
+            if let Some(receipt) = replay().await? {
+                return json_ok(receipt);
             }
-            Err(error) => {
-                let reason_code = arkret_wire::ReasonCode::from_wire(&error.code());
-                outcome.steps[index] =
-                    AppletRevokeStep::SubmittedEvent(AppletRevokeSubmittedEventStep {
-                        effect_kind,
-                        submitted_event_id: submitted_event_id.clone(),
-                        status: AppletRevokeSubmittedEventStatus::Rejected,
-                        reason_code: Some(reason_code.clone()),
-                    });
-                outcome.rejections.make_present().push(
-                    arkret_models_applet::AppletScopeRejection {
-                        requested_scope: Some(submitted_event_id.to_string()),
-                        reason_code,
-                    },
-                );
-                outcome.status = AppletRevokeSagaStatus::PartiallyCompleted;
-                crate::boxed_future(|| {
-                    persist_revoke_execution(
-                        state,
-                        &mut record,
-                        &admin_actor_key,
-                        &idempotency_key,
-                        &request_digest,
-                        &request_value,
-                        revoke_plan.as_ref(),
-                        &mut outcome,
-                    )
-                })
-                .await?;
-                return json_ok(outcome);
+            return Err(error);
+        }
+    };
+    if arkret_canonical::canonical_sha256(&plan).map_err(|e| AppError::internal(e.to_string()))?
+        != revoke.revoke_plan_digest.as_str()
+    {
+        if let Some(receipt) = replay().await? {
+            return json_ok(receipt);
+        }
+        return Err(AppError::conflict("revoke plan changed; preview again")
+            .with_wire_code("failed_precondition"));
+    }
+    validate_revoke_submissions(&admin_actor, &plan, &revoke)?;
+    let now = arkret_canonical::Timestamp::now();
+    let unit = coland_storage::AppletRevokeCommit {
+        plan,
+        head,
+        expected: encode_applet_record(&record)?,
+        approvals: Vec::new(),
+        budgets: Vec::new(),
+        idempotency: coland_storage::IdempotencyRecord {
+            authenticated_actor: admin_actor.clone(),
+            operation_id: operation.to_owned(),
+            idempotency_key: key.clone(),
+            request_hash: request_digest.clone(),
+            response_status: 200,
+            response_body: Value::Null,
+            created_at: now,
+            expires_at: now + jiff::SignedDuration::from_hours(30 * 24),
+        },
+    };
+    match crate::boxed_future(|| crate::state::commit_applet_revoke(state, &session, &revoke, unit))
+        .await
+    {
+        Ok(outcome) => json_ok(outcome),
+        Err(error) => {
+            if let Some(receipt) = replay().await? {
+                return json_ok(receipt);
             }
-        }
-        crate::boxed_future(|| {
-            persist_revoke_execution(
-                state,
-                &mut record,
-                &admin_actor_key,
-                &idempotency_key,
-                &request_digest,
-                &request_value,
-                revoke_plan.as_ref(),
-                &mut outcome,
-            )
-        })
-        .await?;
-        if outcome.status == AppletRevokeSagaStatus::Complete {
-            return json_ok(outcome);
+            if error.to_string().contains("failed_precondition") {
+                return Err(AppError::conflict("revoke plan changed; preview again")
+                    .with_wire_code("failed_precondition"));
+            }
+            use crate::routing::events::event_log::{
+                guarded_unit_error, submit_one_error_to_app_error,
+            };
+            let mapped = guarded_unit_error(error);
+            Err(submit_one_error_to_app_error(
+                "Applet revoke",
+                mapped.status(),
+                mapped.code(),
+                "atomic Applet revoke rejected",
+            ))
         }
     }
-
-    for index in 0..outcome.steps.len() {
-        let AppletRevokeStep::LocalEffect(local) = &outcome.steps[index] else {
-            continue;
-        };
-        if local.effect_kind != AppletRevokeLocalEffectKind::WidgetTokenInvalidation
-            || local.status == AppletRevokeLocalEffectStatus::Accepted
-        {
-            continue;
-        }
-        if outcome
-            .steps
-            .iter()
-            .any(|step| matches!(step, AppletRevokeStep::SubmittedEvent(_)))
-        {
-            return Err(AppError::internal(
-                "widget invalidation requires every Event effect committed",
-            ));
-        }
-        let token_ref = local.effect_ref.clone();
-        state
-            .event_queries()
-            .invalidate_widget_token(
-                &widget_install_selector(&record),
-                token_ref.as_str(),
-                arkret_canonical::Timestamp::now(),
-            )
-            .await
-            .map_err(|error| {
-                AppError::internal(format!("cannot invalidate widget token: {error}"))
-            })?;
-        let AppletRevokeStep::LocalEffect(local) = &mut outcome.steps[index] else {
-            unreachable!()
-        };
-        local.status = AppletRevokeLocalEffectStatus::Accepted;
-        outcome
-            .revoked_refs
-            .make_present()
-            .push(AppletRevokeEffectRef::TypedResource(token_ref));
-        crate::boxed_future(|| {
-            persist_revoke_execution(
-                state,
-                &mut record,
-                &admin_actor_key,
-                &idempotency_key,
-                &request_digest,
-                &request_value,
-                revoke_plan.as_ref(),
-                &mut outcome,
-            )
-        })
-        .await?;
-    }
-
-    if revoke_mode_fences_runtime(revoke.revoke_mode) {
-        if !revoke_outcome_ready_for_local_effect(&outcome) {
-            return Err(AppError::internal(
-                "Applet revoke cannot apply its local fence before every Event step is committed",
-            ));
-        }
-        crate::boxed_future(|| {
-            revoke_applet_record_after_admin_gate(
-                state,
-                &session.actor,
-                &applet_id,
-                revoke.service_id.as_str(),
-                &revoke.effective_scope,
-            )
-        })
-        .await?;
-        let step = outcome
-            .steps
-            .iter_mut()
-            .find(|step| {
-                matches!(
-                    step,
-                    AppletRevokeStep::LocalEffect(local)
-                        if local.effect_kind == AppletRevokeLocalEffectKind::LocalAppletFence
-                )
-            })
-            .ok_or_else(|| AppError::internal("Applet revoke local fence step disappeared"))?;
-        let AppletRevokeStep::LocalEffect(step) = step else {
-            unreachable!("matched local Applet fence")
-        };
-        step.status = AppletRevokeLocalEffectStatus::Accepted;
-        outcome
-            .revoked_refs
-            .make_present()
-            .push(AppletRevokeEffectRef::TypedResource(
-                step.effect_ref.clone(),
-            ));
-    }
-    if let Some(refs) = outcome.revoked_refs.as_option_mut() {
-        deduplicate_revoke_effect_refs(refs)?;
-    }
-    outcome.status = AppletRevokeSagaStatus::Complete;
-    record = crate::boxed_future(|| {
-        applet_record(
-            state,
-            &applet_id,
-            revoke.service_id.as_str(),
-            &revoke.effective_scope,
-        )
-    })
-    .await?
-    .ok_or_else(|| AppError::not_found("applet disappeared during revoke"))?;
-    crate::boxed_future(|| {
-        persist_revoke_execution(
-            state,
-            &mut record,
-            &admin_actor_key,
-            &idempotency_key,
-            &request_digest,
-            &request_value,
-            revoke_plan.as_ref(),
-            &mut outcome,
-        )
-    })
-    .await?;
-    crate::boxed_future(|| {
-        crate::routing::append_audit_log(
-            state,
-            Some(&session.actor),
-            "applet.revoke",
-            json!({
-                "applet_id": applet_id,
-                "revoke_plan_digest": outcome.revoke_plan_digest,
-                "status": outcome.status,
-                "revoked_refs": outcome.revoked_refs,
-            }),
-            "accepted",
-        )
-    })
-    .await;
-    json_ok(outcome)
 }
 
 fn validate_revoke_scope(
@@ -955,134 +640,11 @@ fn validate_revoke_scope(
     Ok(())
 }
 
-fn load_stored_revoke_outcome(
-    execution: Option<&Value>,
-    principal_id: &str,
-    admin_actor_id: &str,
-    idempotency_key: &str,
-    request_digest: &str,
-) -> Result<Option<AppletRevokeResponseBody>, AppError> {
-    let Some(execution) = execution else {
-        return Ok(None);
-    };
-    let binding_matches = execution.get("principal_id").and_then(Value::as_str)
-        == Some(principal_id)
-        && execution.get("admin_actor_id").and_then(Value::as_str) == Some(admin_actor_id)
-        && execution.get("idempotency_key").and_then(Value::as_str) == Some(idempotency_key)
-        && execution.get("request_digest").and_then(Value::as_str) == Some(request_digest);
-    if !binding_matches {
-        return Err(AppError::conflict(
-            "revoke idempotency key is already bound to a different service, actor, or canonical body",
-        )
-        .with_wire_code("duplicate_conflict"));
-    }
-    serde_json::from_value::<AppletRevokeResponseBody>(
-        execution.get("outcome").cloned().unwrap_or(Value::Null),
-    )
-    .map(Some)
-    .map_err(|error| AppError::internal(format!("stored revoke saga is invalid: {error}")))
-}
-
 fn revoke_mode_fences_runtime(mode: AppletRevokeMode) -> bool {
     matches!(
         mode,
         AppletRevokeMode::RevokeAll | AppletRevokeMode::RevokeRuntimeOnly
     )
-}
-
-fn pending_revoke_event_step(
-    effect_kind: AppletRevokeEventEffectKind,
-    submitted_event_id: EventId,
-) -> AppletRevokeStep {
-    AppletRevokeStep::SubmittedEvent(AppletRevokeSubmittedEventStep {
-        effect_kind,
-        submitted_event_id,
-        status: AppletRevokeSubmittedEventStatus::Pending,
-        reason_code: None,
-    })
-}
-
-fn revoke_event_effect_kind(kind: &EventKind) -> Result<AppletRevokeEventEffectKind, AppError> {
-    match kind {
-        EventKind::CapabilityRevoke => Ok(AppletRevokeEventEffectKind::CapabilityRevokeEvent),
-        EventKind::MemberState => Ok(AppletRevokeEventEffectKind::MembershipStateEvent),
-        _ => Err(AppError::internal(
-            "stored Applet revoke submission has an unsupported Event kind",
-        )),
-    }
-}
-
-fn applet_revoke_local_ref(
-    value: impl Into<String>,
-) -> Result<AppletRevokeLocalEffectRef, AppError> {
-    AppletRevokeLocalEffectRef::new(value).map_err(|error| {
-        AppError::internal(format!(
-            "Applet revoke local effect identity is invalid: {error}"
-        ))
-    })
-}
-
-async fn committed_revoke_event_ref(
-    state: &AppState,
-    submitted_event_id: &EventId,
-    accepted_event_id: &str,
-) -> Result<CommittedEventRef, AppError> {
-    if accepted_event_id != submitted_event_id.as_str() {
-        return Err(AppError::internal(
-            "Event admission returned an identity different from the submitted Event",
-        ));
-    }
-    durable_revoke_event_ref(state, submitted_event_id)
-        .await?
-        .ok_or_else(|| {
-            AppError::internal(
-                "Event admission succeeded without a durable governing-Station commit",
-            )
-        })
-}
-
-async fn durable_revoke_event_ref(
-    state: &AppState,
-    submitted_event_id: &EventId,
-) -> Result<Option<CommittedEventRef>, AppError> {
-    let Some(record) = state
-        .content_authority()
-        .committed_event(submitted_event_id)
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-    else {
-        return Ok(None);
-    };
-    if record.event.event_id != *submitted_event_id {
-        return Err(AppError::internal(
-            "durable committed Event record disagrees with the submitted Event identity",
-        ));
-    }
-    Ok(Some(CommittedEventRef {
-        event_id: submitted_event_id.clone(),
-        commit_id: record.commit.commit_id,
-        stream_ref: record.commit.stream_ref,
-        stream_position: record.commit.stream_position,
-    }))
-}
-
-fn deduplicate_revoke_effect_refs(refs: &mut Vec<AppletRevokeEffectRef>) -> Result<(), AppError> {
-    let mut keyed = refs
-        .drain(..)
-        .map(|effect_ref| {
-            serde_json::to_string(&effect_ref)
-                .map(|key| (key, effect_ref))
-                .map_err(|error| {
-                    AppError::internal(format!(
-                        "Applet revoke effect ref serialization failed: {error}"
-                    ))
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    keyed.sort_by(|left, right| left.0.cmp(&right.0));
-    keyed.dedup_by(|left, right| left.0 == right.0);
-    refs.extend(keyed.into_iter().map(|(_, effect_ref)| effect_ref));
-    Ok(())
 }
 
 fn widget_install_selector(record: &AppletRecord) -> coland_storage::AppletWidgetInstallSelector {
@@ -1099,69 +661,47 @@ async fn build_revoke_plan(
     record: &AppletRecord,
     preview: &AppletRevokePreviewRequestBody,
 ) -> Result<AppletRevokePreviewResponseBody, AppError> {
-    ensure_not_revoked(record)?;
-    let response = &record.install_response;
-    let widget_token_refs = if matches!(
-        preview.revoke_mode,
-        AppletRevokeMode::RevokeAll | AppletRevokeMode::RevokeWidgetOnly
-    ) {
-        state
-            .event_queries()
-            .widget_tokens(
-                &widget_install_selector(record),
-                arkret_canonical::Timestamp::now(),
-            )
-            .await
-            .map_err(|error| {
-                AppError::internal(format!("cannot read widget token inventory: {error}"))
-            })?
-            .into_iter()
-            .map(|token| token.token_ref)
-            .collect()
-    } else {
-        Vec::new()
-    };
+    if preview.revoke_mode != arkret_wire::AppletRevokeMode::RevokeWidgetOnly {
+        ensure_not_revoked(record)?;
+    }
+    let inventory = state
+        .authority_commits()
+        .applet_revoke_inventory(
+            &widget_install_selector(record),
+            &record.package.service_id,
+            preview.revoke_mode,
+        )
+        .await
+        .map_err(incomplete_managed_membership_projection)?;
+    let widget_token_refs = inventory.widget_tokens;
     let package = &record.package;
     let mut capability_revocations = Vec::new();
     let mut membership_removals = Vec::new();
     if revoke_mode_fences_runtime(preview.revoke_mode) {
-        let scope_realm_id = arkret_wire::RealmId::new(effective_scope_realm_id(
-            &preview.effective_scope,
-        ))
-        .map_err(|error| AppError::internal(format!("effective Realm id is invalid: {error}")))?;
-        let agent_grant_view = state
-            .content_authority()
-            .capability_grant_current_states(&scope_realm_id)
-            .await
-            .map_err(|error| {
-                AppError::internal(format!(
-                    "cannot read governing-Station Capability Grant current snapshot: {error}"
-                ))
-            })?;
-        let active_grant_revisions = active_applet_grant_revisions(
-            agent_grant_view,
-            &scope_realm_id,
-            &package.service_id,
-            &record.target_station_id,
-            &response.capability_grant_refs,
-        )?;
-        for grant_id in &response.capability_grant_refs {
-            if let Some(expected_commit_id) = active_grant_revisions.get(grant_id) {
-                capability_revocations.push(AppletCapabilityRevokeIntent {
-                    event_kind: EventKind::CapabilityRevoke.as_str().to_owned(),
-                    grant_id: grant_id.clone(),
-                    expected_commit_id: expected_commit_id.clone(),
-                    registration_epoch: package.registration_epoch.clone(),
-                    reason_code: preview.reason_code.clone(),
-                });
-            }
+        for (grant_id, expected_commit_id) in inventory.revisions {
+            capability_revocations.push(AppletCapabilityRevokeIntent {
+                event_kind: EventKind::CapabilityRevoke.as_str().to_owned(),
+                grant_id,
+                expected_commit_id,
+                registration_epoch: package.registration_epoch.clone(),
+                reason_code: preview.reason_code.clone(),
+            });
         }
         membership_removals =
-            exact_managed_membership_removals(state, record, &preview.reason_code).await?;
+            exact_managed_membership_removals(inventory.members, record, &preview.reason_code)?;
     }
     capability_revocations
         .sort_by(|left, right| left.grant_id.as_str().cmp(right.grant_id.as_str()));
     membership_removals.sort_by(|left, right| left.member_id.cmp(&right.member_id));
+    if capability_revocations.len() > 256
+        || membership_removals.len() > 256
+        || widget_token_refs.len() > 256
+    {
+        return Err(
+            AppError::conflict("Applet revoke inventory exceeds the atomic plan limit")
+                .with_wire_code("failed_precondition"),
+        );
+    }
     let plan = AppletRevokePlan {
         applet_id: record.applet_id.clone(),
         service_id: record.package.service_id.clone(),
@@ -1176,53 +716,6 @@ async fn build_revoke_plan(
     Ok(AppletRevokePreviewResponseBody { revoke_plan: plan })
 }
 
-fn active_applet_grant_revisions(
-    snapshot: Vec<coland_storage::CapabilityGrantCurrentStateRecord>,
-    realm_id: &arkret_wire::RealmId,
-    applet_service_id: &arkret_wire::DidCoreId,
-    target_station_id: &arkret_wire::DidCoreId,
-    installed_grant_refs: &[arkret_wire::GrantId],
-) -> Result<std::collections::BTreeMap<arkret_wire::GrantId, arkret_wire::StreamCommitId>, AppError>
-{
-    let installed = installed_grant_refs
-        .iter()
-        .cloned()
-        .collect::<std::collections::BTreeSet<_>>();
-    let expected_subject = arkret_wire::ActorId::service(applet_service_id.clone());
-    let _ = target_station_id;
-    let mut active = std::collections::BTreeMap::new();
-    for row in snapshot {
-        if !installed.contains(&row.grant_id)
-            || row.status != coland_storage::CapabilityGrantCurrentStatus::Active
-        {
-            continue;
-        }
-        let grant = row.value;
-        let subject_matches = matches!(
-            &grant.subject,
-            CapabilitySubject::Actor(subject) if subject == &expected_subject
-        );
-        if grant.id != row.grant_id
-            || grant.realm_id.as_ref() != Some(realm_id)
-            || grant.status != CapabilityGrantStatus::Active
-            || !subject_matches
-        {
-            return Err(AppError::internal(
-                "active Applet Capability Grant current row disagrees with its canonical value",
-            ));
-        }
-        if active
-            .insert(row.grant_id, row.revision.commit_id)
-            .is_some()
-        {
-            return Err(AppError::internal(
-                "governing-Station Capability Grant snapshot contains a duplicate Grant id",
-            ));
-        }
-    }
-    Ok(active)
-}
-
 fn incomplete_managed_membership_projection(detail: impl std::fmt::Display) -> AppError {
     AppError::conflict(format!(
         "Applet managed membership projection is incomplete: {detail}"
@@ -1230,23 +723,11 @@ fn incomplete_managed_membership_projection(detail: impl std::fmt::Display) -> A
     .with_internal_reason("applet_install_projection_incomplete")
 }
 
-async fn exact_managed_membership_removals(
-    state: &AppState,
+fn exact_managed_membership_removals(
+    current_members: Vec<arkret_wire::CommittedEventFullView>,
     record: &AppletRecord,
     reason_code: &arkret_wire::ReasonCode,
 ) -> Result<Vec<AppletMembershipRemoveIntent>, AppError> {
-    let current_members = state
-        .authority_commits()
-        .applet_managed_membership_events(
-            record
-                .effective_scope
-                .require_realm_id()
-                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?,
-            &record.applet_id,
-            &record.package.service_id,
-        )
-        .await
-        .map_err(incomplete_managed_membership_projection)?;
     let mut removals = Vec::new();
     for accepted in current_members {
         let event = accepted.event;
@@ -1374,13 +855,21 @@ fn validate_revoke_submissions(
     plan: &AppletRevokePlan,
     revoke: &AppletRevokeRequestBody,
 ) -> Result<(), AppError> {
+    if revoke.revoke_mode == AppletRevokeMode::RevokeWidgetOnly
+        && (!revoke.capability_revoke_events.is_empty()
+            || !revoke.membership_state_events.is_empty())
+    {
+        return Err(AppError::schema_violation(
+            "Widget-only revoke cannot carry Events",
+        ));
+    }
     let expected_grants = plan
         .capability_revocations
         .iter()
         .map(|intent| (intent.grant_id.clone(), intent))
         .collect::<std::collections::BTreeMap<_, _>>();
     let mut submitted_grants = std::collections::BTreeSet::new();
-    for submission in &revoke.capability_revoke_events {
+    for (index, submission) in revoke.capability_revoke_events.iter().enumerate() {
         let event = &submission.event;
         if event.kind != EventKind::CapabilityRevoke
             || &event.actor_id != admin_actor
@@ -1424,7 +913,13 @@ fn validate_revoke_submissions(
                 "capability revoke reason does not match the plan",
             ));
         }
-        if !submitted_grants.insert(grant_id) {
+        if plan
+            .capability_revocations
+            .get(index)
+            .map(|intent| &intent.grant_id)
+            != Some(&grant_id)
+            || !submitted_grants.insert(grant_id)
+        {
             return Err(AppError::param_invalid(
                 "duplicate capability revoke target",
             ));
@@ -1451,7 +946,7 @@ fn validate_revoke_submissions(
         })
         .collect::<std::collections::BTreeSet<_>>();
     let mut submitted_members = std::collections::BTreeSet::new();
-    for submission in &revoke.membership_state_events {
+    for (index, submission) in revoke.membership_state_events.iter().enumerate() {
         let event = &submission.event;
         if event.kind != EventKind::MemberState
             || &event.actor_id != admin_actor
@@ -1480,7 +975,13 @@ fn validate_revoke_submissions(
                 "membership transition or reason does not match the plan",
             ));
         }
-        if !submitted_members.insert((member_id, membership.to_owned())) {
+        if plan
+            .membership_removals
+            .get(index)
+            .map(|intent| &intent.member_id)
+            != Some(&member_id)
+            || !submitted_members.insert((member_id, membership.to_owned()))
+        {
             return Err(AppError::param_invalid(
                 "duplicate membership revoke target",
             ));
@@ -1493,137 +994,6 @@ fn validate_revoke_submissions(
         .with_wire_code("failed_precondition"));
     }
     Ok(())
-}
-
-async fn persist_revoke_execution(
-    state: &AppState,
-    record: &mut AppletRecord,
-    admin_actor_id: &str,
-    idempotency_key: &str,
-    request_digest: &str,
-    request: &Value,
-    revoke_plan: Option<&AppletRevokePlan>,
-    outcome: &mut AppletRevokeResponseBody,
-) -> Result<(), AppError> {
-    let execution = json!({
-        "principal_id": state.service_id(),
-        "admin_actor_id": admin_actor_id,
-        "idempotency_key": idempotency_key,
-        "request_digest": request_digest,
-        "request": request,
-        "revoke_plan": revoke_plan,
-        "outcome": outcome,
-    });
-    for _ in 0..8 {
-        let current = record.clone();
-        let mut replacement = current.clone();
-        replacement.revoke_execution = Some(execution.clone());
-        if persist_applet_record(state, &current, &replacement).await? {
-            *record = replacement;
-            return Ok(());
-        }
-        let applet_id = record.applet_id.clone();
-        let effective_scope = record.effective_scope.clone();
-        *record = applet_record(
-            state,
-            applet_id.as_str(),
-            current.package.service_id.as_str(),
-            &effective_scope,
-        )
-        .await?
-        .ok_or_else(|| AppError::not_found("applet disappeared during revoke"))?;
-        if let Some(stored) = load_stored_revoke_outcome(
-            record.revoke_execution.as_ref(),
-            state.service_id(),
-            admin_actor_id,
-            idempotency_key,
-            request_digest,
-        )? && revoke_outcome_progress(&stored) >= revoke_outcome_progress(outcome)
-        {
-            // A concurrent request has already persisted the same or a later
-            // prefix of this deterministic saga. Its record is the winner;
-            // never overwrite it with this request's stale outcome.
-            *outcome = stored;
-            return Ok(());
-        }
-    }
-    Err(
-        AppError::conflict("Applet record changed repeatedly during revoke progress persistence")
-            .with_wire_code("cas_conflict"),
-    )
-}
-
-fn revoke_outcome_progress(outcome: &AppletRevokeResponseBody) -> (bool, usize, usize, u8) {
-    let completed_prefix = outcome
-        .steps
-        .iter()
-        .take_while(|step| !revoke_step_is_pending(step))
-        .count();
-    let accepted = outcome
-        .steps
-        .iter()
-        .filter(|step| revoke_step_is_successful(step))
-        .count();
-    let status_rank = match outcome.status {
-        AppletRevokeSagaStatus::InProgress => 0,
-        AppletRevokeSagaStatus::PartiallyCompleted => 1,
-        AppletRevokeSagaStatus::Complete => 2,
-    };
-    (
-        outcome.status == AppletRevokeSagaStatus::Complete,
-        completed_prefix,
-        accepted,
-        status_rank,
-    )
-}
-
-fn revoke_step_is_pending(step: &AppletRevokeStep) -> bool {
-    matches!(
-        step,
-        AppletRevokeStep::SubmittedEvent(AppletRevokeSubmittedEventStep {
-            status: AppletRevokeSubmittedEventStatus::Pending,
-            ..
-        }) | AppletRevokeStep::LocalEffect(AppletRevokeLocalEffectStep {
-            status: AppletRevokeLocalEffectStatus::Pending,
-            ..
-        })
-    )
-}
-
-fn revoke_step_is_successful(step: &AppletRevokeStep) -> bool {
-    matches!(
-        step,
-        AppletRevokeStep::CommittedEvent(_)
-            | AppletRevokeStep::LocalEffect(AppletRevokeLocalEffectStep {
-                status: AppletRevokeLocalEffectStatus::Accepted
-                    | AppletRevokeLocalEffectStatus::Duplicate,
-                ..
-            })
-    )
-}
-
-fn revoke_outcome_ready_for_local_effect(outcome: &AppletRevokeResponseBody) -> bool {
-    let mut local_fence_pending = false;
-    for step in &outcome.steps {
-        match step {
-            AppletRevokeStep::CommittedEvent(_) => {}
-            AppletRevokeStep::SubmittedEvent(_) => return false,
-            AppletRevokeStep::LocalEffect(local)
-                if local.effect_kind == AppletRevokeLocalEffectKind::LocalAppletFence
-                    && local.status == AppletRevokeLocalEffectStatus::Pending =>
-            {
-                if local_fence_pending {
-                    return false;
-                }
-                local_fence_pending = true;
-            }
-            AppletRevokeStep::LocalEffect(local)
-                if local.effect_kind == AppletRevokeLocalEffectKind::WidgetTokenInvalidation
-                    && local.status == AppletRevokeLocalEffectStatus::Accepted => {}
-            AppletRevokeStep::LocalEffect(_) => return false,
-        }
-    }
-    local_fence_pending
 }
 
 #[cfg_attr(
@@ -1671,7 +1041,7 @@ async fn transaction_endpoint(
 }
 
 #[cfg(test)]
-mod revoke_saga_tests {
+mod revoke_atomic_tests {
     use arkret_wire::Hash;
 
     use super::*;
@@ -1943,7 +1313,7 @@ mod revoke_saga_tests {
     }
 
     #[test]
-    fn stale_capability_revision_is_rejected_before_the_saga_can_apply_an_effect() {
+    fn stale_capability_revision_is_rejected_before_any_effect() {
         let actor = admin_actor("ak:did_core:web:service-a.example");
         let scope = realm_scope();
         let expected_commit_id =
@@ -1998,35 +1368,6 @@ mod revoke_saga_tests {
         assert_eq!(error.wire_code(), "failed_precondition");
     }
 
-    fn completed_execution() -> Value {
-        json!({
-            "principal_id": "ak:did_core:web:service-a.example",
-            "admin_actor_id": admin_actor("ak:did_core:web:service-a.example").to_string(),
-            "idempotency_key": "revoke-key",
-            "request_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "outcome": {
-                "revoke_plan_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                "status": "complete",
-                "steps": []
-            }
-        })
-    }
-
-    #[test]
-    fn completed_replay_loads_the_terminal_outcome() {
-        let execution = completed_execution();
-        let outcome = load_stored_revoke_outcome(
-            Some(&execution),
-            "ak:did_core:web:service-a.example",
-            &admin_actor("ak:did_core:web:service-a.example").to_string(),
-            "revoke-key",
-            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(outcome.status, AppletRevokeSagaStatus::Complete);
-    }
-
     #[test]
     fn successful_install_replay_rejects_changed_body() {
         let error = require_exact_successful_install_replay(
@@ -2053,25 +1394,6 @@ mod revoke_saga_tests {
     }
 
     #[test]
-    fn replay_binding_rejects_another_actor_or_service() {
-        let execution = completed_execution();
-        for (service, actor) in [
-            ("did:web:service-a.example", "did:web:admin-b.example"),
-            ("did:web:service-b.example", "did:web:admin-a.example"),
-        ] {
-            let error = load_stored_revoke_outcome(
-                Some(&execution),
-                service,
-                actor,
-                "revoke-key",
-                "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            )
-            .unwrap_err();
-            assert_eq!(error.wire_code(), "duplicate_conflict");
-        }
-    }
-
-    #[test]
     fn widget_only_never_fences_the_runtime() {
         assert!(!revoke_mode_fences_runtime(
             AppletRevokeMode::RevokeWidgetOnly
@@ -2080,100 +1402,6 @@ mod revoke_saga_tests {
             AppletRevokeMode::RevokeRuntimeOnly
         ));
     }
-
-    #[test]
-    fn concurrent_revoke_progress_never_regresses_from_step_three_to_step_two() {
-        let outcome = |statuses: &[&str]| {
-            serde_json::from_value::<AppletRevokeResponseBody>(json!({
-                "revoke_plan_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                "status": "in_progress",
-                "steps": statuses.iter().map(|status| match *status {
-                    "pending" => json!({
-                        "effect_kind": "capability_revoke_event",
-                        "submitted_event_id": "ak:event:AXKJvMpMFIFTD9GYNEzOeImU-2ytvLCtsCq3Mrq9-Ci8",
-                        "status": "pending",
-                    }),
-                    "accepted" => json!({
-                        "effect_kind": "capability_revoke_event",
-                        "committed_event_ref": {
-                            "event_id": "ak:event:AXKJvMpMFIFTD9GYNEzOeImU-2ytvLCtsCq3Mrq9-Ci8",
-                            "commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
-                            "stream_ref": {"kind": "realm", "realm_id": REALM_ID},
-                            "stream_position": 42
-                        },
-                        "status": "accepted",
-                    }),
-                    other => panic!("unsupported fixture status {other}"),
-                }).collect::<Vec<_>>(),
-            }))
-            .unwrap()
-        };
-        let step_two = outcome(&["accepted", "accepted", "pending"]);
-        let step_three = outcome(&["accepted", "accepted", "accepted"]);
-        assert!(revoke_outcome_progress(&step_three) > revoke_outcome_progress(&step_two));
-    }
-
-    #[test]
-    fn accepted_then_rejected_events_do_not_open_the_local_fence_gate() {
-        let outcome: AppletRevokeResponseBody = serde_json::from_value(json!({
-            "revoke_plan_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "status": "partially_completed",
-            "steps": [
-                {
-                    "effect_kind": "capability_revoke_event",
-                    "committed_event_ref": {
-                        "event_id": "ak:event:AXKJvMpMFIFTD9GYNEzOeImU-2ytvLCtsCq3Mrq9-Ci8",
-                        "commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
-                        "stream_ref": {"kind": "realm", "realm_id": REALM_ID},
-                        "stream_position": 42
-                    },
-                    "status": "accepted"
-                },
-                {
-                    "effect_kind": "membership_state_event",
-                    "submitted_event_id": "ak:event:AZ0ZCDzYHwYBC27RoU6bQQQgjHBScA-_bYFHyK9m1IQJ",
-                    "status": "rejected",
-                    "reason_code": "cas_conflict"
-                },
-                {
-                    "effect_kind": "local_applet_fence",
-                    "effect_ref": APPLET_ID,
-                    "status": "pending"
-                }
-            ]
-        }))
-        .unwrap();
-        assert!(!revoke_outcome_ready_for_local_effect(&outcome));
-
-        let all_events_committed: AppletRevokeResponseBody = serde_json::from_value(json!({
-            "revoke_plan_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "status": "in_progress",
-            "steps": [
-                {
-                    "effect_kind": "capability_revoke_event",
-                    "committed_event_ref": {
-                        "event_id": "ak:event:AXKJvMpMFIFTD9GYNEzOeImU-2ytvLCtsCq3Mrq9-Ci8",
-                        "commit_id": "ak:stream_commit:ARNRmzDi2r78zveOLmoHOb6AephFMwVuGE1fwXmCoeo4",
-                        "stream_ref": {"kind": "realm", "realm_id": REALM_ID},
-                        "stream_position": 42
-                    },
-                    "status": "duplicate"
-                },
-                {
-                    "effect_kind": "local_applet_fence",
-                    "effect_ref": APPLET_ID,
-                    "status": "pending"
-                }
-            ]
-        }))
-        .unwrap();
-        assert!(revoke_outcome_ready_for_local_effect(&all_events_committed));
-    }
-}
-
-#[cfg(test)]
-mod lookup_tests {
-    use super::*;
 
     #[test]
     fn exact_ghost_query_preserves_tuple_and_rejects_ambiguous_keys() {

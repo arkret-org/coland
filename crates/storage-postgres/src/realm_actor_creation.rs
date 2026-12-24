@@ -213,6 +213,110 @@ pub(crate) async fn admit(
     Ok(Some(outcome))
 }
 
+/// Resolve the installation's accepted sources under one authority cut.
+pub(crate) async fn revoke_inventory(
+    conn: &mut AsyncPgConnection,
+    selector: &coland_storage::AppletWidgetInstallSelector,
+    service: &arkret_wire::DidCoreId,
+    mode: arkret_wire::AppletRevokeMode,
+) -> Result<coland_storage::AppletRevokeInventory, PgTransactionError> {
+    use arkret_models_kernel::governance::grant_constraint::IssuerAuthorityRef;
+    use diesel::sql_query;
+    use diesel::sql_types::Text;
+    let realm = selector
+        .effective_scope
+        .require_realm_id()
+        .map_err(PersistenceError::wire_validation)?;
+    let applet = &selector.applet_id;
+    crate::authority_commit::locked_authority(conn, realm)
+        .await?
+        .ok_or_else(|| invalid("missing Applet authority"))?;
+    let (_, record) = crate::applet_current_states::lock_existing_installation(
+        conn,
+        applet,
+        service,
+        &selector.effective_scope,
+    )
+    .await?;
+    if record["install_response"]["registration_event_id"] != json!(selector.registration_event_ref)
+        || record["package"]["registration_epoch"] != json!(selector.registration_epoch)
+        || (record["status"] != "installed"
+            && !(mode == arkret_wire::AppletRevokeMode::RevokeWidgetOnly
+                && record["status"] == "revoked"))
+    {
+        return Err(invalid("Applet installation changed"));
+    }
+    let mut result = coland_storage::AppletRevokeInventory {
+        revisions: Vec::new(),
+        members: Vec::new(),
+        widget_tokens: Vec::new(),
+    };
+    if mode != arkret_wire::AppletRevokeMode::RevokeRuntimeOnly {
+        result.widget_tokens = crate::applet_widget_tokens::inventory(
+            conn,
+            selector,
+            arkret_canonical::Timestamp::now(),
+        )
+        .await?
+        .into_iter()
+        .map(|token| token.token_ref)
+        .collect();
+    }
+    if mode == arkret_wire::AppletRevokeMode::RevokeWidgetOnly {
+        return Ok(result);
+    }
+    #[derive(diesel::QueryableByName)]
+    struct Source {
+        #[diesel(sql_type=Text)]
+        grant_id: String,
+        #[diesel(sql_type=Text)]
+        current_commit_id: String,
+        #[diesel(sql_type=Text)]
+        status: String,
+    }
+    let sources = sql_query("SELECT s.grant_id,g.current_commit_id,g.status FROM applet_grant_registration_sources s
+        JOIN capability_grant_current_states g USING (realm_id,grant_id)
+        WHERE s.realm_id=$1 AND s.applet_id=$2 AND s.service_id=$3 AND s.install_id=$4 ORDER BY s.grant_id COLLATE \"C\"")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(applet.as_str()).bind::<Text,_>(service.as_str())
+        .bind::<Text,_>(record["install_id"].as_str().ok_or_else(||invalid("missing installation ID"))?)
+        .load::<Source>(&mut *conn).await?;
+    let mut parents = std::collections::BTreeSet::new();
+    for row in sources {
+        let id = row
+            .grant_id
+            .parse::<arkret_wire::GrantId>()
+            .map_err(invalid)?;
+        if row.status == "active" {
+            result
+                .revisions
+                .push((id.clone(), row.current_commit_id.parse().map_err(invalid)?));
+        }
+        parents.insert(id);
+    }
+    let grants = crate::managed_message_actor::load_current_grants(conn, realm, true).await?;
+    for pair in joined_memberships(conn, realm, applet, service).await? {
+        if pair.event.applet_id.as_ref() != Some(applet)
+            || pair.event.scope_ref != selector.effective_scope
+        {
+            continue;
+        }
+        // Independent native admissions and grants belonging to earlier
+        // installations cannot be removed using this installation's plan.
+        let Some(source) = &pair.event.authorization_ref else {
+            continue;
+        };
+        let id = source
+            .as_str()
+            .parse::<arkret_wire::GrantId>()
+            .map_err(invalid)?;
+        if parents.contains(&id) || grants.get(&id).is_some_and(|child| {
+            child.issuer_id == arkret_wire::ActorId::service(service.clone()) &&
+            child.issuer_authority_refs.iter().any(|issuer|matches!(issuer, IssuerAuthorityRef::Grant {grant_id} if parents.contains(grant_id)))
+        }) {result.members.push(pair);}
+    }
+    Ok(result)
+}
+
 /// Retain the same authority lock across current managers and membership originals.
 pub(crate) async fn joined_memberships(
     conn: &mut AsyncPgConnection,
@@ -369,13 +473,15 @@ async fn admit_service_update(
     prepared: Option<&EventApprovalCommit>,
     digest: &arkret_wire::Hash,
 ) -> Result<AuthoritySubmitResponseBody, PgTransactionError> {
-    use crate::realm_authorization_cut::RealmAuthorizationCut;
     use arkret_models_applet::{
         RealmActorStateValue, RealmActorStatusSetPayload, RealmActorStatusSetPayloadGate,
         RealmActorStatusSetPayloadState as Status, RealmActorUpdatePayload,
     };
-    use diesel::{sql_query, sql_types::Text};
+    use diesel::sql_query;
+    use diesel::sql_types::Text;
     use horme::RunQueryDsl;
+
+    use crate::realm_authorization_cut::RealmAuthorizationCut;
     let event = &transaction.event;
     let commit = &transaction.commit;
     let actor = service_subject(event)?;

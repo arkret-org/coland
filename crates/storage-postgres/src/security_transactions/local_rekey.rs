@@ -385,6 +385,45 @@ pub(crate) async fn accept_signed(
     )
     .await?;
     if step == "external" {
+        use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
+        use arkret_models_kernel::mls_roster_authority::{
+            MlsRosterRecord, MlsRosterRecoverySource, resolution_digest,
+        };
+        let (base, _) = crate::mls_roster_authority_read::accepted(conn, &a.base_group_state_ref)
+            .await?
+            .ok_or_else(|| invalid("missing accepted base event"))?;
+        let base_group_info_ref = if base.kind == arkret_wire::EventKind::MlsGenesis {
+            base.as_mls_genesis().map_err(invalid)?.group_info_ref
+        } else {
+            base.as_mls_commit()
+                .map_err(invalid)?
+                .group_info_ref()
+                .clone()
+        };
+        let id = match fact {
+            Fact::AccountDevice(f) => &f.endpoint_bundle_id,
+            Fact::AgentRuntime(f) => &f.endpoint_bundle_id,
+            _ => return Err(invalid("unsupported roster producer")),
+        };
+        let bundle = crate::endpoint_authority::by_id_in_connection(conn, id).await?;
+        let record = MlsRosterRecord::Recovery {
+            commit_event: event.clone(),
+            covering_commit: commit.clone(),
+            producer_signer_fact: fact.clone(),
+            recovery_source: MlsRosterRecoverySource {
+                attestation: a.clone(),
+                origin_resolution_digest: resolution_digest(&source.origin_resolution)
+                    .map_err(invalid)?,
+            },
+            base_group_info_ref,
+            base_ratchet_tree_ref: group.value.public_tree_ref.clone(),
+        };
+        record.validate_shape().map_err(invalid)?;
+        crate::mls_group_current_states::require_roster_page_budget(
+            &record,
+            &[bundle],
+            &source.origin_resolution,
+        )?;
         let remaining = next
             .iter()
             .filter(|leaf| {

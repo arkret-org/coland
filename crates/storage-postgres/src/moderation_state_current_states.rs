@@ -1,13 +1,4 @@
 //! The `moderation_state` typed current writer at the accepting StreamCommit cut.
-//!
-//! `governance/content-moderation.md` §2.6 makes every committed moderation
-//! decision, resolution and lift an assertion in the per-target `moderation_state` set:
-//! each element is tagged by the accepting Event's `<event_id>:0` dot and
-//! carries the complete payload, and neither writer removes an element. The
-//! active-decision fold and the queue item status are read-side derivations.
-//!
-//! A decision uses the signed Realm source stream. Its issuer holds
-//! the exact scope's moderation action at the accepting cut.
 
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
@@ -37,13 +28,6 @@ fn corrupt(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Internal(format!("stored moderation_state is invalid: {detail}"))
 }
 
-/// The canonical `<event_id>:<write_index>` dot of the single registered
-/// `moderation_state` write of `event`.
-pub(crate) fn assertion_tag(event_id: &arkret_wire::EventId) -> String {
-    format!("{event_id}:0")
-}
-
-/// The stored assertions of `target_ref`, locked for this transaction.
 async fn locked_state(
     conn: &mut AsyncPgConnection,
     realm_id: &str,
@@ -60,14 +44,6 @@ async fn locked_state(
     .await
     .optional()
     .map_err(PersistenceError::database)
-}
-
-fn assertions(value: &Value) -> PersistenceResult<Vec<Value>> {
-    value
-        .get("assertions")
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or_else(|| corrupt("value has no assertions"))
 }
 
 pub(crate) async fn commit_moderation_state_current_state_in_connection(
@@ -169,10 +145,6 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
     {
         return Err(target_not_found());
     }
-    let mut entries = match &current {
-        Some(row) => assertions(&row.value)?,
-        None => Vec::new(),
-    };
     if let Some(revision) = revision {
         let row = current.as_ref().ok_or_else(target_not_found)?;
         if revision.as_str() != row.current_commit_id {
@@ -180,47 +152,19 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
                 "cas_conflict: moderation_state moved past the expected revision",
             ));
         }
-        let state: ModerationStateValue =
-            serde_json::from_value(row.value.clone()).map_err(corrupt)?;
-        match &assertion {
-            Assertion::Lift(l) => {
-                if !matches!(
-                    state.active_decision_at(&l.decision_ref, commit.committed_at),
-                    Some("hard_deny" | "quarantine")
-                ) {
-                    return Err(conflict(
-                        "failed_precondition: decision_ref names no liftable decision",
-                    ));
-                }
-            }
-            Assertion::Resolve(r) => {
-                let mut pending = state
-                    .assertions
-                    .iter()
-                    .filter_map(|entry| {
-                        let Assertion::Decision(d) = &entry.value else {
-                            return None;
-                        };
-                        let id = entry.tag_id.event_id();
-                        (d.target_ref == r.target_ref
-                            && d.request_canonical_digest == r.request_canonical_digest
-                            && state.active_decision_at(id, commit.committed_at)
-                                == Some("require_review"))
-                        .then_some(id.as_str())
-                    })
-                    .collect::<Vec<_>>();
-                pending.sort_unstable();
-                if !pending
-                    .into_iter()
-                    .eq(r.decision_refs.iter().map(|id| id.as_str()))
-                {
-                    return Err(conflict(
-                        "failed_precondition: decision_refs differ from the active review set",
-                    ));
-                }
-            }
-            Assertion::Decision(_) => unreachable!(),
-        }
+    }
+    let state: ModerationStateValue = current
+        .map(|r| serde_json::from_value(r.value))
+        .transpose()
+        .map_err(corrupt)?
+        .unwrap_or_default();
+    let next = state
+        .apply(&event.event_id, &assertion, commit.committed_at)
+        .map_err(|e| conflict(e.to_string()))?;
+    let value = serde_json::to_value(next).map_err(corrupt)?;
+    let row = json!({"selector":{"kind":"moderation_state","target_ref":target_ref},"revision":{"stream_position":commit.stream_position,"commit_id":commit.commit_id},"value":value});
+    if serde_json::to_vec(&row).map_err(corrupt)?.len() > 1_048_576 {
+        return Err(conflict("state_entry_limit_exceeded"));
     }
     // Every referenced review is for this one exact scope, target and
     // candidate. Each required action uses the same locked authority cut.
@@ -241,22 +185,6 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
         &json!({"moderation_admission":true,"scope_ref":event.scope_ref}),
     )
     .await?;
-    let tag = assertion_tag(&event.event_id);
-    if entries
-        .iter()
-        .any(|entry| entry.get("tag_id").and_then(Value::as_str) == Some(tag.as_str()))
-    {
-        return Err(conflict(
-            "duplicate_conflict: moderation assertion already exists",
-        ));
-    }
-    entries.push(json!({"tag_id": tag, "value": payload}));
-    entries.sort_by(|left, right| {
-        left.get("tag_id")
-            .and_then(Value::as_str)
-            .cmp(&right.get("tag_id").and_then(Value::as_str))
-    });
-    let value = json!({"assertions": entries});
     diesel::sql_query(
         "INSERT INTO moderation_state_current_states \
          (realm_id,target_ref,current_commit_id,current_stream_position,value,updated_at) \

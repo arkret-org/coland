@@ -354,7 +354,7 @@ async fn seed_current(conn: &mut AsyncPgConnection, first: i64, last: i64, width
          INSERT INTO moderation_state_current_states
            (realm_id,target_ref,current_commit_id,current_stream_position,value,updated_at)
          SELECT 'ak:realm:capacity-' || r, 'target-' || m, 'capacity-' || r || '-0', 0,
-                '{{}}'::jsonb, now()
+                jsonb_build_object('active_decisions', '[]'::jsonb), now()
          FROM generate_series({first},{last}) r, generate_series(1,{width}) m;"
     )).await.unwrap();
     seed_snapshot_families(conn, first, last, width).await;
@@ -379,7 +379,7 @@ async fn seed_snapshot_families(conn: &mut AsyncPgConnection, first: i64, last: 
         ("actor_profile_current_states", "actor_profile_id,actor_id,scope_ref", format!("'profile-' || {key},jsonb_build_object('kind','account','account_id',jsonb_build_object('principal_id','actor-' || {key},'station_id','station')),jsonb_build_object('kind','realm','realm_id',{realm})"), format!("jsonb_build_object('id','profile-' || {key},'realm_id',{realm},'schema','ak.schema.actor_profile.v1')")),
         ("call_component_current_states", "call_id,selector,source_stream_ref", format!("'call-' || {key},jsonb_build_object('kind','call_focus','call_id','call-' || {key}),jsonb_build_object('kind','realm','realm_id',{realm})"), "'{}'::jsonb".to_owned()),
         ("applet_registration_current_states", "applet_id,service_id,instance_event_ref", format!("'applet-' || {key},'ak:did_core:web:capacity-service-' || {key} || '.example','registration-event-' || {key}"), format!("jsonb_build_object('applet_id','applet-' || {key},'service_id','ak:did_core:web:capacity-service-' || {key} || '.example')")),
-        ("member_identity_updates_current_states", "member_id,segment", "jsonb_build_object('member',m)::text,'member_identity'".to_owned(), "jsonb_build_object('assertions','[]'::jsonb)".to_owned()),
+        ("member_identity_updates_current_states", "member_id,segment", "jsonb_build_object('member',m)::text,'member_identity'".to_owned(), "jsonb_build_object('member_actor_id',jsonb_build_object('member',m),'segment','member_identity','identity_payload',jsonb_build_object('member_identity',jsonb_build_object('display_profile',jsonb_build_object('display_name',m::text))),'expected_commit_id',NULL)".to_owned()),
         ("call_state_current_states", "call_id,create_event_id,source_stream_ref", format!("'call-' || {key},'call-event-' || {key},jsonb_build_object('kind','realm','realm_id',{realm})"), "jsonb_build_object('from',NULL,'to','ringing')".to_owned()),
         ("realm_organization_current_states", "organization_id,relationship,organization_public_key", format!("'organization-' || {key},'owner',decode(repeat('00',32),'hex')"), format!("jsonb_build_object('realm_id',{realm},'organization_id','organization-' || {key},'relationship','owner')")),
         ("schema_definition_current_states", "schema_id", format!("'schema-' || {key}"), format!("jsonb_build_object('$id','schema-' || {key},'type','object')")),
@@ -406,7 +406,7 @@ async fn seed_snapshot_families(conn: &mut AsyncPgConnection, first: i64, last: 
         ("mimi_room_binding_current_states", "mimi_room_uri,current_event_id", format!("'mimi-' || {key},'event-' || {key}"), format!("jsonb_build_object('mimi_room_uri','mimi-' || {key},'binding_scope',jsonb_build_object('realm_id',{realm}))")),
         ("agent_interaction_current_states", "current_key,agent_account_id", format!("'interaction-' || {key},jsonb_build_object('principal_id','agent-' || {key},'station_id','station')"), "jsonb_build_object('interaction_mode','private')".to_owned()),
         ("agent_status_current_states", "current_key,agent_id,actor_id", format!("'agent-' || {key},'agent-' || {key},'{{}}'::jsonb"), "'\"active\"'::jsonb".to_owned()),
-        ("agent_key_current_states", "current_key,agent_id,agent_key_id", format!("'key-' || {key},'agent-' || {key},'key-' || {key}"), "jsonb_build_object('authorizations','[]'::jsonb)".to_owned()),
+        ("agent_key_current_states", "current_key,agent_id,agent_key_id", format!("'key-' || {key},'agent-' || {key},'key-' || {key}"), "'{}'::jsonb".to_owned()),
     ] {
         let (covering, position) = if matches!(table, "schema_definition_current_states" | "pin_current_states" | "actor_profile_current_states" | "call_component_current_states") {
             ("'capacity-' || r || '-1'", "1")

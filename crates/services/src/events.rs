@@ -563,6 +563,7 @@ pub use coland_storage::{
 
 #[derive(Clone, Debug)]
 pub struct CommitAcceptedEventBatchCommand {
+    pub applet_revoke: Option<Box<coland_storage::AppletRevokeCommit>>,
     pub events: Vec<CommitAcceptedEventCommand>,
     pub realm_organization_proof: Option<coland_storage::RealmOrganizationProofCommit>,
     pub event_approvals: Option<coland_storage::EventApprovalCommit>,

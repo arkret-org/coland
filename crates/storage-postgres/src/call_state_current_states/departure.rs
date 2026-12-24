@@ -207,8 +207,7 @@ pub(super) async fn lost(
                     WHERE k.agent_id=s.agent_id AND k.realm_id=s.realm_id
                       AND k.agent_key_id=ka.envelope#>>'{payload,key_id}'
                       AND ka.envelope#>'{payload,verification_method}'=$3
-                      AND (NOT EXISTS(SELECT 1 FROM jsonb_array_elements(k.value->'authorizations') v
-                        WHERE v->>'tag_id'=(ka.envelope->>'event_id')||':1')
+                      AND (k.value->>'tag_id' IS DISTINCT FROM ((ka.envelope->>'event_id')||':1')
                         OR (ka.envelope#>>'{payload,expires_at}')::timestamptz<=$4)
                 )) LIMIT 1 FOR SHARE OF s")
                 .bind::<Text,_>(source.authorization_event_ref.as_str()).bind::<Jsonb,_>(json!(actor))

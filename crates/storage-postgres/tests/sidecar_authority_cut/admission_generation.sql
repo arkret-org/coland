@@ -5,8 +5,8 @@ DECLARE
  agent jsonb := '{"account_id":{"principal_id":"agent","station_id":"H"}}';
  private jsonb := '{"kind":"realm","realm_id":"ak:realm:private"}';
  project jsonb := '{"kind":"realm","realm_id":"ak:realm:project"}';
- active_key jsonb := '{"authorizations":[{"value":{"verification_method":"active"}}]}';
- no_keys jsonb := '{"authorizations":[]}';
+ active_key jsonb := '{"tag_id":"test:1","value":{"verification_method":"active"}}';
+ no_keys jsonb := '{}';
  pk_id bigint;
 BEGIN
  INSERT INTO sidecar_current_states(deposit_series_id,source_realm_id,sidecar_id,controller_account_id,
@@ -36,7 +36,7 @@ BEGIN
  UPDATE sidecar_admission_generations SET confirmed_project_position=1,confirmed_at=now();
  -- A key deadline is visible at the exact boundary without committing a
  -- new event. A subsequent re-authorization folds the loss exactly once.
- UPDATE agent_key_current_states SET value=jsonb_set(active_key,'{authorizations,0,value,expires_at}',
+ UPDATE agent_key_current_states SET value=jsonb_set(active_key,'{value,expires_at}',
    to_jsonb(clock_timestamp()+interval '1 hour')) WHERE current_key='first';
  UPDATE sidecar_admission_generations SET key_deadline=clock_timestamp()-interval '1 second';
  UPDATE agent_key_current_states SET value=active_key WHERE current_key='first';

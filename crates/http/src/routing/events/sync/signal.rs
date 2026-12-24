@@ -54,6 +54,40 @@ const MAX_SIGNAL_BATCH_ITEMS: usize = 64;
 const MAX_SIGNAL_BATCH_BYTES: usize = 1024 * 1024;
 const MAX_SIGNAL_ENVELOPE_BYTES: usize = 64 * 1024;
 
+fn parse_signal_batch(bytes: &[u8]) -> Result<SignalBatchSubmitRequestBody, AppError> {
+    let raw: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|error| AppError::json_invalid(error.to_string()))?;
+    let size = |value: &serde_json::Value| {
+        arkret_canonical::canonical_json_bytes(value)
+            .map(|v| v.len())
+            .map_err(|e| AppError::schema_violation(e.to_string()))
+    };
+    if size(&raw)? > MAX_SIGNAL_BATCH_BYTES {
+        return Err(crate::app_error!(
+            PayloadTooLarge,
+            "Signal batch exceeds 1 MiB"
+        ));
+    }
+    if let Some(items) = raw.get("signals").and_then(serde_json::Value::as_array) {
+        for item in items {
+            if size(item)? > MAX_SIGNAL_ENVELOPE_BYTES {
+                return Err(crate::app_error!(PayloadTooLarge, "Signal exceeds 64 KiB"));
+            }
+        }
+    }
+    let batch: SignalBatchSubmitRequestBody = serde_json::from_value(raw)
+        .map_err(|error| AppError::schema_violation(error.to_string()))?;
+    if !(1..=MAX_SIGNAL_BATCH_ITEMS).contains(&batch.signals.len()) {
+        return Err(AppError::schema_violation("expected 1..64 signals"));
+    }
+    for envelope in &batch.signals {
+        envelope
+            .validate_wire_shape()
+            .map_err(|error| AppError::schema_violation(error.to_string()))?;
+    }
+    Ok(batch)
+}
+
 /// `ak.self.signal.command.send.v1`.
 ///
 /// The body is a batch of `1..=64` `ak.schema.signal_envelope.v1` [`SignalEnvelope`] items.
@@ -78,46 +112,16 @@ pub(super) async fn submit_signal(
     let body_bytes = req
         .payload_with_max_size(MAX_SIGNAL_BATCH_BYTES)
         .await
-        .map_err(|error| {
-            AppError::json_invalid(format!(
-                "signal batch body exceeds 1 MiB or could not be read: {error}"
-            ))
-        })?;
-    let batch: SignalBatchSubmitRequestBody =
-        serde_json::from_slice(body_bytes).map_err(|error| {
-            AppError::json_invalid(format!(
-                "signal batch does not match ak.self.signal.command.send.v1: {error}"
-            ))
-        })?;
-    if batch.signals.is_empty() || batch.signals.len() > MAX_SIGNAL_BATCH_ITEMS {
-        return Err(signal_invalid(format!(
-            "signal batch must contain 1..={MAX_SIGNAL_BATCH_ITEMS} envelopes"
-        )));
-    }
+        .map_err(|error| crate::app_error!(PayloadTooLarge, error.to_string()))?;
+    let batch = parse_signal_batch(body_bytes)?;
 
     let sender_actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
     let mut outcomes = Vec::with_capacity(batch.signals.len());
     for envelope in &batch.signals {
-        let serialized_len = serde_json::to_vec(envelope)
-            .map(|bytes| bytes.len())
-            .map_err(|error| signal_invalid(format!("signal envelope serialization: {error}")))?;
         let digest = envelope
             .envelope_digest()
             .map_err(|error| signal_invalid(format!("signal envelope digest: {error}")))?;
-        if serialized_len > MAX_SIGNAL_ENVELOPE_BYTES {
-            let err = signal_invalid(format!(
-                "signal envelope exceeds {MAX_SIGNAL_ENVELOPE_BYTES} bytes"
-            ));
-            outcomes.push(SignalBatchItemOutcome::Rejected {
-                accepted: false,
-                scope_ref: envelope.scope_ref.clone(),
-                envelope_digest: digest,
-                error_code: err.code.as_str().to_owned(),
-                reason_code: err.reason_code.as_deref().map(str::to_owned),
-            });
-            continue;
-        }
         let item_result = async {
             admit_signal(state, &session, envelope).await?;
             let scope_authority =
@@ -130,7 +134,6 @@ pub(super) async fn submit_signal(
                 accepted: accepted.accepted,
                 scope_ref: accepted.scope_ref,
                 envelope_digest: accepted.envelope_digest,
-                dispatched_recipient_count: accepted.dispatched_recipient_count,
             }),
             Err(err) => outcomes.push(SignalBatchItemOutcome::Rejected {
                 accepted: false,
@@ -143,7 +146,7 @@ pub(super) async fn submit_signal(
     }
 
     coland_http::result::json_ok(SignalBatchSubmitResponseBody {
-        results: outcomes,
+        outcomes,
         server_received_at: arkret_canonical::Timestamp::now(),
     })
 }
@@ -228,15 +231,7 @@ async fn publish_admitted_signal(
             tracing::error!(%error, "failed to append signal to the live relay");
             signal_rail_unavailable("append the signal to the live relay")
         })?;
-    let mut dispatched_recipient_count = None;
     if appended {
-        dispatched_recipient_count = Some(
-            scope_authority
-                .recipient_actors
-                .iter()
-                .filter(|actor| *actor != sender_actor)
-                .count() as u64,
-        );
         let _ = state.publish_event_notification(EventNotification::signal(
             relay_key.to_owned(),
             envelope.signal_class,
@@ -255,7 +250,6 @@ async fn publish_admitted_signal(
         scope_ref: envelope.scope_ref.clone(),
         envelope_digest: arkret_wire::Hash::new(envelope_digest)
             .map_err(|error| signal_invalid(format!("signal envelope digest: {error}")))?,
-        dispatched_recipient_count,
         server_received_at: Some(arkret_canonical::Timestamp::now()),
     })
 }
@@ -996,10 +990,10 @@ fn validate_signal_outer<'a>(
         ));
     }
     if !envelope
-            .proof
-            .signature
-            .as_deref()
-            .is_some_and(arkret_wire::is_raw_ed25519_signature)
+        .proof
+        .signature
+        .as_deref()
+        .is_some_and(arkret_wire::is_raw_ed25519_signature)
     {
         return Err(signal_proof_invalid("invalid Ed25519 signature encoding"));
     }
@@ -1825,6 +1819,33 @@ mod tests {
     use salvo::http::StatusCode;
 
     use super::*;
+
+    #[test]
+    fn preflight_rejects_malformed_or_oversized_batches_before_dispatch() {
+        for (input, status) in [
+            (b"{".as_slice(), 400),
+            (br#"{"signals":[]}"#, 422),
+            (br#"{"signals":[{}]}"#, 422),
+        ] {
+            assert_eq!(
+                parse_signal_batch(input)
+                    .unwrap_err()
+                    .http_status()
+                    .as_u16(),
+                status
+            );
+        }
+        let bytes =
+            serde_json::to_vec(&serde_json::json!({"signals":[{"ciphertext":"x".repeat(65_537)}]}))
+                .unwrap();
+        assert_eq!(
+            parse_signal_batch(&bytes)
+                .unwrap_err()
+                .http_status()
+                .as_u16(),
+            413
+        );
+    }
 
     #[test]
     fn agent_signal_key_comes_from_runtime_authorization_independently_of_session_key() {

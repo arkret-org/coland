@@ -3006,9 +3006,9 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
     for w in welcomes {
         let source = w.claim_source.as_ref().unwrap();
         assert!(facts.records.iter().any(|record| matches!(record,
-            arkret_models_kernel::mls_roster_authority::MlsRosterRecord::Add {commit_event_ref, claim_attestation, claim_issuer_resolution, ..}
+            arkret_models_kernel::mls_roster_authority::MlsRosterRecord::Add {commit_event_ref, claim_attestation, claim_issuer_resolution_digest, ..}
             if commit_event_ref == &commit.authority_commit.event.event_id && claim_attestation == &source.claim_attestation
-                && claim_issuer_resolution == &source.claim_issuer_resolution)));
+                && claim_issuer_resolution_digest == &arkret_models_kernel::mls_roster_authority::resolution_digest(&source.claim_issuer_resolution).unwrap())));
     }
     assert_eq!(installed_add_claim_count(&pool).await, 2);
     assert_eq!(

@@ -2828,10 +2828,7 @@ pub(crate) async fn check_agent_endpoint_current_in_connection(
     .map_err(PersistenceError::database)?;
     let mut active = Vec::new();
     for row in rows {
-        let entries = row
-            .value
-            .get("authorizations")
-            .and_then(Value::as_array)
+        let entries = arkret_models_identity::agent_key_witnesses(&row.value)
             .ok_or_else(|| {
                 PersistenceError::Internal(
                     "stored Agent key current result has no authorizations".to_owned(),

@@ -70,14 +70,22 @@ pub fn call_request(
     peer: ActorId,
 ) -> CallInvitationAdmissionRequestBody {
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let mut envelope:arkret_wire::SignalEnvelope=serde_json::from_value(serde_json::json!({
-        "scope_ref":arkret_wire::ScopeRef::Realm{realm_id:f.unit.transactions[0].event.require_realm_id().expect("Realm fixture").clone()},
-        "sender_actor_id":peer,"sender_device_id":f.history.founding_device_id,
-        "authority_commit_id":f.unit.transactions[2].commit.commit_id,
-        "signal_class":"setup","sent_at":arkret_canonical::format_timestamp_canonical(at),"expires_at":arkret_canonical::format_timestamp_canonical(at+jiff::SignedDuration::from_secs(120)),
-        "encrypted_payload":{"encryption_profile":arkret_wire::SIGNAL_AEAD_SCHEME,"key_ref":{"group_state_ref":f.unit.transactions[1].event.event_id},"purpose":arkret_wire::SIGNAL_AEAD_PURPOSE,"aead_profile":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519","epoch":"1","nonce":"AAAAAAAAAAAAAAAA","ciphertext":"Q2lwaGVydGV4dFBsYWNlaG9sZGVy"},
-        "proof":{"verification_method":f.history.device_verification_method}
-    })).unwrap();
+    let mut envelope = arkret_wire::SignalEnvelope {
+        scope_ref: arkret_wire::ScopeRef::Realm { realm_id: f.unit.transactions[0].event.require_realm_id().expect("Realm fixture").clone() },
+        sender_actor_id: peer.clone(),
+        sender_device_id: Some(f.history.founding_device_id.clone()),
+        authority_commit_id: f.unit.transactions[2].commit.commit_id.clone(),
+        signal_class: arkret_wire::SignalClass::Setup,
+        sent_at: at,
+        expires_at: at + jiff::SignedDuration::from_secs(120),
+        encrypted_payload: serde_json::from_value(serde_json::json!({"encryption_profile":arkret_wire::SIGNAL_AEAD_SCHEME,"key_ref":{"group_state_ref":f.unit.transactions[1].event.event_id},"purpose":arkret_wire::SIGNAL_AEAD_PURPOSE,"aead_profile":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519","epoch":"1","nonce":"AAAAAAAAAAAAAAAA","ciphertext":"Q2lwaGVydGV4dFBsYWNlaG9sZGVy"})).unwrap(),
+        proof: arkret_wire::SignalProof {
+            verification_method: f.history.device_verification_method.clone(),
+            domain: None,
+            audience: None,
+            signature: None,
+        },
+    };
     use ed25519_dalek::Signer as _;
     let signer = SigningKey::from_bytes(&f.history.founding_device_signing_seed);
     envelope.proof.signature = Some(arkret_canonical::base64url_encode(

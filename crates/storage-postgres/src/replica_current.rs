@@ -1663,29 +1663,16 @@ pub(crate) async fn advance_in_connection(
                 value: Value,
             }
             let current = diesel::sql_query("SELECT value FROM moderation_state_current_states WHERE realm_id=$1 AND target_ref=$2 FOR UPDATE").bind::<Text, _>(event_realm_id.as_str()).bind::<Text, _>(&target).get_result::<StateRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-            let mut assertions = current
-                .map(|row| {
-                    row.value
-                        .get("assertions")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .ok_or_else(|| malformed("moderation assertions are malformed"))
-                })
-                .transpose()?
-                .unwrap_or_default();
-            assertions.push(serde_json::json!({"tag_id": crate::moderation_state_current_states::assertion_tag(&event.event_id), "value":body}));
-            assertions.sort_by(|left, right| {
-                left.get("tag_id")
-                    .and_then(Value::as_str)
-                    .cmp(&right.get("tag_id").and_then(Value::as_str))
-            });
+            let state:arkret_models_applet::exact_current_state::ModerationStateValue=current.map(|r|serde_json::from_value(r.value)).transpose().map_err(PersistenceError::database)?.unwrap_or_default();
+            let assertion=serde_json::from_value(body).map_err(PersistenceError::database)?;
+            let next=state.apply(&event.event_id,&assertion,commit.committed_at).map_err(PersistenceError::wire_validation)?;
             upsert_keyed(
                 conn,
                 &event_realm_id,
                 "moderation_state_current_states",
                 Some(("target_ref", &target)),
                 &row,
-                &serde_json::json!({"assertions":assertions}),
+                &serde_json::json!(next),
             )
             .await?;
         }
@@ -1905,9 +1892,7 @@ pub(crate) async fn advance_in_connection(
                 serde_json::from_value(payload()?)
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             let message_id = payload.message_id.clone();
-            let value = crate::object_redaction_current_states::message_redaction_current_value(
-                event, payload,
-            )?;
+            let value = crate::object_redaction_current_states::message_redaction_current_value(conn,&event_realm_id,event,payload).await?;
             upsert_keyed(
                 conn,
                 &event_realm_id,

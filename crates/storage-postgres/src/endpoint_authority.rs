@@ -158,19 +158,7 @@ mod tests {
         cert.authority_proof.signatures = vec![
             sign_endpoint_input(&generation_certificate_input(cert).unwrap(), &[70; 32]).unwrap(),
         ];
-        recovered.device_signature = serde_json::from_value(
-            serde_json::to_value(
-                sign_endpoint_input(
-                    &recovered
-                        .device_possession_signature_input(&fixture.account)
-                        .unwrap(),
-                    &[83; 32],
-                )
-                .unwrap(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        recovered.device_signature = None;
         let recovery = signed(&recovered);
         authorize_device(&mut conn, &recovery, third, None)
             .await
@@ -367,8 +355,7 @@ mod tests {
         final_payload.authorized_device_generation = 2;
         final_payload.not_before = later;
         final_payload.expires_at = Some(cert.expires_at);
-        final_payload.device_signature =
-            serde_json::from_value(serde_json::to_value(pop).unwrap()).unwrap();
+        final_payload.device_signature = None;
         final_payload.endpoint_capability_certificate = Some(cert);
         final_payload.pairing_proof_context = None;
         final_payload.pairing_challenge_transcript_digest = None;
@@ -1778,9 +1765,8 @@ pub(crate) async fn require_revoke_devices(
     target: &DeviceId,
     at: Timestamp,
 ) -> PersistenceResult<()> {
-    let denied = || {
-        PersistenceError::Conflict("capability_denied: unauthorized revoke device pair".into())
-    };
+    let denied =
+        || PersistenceError::Conflict("capability_denied: unauthorized revoke device pair".into());
     let (_, ledger) = snapshot(conn, account, at, true)
         .await?
         .ok_or_else(denied)?;

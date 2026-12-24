@@ -155,8 +155,6 @@ fn device_authorization_invalid(message: impl Into<String>) -> EventValidationEr
 #[cfg(test)]
 mod realm_device_enrollment_isolation_tests {
     use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
-    use arkret_models_kernel::events_payloads::signature::SignatureMaterial;
-    use ed25519_dalek::{Signer as _, SigningKey};
 
     use super::*;
 
@@ -167,8 +165,10 @@ mod realm_device_enrollment_isolation_tests {
         ));
         // Start with a valid Account possession proof. A Bot has no independent
         // signing principal and cannot borrow this Account's enrollment.
-        let mut payload: DeviceAuthorizePayload = serde_json::from_value(
-            arkret_schema_conformance::registration_authorization_example().unwrap(),
+        let payload: DeviceAuthorizePayload = serde_json::from_value(
+            arkret_schema_conformance::spec_json_artifact("fixtures/pcr-genesis-fixture.json")
+                .unwrap()["founding_authorize"]["payload"]
+                .clone(),
         )
         .unwrap();
         let account = &payload
@@ -176,14 +176,6 @@ mod realm_device_enrollment_isolation_tests {
             .as_ref()
             .unwrap()
             .account_id;
-        let input = payload.device_possession_signature_input(account).unwrap();
-        let key = SigningKey::from_bytes(&[2; 32]);
-        payload.device_signature = SignatureMaterial::NonEmptyString(
-            arkret_wire::NonEmptyString::new(arkret_canonical::base64url_encode(
-                key.sign(&input).to_bytes(),
-            ))
-            .unwrap(),
-        );
         arkret_signatures::verify_device_authorize_possession(&payload, account).unwrap();
         let (actor, scope) = if as_account {
             (

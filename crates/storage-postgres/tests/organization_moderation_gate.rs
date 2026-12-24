@@ -77,7 +77,8 @@ fn batch(
         realm_organization_proof: Some(proof),
         event_approvals: None,
         mimi_mapping: None,
-        applet_authoring_preview: None,
+        applet_revoke: None,
+            applet_authoring_preview: None,
         agent_membership_cascade: None,
     }
 }

@@ -158,14 +158,18 @@ fn replay_hydration_record_with_commit(
     record: CanonicalEventRecord,
     hydration_hlc: &coland_domain::hlc::ServerHlc,
     projection_name: &str,
-    committed_ref: Option<arkret_wire::CommittedEventRef>,
+    committed_ref: Option<(
+        arkret_wire::CommittedEventRef,
+        Option<arkret_canonical::Timestamp>,
+    )>,
 ) -> coland_storage::PersistenceResult<()> {
     let mut operation =
         operation_from_hydration_record(projection_adapter, &record, projection_name)?;
-    if let Some(reference) = committed_ref {
+    if let Some((reference, clock)) = committed_ref {
         operation = operation
             .with_committed_ref(reference)
             .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))?;
+        operation.context.committed_at = clock;
     }
     let effect = proj.apply(&operation, hydration_hlc);
     if let coland_domain::reducer::ProjectionEffect::Rejected { reason } = effect {
@@ -1326,12 +1330,18 @@ pub async fn hydrate_projections_from_persistence(
                     | arkret_wire::EventKind::MessageCreate
                     | arkret_wire::EventKind::ModerationDecision
                     | arkret_wire::EventKind::ModerationDecisionLift
+                    | arkret_wire::EventKind::ModerationReviewResolve
             )
         })
         .collect::<Vec<_>>();
-    let (poll_events, replay_events): (Vec<_>, Vec<_>) =
+    let (ordered_events, replay_events): (Vec<_>, Vec<_>) =
         replay_events.into_iter().partition(|event| {
-            event.kind == arkret_wire::EventKind::MessageCreate.as_str()
+            matches!(
+                arkret_wire::EventKind::from_wire(&event.kind),
+                arkret_wire::EventKind::ModerationDecision
+                    | arkret_wire::EventKind::ModerationDecisionLift
+                    | arkret_wire::EventKind::ModerationReviewResolve
+            ) || event.kind == arkret_wire::EventKind::MessageCreate.as_str()
                 && matches!(
                     event
                         .envelope
@@ -1352,8 +1362,8 @@ pub async fn hydrate_projections_from_persistence(
     // Resolve the actual accepting Commit instead of assigning synthetic
     // coordinates to the Event snapshot's delivery order. Definitions and
     // response heads precede their dependents in this confirmed stream order.
-    let mut ordered_polls = BTreeMap::new();
-    for record in poll_events {
+    let mut by_commit = BTreeMap::new();
+    for record in ordered_events {
         let id = arkret_wire::EventId::new(record.event_id.clone())
             .map_err(coland_storage::PersistenceError::database)?;
         let accepted = persistence
@@ -1362,7 +1372,7 @@ pub async fn hydrate_projections_from_persistence(
             .await?
             .ok_or_else(|| {
                 coland_storage::PersistenceError::Internal(
-                    "poll hydration has no accepting Commit".to_owned(),
+                    "ordered event hydration has no accepting Commit".to_owned(),
                 )
             })?;
         if serde_json::to_value(&accepted.event)
@@ -1370,7 +1380,8 @@ pub async fn hydrate_projections_from_persistence(
             != record.envelope
         {
             return Err(coland_storage::PersistenceError::Internal(
-                "poll hydration canonical Event differs from its Commit binding".to_owned(),
+                "ordered event hydration canonical Event differs from its Commit binding"
+                    .to_owned(),
             ));
         }
         let reference = arkret_wire::CommittedEventRef {
@@ -1381,16 +1392,19 @@ pub async fn hydrate_projections_from_persistence(
         };
         let scope = arkret_canonical::canonical_json_bytes(&reference.stream_ref)
             .map_err(coland_storage::PersistenceError::database)?;
-        ordered_polls.insert((scope, reference.stream_position), (record, reference));
+        by_commit.insert(
+            (scope, reference.stream_position),
+            (record, reference, accepted.commit.committed_at),
+        );
     }
-    for (record, reference) in ordered_polls.into_values() {
+    for (record, reference, clock) in by_commit.into_values() {
         replay_hydration_record_with_commit(
             projection_adapter,
             proj,
             record,
             hydration_hlc,
-            "accepted-poll",
-            Some(reference),
+            "accepted-ordered-event",
+            Some((reference, Some(clock))),
         )?;
     }
     // Exact typed current remains the final object truth. Historical replay
@@ -1482,8 +1496,7 @@ pub async fn hydrate_projections_from_persistence(
     for record in hydration_replay_records(persistence).await? {
         if !matches!(
             arkret_wire::EventKind::from_wire(&record.kind),
-            arkret_wire::EventKind::RealmLifecycleSet
-                | arkret_wire::EventKind::RealmTombstone
+            arkret_wire::EventKind::RealmLifecycleSet | arkret_wire::EventKind::RealmTombstone
         ) {
             continue;
         }
@@ -1538,7 +1551,7 @@ pub async fn hydrate_projections_from_persistence(
             record,
             hydration_hlc,
             "accepted-realm-lifecycle",
-            Some(reference),
+            Some((reference, None)),
         )?;
     }
     Ok(())
@@ -1919,16 +1932,24 @@ pub async fn hydrate_realm_policy_event(
         return;
     };
     match &event.kind {
-        arkret_wire::EventKind::RealmSettingsUpdate=>{
-            let Ok(body)=event.typed_payload::<arkret_wire::event_spec::RealmSettingsUpdate>() else {return;};
-            let Ok(payload)=serde_json::to_value(&body.settings) else {return;};
-            let Some(history)=payload["history_access"].as_str() else {return;};
-            meta.history_access=history.to_owned();
-            meta.preview_policy_digest=canonical_value_digest(&payload["preview_policy"]);
-            meta.preview_policy=Some(payload["preview_policy"].clone());
-            meta.asset_privacy_policy_digest=canonical_value_digest(&payload["asset_privacy_policy"]);
-            meta.asset_privacy_policy=Some(payload["asset_privacy_policy"].clone());
-            meta.plaintext_visible_service_grants=body.settings.plaintext_visible_services;
+        arkret_wire::EventKind::RealmSettingsUpdate => {
+            let Ok(body) = event.typed_payload::<arkret_wire::event_spec::RealmSettingsUpdate>()
+            else {
+                return;
+            };
+            let Ok(payload) = serde_json::to_value(&body.settings) else {
+                return;
+            };
+            let Some(history) = payload["history_access"].as_str() else {
+                return;
+            };
+            meta.history_access = history.to_owned();
+            meta.preview_policy_digest = canonical_value_digest(&payload["preview_policy"]);
+            meta.preview_policy = Some(payload["preview_policy"].clone());
+            meta.asset_privacy_policy_digest =
+                canonical_value_digest(&payload["asset_privacy_policy"]);
+            meta.asset_privacy_policy = Some(payload["asset_privacy_policy"].clone());
+            meta.plaintext_visible_service_grants = body.settings.plaintext_visible_services;
             meta.plaintext_visible_services.clear();
             meta.plaintext_visible_service_classes.clear();
             for (service, classes) in

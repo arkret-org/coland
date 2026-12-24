@@ -2,15 +2,15 @@ use super::*;
 
 #[async_trait]
 impl ActorControlPort for PgAuthorityCommitStore {
-    async fn applet_managed_membership_events(
+    async fn applet_revoke_inventory(
         &self,
-        realm: &arkret_wire::RealmId,
-        applet: &arkret_wire::AppletId,
+        selector: &coland_storage::AppletWidgetInstallSelector,
         service: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<arkret_wire::CommittedEventFullView>> {
+        mode: arkret_wire::AppletRevokeMode,
+    ) -> PersistenceResult<coland_storage::AppletRevokeInventory> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            crate::realm_actor_creation::joined_memberships(conn, realm, applet, service).await
+            crate::realm_actor_creation::revoke_inventory(conn, selector, service, mode).await
         })
         .await
         .map_err(PgTransactionError::into_persistence)

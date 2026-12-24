@@ -558,7 +558,7 @@ async fn require_applet_producer_inner(
                 .is_some_and(|value| !value.is_null())
             || !matches!(
                 install.value.get("status").and_then(Value::as_str),
-                Some("installed" | "partially_installed")
+                Some("installed")
             )
         {
             return Err(PersistenceError::Conflict(

@@ -339,7 +339,7 @@ pub(crate) async fn resolve(
         JOIN realm_authorities g ON g.realm_id=r.realm_id
         WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND i.effective_scope_key=$4
         AND e.envelope->'scope_ref'=$5 AND g.service_id=$6
-        AND i.record->>'status' IN ('installed','partially_installed') AND i.record->>'revoked_at' IS NULL
+        AND i.record->>'status' = 'installed' AND i.record->>'revoked_at' IS NULL
         AND m.record->>'globally_fenced_at' IS NULL
         AND i.record#>>'{package,registration_epoch}'=r.value->>'registration_epoch'
         AND i.record#>>'{package,webhook_signature_policy,key_ref}'=$7

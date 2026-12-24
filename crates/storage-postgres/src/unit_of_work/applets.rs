@@ -72,7 +72,7 @@ pub(super) async fn ensure_applet_admission_in_transaction(
             .is_some_and(|value| !value.is_null())
         || !matches!(
             install.get("status").and_then(serde_json::Value::as_str),
-            Some("installed" | "partially_installed")
+            Some("installed")
         )
     {
         return Err(fail());
@@ -261,5 +261,188 @@ pub(crate) async fn commit_applet_record(
         }
     }
 
+    Ok(())
+}
+
+/// Revalidate the frozen Realm cut plus private manager and token inventories.
+/// The Realm head CAS covers all public grant and membership revisions.
+pub(super) async fn prepare_revoke(
+    conn: &mut AsyncPgConnection,
+    unit: &coland_storage::AppletRevokeCommit,
+    events: &[EventCommitRequest],
+) -> Result<(), PgTransactionError> {
+    use arkret_wire::AppletRevokeMode::*;
+    let plan = &unit.plan;
+    let realm = plan
+        .effective_scope
+        .require_realm_id()
+        .map_err(PersistenceError::wire_validation)?;
+    let stale = || conflict("failed_precondition: Applet revoke cut changed");
+    let authority = crate::authority_commit::locked_authority(conn, realm)
+        .await?
+        .ok_or_else(stale)?;
+    if unit.expected["target_station_id"] != serde_json::json!(authority.service_id)
+        || (unit.expected["status"] != "installed"
+            && !(plan.revoke_mode == RevokeWidgetOnly && unit.expected["status"] == "revoked"))
+        || unit.head.stream_ref
+            != (arkret_wire::StreamRef::Realm {
+                realm_id: realm.clone(),
+            })
+        || crate::applet_admission::stream_head_for(conn, &unit.head.stream_ref)
+            .await?
+            .as_ref()
+            != Some(&unit.head)
+        || unit.approvals.len() != events.len()
+        || unit.budgets.len() != events.len()
+        || events.len() != plan.capability_revocations.len() + plan.membership_removals.len()
+        || (plan.revoke_mode == RevokeWidgetOnly && !events.is_empty())
+        || (plan.revoke_mode == RevokeRuntimeOnly && !plan.widget_token_refs.is_empty())
+    {
+        return Err(stale().into());
+    }
+    let (_, current) = crate::applet_current_states::lock_installation_records(
+        conn,
+        &plan.applet_id,
+        &plan.service_id,
+        &plan.effective_scope,
+        &authority.service_id,
+    )
+    .await?;
+    if current.as_ref() != Some(&unit.expected) {
+        return Err(stale().into());
+    }
+    let now = arkret_canonical::Timestamp::now();
+    let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(
+        conn,
+        realm,
+        &unit.idempotency.authenticated_actor,
+    )
+    .await?;
+    cut.require_open_business_mutation()?;
+    if !cut.actor_is_root_controller()
+        && !cut.grants_cover_any(&[arkret_wire::CapabilityActionId::REALM_ADMIN], now)
+    {
+        return Err(conflict("capability_denied: Applet revoke requires Realm admin").into());
+    }
+    let selector = coland_storage::AppletWidgetInstallSelector {
+        applet_id: plan.applet_id.clone(),
+        effective_scope: plan.effective_scope.clone(),
+        registration_event_ref: serde_json::from_value(
+            unit.expected["install_response"]["registration_event_id"].clone(),
+        )
+        .map_err(PersistenceError::database)?,
+        registration_epoch: plan.registration_epoch.clone(),
+    };
+    let inventory = crate::realm_actor_creation::revoke_inventory(
+        conn,
+        &selector,
+        &plan.service_id,
+        plan.revoke_mode,
+    )
+    .await?;
+    if inventory
+        .revisions
+        .iter()
+        .map(|(id, revision)| (id, revision))
+        .ne(plan
+            .capability_revocations
+            .iter()
+            .map(|intent| (&intent.grant_id, &intent.expected_commit_id)))
+        || inventory.widget_tokens != plan.widget_token_refs
+    {
+        return Err(stale().into());
+    }
+    if plan.revoke_mode != RevokeWidgetOnly {
+        let current = inventory.members;
+        let mut members = Vec::new();
+        for pair in current {
+            if pair.event.applet_id.as_ref() != Some(&plan.applet_id)
+                || pair.event.scope_ref != plan.effective_scope
+            {
+                continue;
+            }
+            members.push(if pair.event.kind == arkret_wire::EventKind::InviteAccept {
+                pair.event.actor_id
+            } else {
+                serde_json::from_value(
+                    pair.event
+                        .payload
+                        .get("member_actor_id")
+                        .ok_or_else(stale)?
+                        .clone(),
+                )
+                .map_err(PersistenceError::database)?
+            });
+        }
+        members.sort();
+        if members
+            .iter()
+            .ne(plan.membership_removals.iter().map(|x| &x.member_id))
+        {
+            return Err(stale().into());
+        }
+    }
+    if plan.revoke_mode != RevokeRuntimeOnly {
+        for token in &plan.widget_token_refs {
+            crate::applet_widget_tokens::invalidate(conn, &selector, token, now).await?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn finish_revoke(
+    conn: &mut AsyncPgConnection,
+    unit: &coland_storage::AppletRevokeCommit,
+) -> Result<(), PgTransactionError> {
+    use arkret_wire::AppletRevokeMode::*;
+    let plan = &unit.plan;
+    let mut record = unit.expected.clone();
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    if plan.revoke_mode != RevokeWidgetOnly {
+        record["status"] = serde_json::json!("revoked");
+        record["revoked_at"] = serde_json::json!(now);
+    }
+    if plan.revoke_mode != RevokeRuntimeOnly {
+        record["widget_fenced"] = serde_json::json!(true);
+    }
+    let key = coland_storage::applet_effective_scope_key(&plan.effective_scope)?;
+    let changed = sql_query("UPDATE applet_installations SET record=$4,updated_at=NOW() WHERE applet_id=$1 AND service_id=$2 AND effective_scope_key=$3 AND record=$5")
+        .bind::<Text,_>(plan.applet_id.as_str()).bind::<Text,_>(plan.service_id.as_str()).bind::<Text,_>(key)
+        .bind::<Jsonb,_>(&record).bind::<Jsonb,_>(&unit.expected).execute(&mut *conn).await?;
+    if changed != 1 {
+        return Err(conflict("failed_precondition: Applet revoke lost installation CAS").into());
+    }
+    if plan.revoke_mode != RevokeWidgetOnly {
+        // Membership loss already advances the Realm group in the member
+        // reducer. Also fence current managed leaves in subordinate groups
+        // and leaves retained by a member with independent residency.
+        let realm = plan
+            .effective_scope
+            .require_realm_id()
+            .map_err(PersistenceError::wire_validation)?;
+        let leaving: Vec<_> = plan
+            .membership_removals
+            .iter()
+            .map(|member| &member.member_id)
+            .collect();
+        sql_query("WITH removed AS (
+            UPDATE mls_endpoint_current_bindings b SET binding=NULL
+            FROM realm_actor_current_states a, mls_group_current_states g
+            WHERE a.realm_id=$1 AND a.selector->>'kind'='realm_actor_state'
+              AND a.value->>'applet_id'=$2 AND a.value->>'service_id'=$3
+              AND b.actor_id=a.actor_id AND b.scope_key=g.scope_key AND g.realm_id=a.realm_id
+              AND b.epoch=(g.value->>'epoch')::bigint AND b.binding IS NOT NULL
+            RETURNING b.scope_key,b.actor_id)
+            UPDATE mls_group_current_states g SET value=jsonb_set(g.value,'{current_key_access_revision}',
+                to_jsonb((((g.value->>'current_key_access_revision')::numeric+1)::text)))
+            WHERE g.scope_key IN (SELECT scope_key FROM removed WHERE g.value#>>'{effective_scope,kind}'<>'realm'
+                OR NOT ($4 @> jsonb_build_array(actor_id)))")
+            .bind::<Text,_>(realm.as_str()).bind::<Text,_>(plan.applet_id.as_str())
+            .bind::<Text,_>(plan.service_id.as_str()).bind::<Jsonb,_>(serde_json::json!(leaving)).execute(&mut *conn).await?;
+        sql_query("UPDATE applet_managed_identities SET record=jsonb_set(record,'{globally_fenced_at}',$2,true) WHERE applet_id=$1 AND target_station_id=$3 AND NOT EXISTS(SELECT 1 FROM applet_installations WHERE applet_id=$1 AND record->>'status'='installed' AND record->>'revoked_at' IS NULL)")
+        .bind::<Text,_>(plan.applet_id.as_str()).bind::<Jsonb,_>(serde_json::json!(now))
+        .bind::<Text,_>(record["target_station_id"].as_str().ok_or_else(||conflict("Applet target absent"))?).execute(&mut *conn).await?;
+    }
+    crate::idempotency::record_exact_idempotency_in_connection(conn, &unit.idempotency).await?;
     Ok(())
 }

@@ -3,7 +3,6 @@
 
 use arkret_event_draft::EventPayloadExt;
 use arkret_models_collaboration::events_payloads::ProfileRealmOverridePayload;
-use arkret_models_kernel::exact_current_state::CanonicalEventDot;
 use coland_storage::{ConflictCode, PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel_async::AsyncPgConnection;
@@ -96,101 +95,15 @@ async fn require_profile_owner(
     Ok(())
 }
 
-// Serialized assertion sets are dot-ordered. Only the accepted originals
-// establish the order in which overlapping display patches must be applied.
-async fn override_commit_order(
-    conn: &mut AsyncPgConnection,
-    realm: &arkret_wire::RealmId,
-    assertions: &[Value],
-) -> PersistenceResult<Vec<Value>> {
-    if assertions.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows = diesel::sql_query(
-        "SELECT a.item AS payload FROM jsonb_array_elements($1) a(item)
-         JOIN canonical_events e ON e.envelope->>'event_id' || ':0' = a.item->>'tag_id'
-            AND e.kind='ak.actor_profile.realm_override' AND e.state='committed'
-            AND e.envelope->'payload'=a.item->'value'
-         JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=$2
-            AND c.stream_ref->>'kind'='realm'
-         ORDER BY c.stream_position",
-    )
-    .bind::<Jsonb, _>(json!(assertions))
-    .bind::<Text, _>(realm.as_str())
-    .load::<crate::JsonPayloadRow>(&mut *conn)
-    .await
-    .map_err(PersistenceError::database)?;
-    if rows.len() != assertions.len() {
-        return Err(PersistenceError::Conflict(
-            "revision_unavailable: incomplete profile override commit history".into(),
-        ));
-    }
-    Ok(rows.into_iter().map(|row| row.payload).collect())
-}
-
-/// Fold override assertions in accepted commit order from `{}` and compute the
-/// display state. Revision checks use the locked row.
-fn fold_override_display_state(assertions: &[Value]) -> PersistenceResult<Value> {
-    let mut folded = json!({});
-    for entry in assertions {
-        let patch_value = entry
-            .get("value")
-            .and_then(|value| value.get("patch"))
-            .ok_or_else(|| {
-                PersistenceError::Internal(
-                    "stored actor_profile_realm_override assertion lacks patch".to_owned(),
-                )
-            })?;
-        let patch: arkret_wire::Patch =
-            serde_json::from_value(patch_value.clone()).map_err(PersistenceError::database)?;
-        folded = patch.apply(&folded).map_err(PersistenceError::database)?;
-    }
-    Ok(folded)
-}
-
 pub(crate) fn validate_profile_realm_override_value(
     value: &Value,
-    expected_realm_id: &arkret_wire::RealmId,
-    expected_profile_id: &arkret_wire::ActorProfileId,
+    _realm: &arkret_wire::RealmId,
+    _profile: &arkret_wire::ActorProfileId,
 ) -> PersistenceResult<()> {
-    let assertions = value
-        .get("assertions")
-        .and_then(Value::as_array)
-        .ok_or_else(|| schema_violation("actor_profile_realm_override value lacks assertions"))?;
-    let mut previous = None;
-    for entry in assertions {
-        let obj = entry.as_object().ok_or_else(|| {
-            schema_violation("actor_profile_realm_override entry is not an object")
-        })?;
-        if obj.len() != 2 || !obj.contains_key("tag_id") || !obj.contains_key("value") {
-            return Err(schema_violation(
-                "actor_profile_realm_override entry has unexpected fields",
-            ));
-        }
-        let tag_id = obj["tag_id"].as_str().ok_or_else(|| {
-            schema_violation("actor_profile_realm_override tag_id is not a string")
-        })?;
-        let dot: CanonicalEventDot =
-            serde_json::from_value(json!(tag_id)).map_err(schema_violation)?;
-        if dot.write_index() != 0
-            || dot.to_string() != tag_id
-            || previous.as_ref().is_some_and(|prev| prev >= &dot)
-        {
-            return Err(schema_violation(
-                "profile override requires strictly ordered canonical Event dots",
-            ));
-        }
-        previous = Some(dot);
-        let payload: ProfileRealmOverridePayload =
-            serde_json::from_value(obj["value"].clone()).map_err(schema_violation)?;
-        if payload.actor_profile_id != *expected_profile_id {
-            return Err(schema_violation(
-                "actor_profile_realm_override assertion actor_profile_id mismatches selector",
-            ));
-        }
-        validate_override_payload(&payload, expected_realm_id)?;
-    }
-    Ok(())
+    serde_json::from_value::<arkret_models_identity::ActorProfileRealmOverrideValue>(value.clone())
+        .map_err(schema_violation)?
+        .validate()
+        .map_err(schema_violation)
 }
 
 pub(crate) async fn upsert_actor_profile_realm_override_in_connection(
@@ -294,52 +207,16 @@ async fn commit_profile_realm_override_inner(
     .optional()
     .map_err(PersistenceError::database)?;
 
-    if enforce_authority && payload.expected_commit_id.as_ref().map(|id|id.as_str())
-        != existing.as_ref().map(|row|row.current_commit_id.as_str())
+    if enforce_authority
+        && payload.expected_commit_id.as_ref().map(|id| id.as_str())
+            != existing.as_ref().map(|row| row.current_commit_id.as_str())
     {
         return Err(PersistenceError::Conflict(
             "cas_conflict: profile override revision changed".into(),
         ));
     }
-    let mut assertions = match existing {
-        Some(row) => row
-            .value
-            .get("assertions")
-            .and_then(Value::as_array)
-            .cloned()
-            .ok_or_else(|| {
-                PersistenceError::Internal(
-                    "stored actor_profile_realm_override value lacks assertions".to_owned(),
-                )
-            })?,
-        None => Vec::new(),
-    };
-
-    let tag_id = format!("{}:0", event.event_id.as_str());
-    if assertions
-        .iter()
-        .any(|entry| entry.get("tag_id").and_then(Value::as_str) == Some(tag_id.as_str()))
-    {
-        return Ok(());
-    }
-
-    if enforce_authority {
-        let ordered = override_commit_order(conn, &event_realm_id, &assertions).await?;
-        let folded_before = fold_override_display_state(&ordered)?;
-        payload
-            .patch
-            .apply(&folded_before)
-            .map_err(schema_violation)?;
-    }
-
-    let payload_value = serde_json::to_value(&payload).map_err(PersistenceError::database)?;
-    assertions.push(json!({
-        "tag_id": tag_id,
-        "value": payload_value,
-    }));
-    // This family has one write per Event (index 0).
-    assertions.sort_by(|a, b| a["tag_id"].as_str().cmp(&b["tag_id"].as_str()));
-    let value = json!({ "assertions": assertions });
+    let previous = existing.map_or_else(|| json!({}), |row| row.value);
+    let value = payload.patch.apply(&previous).map_err(schema_violation)?;
     validate_profile_realm_override_value(&value, &event_realm_id, &payload.actor_profile_id)?;
 
     upsert_actor_profile_realm_override_in_connection(
@@ -404,44 +281,16 @@ mod review_guard_tests {
             .await
             .is_err()
         );
-        let mut assertions = Vec::new();
-        for (i, name) in [(1, "last"), (2, "first")] {
-            let event =
-                arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [i; 32]);
-            let value = json!({"actor_profile_id":profile,"patch":{"display_name":name}});
-            assertions.push(json!({"tag_id":format!("{event}:0"),"value":value}));
-            diesel::sql_query("INSERT INTO canonical_events VALUES($1,'ak.actor_profile.realm_override','committed',$2)")
-                .bind::<BigInt,_>(i64::from(i)).bind::<Jsonb,_>(json!({"event_id":event,"payload":value})).execute(&mut *conn).await.unwrap();
-            diesel::sql_query(
-                "INSERT INTO stream_commits VALUES($1,$2,'{\"kind\":\"realm\"}',3-$1)",
-            )
-            .bind::<BigInt, _>(i64::from(i))
-            .bind::<Text, _>(realm.as_str())
-            .execute(&mut *conn)
-            .await
-            .unwrap();
+        let mut value = json!({});
+        for name in ["one", "two", "three", "four", "five"] {
+            let patch: arkret_wire::Patch =
+                serde_json::from_value(json!({"display_name":name})).unwrap();
+            value = patch.apply(&value).unwrap();
+            validate_profile_realm_override_value(&value, &realm, &profile).unwrap();
+            assert_eq!(value, json!({"display_name":name}));
         }
-        validate_profile_realm_override_value(&json!({"assertions":assertions}), &realm, &profile)
-            .unwrap();
-        let ordered = override_commit_order(&mut conn, &realm, &assertions)
-            .await
-            .unwrap();
-        assert_eq!(
-            fold_override_display_state(&ordered).unwrap(),
-            json!({"display_name":"last"})
-        );
-        assert!(
-            validate_profile_realm_override_value(&json!({"assertions":ordered}), &realm, &profile)
-                .is_err()
-        );
-        conn.batch_execute("DELETE FROM stream_commits")
-            .await
-            .unwrap();
-        assert!(
-            override_commit_order(&mut conn, &realm, &assertions)
-                .await
-                .is_err()
-        );
-        conn.batch_execute("DROP TABLE pg_temp.actor_profile_current_states, pg_temp.canonical_events, pg_temp.stream_commits").await.unwrap();
+        let clear: arkret_wire::Patch =
+            serde_json::from_value(json!({"display_name":{"$op":"unset"}})).unwrap();
+        assert_eq!(clear.apply(&value).unwrap(), json!({}));
     }
 }

@@ -11,73 +11,6 @@ struct AppletRegistrationRow {
     record: Value,
 }
 
-/// Recheck a durable uninstall member effect at the same accepting Realm cut.
-/// An administrator's unrelated membership Event keeps its ordinary authority.
-pub(crate) async fn require_revoke_member_current_in_connection(
-    conn: &mut diesel_async::AsyncPgConnection,
-    event: &arkret_wire::Event,
-) -> PersistenceResult<()> {
-    let Some(target) = event.payload.get("member_actor_id") else {
-        return Ok(());
-    };
-    let target: arkret_wire::ActorId = serde_json::from_value(target.clone())
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    if !matches!(target, arkret_wire::ActorId::Realm { .. }) {
-        return Ok(());
-    }
-    let matching = serde_json::json!({"revoke_execution":{"request":{
-        "membership_state_events":[{"event":{"event_id":event.event_id}}]
-    }}});
-    let rows = sql_query("SELECT record FROM applet_installations WHERE record @> $1")
-        .bind::<Jsonb, _>(&matching)
-        .load::<AppletRegistrationRow>(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)?;
-    for row in rows {
-        let request: arkret_models_applet::AppletRevokeRequestBody = serde_json::from_value(
-            row.record
-                .pointer("/revoke_execution/request")
-                .cloned()
-                .ok_or_else(|| {
-                    PersistenceError::SchemaViolation("Applet revoke request is absent".into())
-                })?,
-        )
-        .map_err(PersistenceError::database)?;
-        let original = request
-            .membership_state_events
-            .iter()
-            .find(|submission| submission.event.event_id == event.event_id)
-            .ok_or_else(|| {
-                PersistenceError::SchemaViolation("Applet revoke member original is absent".into())
-            })?;
-        if original.event != *event
-            || request
-                .effective_scope
-                .require_realm_id()
-                .map_err(coland_storage::PersistenceError::wire_validation)?
-                != &event
-                    .require_realm_id()
-                    .map_err(coland_storage::PersistenceError::wire_validation)?
-            || row.record.pointer("/package/service_id")
-                != Some(&serde_json::json!(request.service_id))
-        {
-            return Err(PersistenceError::SchemaViolation(
-                "Applet revoke member differs from its durable request".into(),
-            ));
-        }
-        let (manager, _) = crate::realm_actor_control::current_source(
-            conn,
-            &target,
-            serde_json::json!({"kind":"realm_actor_state","actor_id":target}),
-        )
-        .await?;
-        if manager.get("service_id") != Some(&serde_json::json!(request.service_id)) {
-            return Err(PersistenceError::Conflict(
-                "capability_denied: Applet revoke cannot remove a subject managed by another Service".into()));
-        }
-    }
-    Ok(())
-}
 #[derive(QueryableByName)]
 struct AppletTransactionReplayRow {
     #[diesel(sql_type = Text)]
@@ -521,21 +454,6 @@ impl AppletStore for PgAppletStore {
             let target=arkret_wire::DidCoreId::new(expected["target_station_id"].as_str().ok_or_else(||PersistenceError::SchemaViolation("Applet target Station is absent".into()))?.to_owned()).map_err(PersistenceError::database)?;
             let (_,current)=crate::applet_current_states::lock_installation_records(conn,&applet,&service,&scope,&target).await?;
             if current.as_ref()!=Some(expected){return Ok(false);}
-            if expected.get("revoke_execution")!=replacement.get("revoke_execution")
-                && expected.pointer("/revoke_execution/outcome/operation_id") != replacement.pointer("/revoke_execution/outcome/operation_id")
-                && let Some(plan)=replacement.pointer("/revoke_execution/revoke_plan") {
-                    let plan:arkret_models_applet::AppletRevokePlan=serde_json::from_value(plan.clone()).map_err(PersistenceError::database)?;
-                    if matches!(plan.revoke_mode,arkret_wire::AppletRevokeMode::RevokeAll|arkret_wire::AppletRevokeMode::RevokeWidgetOnly) {
-                        let install=coland_storage::AppletWidgetInstallSelector {
-                            applet_id:plan.applet_id,effective_scope:plan.effective_scope,registration_epoch:plan.registration_epoch,
-                            registration_event_ref:serde_json::from_value(expected.pointer("/install_response/registration_event_id").cloned().ok_or_else(||PersistenceError::SchemaViolation("Applet registration Event is absent".into()))?).map_err(PersistenceError::database)?
-                        };
-                        let inventory=crate::applet_widget_tokens::inventory(conn,&install,arkret_canonical::Timestamp::now()).await?;
-                        let actual=inventory.iter().map(|t|t.token_ref.as_str()).collect::<std::collections::BTreeSet<_>>();
-                        let planned=plan.widget_token_refs.iter().map(|t|t.as_str()).collect::<std::collections::BTreeSet<_>>();
-                        if actual!=planned {return Err(PersistenceError::Conflict("stale_state: widget inventory differs from the frozen revoke plan".into()).into());}
-                    }
-                }
             let updated=sql_query("UPDATE applet_installations SET record=$3,updated_at=NOW() WHERE applet_id=$1 AND effective_scope_key=$2 AND service_id=$4")
                 .bind::<Text,_>(applet_id).bind::<Text,_>(effective_scope_key).bind::<Jsonb,_>(&replacement).bind::<Text,_>(service_id)
                 .execute(conn).await.map_err(PersistenceError::database)?;
@@ -635,7 +553,7 @@ impl AppletStore for PgAppletStore {
                 "SELECT EXISTS (\
                      SELECT 1 FROM applet_installations \
                      WHERE applet_id = $1 AND record->>'revoked_at' IS NULL \
-                       AND record->>'status' IN ('installed', 'partially_installed')\
+                       AND record->>'status' = 'installed'\
                  ) AS present",
             )
             .bind::<Text, _>(applet_id)

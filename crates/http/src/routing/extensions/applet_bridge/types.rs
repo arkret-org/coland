@@ -59,7 +59,7 @@ pub struct AppletRecord {
     pub registration_event: Event,
     pub capability_grant_events: Vec<Event>,
     pub install_execution: Value,
-    pub revoke_execution: Option<Value>,
+    pub widget_fenced: bool,
     pub bots: Vec<BotActorRecord>,
     pub ghosts: Vec<GhostActorRecord>,
 }
@@ -94,7 +94,7 @@ pub(super) struct AppletInstallationRecord {
     pub capability_grant_events: Vec<Event>,
     pub install_execution: Value,
     #[serde(default)]
-    pub revoke_execution: Option<Value>,
+    pub widget_fenced: bool,
 }
 
 impl AppletRecord {
@@ -121,7 +121,7 @@ impl AppletRecord {
             registration_event: installation.registration_event,
             capability_grant_events: installation.capability_grant_events,
             install_execution: installation.install_execution,
-            revoke_execution: installation.revoke_execution,
+            widget_fenced: installation.widget_fenced,
             bots: Vec::new(),
             ghosts: Vec::new(),
         }
@@ -147,7 +147,7 @@ impl AppletRecord {
             registration_event: self.registration_event.clone(),
             capability_grant_events: self.capability_grant_events.clone(),
             install_execution: self.install_execution.clone(),
-            revoke_execution: self.revoke_execution.clone(),
+            widget_fenced: self.widget_fenced,
         }
     }
 }
@@ -260,7 +260,6 @@ impl AppletRecord {
     pub(crate) fn validate_stored_bindings(&self) -> Result<(), String> {
         let original_status = match self.install_response.effective_status {
             AppletInstallEffectiveStatus::Installed => "installed",
-            AppletInstallEffectiveStatus::PartiallyInstalled => "partially_installed",
         };
         if self.applet_id != self.package.applet_id
             || self.applet_id != self.identity.initial_package.applet_id
@@ -282,7 +281,6 @@ impl AppletRecord {
                 self.revoked_at.is_some(),
                 original_status,
             )
-            || (self.status == "revoking" && self.revoke_execution.is_none())
         {
             return Err(
                 "stored Applet record coordinate mirrors drift from the accepted package/outcome"
@@ -516,7 +514,7 @@ fn applet_lifecycle_mirrors_match(
     original_status: &str,
 ) -> bool {
     if has_revoked_at {
-        matches!(status, "revoking" | "revoked")
+        matches!(status, "revoked")
     } else {
         status == original_status
     }
@@ -698,17 +696,13 @@ mod tests {
 
     #[test]
     fn stored_applet_lifecycle_accepts_only_closed_durable_states() {
-        for original_status in ["installed", "partially_installed"] {
+        for original_status in ["installed"] {
             assert!(applet_lifecycle_mirrors_match(
                 original_status,
                 false,
                 original_status
             ));
-            assert!(applet_lifecycle_mirrors_match(
-                "revoking",
-                true,
-                original_status
-            ));
+
             assert!(applet_lifecycle_mirrors_match(
                 "revoked",
                 true,

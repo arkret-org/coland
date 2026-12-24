@@ -422,7 +422,8 @@ pub(super) async fn typed_recovery_session_state(
             .map(|value| TransactionId::new(value.clone()))
             .transpose()
             .map_err(|error| stored_recovery_type_error("transaction_id", error))?,
-        rejection_reason_code: None,
+        rejection_reason_code: (record.state == SessionState::Rejected)
+            .then_some(arkret_models_crypto::RecoverySessionRejectionReasonCode::ProofFailed),
         expires_at: record.expires_at,
         created_at: record.created_at,
         updated_at: record.updated_at,
@@ -885,8 +886,6 @@ pub(super) async fn load_owned_recovery_session(
     if record.principal_id.as_str() != principal
         || record.station_id.as_str() != session.audience
         || record.requesting_device_id != candidate_device_id
-        || record.session_grant_ref != grant_ref
-        || record.session_grant_cnf_jkt != grant_jkt
     {
         return Err(crate::app_error!(
             CapabilityDenied,
@@ -894,8 +893,10 @@ pub(super) async fn load_owned_recovery_session(
         )
         .with_reason_code("recovery_principal_isolation"));
     }
-    if matches!(record.state, SessionState::Pending | SessionState::Verified) {
-        validate_frozen_session_policy(state, &record, None).await?;
+    if record.session_grant_ref != grant_ref || record.session_grant_cnf_jkt != grant_jkt {
+        return Err(AppError::unauthenticated(
+            "recovery session grant binding mismatch",
+        ));
     }
     Ok(record)
 }
@@ -1208,6 +1209,7 @@ pub(super) async fn recovery_session_create(
         challenge: generate_recovery_challenge(),
         state: SessionState::Pending,
         proof_payload: None,
+        proof_failures: Default::default(),
         transaction_id: None,
         created_at: now,
         updated_at: now,
@@ -1296,6 +1298,9 @@ pub(super) async fn recovery_session_get(
     let mut record =
         load_owned_recovery_session(&aa, state, req, &recovery_session_id.into_inner()).await?;
     record = expire_if_elapsed(state, record).await?;
+    if matches!(record.state, SessionState::Pending | SessionState::Verified) {
+        validate_frozen_session_policy(state, &record, None).await?;
+    }
     json_ok(typed_recovery_session_state(state, &record).await?)
 }
 
@@ -1320,25 +1325,14 @@ pub(super) async fn recovery_session_proof_submit(
 ) -> JsonResult<RecoverySessionProofSubmitResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session_id = recovery_session_id.into_inner();
-    let record = load_owned_recovery_session(&aa, state, req, &session_id).await?;
-    let record = expire_if_elapsed(state, record).await?;
     let payload = body.into_inner();
     let mut signed_request =
         serde_json::to_value(&payload).map_err(|e| AppError::internal(e.to_string()))?;
-    if record.state == SessionState::Verified {
-        let mut stored = record.proof_payload.clone().unwrap_or_default();
-        if let Some(object) = stored.as_object_mut() {
-            object.remove("proof_summary");
-        }
-        if stored == signed_request {
-            validate_frozen_session_policy(state, &record, None).await?;
-            return json_ok(RecoverySessionProofSubmitResponseBody {
-                recovery_session_id: RecoverySessionId::new(record.recovery_session_id.clone())
-                    .map_err(|error| stored_recovery_type_error("recovery_session_id", error))?,
-                proof_summary: recovery_proof_summary(&record)
-                    .ok_or_else(|| AppError::conflict("verified proof summary unavailable"))?,
-            });
-        }
+    let hash = arkret_canonical::canonical_sha256(&signed_request)
+        .map_err(|e| AppError::internal(e.to_string()))?;
+    let mut record = load_owned_recovery_session(&aa, state, req, &session_id).await?;
+    if let Some(response) = replay_attempt(&record, &hash, &signed_request)? {
+        return json_ok(response);
     }
     if record.state != SessionState::Pending {
         return Err(AppError::conflict(format!(
@@ -1369,25 +1363,65 @@ pub(super) async fn recovery_session_proof_submit(
             "policy recovery cooldown has not elapsed",
         ));
     }
-    // Anti-replay: the proof MUST echo the server-issued session challenge.
-    if !constant_time_str_eq(proof.challenge().as_str(), &record.challenge) {
-        return Err(crate::app_error!(
-            SignatureInvalid,
-            "proof.challenge does not match the session challenge",
-        )
-        .with_reason_code("recovery_session_challenge_mismatch"));
-    }
-
     validate_frozen_session_policy(state, &record, Some(proof)).await?;
-    // Each enabled method is verified independently against its frozen policy.
-    match proof {
-        RecoverySessionProof::DidRoot(body) => verify_did_root_proof(state, &record, body).await?,
-        RecoverySessionProof::RecoveryUnlock(body) => verify_recovery_unlock_proof(&record, body)?,
-        RecoverySessionProof::TrustedRecoveryService(body) => {
-            verify_trusted_recovery_service_proof(state, &record, body, &bound_policy).await?
+    let verification: Result<(), AppError> = async {
+        // Anti-replay: the proof MUST echo the server-issued session challenge.
+        if !constant_time_str_eq(proof.challenge().as_str(), &record.challenge) {
+            return Err(crate::app_error!(
+                SignatureInvalid,
+                "proof.challenge does not match the session challenge",
+            )
+            .with_reason_code("recovery_session_challenge_mismatch"));
         }
-        RecoverySessionProof::DeviceQuorum(body) => {
-            verify_device_quorum_recovery_proof(state, &record, body, &bound_policy).await?
+
+        // Each enabled method is verified independently against its frozen policy.
+        match proof {
+            RecoverySessionProof::DidRoot(body) => {
+                verify_did_root_proof(state, &record, body).await?
+            }
+            RecoverySessionProof::RecoveryUnlock(body) => {
+                verify_recovery_unlock_proof(&record, body)?
+            }
+            RecoverySessionProof::TrustedRecoveryService(body) => {
+                verify_trusted_recovery_service_proof(state, &record, body, &bound_policy).await?
+            }
+            RecoverySessionProof::DeviceQuorum(body) => {
+                verify_device_quorum_recovery_proof(state, &record, body, &bound_policy).await?
+            }
+        }
+
+        Ok(())
+    }
+    .await;
+    if let Err(error) = verification {
+        if error.code != arkret_wire::ErrorCode::SignatureInvalid {
+            return Err(error);
+        }
+        // Retry a raced compare-and-set, never the actual verification.
+        loop {
+            record.proof_failures.insert(hash.clone(), json!({
+                "message": error.message, "reason": error.reason_code, "detail": error.reason_detail
+            }));
+            record.updated_at = arkret_canonical::Timestamp::now();
+            if record.proof_failures.len() >= MAX_PROOF_FAILURES {
+                record.state = SessionState::Rejected;
+            }
+            match state.recovery_sessions().save_session(record.clone()).await {
+                Ok(()) => return Err(error),
+                Err(write_error) => {
+                    let latest = load_owned_recovery_session(&aa, state, req, &session_id).await?;
+                    if let Some(response) = replay_attempt(&latest, &hash, &signed_request)? {
+                        return json_ok(response);
+                    }
+                    if latest.state != SessionState::Pending {
+                        return Err(AppError::conflict("recovery session no longer pending"));
+                    }
+                    if latest.proof_failures.len() < record.proof_failures.len() {
+                        return Err(recovery_session_store_error(write_error));
+                    }
+                    record = latest;
+                }
+            }
         }
     }
 
@@ -1396,6 +1430,7 @@ pub(super) async fn recovery_session_proof_submit(
     let now = arkret_canonical::Timestamp::now();
     let proof_summary = summarize_recovery_proof(&record, proof)
         .ok_or_else(|| AppError::internal("verified proof summary unavailable"))?;
+    let original = signed_request.clone();
     signed_request["proof_summary"] = json!(proof_summary);
     let updated = RecoverySessionServiceState {
         state: SessionState::Verified,
@@ -1408,11 +1443,20 @@ pub(super) async fn recovery_session_proof_submit(
         &AccountId::new(updated.principal_id.clone(), updated.station_id.clone()),
     )
     .await?;
-    state
+    if let Err(error) = state
         .recovery_sessions()
         .save_verified_with_unlock_manifest(updated.clone(), manifest)
         .await
-        .map_err(recovery_session_store_error)?;
+    {
+        let latest = load_owned_recovery_session(&aa, state, req, &session_id).await?;
+        if let Some(response) = replay_attempt(&latest, &hash, &original)? {
+            return json_ok(response);
+        }
+        if latest.state != SessionState::Pending {
+            return Err(AppError::conflict("recovery session no longer pending"));
+        }
+        return Err(recovery_session_store_error(error));
+    }
 
     append_audit_log(
         state,
@@ -1442,6 +1486,51 @@ pub(super) async fn recovery_session_proof_submit(
             .map_err(|error| stored_recovery_type_error("recovery_session_id", error))?,
         proof_summary,
     })
+}
+
+// Local retry policy. The ledger is bounded by this many unique failed attempts.
+const MAX_PROOF_FAILURES: usize = 5;
+
+fn replay_attempt(
+    record: &RecoverySessionServiceState,
+    hash: &str,
+    request: &serde_json::Value,
+) -> Result<Option<RecoverySessionProofSubmitResponseBody>, AppError> {
+    if record.state == SessionState::Expired
+        || arkret_canonical::Timestamp::now() >= record.expires_at
+    {
+        return Err(AppError::unauthenticated("recovery session expired"));
+    }
+    if let Some(failure) = record.proof_failures.get(hash) {
+        let mut error = crate::app_error!(
+            SignatureInvalid,
+            failure["message"]
+                .as_str()
+                .ok_or_else(|| AppError::internal("invalid recovery failure"))?
+                .to_string()
+        );
+        error.reason_code = failure["reason"].as_str().map(Into::into);
+        error.reason_detail = failure["detail"].as_str().map(Into::into);
+        return Err(error);
+    }
+    if matches!(
+        record.state,
+        SessionState::Verified | SessionState::Completed
+    ) {
+        let mut stored = record.proof_payload.clone().unwrap_or_default();
+        if let Some(object) = stored.as_object_mut() {
+            object.remove("proof_summary");
+        }
+        if &stored == request {
+            return Ok(Some(RecoverySessionProofSubmitResponseBody {
+                recovery_session_id: RecoverySessionId::new(record.recovery_session_id.clone())
+                    .map_err(|error| stored_recovery_type_error("recovery_session_id", error))?,
+                proof_summary: recovery_proof_summary(record)
+                    .ok_or_else(|| AppError::conflict("verified proof summary unavailable"))?,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 async fn verify_device_quorum_recovery_proof(

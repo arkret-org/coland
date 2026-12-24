@@ -1038,11 +1038,12 @@ async fn peer_signal_relay(
     }
     validate_peer_request(state, req, true).await?;
     validate_signal_signature_window(req)?;
-    let request = parse_json_body::<SignalRelayRequestBody>(
+    let raw = parse_json_body::<serde_json::Value>(
         req,
         "invalid ak.peer.signal.command.relay.v1 request body",
     )
     .await?;
+    let request:SignalRelayRequestBody=serde_json::from_value(raw).map_err(|e|schema_violation(e.to_string()))?;
     request.validate().map_err(|error| {
         if error.error_code() == Some(arkret_wire::ErrorCode::PayloadTooLarge) {
             crate::app_error!(PayloadTooLarge, error.to_string(),)

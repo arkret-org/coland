@@ -2,7 +2,7 @@ use super::*;
 
 // ── P2 moderation control-plane projection (apply_moderation.rs) ──────
 //
-// Decisions and their lifts remain in the audit set.
+// The live facet excludes lifted, expired and resolved decisions.
 
 const MOD_REALM: &str = "ak:realm:AUFiO2if_pcrsCPNPTKGbSLg0Q25_sBaNHxyQyo5pn7z";
 const MOD_DECISION_ID: &str = "ak:event:AaE8e4n3nA8AyIlk8Sh9_DhbS-5fInpC8DrDoA81pxI-";
@@ -16,12 +16,6 @@ const OTHER_REQUEST_DIGEST: &str =
 /// The facet a decision on `MOD_TARGET_REF` settles on.
 fn mod_decision_facet() -> FacetRef {
     FacetRef::new(facet::MODERATION_STATE, MOD_TARGET_REF)
-}
-
-/// The element tag of a decision: the accepting Event's canonical
-/// `<event_id>:0` dot, never a payload composite.
-fn entry_tag(decision_id: &str) -> String {
-    format!("{decision_id}:0")
 }
 
 fn moderation_decision_operation(
@@ -118,14 +112,9 @@ fn moderation_decision_then_lift_converges_on_the_target_facet() {
     );
     let items = match state.facet_value(MOD_REALM, &mod_decision_facet()) {
         Some(Value::Array(items)) => items.clone(),
-        other => panic!("moderation target facet should hold a keyed set, got {other:?}"),
+        other => panic!("moderation target facet should hold active decisions, got {other:?}"),
     };
-    // The element tag is the accepting Event's dot, not an issuer/digest
-    // composite (`current-state.schema.json` canonical_event_dot).
-    assert_eq!(
-        items[0].get("tag_id").and_then(Value::as_str),
-        Some(entry_tag(MOD_DECISION_ID).as_str())
-    );
+    assert_eq!(items[0]["decision_event_id"], MOD_DECISION_ID);
 
     // A lift carries one exact source Commit identity; a counter or a retired
     // revision pair cannot replace that identity.
@@ -148,7 +137,7 @@ fn moderation_decision_then_lift_converges_on_the_target_facet() {
 }
 
 #[test]
-fn lifting_one_decision_retains_both_assertions_and_the_lift() {
+fn lifting_one_decision_retains_only_the_other_decision() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new(&"ak:did_core:web:test.coland".parse().unwrap(), &[1; 32]).unwrap();
     seed_decision(&mut state, &hlc, "ak:did_core:web:mod.example");
@@ -178,13 +167,10 @@ fn lifting_one_decision_retains_both_assertions_and_the_lift() {
     );
     let items = match state.facet_value(MOD_REALM, &mod_decision_facet()) {
         Some(Value::Array(items)) => items.clone(),
-        other => panic!("moderation target facet should hold a keyed set, got {other:?}"),
+        other => panic!("moderation target facet should hold active decisions, got {other:?}"),
     };
-    assert_eq!(items.len(), 3);
-    for id in [MOD_DECISION_ID, OTHER_DECISION_ID] {
-        assert!(items.iter().any(|entry| entry["tag_id"] == entry_tag(id)));
-    }
-    assert!(items.iter().any(|entry| entry["value"] == lift.payload));
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["decision_event_id"], OTHER_DECISION_ID);
 }
 
 #[test]
@@ -236,6 +222,30 @@ fn review_resolution_replaces_all_matching_pending_assertions_in_one_step() {
             .as_array()
             .unwrap()
             .len(),
-        4
+        0
+    );
+}
+
+#[test]
+fn moderation_expiry_uses_the_accepting_commit_clock() {
+    let mut state = ProjectionState::new();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.coland".parse().unwrap(), &[1; 32]).unwrap();
+    let mut op = moderation_decision_operation(
+        MOD_DECISION_ID,
+        "ak:did_core:web:mod.example",
+        MOD_REQUEST_DIGEST,
+    );
+    op.created_at = arkret_canonical::Timestamp::from_utc_calendar(2026, 12, 24, 0, 0, 0).unwrap();
+    op.payload["expires_at"] = serde_json::json!("2026-12-24T00:00:01.000Z");
+    op.context.committed_at =
+        Some(arkret_canonical::Timestamp::from_utc_calendar(2026, 12, 24, 0, 0, 1).unwrap());
+    assert!(matches!(
+        state.apply(&op, &hlc),
+        ProjectionEffect::Rejected { .. }
+    ));
+    assert!(
+        state
+            .facet_value(MOD_REALM, &mod_decision_facet())
+            .is_none()
     );
 }

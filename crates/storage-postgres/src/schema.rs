@@ -1109,6 +1109,7 @@ diesel::table! {
         challenge -> Text,
         state -> Text,
         proof_payload -> Nullable<Jsonb>,
+        proof_failures -> Jsonb,
         transaction_id -> Nullable<Uuid>,
         expires_at -> Timestamptz,
         created_at -> Timestamptz,

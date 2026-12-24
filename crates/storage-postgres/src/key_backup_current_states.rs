@@ -186,6 +186,22 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
         .await
         .map_err(PersistenceError::database)?;
     }
+    if record.backup_kind == BackupKind::SecretStorage {
+        let retained = sql_query("SELECT to_jsonb(COALESCE(array_agg(series_id ORDER BY series_id),ARRAY[]::text[])) AS payload FROM superseded_secret_storage WHERE realm_id=$1 AND erased_at IS NULL")
+            .bind::<Text,_>(event_realm_id.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        let expected: Vec<String> =
+            serde_json::from_value(retained.payload).map_err(PersistenceError::database)?;
+        if expected.len() > 64
+            || record
+                .previous_series_ids
+                .iter()
+                .any(|id| !expected.iter().any(|old| old == id.as_str()))
+        {
+            return Err(invalid(
+                "previous series must be unerased and within the retention limit",
+            ));
+        }
+    }
     let position = i64::try_from(commit.stream_position)
         .map_err(|_| invalid("KeyBackup pointer stream position overflow"))?;
     let value = serde_json::to_value(&record).map_err(PersistenceError::database)?;

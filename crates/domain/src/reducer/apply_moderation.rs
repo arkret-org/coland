@@ -1,6 +1,4 @@
-//! Moderation assertions share a target cell. Each resolution is a single
-//! assertion which closes exactly its referenced reviews. Removing a
-//! replacement decision can never reactivate an earlier review.
+//! Commit-ordered moderation cache by target.
 use super::*;
 
 fn payload_str(operation: &Operation, field: &str) -> Option<String> {
@@ -24,10 +22,40 @@ fn moderation_request_canonical_digest(operation: &Operation) -> Option<String> 
 fn moderation_state(
     items: &Value,
 ) -> Option<arkret_models_applet::exact_current_state::ModerationStateValue> {
-    serde_json::from_value(serde_json::json!({"assertions":items})).ok()
+    serde_json::from_value(serde_json::json!({"active_decisions":items})).ok()
 }
 
 impl ProjectionState {
+    fn project_moderation(
+        &mut self,
+        realm: &str,
+        target: &str,
+        operation: &Operation,
+    ) -> Result<(), ProjectionEffect> {
+        let reject = || ProjectionEffect::Rejected {
+            reason: "invalid_moderation_transition".into(),
+        };
+        let state = moderation_state(&Value::Array(self.moderation_entries(realm, target)))
+            .ok_or_else(reject)?;
+        let assertion = serde_json::from_value(operation.payload.clone()).map_err(|_| reject())?;
+        let next = state
+            .apply(
+                &operation.context.event_id,
+                &assertion,
+                operation
+                    .context
+                    .committed_at
+                    .unwrap_or(operation.created_at),
+            )
+            .map_err(|_| reject())?;
+        self.set_facet(
+            realm,
+            FacetRef::new(facet::MODERATION_STATE, target),
+            serde_json::json!(next.active_decisions),
+        );
+        Ok(())
+    }
+
     pub(crate) fn apply_moderation_review(&mut self, operation: &Operation) -> ProjectionEffect {
         use arkret_models_kernel::events_payloads::moderation::ModerationReviewResolvePayload;
         let Ok(realm) = operation.require_realm_id() else {
@@ -49,15 +77,11 @@ impl ProjectionState {
         }
         let decision_id = operation.context.event_id.to_string();
         let realm_id = realm.to_string();
-        let mut items = self.moderation_entries(&realm_id, review.target_ref.as_str());
-        let tag = format!("{decision_id}:0");
-        items.retain(|entry| entry.get("tag_id").and_then(Value::as_str) != Some(tag.as_str()));
-        items.push(serde_json::json!({"tag_id":tag,"value":operation.payload}));
-        self.set_facet(
-            &realm_id,
-            FacetRef::new(facet::MODERATION_STATE, review.target_ref.as_str()),
-            Value::Array(items),
-        );
+        if let Err(error) =
+            self.project_moderation(&realm_id, review.target_ref.as_str(), operation)
+        {
+            return error;
+        }
         ProjectionEffect::ModerationDecisionProjected {
             decision_id,
             realm_id,
@@ -66,7 +90,7 @@ impl ProjectionState {
 
     /// Every accepted entry on one target's moderation-state facet.
     ///
-    /// A single Event dot identifies each immutable assertion or resolution.
+    /// Each entry retains the accepted decision Event ID.
     fn moderation_entries(&self, realm_id: &str, target_ref: &str) -> Vec<Value> {
         self.facet_value(
             realm_id,
@@ -84,31 +108,17 @@ impl ProjectionState {
         let mut rank = 0;
         for (key, settled) in &self.facets {
             if key.1.facet() != facet::MODERATION_STATE
-                || !settled.value.as_array().is_some_and(|entries| {
-                    entries.iter().any(|entry| {
-                        entry
-                            .pointer("/value/target_ref")
-                            .and_then(Value::as_str)
-                            .is_some_and(|target| {
-                                message_event_id_from_ref(target)
-                                    == message_event_id_from_ref(target_ref)
-                            })
-                    })
-                })
+                || message_event_id_from_ref(key.1.subject())
+                    != message_event_id_from_ref(target_ref)
             {
                 continue;
             }
             let Some(state) = moderation_state(&settled.value) else {
                 return "hard_deny";
             };
-            for entry in &state.assertions {
-                if message_event_id_from_ref(entry.value.target_ref())
-                    != message_event_id_from_ref(target_ref)
-                {
-                    continue;
-                }
+            for entry in &state.active_decisions {
                 rank = rank.max(
-                    match state.active_decision_at(entry.tag_id.event_id(), now) {
+                    match state.active_decision_at(&entry.decision_event_id, now) {
                         Some("quarantine") => 2,
                         Some("require_review") => 1,
                         Some("dismiss" | "soft_deny" | "allow") | None => 0,
@@ -133,8 +143,8 @@ impl ProjectionState {
                 continue;
             }
             let state = moderation_state(&settled.value).unwrap();
-            for entry in &state.assertions {
-                let id = entry.tag_id.event_id();
+            for entry in &state.active_decisions {
+                let id = &entry.decision_event_id;
                 if id.as_str() == decision_id
                     && state
                         .active_decision_at(id, arkret_canonical::Timestamp::now())
@@ -183,7 +193,7 @@ impl ProjectionState {
         })
     }
 
-    /// P2 — project `ak.moderation.decision` as an or_set add on the
+    /// Project `ak.moderation.decision` on the
     /// moderation_state cell keyed by `payload.target_ref`.
     pub(crate) fn apply_moderation_decision(&mut self, operation: &Operation) -> ProjectionEffect {
         let Ok(operation_realm) = operation.require_realm_id() else {
@@ -243,39 +253,24 @@ impl ProjectionState {
                 realm_id,
             };
         }
-        let target_ref_key = target_ref.clone();
-        let mut items = self.moderation_entries(&realm_id, &target_ref);
-        // The element tag is the accepting Event's canonical `<event_id>:0`
-        // dot (`current-state.schema.json#/$defs/canonical_event_dot`);
-        // no payload member, issuer or digest enters set identity.
-        let tag = format!("{decision_id}:0");
         let Ok(decision) = operation.typed_payload::<arkret_wire::event_spec::ModerationDecision>()
         else {
             return ProjectionEffect::Rejected {
                 reason: "moderation_decision_payload_invalid".to_owned(),
             };
         };
+        if let Err(error) = self.project_moderation(&realm_id, &target_ref, operation) {
+            return error;
+        }
         self.moderation_decisions
             .insert(decision_id.clone(), decision);
-        let value = operation.payload.clone();
-        items.retain(|item| item.get("tag_id").and_then(Value::as_str) != Some(tag.as_str()));
-        items.push(serde_json::json!({
-            "tag_id": tag,
-            "value": value,
-        }));
-        self.set_facet(
-            &realm_id,
-            FacetRef::new(facet::MODERATION_STATE, &target_ref_key),
-            Value::Array(items),
-        );
-
         ProjectionEffect::ModerationDecisionProjected {
             decision_id,
             realm_id,
         }
     }
 
-    /// Preserve both the original assertion and its lift for replay.
+    /// Remove the named live decision.
     pub(crate) fn apply_moderation_decision_lift(
         &mut self,
         operation: &Operation,
@@ -313,13 +308,9 @@ impl ProjectionState {
             };
         }
         let realm_id = operation_realm.to_string();
-        let target = FacetRef::new(facet::MODERATION_STATE, &target_ref);
-        let mut items = self.moderation_entries(&realm_id, &target_ref);
-        let tag = format!("{}:0", operation.context.event_id);
-        items.retain(|entry| entry.get("tag_id").and_then(Value::as_str) != Some(tag.as_str()));
-        items.push(serde_json::json!({"tag_id":tag,"value":operation.payload}));
-        self.set_facet(&realm_id, target, Value::Array(items));
-
+        if let Err(error) = self.project_moderation(&realm_id, &target_ref, operation) {
+            return error;
+        }
         ProjectionEffect::ModerationDecisionLifted {
             decision_id,
             realm_id,

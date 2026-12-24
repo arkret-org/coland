@@ -92,11 +92,9 @@ fn agent_key_id(value: &str) -> PersistenceResult<arkret_wire::AgentKeyId> {
 }
 
 fn authorization_entries(value: Value) -> PersistenceResult<Vec<Value>> {
-    let entries = value
-        .get("authorizations")
-        .and_then(Value::as_array)
+    let entries = arkret_models_identity::agent_key_witnesses(&value)
         .ok_or_else(|| invalid("stored Agent key current value is invalid"))?;
-    Ok(entries.clone())
+    Ok(entries.to_vec())
 }
 
 fn active_event_id(entry: &Value) -> Option<&str> {
@@ -155,6 +153,10 @@ async fn write_key(
     mut entries: Vec<Value>,
 ) -> PersistenceResult<()> {
     canonicalize_entries(&mut entries)?;
+    if entries.len() > 1 {
+        return Err(invalid("multiple witnesses for one Agent key"));
+    }
+    let value = entries.pop().unwrap_or_else(|| json!({}));
     let current_key = arkret_wire::derive_agent_key_current_key(agent_id, key_id)
         .map_err(|error| invalid(error.to_string()))?;
     let position = i64::try_from(commit.stream_position)
@@ -172,7 +174,7 @@ async fn write_key(
     .bind::<Text, _>(key_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(position)
-    .bind::<Jsonb, _>(json!({"authorizations":entries}))
+    .bind::<Jsonb, _>(value)
     .bind::<Timestamptz, _>(commit.committed_at)
     .execute(&mut *conn)
     .await
@@ -232,6 +234,9 @@ pub(crate) async fn project_agent_key_in_connection(
                 .map_err(|error| invalid(error.to_string()))?;
             replaced.remove(&key);
             let mut entries = current.remove(&key).unwrap_or_default();
+            if !entries.is_empty() {
+                return Err(invalid("revoked Agent key cannot be reauthorized"));
+            }
             entries.push(json!({"tag_id":format!("{}:1",event.event_id),"value":event.payload}));
             // A same-key renewal writes one final value. On rotation install
             // the successor first under the same producer lock and transaction.
@@ -457,23 +462,15 @@ mod tests {
             "tag_id": format!("{revoke_event}:1"),
             "value": {"revoked_by": "ak:did_core:web:controller.example"},
         });
-        let entries = authorization_entries(json!({"authorizations": [
-            {"tag_id":format!("{old_event}:1"),"value":{"verification_method":"did:web:agent.example#old"}},
-            revocation,
-            {"tag_id":format!("{other_event}:1"),"value":{"verification_method":"did:web:agent.example#other"}},
-        ]}))
-        .unwrap();
-        // Rotation supersedes every active dot. A retained revoke dot must
-        // never count as a live authorization on a subsequent revoke.
+        for id in [old_event, other_event] {
+            let entries=authorization_entries(json!({"tag_id":format!("{id}:1"),"value":{"verification_method":"did:web:agent.example#old"}})).unwrap();
+            assert_eq!(active_event_id(&entries[0]), Some(id.as_str()));
+        }
         assert_eq!(
-            entries
-                .iter()
-                .filter_map(active_event_id)
-                .collect::<Vec<_>>(),
-            [old_event.as_str(), other_event.as_str()]
+            active_event_id(&authorization_entries(revocation).unwrap()[0]),
+            None
         );
-        assert_eq!(entries[1], revocation);
-        assert_eq!(active_event_id(&entries[1]), None);
+        assert!(authorization_entries(json!({})).unwrap().is_empty());
     }
 
     #[test]

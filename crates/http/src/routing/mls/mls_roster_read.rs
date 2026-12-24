@@ -1,8 +1,8 @@
 //! Member-authorized signed MLS roster reads through Account and governance Stations.
 
 use arkret_models_kernel::mls_roster_authority::{
-    MlsMemberRosterAuthorityReadRequestBody, MlsRosterAuthorityReadRequestBody,
-    MlsRosterAuthorityReadResponseBody,
+    MLS_ROSTER_PEER_BYTES, MlsMemberRosterAuthorityReadRequestBody,
+    MlsRosterAuthorityReadRequestBody, MlsRosterAuthorityReadResponseBody,
 };
 use arkret_server::CursorBindingContext;
 use arkret_wire::{DidCoreId, ErrorCode};
@@ -12,8 +12,6 @@ use coland_services::authority_commit::{
 
 use super::*;
 use crate::routing::collection_cursor;
-
-const MAX_PEER_PAGE_BYTES: usize = 2 * 1024 * 1024;
 
 fn not_found() -> AppError {
     AppError::not_found("MLS roster authority not found")
@@ -200,6 +198,7 @@ async fn recovery_proofs(
     governor: &DidCoreId,
 ) -> Result<Vec<arkret_mls::roster_authority::VerifiedMlsRosterRecoveryRecord>, AppError> {
     use arkret_models_kernel::mls_roster_authority::MlsRosterRecord;
+    let resolutions = page.resolution_index().map_err(|_| unavailable())?;
     let mut proofs = Vec::new();
     let mut authority = None;
     for record in &page.records {
@@ -256,6 +255,7 @@ async fn recovery_proofs(
         proofs.push(
             arkret_mls::roster_authority::verify_mls_roster_recovery_record(
                 record,
+                resolutions[record.resolution_digest().ok_or_else(unavailable)?.as_str()],
                 &original,
                 &material,
                 &located.authority,
@@ -534,7 +534,7 @@ async fn member_page(
         authority.service_id.as_str(),
         arkret_wire::PATH_PEER_MLS_ROSTER_AUTHORITY,
         &body,
-        MAX_PEER_PAGE_BYTES,
+        MLS_ROSTER_PEER_BYTES,
     )
     .await
     .map_err(|reason| {

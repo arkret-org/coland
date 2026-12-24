@@ -179,7 +179,7 @@ pub(crate) async fn current_consent(
     let outcome: AppletInstallResponseBody =
         serde_json::from_value(accepted.response_body.clone()).map_err(refused)?;
     if outcome.registration_event_ref != basis.registration_event.event_id
-        || outcome.e2ee_authorization_refs != refs
+        || outcome.validate_for_request(&body).is_err()
         || installation["install_response"] != accepted.response_body
         || outcome.capability_grant_refs
             != basis

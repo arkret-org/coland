@@ -1297,6 +1297,8 @@ pub struct VerifiedMlsWelcome {
 /// leaf indices and the claim batch never enter this result.
 #[derive(Clone, Debug)]
 pub struct MlsRosterAuthorityFacts {
+    pub service_resolutions:
+        std::collections::BTreeMap<String, arkret_models_identity::AuthenticatedServiceResolution>,
     pub endpoint_auth_bundles: Vec<arkret_wire::EndpointAuthBundleEntry>,
     pub group_info_ref: arkret_wire::BlobRef,
     pub ratchet_tree_ref: arkret_wire::BlobRef,

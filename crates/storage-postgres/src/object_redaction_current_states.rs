@@ -27,8 +27,7 @@ use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension, RunQueryDsl};
 
 use crate::message_revision_current_states::{
-    locked_message_target, message_is_redacted, require_active_discussion_strand,
-    require_message_write_carrier,
+    locked_message_target, require_active_discussion_strand, require_message_write_carrier,
 };
 use crate::realm_authorization_cut::{
     AuthoredTarget, RealmAuthorizationCut, lock_realm_authorization_cut,
@@ -97,35 +96,14 @@ pub(crate) async fn apply_cross_object_redaction(
     if target.starts_with("ak:relation:") {
         crate::unit_of_work::redact_relation(conn, event, commit, &target).await?;
     }
-    #[derive(diesel::QueryableByName)]
-    struct Previous {
-        #[diesel(sql_type = Jsonb)]
-        value: serde_json::Value,
-    }
-    let mut value = diesel::sql_query(
-        "SELECT value FROM object_redaction_current_states \
-         WHERE realm_id=$1 AND target_ref=$2 FOR UPDATE",
-    )
-    .bind::<Text, _>(event_realm_id.as_str())
-    .bind::<Text, _>(&target)
-    .get_result::<Previous>(conn)
-    .await
-    .optional()
-    .map_err(PersistenceError::database)?
-    .map(|previous| serde_json::from_value::<ObjectRedactionCurrentValue>(previous.value))
-    .transpose()
-    .map_err(PersistenceError::database)?
-    .unwrap_or_else(|| ObjectRedactionCurrentValue { assertions: vec![] });
+    let mut value = load_redactions(conn, &event_realm_id, &target).await?;
     let tag_id = CanonicalEventDot::new(event.event_id.clone(), 0).map_err(schema_violation)?;
-    if !value.assertions.iter().any(|entry| entry.tag_id == tag_id) {
-        value.assertions.push(ObjectRedactionEntry {
+    value
+        .tighten(ObjectRedactionEntry {
             tag_id,
             value: ObjectRedactionAssertionValue::CrossObject(payload),
-        });
-        value
-            .assertions
-            .sort_unstable_by(|left, right| left.tag_id.cmp(&right.tag_id));
-    }
+        })
+        .map_err(schema_violation)?;
     value
         .validate_for_subject(&target)
         .map_err(schema_violation)?;
@@ -198,18 +176,47 @@ pub(crate) async fn apply_cross_object_redaction(
     Ok(())
 }
 
-/// The `object_redaction` value a first `ak.message.redact` of a Message
-/// establishes: its one assertion, tagged by the Event's `<event_id>:0` dot.
-pub(crate) fn message_redaction_current_value(
+async fn load_redactions(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    target: &str,
+) -> PersistenceResult<ObjectRedactionCurrentValue> {
+    #[derive(diesel::QueryableByName)]
+    struct Previous {
+        #[diesel(sql_type = Jsonb)]
+        value: serde_json::Value,
+    }
+    let value = diesel::sql_query(
+        "SELECT value FROM object_redaction_current_states \
+         WHERE realm_id=$1 AND target_ref=$2 FOR UPDATE",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .bind::<Text, _>(target)
+    .get_result::<Previous>(conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    .map(|previous| serde_json::from_value::<ObjectRedactionCurrentValue>(previous.value))
+    .transpose()
+    .map_err(PersistenceError::database)?
+    .unwrap_or_else(|| ObjectRedactionCurrentValue { assertions: vec![] });
+    Ok(value)
+}
+
+pub(crate) async fn message_redaction_current_value(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
     event: &arkret_wire::Event,
     payload: MessageRedactPayload,
 ) -> PersistenceResult<ObjectRedactionCurrentValue> {
-    Ok(ObjectRedactionCurrentValue {
-        assertions: vec![ObjectRedactionEntry {
+    let mut value = load_redactions(conn, realm, payload.message_id.as_str()).await?;
+    value
+        .tighten(ObjectRedactionEntry {
             tag_id: CanonicalEventDot::new(event.event_id.clone(), 0).map_err(schema_violation)?,
             value: ObjectRedactionAssertionValue::Message(payload),
-        }],
-    })
+        })
+        .map_err(schema_violation)?;
+    Ok(value)
 }
 
 /// Admit `ak.message.redact` and add its assertion to the Message's
@@ -269,24 +276,18 @@ async fn commit_message_redact_current_state_in_connection_inner(
         prepared,
     )
     .await?;
-    if message_is_redacted(conn, &event_realm_id, &target.message_id).await? {
-        return Err(PersistenceError::Conflict(format!(
-            "{}: the Message is already redacted",
-            ConflictCode::FailedPrecondition
-        )));
-    }
     // `strand-and-message.md` §4: a Message of a Strand whose discussion
     // track is not active is refused for redact as for create and revise.
     require_active_discussion_strand(conn, &event_realm_id, &target.strand_id, &event.scope_ref)
         .await?;
-    let value = message_redaction_current_value(event, payload)?;
+    let value = message_redaction_current_value(conn, &event_realm_id, event, payload).await?;
     value
         .validate_for_subject(target.message_id.as_str())
         .map_err(schema_violation)?;
     let inserted = diesel::sql_query(
         "INSERT INTO object_redaction_current_states \
          (realm_id,target_ref,current_commit_id,current_stream_position,value,updated_at) \
-         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(realm_id,target_ref) DO UPDATE SET current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,value=EXCLUDED.value,updated_at=EXCLUDED.updated_at",
     )
     .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(target.message_id.as_str())

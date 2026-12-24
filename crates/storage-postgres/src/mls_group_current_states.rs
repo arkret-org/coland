@@ -1016,16 +1016,6 @@ async fn freeze_add_claims(
                 "Add claim differs from the accepted proposal or admission cut",
             ));
         }
-        if bundle.is_some() {
-            crate::endpoint_authority::retain_claim_endpoint(
-                conn,
-                claim,
-                &leaf.key_package_bytes,
-                bundle,
-            )
-            .await
-            .map_err(crate::PgTransactionError::into_persistence)?;
-        }
         let record = arkret_models_kernel::mls_roster_authority::MlsRosterRecord::Add {
             committed_at: commit.committed_at,
             commit_event_ref: event.event_id.clone(),
@@ -1038,9 +1028,35 @@ async fn freeze_add_claims(
             )
             .map_err(binding_mismatch)?,
             claim_attestation: claim.clone(),
-            claim_issuer_resolution: source.claim_issuer_resolution.clone(),
+            claim_issuer_resolution_digest:
+                arkret_models_kernel::mls_roster_authority::resolution_digest(
+                    &source.claim_issuer_resolution,
+                )
+                .map_err(PersistenceError::wire_validation)?,
         };
-        require_add_page_budget(&record, claim)?;
+        let stored_bundle;
+        let entry = match (&claim.endpoint_bundle_id, bundle) {
+            (Some(id), Some(entry)) if id == &entry.endpoint_bundle_id => {
+                std::slice::from_ref(entry)
+            }
+            (Some(id), None) => {
+                stored_bundle = crate::endpoint_authority::by_id_in_connection(conn, id).await?;
+                std::slice::from_ref(&stored_bundle)
+            }
+            (None, None) => &[],
+            _ => return Err(failed_precondition("Add roster endpoint bundle mismatch")),
+        };
+        require_roster_page_budget(&record, entry, &source.claim_issuer_resolution)?;
+        if bundle.is_some() {
+            crate::endpoint_authority::retain_claim_endpoint(
+                conn,
+                claim,
+                &leaf.key_package_bytes,
+                bundle,
+            )
+            .await
+            .map_err(crate::PgTransactionError::into_persistence)?;
+        }
         let stored = sql_query("INSERT INTO mls_roster_add_claims
             (scope_key,commit_event_ref,consumed_proposal_ordinal,claim_id,claim_attestation,claim_issuer_resolution)
             VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
@@ -1060,32 +1076,23 @@ async fn freeze_add_claims(
 }
 
 /// All reserved JSON values are represented by a single zero byte before substitution.
-fn require_add_page_budget(
+pub(crate) fn require_roster_page_budget(
     record: &arkret_models_kernel::mls_roster_authority::MlsRosterRecord,
-    claim: &arkret_wire::KeyPackageClaimAttestation,
+    bundles: &[arkret_wire::EndpointAuthBundleEntry],
+    resolution: &arkret_models_identity::AuthenticatedServiceResolution,
 ) -> PersistenceResult<()> {
-    use serde_json::json;
-    let peer = json!({"manifest":0,"page_index":0,"next_cursor":0,"records":[record]});
-    let key = "A".repeat(43);
-    let wrapper = json!({
-        "roster":peer,
-        "manifest_signing_key":{"verification_method":0,"public_key_base64url":key},
-        "add_signing_keys":[{
-            "record_digest":arkret_canonical::canonical_sha256(record).map_err(PersistenceError::database)?,
-            "claim_attestation_signing_key":{"verification_method":claim.signature.kid,"public_key_base64url":key}
-        }]
-    });
-    const PAGE_RESERVE: usize = (32768 - 1) + (16 - 1) + (6146 - 1);
-    let size = |v| {
-        arkret_canonical::canonical_json_bytes(v)
-            .map(|b| b.len())
-            .map_err(PersistenceError::database)
+    let (peer, own) = arkret_models_kernel::mls_roster_authority::roster_page_bounds(
+        std::slice::from_ref(record),
+        bundles,
+        std::slice::from_ref(resolution),
+    )
+    .map_err(PersistenceError::wire_validation)?;
+    use arkret_models_kernel::mls_roster_authority::{
+        MLS_ROSTER_PEER_BYTES, MLS_ROSTER_SELF_BYTES,
     };
-    if size(&peer)? + PAGE_RESERVE > 2097152
-        || size(&wrapper)? + PAGE_RESERVE + (13826 - 1) > 2097152
-    {
+    if peer > MLS_ROSTER_PEER_BYTES || own > MLS_ROSTER_SELF_BYTES {
         return Err(failed_precondition(
-            "a singleton Add exceeds the roster page budget",
+            "a singleton roster record exceeds the page budget",
         ));
     }
     Ok(())

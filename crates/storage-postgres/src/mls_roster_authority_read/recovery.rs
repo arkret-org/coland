@@ -36,6 +36,10 @@ pub(super) async fn merge(
     scope_key: &str,
     target: &arkret_wire::StreamCommit,
     records: &mut Vec<MlsRosterRecord>,
+    service_resolutions: &mut BTreeMap<
+        String,
+        arkret_models_identity::AuthenticatedServiceResolution,
+    >,
 ) -> PersistenceResult<bool> {
     // Start with accepted Events, so a missing provenance row cannot silently
     // turn a recovery into an ordinary Commit with no roster entry.
@@ -153,11 +157,22 @@ pub(super) async fn merge(
         {
             return Ok(false);
         }
+        let origin_resolution_digest =
+            arkret_models_kernel::mls_roster_authority::resolution_digest(
+                &source.origin_resolution,
+            )
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
+        service_resolutions
+            .entry(origin_resolution_digest.as_str().to_owned())
+            .or_insert(source.origin_resolution);
         let record = MlsRosterRecord::Recovery {
             commit_event: event,
             covering_commit: commit,
             producer_signer_fact: fact,
-            recovery_source: source,
+            recovery_source: arkret_models_kernel::mls_roster_authority::MlsRosterRecoverySource {
+                attestation: source.attestation,
+                origin_resolution_digest,
+            },
             base_group_info_ref: info,
             base_ratchet_tree_ref: tree,
         };

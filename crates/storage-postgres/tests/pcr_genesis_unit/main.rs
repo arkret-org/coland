@@ -235,40 +235,15 @@ fn unit(station: DidCoreId) -> PcrGenesisCommitUnit {
 /// Re-author the genesis unit around a founding authorize payload that
 /// claims `generation`.
 ///
-/// The SDK refuses to build a registration-anchor possession transcript for any
-/// generation other than one, so the candidate device signs the exact canonical
-/// transcript with only that member changed. The root-committed descriptor
+/// Recompute the root-committed descriptor
 /// digest, all three producer proofs, the derived PCR id and the commit chain are
 /// all recomputed; the only defect left is the claimed generation.
 fn reauthor_founding_generation(fixture: &mut DeviceHistoryFixture, generation: u64) {
     let payload = &fixture.events[1].payload;
-    let typed: DeviceAuthorizePayload = serde_json::from_value(serde_json::Value::Object(
-        payload.clone().into_iter().collect(),
-    ))
-    .unwrap();
-    let transcript = typed
-        .device_possession_signature_input(&fixture.account)
-        .unwrap();
-    let registered = br#""authorized_device_generation":1,"#;
-    let at = transcript
-        .windows(registered.len())
-        .position(|window| window == registered)
-        .expect("the possession transcript carries the registration generation");
-    let mut claimed = transcript[..at].to_vec();
-    claimed.extend(format!(r#""authorized_device_generation":{generation},"#).as_bytes());
-    claimed.extend(&transcript[at + registered.len()..]);
-    let device_signature = SigningKey::from_bytes(&fixture.founding_device_signing_seed)
-        .sign(&claimed)
-        .to_bytes();
-
     let mut payload = payload.clone();
     payload.insert(
         "authorized_device_generation".to_owned(),
         serde_json::json!(generation),
-    );
-    payload.insert(
-        "device_signature".to_owned(),
-        serde_json::json!(arkret_canonical::base64url_encode(device_signature)),
     );
     let payload = serde_json::Value::Object(payload.into_iter().collect());
     let digest =
@@ -4213,7 +4188,7 @@ async fn agent_control_footprint(pool: &PgPool, realm: &RealmId) -> AgentControl
     diesel::sql_query(
         "SELECT (SELECT COUNT(*) FROM canonical_events WHERE realm_id=$1) AS events, \
                 (SELECT COUNT(*) FROM agent_key_current_states k, \
-                   jsonb_array_elements(k.value->'authorizations') a \
+                   jsonb_array_elements(jsonb_build_array(k.value)) a \
                   WHERE k.realm_id=$1 AND a->'value' ? 'verification_method') AS active_keys, \
                 (SELECT value #>> '{}' FROM agent_status_current_states WHERE realm_id=$1) \
                   AS status",
@@ -4846,30 +4821,18 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
 
     // The lifecycle follows the registered FSM from its accepted status.
     let status = |kind: EventKind, previous: Option<&str>| {
-        control(
-            &controller,
-            &method,
-            seed,
-            kind,
-            {
-                let mut value = serde_json::json!({
-                    "status_changed_at": arkret_canonical::format_timestamp_canonical(t0)
-                });
-                if let Some(previous) = previous {
-                    value["expected_status"] = serde_json::json!(previous);
-                }
-                value
-            },
-        )
+        control(&controller, &method, seed, kind, {
+            let mut value = serde_json::json!({
+                "status_changed_at": arkret_canonical::format_timestamp_canonical(t0)
+            });
+            if let Some(previous) = previous {
+                value["expected_status"] = serde_json::json!(previous);
+            }
+            value
+        })
     };
-    let paused_commit = committed(
-        admit(
-            &status(EventKind::AgentPause, None),
-            &revoked_commit,
-            None,
-        )
-        .await,
-    );
+    let paused_commit =
+        committed(admit(&status(EventKind::AgentPause, None), &revoked_commit, None).await);
     assert_eq!(
         agent_control_footprint(&pool, &agent_pcr).await.status,
         "paused"

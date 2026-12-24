@@ -1,6 +1,6 @@
 //! Presign admission against one current Station database snapshot.
 
-use arkret_models_applet::exact_current_state::{ModerationAssertionValue, ModerationStateValue};
+use arkret_models_applet::exact_current_state::ModerationStateValue;
 use arkret_models_kernel::governance::erasure::{
     ErasedClass, ErasureAttemptOutcome, ErasureReceipt, ErasureStorageBoundary, ErasureSubjectKind,
 };
@@ -182,7 +182,7 @@ async fn blocked_by_moderation(
          AND e.envelope->'payload'->>'target_ref' IN ($1,$2) \
          AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',e.realm_id) \
          ORDER BY target_ref,c.stream_position DESC) \
-         SELECT latest.event_id,m.value FROM latest LEFT JOIN moderation_state_current_states m \
+         SELECT m.value FROM latest LEFT JOIN moderation_state_current_states m \
          ON m.realm_id=$1 AND m.target_ref=latest.target_ref \
          AND m.current_commit_id=latest.commit_id AND m.current_stream_position=latest.stream_position",
     )
@@ -200,19 +200,13 @@ async fn blocked_by_moderation(
         };
         let state: ModerationStateValue = serde_json::from_value(row.value.ok_or_else(stale)?)
             .map_err(PersistenceError::database)?;
-        if !state.assertions.iter().any(|entry| {
-            entry.tag_id.event_id().as_str() == row.event_id && entry.tag_id.write_index() == 0
-        }) {
-            return Err(stale());
-        }
-        if state.assertions.iter().any(|entry| {
-            let action = match &entry.value {
-                ModerationAssertionValue::Decision(d) => d.action.as_deref(),
-                ModerationAssertionValue::Resolve(d) => d.action.as_deref(),
-                ModerationAssertionValue::Lift(_) => return false,
-            };
+        state
+            .validate()
+            .map_err(PersistenceError::wire_validation)?;
+        if state.active_decisions.iter().any(|entry| {
+            let action = entry.action.as_deref();
             matches!(
-                state.active_decision_at(entry.tag_id.event_id(), now),
+                state.active_decision_at(&entry.decision_event_id, now),
                 Some("hard_deny" | "quarantine")
             ) && action.is_none_or(|action| action == "quarantine_message")
         }) {

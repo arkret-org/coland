@@ -96,9 +96,8 @@ async fn require_agent_membership_keypackage(
            AND kp.claimed_by_mls_group_id IS NULL AND kp.claimed_at IS NULL \
            AND kp.claim_expires_at_unix_ms IS NULL AND kp.consumed_at IS NULL \
            AND (NOT kp.last_resort OR kp.last_resort_realm_id IS NULL OR kp.last_resort_realm_id=$5) \
-           AND EXISTS(SELECT 1 FROM jsonb_array_elements(k.value->'authorizations') entry \
-             WHERE entry->>'tag_id'=(e.envelope->>'event_id')||':1' \
-               AND entry->'value'=e.envelope->'payload') \
+           AND k.value->>'tag_id'=(e.envelope->>'event_id')||':1' \
+               AND k.value->'value'=e.envelope->'payload' \
          ORDER BY kp.created_at,kp.id LIMIT 1 FOR SHARE OF kp,k",
     )
     .bind::<Text, _>(pcr.as_str())
@@ -886,7 +885,6 @@ pub(crate) async fn admit_member_state_in_connection(
     }
     require_realm_stream_carrier(event, commit)?;
     lock_realm_authorization_cut(conn, &event_realm_id).await?;
-    crate::applets::require_revoke_member_current_in_connection(conn, event).await?;
     if event.applet_id.is_some() {
         crate::managed_message_actor::require_managed_actor_in_connection(
             conn,

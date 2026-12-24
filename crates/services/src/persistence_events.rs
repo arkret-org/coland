@@ -1178,6 +1178,7 @@ impl crate::events::EventCommitPort for PersistenceEventCommitter {
                 realm_organization_proof: command.realm_organization_proof,
                 event_approvals: command.event_approvals,
                 mimi_mapping: command.mimi_mapping,
+                applet_revoke: command.applet_revoke,
                 applet_authoring_preview: command.applet_authoring_preview,
                 agent_membership_cascade: command.agent_membership_cascade,
             })

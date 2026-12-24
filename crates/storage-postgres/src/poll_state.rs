@@ -192,13 +192,9 @@ async fn require_open(
          LEFT JOIN moderation_state_current_states m ON m.realm_id=c.realm_id AND m.target_ref=e.envelope->>'event_id'
          WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position>$4 AND c.stream_position<$3
            AND e.state='committed' AND e.kind='ak.poll.close' AND e.envelope#>>'{payload,poll_message_id}'=$5
-           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(m.value->'assertions') q
-             WHERE q#>>'{value,decision}'='quarantine'
-             AND COALESCE((q#>>'{value,effective_at}')::timestamptz,'-infinity')<=$6
-             AND COALESCE((q#>>'{value,expires_at}')::timestamptz,'infinity')>$6
-             AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(m.value->'assertions') l
-                WHERE (l#>>'{value,decision_event_id}')||':0'=q->>'tag_id'
-                  AND COALESCE((l#>>'{value,effective_at}')::timestamptz,'-infinity')<=$6)
+           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(m.value->'active_decisions') q
+             WHERE q->>'decision'='quarantine'
+             AND COALESCE((q->>'expires_at')::timestamptz,'infinity')>$6
            )) AS manual_closed",
     )
     .bind::<Text,_>(commit.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Jsonb,_>(stream)

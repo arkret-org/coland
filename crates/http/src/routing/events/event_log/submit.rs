@@ -702,7 +702,7 @@ fn validate_registration_audience(
 
 mod value;
 
-pub(in crate::routing) use value::submit_applet_revoke_event_submission;
+pub(in crate::routing) use value::guarded_unit_error;
 // `submit_one_error_to_app_error` is defined in this module, so it needs no
 // re-export here; `event_log.rs` names it directly.
 

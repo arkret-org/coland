@@ -105,6 +105,18 @@ pub(super) async fn mimi_room_update(
     }
     let binding_event_id = match declared_update_kind {
         arkret_wire::event_kind_str::MIMI_ROOM_BINDING => {
+            if let Some(fields) = update_payload.as_ref().and_then(Value::as_object)
+                && (fields
+                    .keys()
+                    .any(|field| !matches!(field.as_str(), "schema" | "kind" | "payload"))
+                    || fields
+                        .get("schema")
+                        .is_some_and(|schema| schema != arkret_wire::SchemaId::MIMI_INTEROP_V1))
+            {
+                return Err(AppError::schema_violation(
+                    "invalid native MIMI room binding envelope",
+                ));
+            }
             let binding = update_payload
                 .as_ref()
                 .and_then(mimi_room_binding_payload)
@@ -1817,11 +1829,19 @@ mod consent_proof_tests {
             .await
             .unwrap();
         let covering = transaction.commit.clone();
-        state.security_transactions().commit_device_revoke(coland_storage::DeviceRevokeWrite {
-            approval: coland_test_support::approve_device_revoke(account, &authorizing_device, &revoke),
-            commit: transaction,
-            queued_at: at,
-        }).await.unwrap();
+        state
+            .security_transactions()
+            .commit_device_revoke(coland_storage::DeviceRevokeWrite {
+                approval: coland_test_support::approve_device_revoke(
+                    account,
+                    &authorizing_device,
+                    &revoke,
+                ),
+                commit: transaction,
+                queued_at: at,
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

@@ -217,11 +217,8 @@ pub(super) fn possession_with_authority(
         expires_at,
         authorization_binding_kind: spec.binding,
         authorized_device_generation: spec.authorized_device_generation,
-        // The possession transcript excludes this field, so the placeholder is
-        // replaced below by the real signature over that transcript.
-        device_signature: SignatureMaterial::NonEmptyString(
-            NonEmptyString::new("unsigned").unwrap(),
-        ),
+        device_signature: (spec.binding == DeviceAuthorizationBindingKind::AcceptedDevice)
+            .then(|| SignatureMaterial::NonEmptyString(NonEmptyString::new("unsigned").unwrap())),
         recovery_session_id: (spec.binding == DeviceAuthorizationBindingKind::PcrRecovery).then(
             || {
                 RecoverySessionId::new("ak:recovery_session:01904100-0000-7000-8000-000000000002")
@@ -232,13 +229,15 @@ pub(super) fn possession_with_authority(
             == DeviceAuthorizationBindingKind::AcceptedDevice)
             .then(|| hash("pairing")),
     };
-    let bytes = payload.device_possession_signature_input(account).unwrap();
-    payload.device_signature = SignatureMaterial::NonEmptyString(
-        NonEmptyString::new(arkret_canonical::base64url_encode(
-            key.sign(&bytes).to_bytes(),
-        ))
-        .unwrap(),
-    );
+    if payload.device_signature.is_some() {
+        let bytes = payload.device_possession_signature_input(account).unwrap();
+        payload.device_signature = Some(SignatureMaterial::NonEmptyString(
+            NonEmptyString::new(arkret_canonical::base64url_encode(
+                key.sign(&bytes).to_bytes(),
+            ))
+            .unwrap(),
+        ));
+    }
     payload
 }
 
@@ -420,17 +419,6 @@ impl DeviceHistoryFixture {
             )
             .unwrap(),
         ];
-        payload.device_signature = SignatureMaterial::NonEmptyString(
-            NonEmptyString::new(
-                sign_endpoint_input(
-                    &payload.device_possession_signature_input(&account).unwrap(),
-                    &options.founding_device_signing_seed,
-                )
-                .unwrap()
-                .as_str(),
-            )
-            .unwrap(),
-        );
         let root = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
             &SigningKey::from_bytes(&options.root_seed)
                 .verifying_key()

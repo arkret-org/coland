@@ -400,10 +400,7 @@ async fn in_connection_for_state(
         let mut authorized = false;
         for key in keys {
             remember(&key, &mut streams)?;
-            let entries = key
-                .value
-                .get("authorizations")
-                .and_then(Value::as_array)
+            let entries = arkret_models_identity::agent_key_witnesses(&key.value)
                 .ok_or_else(|| invalid("Agent authorization current lacks its closed dot set"))?;
             for entry in entries {
                 if entry

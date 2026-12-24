@@ -4,7 +4,7 @@ use arkret_canonical::Timestamp;
 use arkret_models_crypto::KeyOperationSignature;
 use arkret_models_kernel::mls_roster_authority::{
     MlsRosterAuthorityManifest, MlsRosterAuthorityReadRequestBody,
-    MlsRosterAuthorityReadResponseBody, MlsRosterRecord,
+    MlsRosterAuthorityReadResponseBody, MlsRosterRecord, resolution_digest,
 };
 use arkret_wire::{
     ActorId, Base64UrlString, Did, DidCoreId, DidUrl, EventId, Hash, NonEmptyString,
@@ -18,7 +18,7 @@ use super::AuthorityCommitApplication;
 use crate::{ServiceError, ServiceResult};
 
 const PAGE_SIZE: usize = 256;
-const MAX_PAGE_BYTES: usize = 2 * 1024 * 1024;
+use arkret_models_kernel::mls_roster_authority::{MLS_ROSTER_PEER_BYTES, MLS_ROSTER_SELF_BYTES};
 
 #[derive(Clone, Debug)]
 #[expect(
@@ -208,13 +208,18 @@ pub(super) struct RosterReadCache {
 }
 
 type VerifiedHistoryKey = (String, std::sync::Arc<std::sync::OnceLock<bool>>);
+type Originals =
+    std::collections::BTreeMap<String, arkret_models_identity::AuthenticatedServiceResolution>;
 type PageSpans = Vec<(usize, usize)>;
 
 impl RosterReadCache {
     fn verifies(&self, facts: &MlsRosterAuthorityFacts) -> ServiceResult<bool> {
-        let digest =
-            arkret_canonical::canonical_sha256(&(&facts.records, &facts.endpoint_auth_bundles))
-                .map_err(|error| internal(error.to_string()))?;
+        let digest = arkret_canonical::canonical_sha256(&(
+            &facts.records,
+            &facts.endpoint_auth_bundles,
+            &facts.service_resolutions,
+        ))
+        .map_err(|error| internal(error.to_string()))?;
         let cell = {
             let mut recent = self
                 .recent
@@ -239,6 +244,7 @@ impl RosterReadCache {
 
     fn partition(
         &self,
+        originals: &Originals,
         bundles: &[arkret_wire::EndpointAuthBundleEntry],
         records: &[MlsRosterRecord],
         manifest: &MlsRosterAuthorityManifest,
@@ -261,7 +267,8 @@ impl RosterReadCache {
                 return Ok(Some(spans));
             }
         }
-        let Some(spans) = partition_pages(bundles, records, manifest, request_digest)? else {
+        let Some(spans) = partition_pages(originals, bundles, records, manifest, request_digest)?
+        else {
             return Ok(None);
         };
         let mut plans = self
@@ -280,7 +287,20 @@ impl RosterReadCache {
 
 fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
     let mut claims = std::collections::BTreeSet::new();
+    if facts
+        .service_resolutions
+        .iter()
+        .any(|(id, r)| !resolution_digest(r).is_ok_and(|digest| digest.as_str() == id))
+    {
+        return false;
+    }
     for record in &facts.records {
+        let Some(digest) = record.resolution_digest() else {
+            continue;
+        };
+        let Some(original) = facts.service_resolutions.get(digest.as_str()) else {
+            return false;
+        };
         if let MlsRosterRecord::Recovery {
             commit_event,
             recovery_source,
@@ -290,7 +310,7 @@ fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
         } = record
             && (record.validate_shape().is_err()
                 || !arkret_wire::ProtocolTimeToleranceScenario::ContentRecoveryReplay.accepts_window(recovery_source.attestation.attested_at,recovery_source.attestation.expires_at,covering_commit.committed_at)
-                || arkret_identity::content_scope_cleanup::verify_mls_recovery_source(recovery_source).is_err()
+                || !recovery_source.restore(original).is_ok_and(|source|arkret_identity::content_scope_cleanup::verify_mls_recovery_source(&source).is_ok())
                 || arkret_identity::account_device_signer_evidence::verify_historical_producer_event_signature(
                     commit_event, producer_signer_fact, commit_event.event_id.digest_suite_code().digest_suite()
                 ).is_err())
@@ -299,7 +319,6 @@ fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
         }
         if let MlsRosterRecord::Add {
             claim_attestation,
-            claim_issuer_resolution,
             proposal_wire_base64url,
             ..
         } = record
@@ -313,7 +332,7 @@ fn verify_historical_proofs(facts: &MlsRosterAuthorityFacts) -> bool {
                 || arkret_identity::keypackage_claim_receipt::verify_keypackage_claim_attestation(
                     claim_attestation,
                     &claim_attestation.issuer_station_id,
-                    claim_issuer_resolution,
+                    original,
                 )
                 .is_err())
         {
@@ -398,7 +417,9 @@ fn page_bundles(
     chosen.into_values().collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn roster_page(
+    originals: &Originals,
     bundles: &[arkret_wire::EndpointAuthBundleEntry],
     records: &[MlsRosterRecord],
     manifest: &MlsRosterAuthorityManifest,
@@ -421,7 +442,20 @@ fn roster_page(
     } else {
         None
     };
+    let mut seen = std::collections::BTreeSet::new();
+    let service_resolutions = records[start..end]
+        .iter()
+        .filter_map(MlsRosterRecord::resolution_digest)
+        .filter(|d| seen.insert(d.as_str()))
+        .map(|d| {
+            originals
+                .get(d.as_str())
+                .cloned()
+                .ok_or_else(|| internal("missing historical roster resolution"))
+        })
+        .collect::<ServiceResult<Vec<_>>>()?;
     Ok(MlsRosterAuthorityReadResponseBody {
+        service_resolutions,
         endpoint_auth_bundles: page_bundles(&records[start..end], bundles),
         manifest: manifest.clone(),
         page_index: u64::try_from(page_index)
@@ -435,6 +469,7 @@ fn roster_page(
 /// Find the longest complete prefix fitting the signed, canonical response.
 /// `None` means even one complete record cannot fit the wire bound.
 fn partition_pages(
+    originals: &Originals,
     bundles: &[arkret_wire::EndpointAuthBundleEntry],
     records: &[MlsRosterRecord],
     manifest: &MlsRosterAuthorityManifest,
@@ -445,6 +480,7 @@ fn partition_pages(
     while start < records.len() {
         let fits = |end: usize| -> ServiceResult<bool> {
             let page = roster_page(
+                originals,
                 bundles,
                 records,
                 manifest,
@@ -453,16 +489,14 @@ fn partition_pages(
                 end,
                 pages.len(),
             )?;
-            Ok(arkret_canonical::canonical_json_bytes(&page)
-                .map_err(|e| internal(e.to_string()))?
-                .len()
-                <= MAX_PAGE_BYTES
-                && arkret_mls::roster_authority::mls_self_roster_authority_page_encoded_size(&page)
-                    .map_err(|e| internal(e.to_string()))?
-                    <= MAX_PAGE_BYTES)
+            let (peer, own) = arkret_models_kernel::mls_roster_authority::roster_page_bounds(
+                &page.records,
+                &page.endpoint_auth_bundles,
+                &page.service_resolutions,
+            )
+            .map_err(|e| internal(e.to_string()))?;
+            Ok(peer <= MLS_ROSTER_PEER_BYTES && own <= MLS_ROSTER_SELF_BYTES)
         };
-        // The final page omits its cursor and can fit even if a shorter
-        // page would exceed the limit. Check the entire candidate first.
         let mut hi = (start + PAGE_SIZE).min(records.len());
         let selected = if fits(hi)? {
             Some(hi)
@@ -518,9 +552,21 @@ fn sign_page_with_cache(
                      manifest: &MlsRosterAuthorityManifest,
                      request_digest: &Hash| {
         if let Some(cache) = cache {
-            cache.partition(bundles, records, manifest, request_digest)
+            cache.partition(
+                &facts.service_resolutions,
+                bundles,
+                records,
+                manifest,
+                request_digest,
+            )
         } else {
-            partition_pages(bundles, records, manifest, request_digest)
+            partition_pages(
+                &facts.service_resolutions,
+                bundles,
+                records,
+                manifest,
+                request_digest,
+            )
         }
     };
     if facts.records.is_empty() {
@@ -580,30 +626,19 @@ fn sign_page_with_cache(
             signature: Base64UrlString::new("AA").expect("canonical placeholder"),
         },
     };
-    // `page_count` is included in the signed manifest and therefore in the
-    // response size. Start with the upper bound and repeat until it agrees
-    // with the deterministic longest-prefix partition.
-    let pages = loop {
-        signed_manifest(&mut manifest, request, verification_method, signing_key)?;
-        let Some(pages) = partition(
-            &facts.endpoint_auth_bundles,
-            &facts.records,
-            &manifest,
-            &request_digest,
-        )?
-        else {
-            return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
-        };
-        let actual = u64::try_from(pages.len())
-            .map_err(|_| internal("MLS roster page count exceeds u64"))?;
-        if actual == manifest.page_count {
-            break pages;
-        }
-        if actual > manifest.page_count {
-            return Err(internal("MLS roster page partition did not converge"));
-        }
-        manifest.page_count = actual;
+    // The reservation covers any legal manifest, including its final page count.
+    let Some(pages) = partition(
+        &facts.endpoint_auth_bundles,
+        &facts.records,
+        &manifest,
+        &request_digest,
+    )?
+    else {
+        return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
     };
+    manifest.page_count =
+        u64::try_from(pages.len()).map_err(|_| internal("MLS roster page count exceeds u64"))?;
+    signed_manifest(&mut manifest, request, verification_method, signing_key)?;
     let records = facts.records;
     let page_index = cursor
         .as_ref()
@@ -621,6 +656,7 @@ fn sign_page_with_cache(
         return Ok(MlsRosterAuthorityApplicationRead::CursorInvalid);
     }
     let page = roster_page(
+        &facts.service_resolutions,
         &facts.endpoint_auth_bundles,
         &records,
         &manifest,
@@ -629,13 +665,19 @@ fn sign_page_with_cache(
         end,
         page_index,
     )?;
-    if arkret_canonical::canonical_json_bytes(&page)
-        .map_err(|error| internal(error.to_string()))?
+    if arkret_canonical::canonical_json_bytes(&manifest)
+        .map_err(|e| internal(e.to_string()))?
         .len()
-        > MAX_PAGE_BYTES
-        || arkret_mls::roster_authority::mls_self_roster_authority_page_encoded_size(&page)
+        > 32768
+        || arkret_canonical::canonical_json_bytes(&page)
             .map_err(|error| internal(error.to_string()))?
-            > MAX_PAGE_BYTES
+            .len()
+            > MLS_ROSTER_PEER_BYTES
+        || arkret_mls::roster_authority::mls_self_roster_authority_page_encoded_size(
+            &page.self_page(),
+        )
+        .map_err(|error| internal(error.to_string()))?
+            > MLS_ROSTER_SELF_BYTES
     {
         return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
     }
@@ -736,7 +778,7 @@ mod tests {
             .unwrap(),
             claim_authority_ref: None,
             claimed_at: at,
-            expires_at: at + jiff::SignedDuration::from_hours(1),
+            expires_at: at + jiff::SignedDuration::from_mins(4),
             leaf_allocation_digest: None,
             signature: KeyOperationSignature {
                 kid: NonEmptyString::new(method.as_str()).unwrap(),
@@ -752,6 +794,10 @@ mod tests {
         .unwrap();
 
         MlsRosterAuthorityFacts {
+            service_resolutions: Originals::from([(
+                resolution_digest(&resolution).unwrap().as_str().to_owned(),
+                resolution.clone(),
+            )]),
             endpoint_auth_bundles: vec![fixture.endpoint_auth_bundle],
             group_info_ref: BlobRef::new(format!("ak:blob:sha256:{}", "3".repeat(64))).unwrap(),
             ratchet_tree_ref: BlobRef::new(format!("ak:blob:sha256:{}", "4".repeat(64))).unwrap(),
@@ -780,7 +826,7 @@ mod tests {
                     claim_attestation: attestation,
                     commit_stream_position: 2,
                     epoch: 1,
-                    claim_issuer_resolution: resolution,
+                    claim_issuer_resolution_digest: resolution_digest(&resolution).unwrap(),
                 },
             ],
         }
@@ -800,13 +846,7 @@ mod tests {
         ));
         assert!(!facts_match_preflight(&facts, &event(99)));
         let mut absent_resolution = facts.clone();
-        if let MlsRosterRecord::Add {
-            claim_issuer_resolution,
-            ..
-        } = &mut absent_resolution.records[1]
-        {
-            claim_issuer_resolution.service_kind = "other".to_owned();
-        }
+        absent_resolution.service_resolutions.clear();
         assert!(!verify_historical_proofs(&absent_resolution));
         let mut altered = facts.clone();
         if let MlsRosterRecord::Add {
@@ -855,6 +895,7 @@ mod tests {
             cursor: None,
         };
         let facts = MlsRosterAuthorityFacts {
+            service_resolutions: Originals::new(),
             endpoint_auth_bundles: Vec::new(),
             group_info_ref: BlobRef::new(format!("ak:blob:sha256:{}", "1".repeat(64))).unwrap(),
             ratchet_tree_ref: BlobRef::new(format!("ak:blob:sha256:{}", "2".repeat(64))).unwrap(),
@@ -969,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn signed_roster_pages_pack_complete_closures_under_two_mib() {
+    fn signed_roster_pages_pack_distinct_histories_under_peer_limit() {
         let mut facts = signed_add_facts();
         let MlsRosterRecord::Genesis {
             genesis_event_ref, ..
@@ -997,39 +1038,43 @@ mod tests {
             caller_actor_id: attestation.actor_id.clone(),
             cursor: None,
         };
-        let padding = "x".repeat(1_100_000);
-        if let MlsRosterRecord::Add {
-            claim_issuer_resolution,
-            ..
-        } = &mut facts.records[1]
-        {
-            let mut document = claim_issuer_resolution
-                .normalized_did_document
-                .to_w3c()
-                .unwrap();
+        fn pad(facts: &mut MlsRosterAuthorityFacts, idx: usize, padding: String) {
+            let MlsRosterRecord::Add {
+                claim_issuer_resolution_digest,
+                ..
+            } = &mut facts.records[idx]
+            else {
+                panic!()
+            };
+            let mut original =
+                facts.service_resolutions[claim_issuer_resolution_digest.as_str()].clone();
+            let mut document = original.normalized_did_document.to_w3c().unwrap();
             document.raw_properties.insert(
                 "roster_padding".to_owned(),
                 serde_json::Value::String(padding),
             );
-            claim_issuer_resolution.normalized_did_document = document.try_into().unwrap();
+            original.normalized_did_document = document.try_into().unwrap();
+            *claim_issuer_resolution_digest = resolution_digest(&original).unwrap();
+            facts
+                .service_resolutions
+                .insert(claim_issuer_resolution_digest.as_str().to_owned(), original);
         }
-        assert!(
-            arkret_canonical::canonical_json_bytes(&facts.records[1])
-                .unwrap()
-                .len()
-                > 1_000_000
-        );
-        let second_add = facts.records[1].clone();
-        facts.records.push(second_add);
+        for _ in 0..3 {
+            facts.records.push(facts.records[1].clone());
+        }
+        pad(&mut facts, 1, "x".repeat(1_100_000));
+        pad(&mut facts, 2, "w".repeat(1_100_000));
+        pad(&mut facts, 3, "a".repeat(1_100_000));
+        pad(&mut facts, 4, "b".repeat(1_100_000));
         let key = SigningKey::from_bytes(&[41; 32]);
         let now = attestation.claimed_at;
         let first = page(sign_page(&request, &issuer, &method, &key, now, facts.clone()).unwrap());
-        assert_eq!((first.records.len(), first.manifest.page_count), (2, 2));
+        assert_eq!((first.records.len(), first.manifest.page_count), (4, 2));
         assert!(
             arkret_canonical::canonical_json_bytes(&first)
                 .unwrap()
                 .len()
-                <= MAX_PAGE_BYTES
+                <= MLS_ROSTER_PEER_BYTES
         );
         request.cursor = first.next_cursor.clone();
         let second = page(sign_page(&request, &issuer, &method, &key, now, facts.clone()).unwrap());
@@ -1055,21 +1100,7 @@ mod tests {
         );
 
         let mut changed = facts.clone();
-        if let MlsRosterRecord::Add {
-            claim_issuer_resolution,
-            ..
-        } = &mut changed.records[2]
-        {
-            let mut document = claim_issuer_resolution
-                .normalized_did_document
-                .to_w3c()
-                .unwrap();
-            document.raw_properties.insert(
-                "roster_padding".to_owned(),
-                serde_json::Value::String("y".repeat(1_100_000)),
-            );
-            claim_issuer_resolution.normalized_did_document = document.try_into().unwrap();
-        }
+        pad(&mut changed, 2, "y".repeat(1_100_000));
         assert!(matches!(
             sign_page(&request, &issuer, &method, &key, now, changed).unwrap(),
             MlsRosterAuthorityApplicationRead::RevisionUnavailable
@@ -1077,21 +1108,7 @@ mod tests {
 
         let mut oversized = facts;
         oversized.records.truncate(2);
-        if let MlsRosterRecord::Add {
-            claim_issuer_resolution,
-            ..
-        } = &mut oversized.records[1]
-        {
-            let mut document = claim_issuer_resolution
-                .normalized_did_document
-                .to_w3c()
-                .unwrap();
-            document.raw_properties.insert(
-                "roster_padding".to_owned(),
-                serde_json::Value::String("z".repeat(MAX_PAGE_BYTES)),
-            );
-            claim_issuer_resolution.normalized_did_document = document.try_into().unwrap();
-        }
+        pad(&mut oversized, 1, "z".repeat(MLS_ROSTER_PEER_BYTES));
         request.cursor = None;
         assert!(matches!(
             sign_page(&request, &issuer, &method, &key, now, oversized).unwrap(),

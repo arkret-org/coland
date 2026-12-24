@@ -289,7 +289,25 @@ pub struct RealmOrganizationProofCommit {
 }
 
 #[derive(Clone, Debug)]
+pub struct AppletRevokeInventory {
+    pub revisions: Vec<(arkret_wire::GrantId, arkret_wire::StreamCommitId)>,
+    pub members: Vec<arkret_wire::CommittedEventFullView>,
+    pub widget_tokens: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AppletRevokeCommit {
+    pub plan: arkret_models_applet::AppletRevokePlan,
+    pub expected: serde_json::Value,
+    pub head: arkret_wire::CommitStreamHead,
+    pub idempotency: crate::IdempotencyRecord,
+    pub approvals: Vec<Option<crate::EventApprovalCommit>>,
+    pub budgets: Vec<crate::session_budget::SessionBudgetAdmission>,
+}
+
+#[derive(Clone, Debug)]
 pub struct EventBatchCommitRequest {
+    pub applet_revoke: Option<Box<AppletRevokeCommit>>,
     pub events: Vec<EventCommitRequest>,
     pub realm_organization_proof: Option<RealmOrganizationProofCommit>,
     pub event_approvals: Option<crate::EventApprovalCommit>,

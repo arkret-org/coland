@@ -222,7 +222,7 @@ async fn endpoints_in_connection(
             .load::<KeyRow>(&mut *conn).await.map_err(PersistenceError::database)?;
 
         for key in keys {
-            let Some(entries) = key.value.get("authorizations").and_then(Value::as_array) else {
+            let Some(entries) = arkret_models_identity::agent_key_witnesses(&key.value) else {
                 return Err(PersistenceError::SchemaViolation(
                     "runtime current has no authorization dots".into(),
                 ));

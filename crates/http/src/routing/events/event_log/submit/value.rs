@@ -1,68 +1,7 @@
 use super::*;
 
-/// Submit only the caller-signed Event effects listed in an Applet revoke
-/// plan. The Applet endpoint has already bound each submission to the current
-/// plan; the ordinary self authority port still verifies its producer and
-/// commits the Event, covering StreamCommit, and current result together.
-pub(in crate::routing) fn submit_applet_revoke_event_submission<'a>(
-    state: &'a AppState,
-    session: &'a SessionRecord,
-    submission: arkret_wire::EventAdmissionSubmission,
-) -> std::pin::Pin<
-    Box<
-        dyn std::future::Future<Output = Result<SubmittedEventOutcome, SubmitOneError>> + Send + 'a,
-    >,
-> {
-    Box::pin(async move {
-        submission.validate().map_err(|error| {
-            SubmitOneError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "schema_violation",
-                format!("invalid Applet revoke Event submission: {error}"),
-            )
-        })?;
-        let event = &submission.event;
-        if !matches!(
-            event.kind,
-            arkret_wire::EventKind::CapabilityRevoke | arkret_wire::EventKind::MemberState
-        ) || !matches!(&event.scope_ref, arkret_wire::ScopeRef::Realm { .. })
-        {
-            return Err(SubmitOneError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "schema_violation",
-                "Applet revoke effects require an exact Realm-scope CapabilityRevoke or MemberState Event",
-            ));
-        }
-        let request = arkret_wire::AuthoritySubmitRequestBody::Event(submission.clone());
-        let event_id = event.event_id.to_string();
-        let outcome = state
-            .authority()
-            .submit_self_event(session, submission)
-            .await
-            .map_err(guarded_unit_error)?;
-        outcome.validate_for_request(&request).map_err(|error| {
-            SubmitOneError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                format!("Applet revoke authority outcome is invalid: {error}"),
-            )
-        })?;
-        let arkret_wire::AuthoritySubmitResponseBody::Accepted { status, .. } = outcome else {
-            return Err(SubmitOneError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "guarded Applet revoke Event unit returned a non-accepted outcome",
-            ));
-        };
-        Ok(SubmittedEventOutcome {
-            event_id,
-            duplicate: status == arkret_wire::AuthorityCommitStatus::Duplicate,
-        })
-    })
-}
-
 /// Map a guarded unit failure onto the registered top-level wire codes.
-fn guarded_unit_error(error: coland_services::ServiceError) -> SubmitOneError {
+pub(in crate::routing) fn guarded_unit_error(error: coland_services::ServiceError) -> SubmitOneError {
     use coland_services::ServiceError;
     use coland_storage::ConflictCode;
     let message = error.to_string();

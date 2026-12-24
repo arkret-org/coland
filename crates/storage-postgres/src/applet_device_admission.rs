@@ -323,7 +323,7 @@ pub(crate) async fn installation_identity(
         || row.value.get("revoked_at").is_some_and(|v| !v.is_null())
         || !matches!(
             row.value["status"].as_str(),
-            Some("installed" | "partially_installed")
+            Some("installed")
         )
     {
         return Err(denied("native Applet exact installation is inactive"));

@@ -542,7 +542,7 @@ pub(crate) async fn commit_batch_in_connection(
     conn: &mut AsyncPgConnection,
     request: EventBatchCommitRequest,
 ) -> Result<EventCommitOutcome, PgTransactionError> {
-    if request.events.is_empty() {
+    if request.events.is_empty() && request.applet_revoke.is_none() {
         return Err(PersistenceError::SchemaViolation("empty event batch".to_owned()).into());
     }
 
@@ -580,6 +580,9 @@ pub(crate) async fn commit_batch_in_connection(
             )?;
         }
     }
+    if let Some(unit) = request.applet_revoke.as_deref() {
+        Box::pin(applets::prepare_revoke(conn, unit, &request.events)).await?;
+    }
     if let Some(mapping) = &request.mimi_mapping {
         let [slot] = request.events.as_slice() else {
             return Err(PersistenceError::SchemaViolation("MIMI requires one Event".into()).into());
@@ -597,8 +600,11 @@ pub(crate) async fn commit_batch_in_connection(
     let mut mls_checks = MlsCommitChecks::default();
     let mut fresh_owner_sources = Vec::new();
 
-    for event in request.events {
-        let slot_approvals = request.event_approvals.as_ref();
+    for (index, event) in request.events.into_iter().enumerate() {
+        let slot_approvals = match request.applet_revoke.as_ref() {
+            Some(unit) => unit.approvals[index].as_ref(),
+            None => request.event_approvals.as_ref(),
+        };
         let owner_candidate = (event.authority_commit.event.kind
             == arkret_wire::EventKind::RealmOwnerTransfer)
             .then(|| {
@@ -615,15 +621,19 @@ pub(crate) async fn commit_batch_in_connection(
             &mut outcome
         };
         // Keep the per-Event admission state out of the enclosing batch future.
-        Box::pin(commit_one_in_connection(
+        let commit = Box::pin(commit_one_in_connection(
             conn,
             event,
             request.realm_organization_proof.as_ref(),
             slot_approvals,
             slot_outcome,
             &mut mls_checks,
-        ))
-        .await?;
+        ));
+        if let Some(unit) = request.applet_revoke.as_ref() {
+            unit.budgets[index].clone().scope(commit).await?;
+        } else {
+            commit.await?;
+        }
         if let Some((transaction, source, forwarded)) = owner_candidate {
             if owner_outcome.event_inserted {
                 fresh_owner_sources.push((
@@ -642,6 +652,9 @@ pub(crate) async fn commit_batch_in_connection(
         }
     }
 
+    if let Some(unit) = request.applet_revoke.as_deref() {
+        Box::pin(applets::finish_revoke(conn, unit)).await?;
+    }
     if request.mimi_mapping.is_some() && !outcome.event_inserted {
         return Err(conflict("duplicate_conflict").into());
     }
@@ -868,6 +881,7 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
             realm_organization_proof: None,
             event_approvals: None,
             mimi_mapping: None,
+            applet_revoke: None,
             applet_authoring_preview: None,
             agent_membership_cascade: None,
         })

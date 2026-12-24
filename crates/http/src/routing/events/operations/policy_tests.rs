@@ -164,7 +164,6 @@ fn signed_device_authorize_payload(
     use arkret_models_kernel::events_payloads::device_identity::{
         DeviceAuthorizationBindingKind, DeviceAuthorizePayload, DeviceOrPrincipalRef,
     };
-    use arkret_models_kernel::events_payloads::signature::SignatureMaterial;
 
     let device_public_key = format!(
         "did:key:{}",
@@ -239,20 +238,16 @@ fn signed_device_authorize_payload(
         expires_at: None,
         authorization_binding_kind: DeviceAuthorizationBindingKind::RegistrationAnchor,
         authorized_device_generation: 1,
-        device_signature: SignatureMaterial::NonEmptyString(
-            arkret_wire::NonEmptyString::new("pending").unwrap(),
-        ),
+        device_signature: None,
         recovery_session_id: None,
         pairing_challenge_transcript_digest: None,
     };
-    let input = payload
-        .device_possession_signature_input(&account_id)
-        .expect("device signature input");
-    let signature = signing_key.sign(&input);
-    payload.device_signature = SignatureMaterial::NonEmptyString(
-        arkret_wire::NonEmptyString::new(arkret_canonical::base64url_encode(signature.to_bytes()))
-            .unwrap(),
-    );
+    let cert = payload.account_generation_certificate.as_mut().unwrap();
+    let bytes = arkret_signatures::endpoint_auth::generation_anchor_pop_input(cert).unwrap();
+    cert.anchor_device_pop_signature = arkret_wire::Base64UrlString::new(
+        arkret_canonical::base64url_encode(signing_key.sign(&bytes).to_bytes()),
+    )
+    .unwrap();
     payload
 }
 

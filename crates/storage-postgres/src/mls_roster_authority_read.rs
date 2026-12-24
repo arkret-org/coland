@@ -227,7 +227,7 @@ fn unavailable() -> MlsRosterAuthorityRead {
     MlsRosterAuthorityRead::RevisionUnavailable
 }
 
-async fn accepted(
+pub(crate) async fn accepted(
     conn: &mut AsyncPgConnection,
     reference: &EventId,
 ) -> PersistenceResult<Option<(arkret_wire::Event, arkret_wire::StreamCommit)>> {
@@ -485,6 +485,7 @@ pub(crate) async fn original_facts(
     if original != *genesis || genesis_commit.event_ref != genesis.event_id {
         return Ok(unavailable());
     }
+    let mut service_resolutions = std::collections::BTreeMap::new();
     let mut records = vec![MlsRosterRecord::Genesis {
         committed_at: genesis_commit.committed_at,
         genesis_event_ref: request.genesis_event_ref.clone(),
@@ -593,6 +594,14 @@ pub(crate) async fn original_facts(
         else {
             return Ok(unavailable());
         };
+        let claim_issuer_resolution_digest =
+            arkret_models_kernel::mls_roster_authority::resolution_digest(
+                &source.claim_issuer_resolution,
+            )
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
+        service_resolutions
+            .entry(claim_issuer_resolution_digest.as_str().to_owned())
+            .or_insert(source.claim_issuer_resolution);
         records.push(MlsRosterRecord::Add {
             committed_at: commit.committed_at,
             commit_event_ref: commit_ref,
@@ -603,10 +612,19 @@ pub(crate) async fn original_facts(
             commit_stream_position: commit.stream_position,
             epoch: commit_payload.next_epoch(),
             claim_attestation: claim,
-            claim_issuer_resolution: source.claim_issuer_resolution,
+            claim_issuer_resolution_digest,
         });
     }
-    if !recovery::merge(conn, request, &key, &target_commit, &mut records).await? {
+    if !recovery::merge(
+        conn,
+        request,
+        &key,
+        &target_commit,
+        &mut records,
+        &mut service_resolutions,
+    )
+    .await?
+    {
         return Ok(unavailable());
     }
     // Keep the accepted private-stream origin check, but the manifest
@@ -671,6 +689,7 @@ pub(crate) async fn original_facts(
     }
     Ok(MlsRosterAuthorityRead::Authorized {
         facts: Some(MlsRosterAuthorityFacts {
+            service_resolutions,
             endpoint_auth_bundles: bundles.into_values().collect(),
             group_info_ref: payload.group_info_ref,
             ratchet_tree_ref: payload.ratchet_tree_ref,

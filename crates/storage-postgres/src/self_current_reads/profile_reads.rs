@@ -55,19 +55,26 @@ async fn accepted_override_preserves_cleared_revision_and_hides_outsiders() {
     let uow = crate::PgEventCommitUnitOfWork::new(pool.clone());
     let at = discussion.committed_at();
     let mut head = discussion.head.authority_commit;
+    let mut expected: Option<arkret_wire::StreamCommitId> = None;
     for patch in [
+        json!({"display_name":"One"}),
+        json!({"display_name":"Two"}),
+        json!({"display_name":"Three"}),
         json!({"display_name":"Local"}),
+        json!({"display_name":{"$op":"unset"}}),
+        json!({"display_name":"After clear"}),
         json!({"display_name":{"$op":"unset"}}),
     ] {
         let event = fixtures::next_human_request_for_actor(
             &head,
             arkret_wire::EventKind::ActorProfileRealmOverride,
             actor.clone(),
-            json!({"actor_profile_id":profile,"patch":patch}),
+            json!({"actor_profile_id":profile,"patch":patch,"expected_commit_id":expected}),
             at,
         );
         let event = Box::pin(fixtures::source_request(&pool, event)).await;
         head = event.authority_commit.clone();
+        expected = Some(head.commit.commit_id.clone());
         Box::pin(uow.commit_event(event)).await.unwrap();
     }
     let SelfExactCurrentRead::Answer(ExactCurrentStateReadResponseBody::Present {
@@ -78,7 +85,7 @@ async fn accepted_override_preserves_cleared_revision_and_hides_outsiders() {
         panic!("clear lost its revision")
     };
     assert_eq!(row.revision.commit_id, head.commit.commit_id);
-    assert_eq!(row.value.assertions.len(), 2);
+    assert_eq!(json!(row.value), json!({}));
     let mut conn = pg_conn(&pool).await.unwrap();
     sql_query("DELETE FROM actor_profile_realm_override_current_states WHERE actor_profile_id=$1")
         .bind::<Text, _>(profile.as_str().unwrap())

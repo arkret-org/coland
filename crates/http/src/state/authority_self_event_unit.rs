@@ -493,12 +493,136 @@ pub(super) async fn commit_call_founder(
             realm_organization_proof: first.realm_organization_proof,
             event_approvals: first.event_approvals,
             mimi_mapping: None,
+            applet_revoke: None,
             applet_authoring_preview: None,
             agent_membership_cascade: None,
         })
         .await?;
     finish_self_event_unit(state, join, first.projection).await?;
     finish_self_event_unit(state, genesis, second.projection).await?;
+    Ok(outcome)
+}
+
+pub(crate) async fn commit_applet_revoke(
+    state: &AppState,
+    session: &coland_services::identity::SessionIdentityState,
+    request: &arkret_models_applet::AppletRevokeRequestBody,
+    mut unit: coland_storage::AppletRevokeCommit,
+) -> ServiceResult<arkret_models_applet::AppletRevokeResponseBody> {
+    use arkret_models_applet::{AppletRevokeLocalEffectRef, AppletRevokeResponseBody};
+    let stale = || ServiceError::Conflict("failed_precondition: Applet revoke plan changed".into());
+    let mut commands = Vec::new();
+    let mut projections = Vec::new();
+    let mut previous = None;
+    let mut refs = Vec::new();
+    let mut head = unit.head.clone();
+    for submission in request
+        .capability_revoke_events
+        .iter()
+        .chain(&request.membership_state_events)
+    {
+        submission
+            .validate_initial_admission()
+            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+        validate_replay_event_identity(&submission.event)?;
+        let (guard, _) =
+            super::authority_producer_validation::verify_self_event_submission_producer_key(
+                state,
+                session,
+                &submission.event,
+            )
+            .await?;
+        let SelfEventPreparation::Prepared(prepared) = crate::boxed_future(|| {
+            prepare_self_event_unit(
+                state,
+                submission,
+                AdmittedProducer::Local(Box::new(guard)),
+                Default::default(),
+                None,
+                previous.as_ref(),
+            )
+        })
+        .await?
+        else {
+            return Err(stale());
+        };
+        if prepared.realm_organization_proof.is_some() {
+            return Err(stale());
+        }
+        let commit = &prepared.command.authority_commit.commit;
+        if commit.stream_ref != head.stream_ref
+            || head.stream_position.checked_add(1) != Some(commit.stream_position)
+        {
+            return Err(stale());
+        }
+        head.stream_position = commit.stream_position;
+        head.commit_id = commit.commit_id.clone();
+        refs.push(arkret_wire::CommittedEventRef {
+            event_id: submission.event.event_id.clone(),
+            commit_id: commit.commit_id.clone(),
+            stream_ref: commit.stream_ref.clone(),
+            stream_position: commit.stream_position,
+        });
+        previous = Some(commit.clone());
+        commands.push(*prepared.command);
+        projections.push(prepared.projection);
+        unit.approvals.push(prepared.event_approvals);
+        unit.budgets.push(
+            coland_storage::session_budget::SessionBudgetAdmission::bound(
+                &submission.event,
+                crate::routing::session_budget::anchor(session),
+            )
+            .with_clock(session.issuer_clock.clone()),
+        );
+    }
+    let mut local_effect_refs = unit
+        .plan
+        .widget_token_refs
+        .iter()
+        .cloned()
+        .map(AppletRevokeLocalEffectRef::new)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| stale())?;
+    if request.revoke_mode != arkret_wire::AppletRevokeMode::RevokeWidgetOnly
+        || unit.expected["widget_fenced"] != true
+    {
+        local_effect_refs.push(
+            AppletRevokeLocalEffectRef::new(unit.plan.applet_id.to_string())
+                .map_err(|_| stale())?,
+        );
+    }
+    let members = refs.split_off(request.capability_revoke_events.len());
+    let outcome = AppletRevokeResponseBody {
+        revoke_plan_digest: request.revoke_plan_digest.clone(),
+        effective_stream_head: head,
+        capability_revoke_commit_refs: refs,
+        membership_state_commit_refs: members,
+        local_effect_refs,
+    };
+    outcome
+        .validate_for_plan(&unit.plan, request)
+        .map_err(|_| stale())?;
+    unit.idempotency.response_body = serde_json::to_value(&outcome).map_err(|_| stale())?;
+    state
+        .events()
+        .commit_accepted_event_batch(coland_services::events::CommitAcceptedEventBatchCommand {
+            events: commands,
+            realm_organization_proof: None,
+            event_approvals: None,
+            mimi_mapping: None,
+            applet_revoke: Some(Box::new(unit)),
+            applet_authoring_preview: None,
+            agent_membership_cascade: None,
+        })
+        .await?;
+    for (submission, projection) in request
+        .capability_revoke_events
+        .iter()
+        .chain(&request.membership_state_events)
+        .zip(projections)
+    {
+        finish_self_event_unit(state, submission, projection).await?;
+    }
     Ok(outcome)
 }
 
@@ -751,7 +875,7 @@ async fn prepare_self_event_unit(
     let native_mls_request = mls
         .as_ref()
         .and_then(|installation| installation.native_request.clone());
-    let transaction = match mls {
+    let mut transaction = match mls {
         Some(mls) if is_mls => {
             state
                 .authority_commits()
@@ -760,7 +884,7 @@ async fn prepare_self_event_unit(
                     mls.state,
                     mls.welcomes,
                     &state.service_core_id(),
-                    method,
+                    method.clone(),
                     state.station_signing_key().as_ref(),
                     committed_at,
                     candidate.as_ref(),
@@ -774,7 +898,7 @@ async fn prepare_self_event_unit(
                 .prepare_self_event_transaction_with_signer_fact(
                     event,
                     &state.service_core_id(),
-                    method,
+                    method.clone(),
                     state.station_signing_key().as_ref(),
                     committed_at,
                     candidate.as_ref(),
@@ -787,6 +911,35 @@ async fn prepare_self_event_unit(
             ));
         }
     };
+    if !is_mls && let Some(previous) = staged_join {
+        if previous.stream_ref != transaction.commit.stream_ref {
+            return Err(ServiceError::Conflict(
+                "Applet revoke crossed Realm streams".into(),
+            ));
+        }
+        let head = arkret_wire::CommitStreamHead {
+            stream_ref: previous.stream_ref.clone(),
+            stream_position: previous.stream_position,
+            commit_id: previous.commit_id.clone(),
+        };
+        transaction.commit = state
+            .authority_commits()
+            .sign_event_commit_at_authority_cut(
+                event,
+                &transaction.expected_authority,
+                Some(&head),
+                method,
+                state.station_signing_key().as_ref(),
+                coland_storage::clamp_monotonic_committed_at(
+                    committed_at,
+                    Some(previous.committed_at),
+                )?,
+                transaction.producer_signer_fact.as_ref(),
+            )?;
+        transaction
+            .validate()
+            .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
+    }
     crate::boxed_future(|| {
         super::authority_forward::stage_control_source(state, &transaction, origin_source)
     })
@@ -984,6 +1137,7 @@ fn commit_prepared_self_event_unit<'a>(
                 realm_organization_proof,
                 event_approvals,
                 mimi_mapping,
+                applet_revoke: None,
                 applet_authoring_preview: None,
                 agent_membership_cascade: None,
             },
@@ -1049,6 +1203,7 @@ async fn finish_self_event_unit(
             stream_position: transaction.commit.stream_position,
         })
         .map_err(|error| ServiceError::Internal(error.to_string()))?;
+    operation.context.committed_at = Some(transaction.commit.committed_at);
     #[cfg(feature = "conformance-harness")]
     tracing::warn!(phase = "projection_installing", kind = %event.kind.as_str(), "self Event execution boundary");
     let effect = state.projections().apply_projected(&operation, state.hlc());

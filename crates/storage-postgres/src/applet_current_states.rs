@@ -295,7 +295,7 @@ async fn current_service_grant_installation(
         || installation.get("revoked_at").is_some_and(|v| !v.is_null())
         || !matches!(
             installation["status"].as_str(),
-            Some("installed" | "partially_installed")
+            Some("installed")
         )
         || installation
             .pointer("/package/registration_epoch")

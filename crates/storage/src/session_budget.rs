@@ -130,7 +130,7 @@ impl Observation {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct SessionBudgetAdmission {
     event_id: EventId,
     kind: EventKind,

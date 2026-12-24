@@ -134,7 +134,7 @@ pub(crate) async fn lock_install(
         && (row.record.get("revoked_at").is_some_and(|v| !v.is_null())
             || !matches!(
                 row.record.get("status").and_then(Value::as_str),
-                Some("installed" | "partially_installed")
+                Some("installed")
             ))
     {
         return Err(PersistenceError::Conflict(
@@ -143,21 +143,13 @@ pub(crate) async fn lock_install(
     }
     Ok(row.record)
 }
-fn pending_revoke(record: &Value) -> bool {
-    record
-        .get("revoke_execution")
-        .filter(|v| !v.is_null())
-        .is_some_and(|execution| {
-            execution.pointer("/outcome/status").and_then(Value::as_str) != Some("complete")
-        })
-}
 pub(crate) async fn issue(
     conn: &mut AsyncPgConnection,
     record: &AppletWidgetTokenRecord,
 ) -> PersistenceResult<bool> {
     let current = lock_install(conn, &record.install, true).await?;
-    if pending_revoke(&current) || record.invalidated_at.is_some() {
-        return Err(denied("widget issuance is fenced by a pending revoke"));
+    if current["widget_fenced"] == true || record.invalidated_at.is_some() {
+        return Err(denied("widget issuance is fenced by revocation"));
     }
     arkret_models_applet::AppletRevokeLocalEffectRef::new(record.token_ref.clone())
         .map_err(PersistenceError::database)?;
@@ -251,10 +243,12 @@ pub(crate) async fn check(
     gate: &AppletWidgetTokenGateSelector,
     at: Timestamp,
 ) -> PersistenceResult<AppletWidgetTokenRecord> {
-    let install = lock_install(conn, &gate.install, true).await?;
-    if pending_revoke(&install) {
+    // Runtime-only revocation preserves previously issued independent
+    // Widget tokens. Their native grant and registration still have to pass.
+    let install = lock_install(conn, &gate.install, false).await?;
+    if install["widget_fenced"] == true {
         return Err(PersistenceError::Conflict(
-            "applet_revoked: widget revoke is pending".into(),
+            "applet_revoked: widget is fenced".into(),
         ));
     }
     let row = sql_query("SELECT record FROM applet_widget_tokens WHERE token_digest=$1 FOR SHARE")

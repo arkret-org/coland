@@ -622,7 +622,7 @@ pub(crate) async fn assemble_state_in_connection(
         .ok_or_else(|| missing("Agent source Commit missing"))?
         .clone();
     let genesis = (original_event(conn, &genesis_commit).await?, genesis_commit);
-    let key = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_key','agent_id',s.agent_id,'agent_key_id',s.agent_key_id),'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_key_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) WHERE s.realm_id=$1 AND s.agent_id=$2 AND EXISTS(SELECT 1 FROM jsonb_array_elements(s.value->'authorizations') a WHERE a->'value'->>'verification_method'=$3) FOR SHARE OF s,c")
+    let key = sql_query("SELECT jsonb_build_object('selector',jsonb_build_object('kind','agent_key','agent_id',s.agent_id,'agent_key_id',s.agent_key_id),'revision',jsonb_build_object('commit_id',s.current_commit_id,'stream_position',s.current_stream_position),'value',s.value) AS value FROM agent_key_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',s.realm_id) WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.value->'value'->>'verification_method'=$3 FOR SHARE OF s,c")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(account.principal_id.as_str())
         .bind::<Text,_>(proof.verification_method.as_str()).get_result::<JsonRow>(&mut *conn).await.optional()
         .map_err(PersistenceError::database)?.ok_or_else(|| missing("Agent runtime method is not active"))?;
@@ -639,9 +639,7 @@ pub(crate) async fn assemble_state_in_connection(
     let arkret_wire::CurrentState::Value {
         value: key_value, ..
     } = &key_result;
-    let entries = key_value
-        .get("authorizations")
-        .and_then(Value::as_array)
+    let entries = arkret_models_identity::agent_key_witnesses(&key_value)
         .ok_or_else(|| invalid("Agent key current authorizations missing"))?;
     let matching = entries
         .iter()

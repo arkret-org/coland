@@ -739,7 +739,6 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             use arkret_models_applet::exact_current_state::{
                 CurrentActorProfileRealmOverride, NeverWrittenExactCurrentSelector,
             };
-            use coland_storage::MemberCommittedEventRead as Read;
             let realm = request_realm_id.as_str();
             let profile = selector.actor_profile_id.as_str();
             let unresolved =
@@ -772,7 +771,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             let history = sql_query("SELECT COALESCE(c.commit_json,'null'::jsonb) AS payload FROM canonical_events e
                 LEFT JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=$1 AND c.stream_ref=$3
                 WHERE e.realm_id=$1 AND e.state='committed' AND e.kind='ak.actor_profile.realm_override'
-                AND e.envelope->'payload'->>'actor_profile_id'=$2 ORDER BY c.stream_position")
+                AND e.envelope->'payload'->>'actor_profile_id'=$2 ORDER BY c.stream_position DESC LIMIT 1")
                 .bind::<Text,_>(realm).bind::<Text,_>(profile).bind::<Jsonb,_>(serde_json::json!(request.stream_ref))
                 .load::<crate::JsonPayloadRow>(&mut *conn).await?;
             let row = sql_query("SELECT current_commit_id,current_stream_position,value,$3 AS stream_ref
@@ -789,49 +788,11 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 },
                 None => return Ok(unresolved()),
                 Some(row) => {
-                    let mut assertions = Vec::with_capacity(history.len());
-                    let mut revision = None;
-                    for item in history {
-                        let Ok(commit) =
-                            serde_json::from_value::<arkret_wire::StreamCommit>(item.payload)
-                        else {
-                            return Ok(unresolved());
-                        };
-                        let current = Box::pin(
-                            crate::account_stream_scan::committed_event_for_member_in_connection(
-                                conn,
-                                &commit.event_ref,
-                                actor,
-                                issuer,
-                            ),
-                        )
-                        .await?;
-                        let Read::Read(view) = current else {
-                            return Ok(SelfExactCurrentRead::NotFound);
-                        };
-                        let arkret_wire::CommittedEventView::Full(full) = *view else {
-                            return Ok(SelfExactCurrentRead::NotFound);
-                        };
-                        if full.commit != commit
-                            || commit.stream_ref != request.stream_ref
-                            || full.event.actor_id != owner
-                            || full.event.executed_by.is_some()
-                            || full.event.applet_id.is_some()
-                        {
-                            return Ok(unresolved());
-                        }
-                        assertions.push(serde_json::json!({"tag_id":format!("{}:0",commit.event_ref),"value":full.event.payload}));
-                        revision = Some(CurrentRevision {
-                            commit_id: commit.commit_id,
-                            stream_position: commit.stream_position,
-                        });
-                    }
-                    let Some(revision) = revision else {
-                        return Ok(unresolved());
-                    };
-                    assertions.sort_by(|a, b| a["tag_id"].as_str().cmp(&b["tag_id"].as_str()));
+                    let Some(item) = history.last() else {return Ok(unresolved());};
+                    let Ok(commit) = serde_json::from_value::<arkret_wire::StreamCommit>(item.payload.clone()) else {return Ok(unresolved());};
+                    let revision = CurrentRevision {commit_id:commit.commit_id,stream_position:commit.stream_position};
                     if revision.commit_id.as_str()!=row.current_commit_id || revision.stream_position!=to_u64(row.current_stream_position,"profile override position")?
-                        || row.value != serde_json::json!({"assertions":assertions})
+                        || commit.stream_ref != request.stream_ref
                         || crate::realm_metadata_current_states::validate_profile_realm_override_value(&row.value,&request_realm_id,&selector.actor_profile_id).is_err() {
                         return Ok(unresolved());
                     }

@@ -8,8 +8,8 @@ use arkret_identity::W3cDidDocument;
 use arkret_models_applet::{
     AppletGhostActorMode, AppletInstallAuthoringRequestBasis, AppletInstallEffectiveStatus,
     AppletInstallPlan, AppletInstallRequestBody, AppletInstallResponseBody, AppletPackage,
-    AppletRegistrationEpochEvidence, AppletScopeRejection, AppletWireNamespaces, DeniedScope,
-    E2eeEffect, NamespaceConflict, ScopeGrant, WidgetEffect,
+    AppletRegistrationEpochEvidence, AppletWireNamespaces, DeniedScope, E2eeEffect,
+    NamespaceConflict, ScopeGrant, WidgetEffect,
 };
 use arkret_models_kernel::governance::grant_constraint::{
     CapabilitySubject, GrantConstraintKind, GrantConstraintSubkind,
@@ -41,10 +41,7 @@ pub(super) fn validate_formal_install_events(
     let package = &commit.applet_package;
     let basis = &commit.authoring_request_basis;
     if basis.target_station_id.as_str() != station_id {
-        return Err(crate::app_error!(
-            CasConflict,
-            "wrong target Station"
-        ));
+        return Err(crate::app_error!(CasConflict, "wrong target Station"));
     }
     validate_admin_install_events(package, basis, install_actor)
 }
@@ -306,20 +303,7 @@ pub(super) async fn register_package_install(
     let identity_value = encode_applet_identity(&identity)?;
 
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let e2ee_authorization_refs = commit.e2ee_join_authorization_refs().map_err(|error| {
-        AppError::capability_denied(error.to_string())
-            .with_rejection_code("applet_e2ee_join_unauthorized")
-    })?;
-    debug_assert!(!approved_actions.is_empty());
-    let effective_status = if approved_actions.len() < package.requested_scopes.len() {
-        AppletInstallEffectiveStatus::PartiallyInstalled
-    } else {
-        AppletInstallEffectiveStatus::Installed
-    };
-    let effective_status_wire = match effective_status {
-        AppletInstallEffectiveStatus::Installed => "installed",
-        AppletInstallEffectiveStatus::PartiallyInstalled => "partially_installed",
-    };
+    let effective_status_wire = "installed";
     let station_verification_method = state
         .service_verification_method("station-signing")
         .map_err(AppError::internal)?;
@@ -367,16 +351,7 @@ pub(super) async fn register_package_install(
                 registration_event_ref,
                 registration_epoch: package.registration_epoch.clone(),
                 capability_grant_refs: capability_grant_refs.clone(),
-                e2ee_authorization_refs: e2ee_authorization_refs.clone(),
-                widget_policy_ref: None,
-                effective_status,
-                rejections: denied_scope_values(&package, &approved_actions)
-                    .into_iter()
-                    .map(|scope| AppletScopeRejection {
-                        requested_scope: Some(scope.requested_scope),
-                        reason_code: scope.reason_code,
-                    })
-                    .collect(),
+                effective_status: AppletInstallEffectiveStatus::Installed,
             };
             response.validate().map_err(|error| {
                 coland_storage::PersistenceError::Internal(format!(
@@ -410,7 +385,7 @@ pub(super) async fn register_package_install(
                 registration_event: registration_event.clone(),
                 capability_grant_events: capability_grant_events.clone(),
                 install_execution: Value::Null,
-                revoke_execution: None,
+                widget_fenced: false,
                 bots: Vec::new(),
                 ghosts: Vec::new(),
             };
@@ -523,10 +498,7 @@ fn install_produced_event_refs(
     record: &AppletRecord,
     response: &AppletInstallResponseBody,
 ) -> Vec<String> {
-    let mut refs = Vec::with_capacity(
-        5 + response.capability_grant_refs.len()
-            + usize::from(response.widget_policy_ref.is_some()),
-    );
+    let mut refs = Vec::with_capacity(1 + response.capability_grant_refs.len());
     refs.push(response.registration_event_ref.to_string());
     refs.extend(
         record
@@ -534,9 +506,6 @@ fn install_produced_event_refs(
             .iter()
             .map(|event| event.event_id.to_string()),
     );
-    if let Some(widget_policy_ref) = &response.widget_policy_ref {
-        refs.push(widget_policy_ref.to_string());
-    }
     refs
 }
 
@@ -826,10 +795,7 @@ pub(super) async fn build_install_plan(
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
         .ok_or_else(|| {
-            crate::app_error!(
-                CasConflict,
-                "registration revision or authority changed"
-            )
+            crate::app_error!(CasConflict, "registration revision or authority changed")
         })?;
     let (approved_scopes, grants) = intent
         .project_grants(package, authority)

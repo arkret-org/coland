@@ -313,10 +313,7 @@ async fn validate_agent_key_authorize_in_connection(
 
     let mut active_authorizations: Vec<(AgentKeyAuthorizePayload, String)> = Vec::new();
     for row in key_rows {
-        let entries = row
-            .value
-            .get("authorizations")
-            .and_then(Value::as_array)
+        let entries = arkret_models_identity::agent_key_witnesses(&row.value)
             .ok_or_else(|| corrupt("Agent current key entries are malformed"))?;
         for entry in entries {
             if entry.pointer("/value/verification_method").is_none() {

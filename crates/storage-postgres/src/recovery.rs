@@ -211,6 +211,8 @@ struct RecoverySessionRow {
     state: String,
     #[diesel(sql_type = Nullable<Jsonb>)]
     proof_payload: Option<Value>,
+    #[diesel(sql_type = Jsonb)]
+    proof_failures: Value,
     #[diesel(sql_type = Nullable<sql_types::Uuid>)]
     transaction_id: Option<Uuid>,
     #[diesel(sql_type = Timestamptz)]
@@ -326,6 +328,8 @@ impl TryFrom<RecoverySessionRow> for RecoverySessionRecord {
             challenge: row.challenge,
             state,
             proof_payload: row.proof_payload,
+            proof_failures: serde_json::from_value(row.proof_failures)
+                .map_err(|error| PersistenceError::Internal(error.to_string()))?,
             transaction_id: row
                 .transaction_id
                 .map(|id| ids::format_typed_uuid("transaction", &id)),
@@ -339,7 +343,7 @@ const RECOVERY_SESSION_COLUMNS: &str = "id AS recovery_session_id, request_id, c
      trust_domain, policy_id, policy_version, identity_model, \
      current_device_generation, accepted_stream_head, \
      policy_payload, authority_context, publication_authority_context, publication_authority_context_digest, \
-     challenge, state, proof_payload, transaction_id, created_at, updated_at, expires_at";
+     challenge, state, proof_payload, proof_failures, transaction_id, created_at, updated_at, expires_at";
 
 /// Snake_case wire name of the canonical SDK `SessionState`, matching the
 /// `identity_model` text-column encoding above.
@@ -601,29 +605,35 @@ impl RecoverySessionStore for PgRecoverySessionStore {
         let account=arkret_wire::AccountId::new(record.principal_id.clone(),record.station_id.clone());
         crate::pcr_private_authority::require_active_account_owner(conn,&account).await?;
         let result:PersistenceResult<()> = async {
-        let affected = sql_query(
-            "UPDATE recovery_sessions SET \
-                state = $2, proof_payload = $3, transaction_id = $4, updated_at = $5, expires_at = $6 \
-             WHERE id = $1 AND principal_id=$7 AND station_id=$8",
-        )
-        .bind::<sql_types::Uuid, _>(ids::typed_uuid_part_expect_internal(
-            &record.recovery_session_id,
-        ))
-        .bind::<Text, _>(session_state_label(record.state))
-        .bind::<Nullable<Jsonb>, _>(record.proof_payload.as_ref())
-        .bind::<Nullable<sql_types::Uuid>, _>(
-            record
-                .transaction_id
-                .as_deref()
-                .map(ids::typed_uuid_part_expect_internal),
-        )
-        .bind::<Timestamptz, _>(record.updated_at)
-        .bind::<Timestamptz, _>(record.expires_at)
-        .bind::<Text,_>(account.principal_id.as_str())
-        .bind::<Text,_>(account.station_id.as_str())
-        .execute(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)?;
+        // Only a pending session can consume a new attempt. Compare the full
+        // previous journal to avoid losing a concurrent failure or counting it twice.
+        let affected = match record.state {
+            RecoverySessionLifecycle::Pending | RecoverySessionLifecycle::Rejected => {
+                sql_query("UPDATE recovery_sessions SET proof_failures=$2, state=$3, updated_at=$4
+                    WHERE id=$1 AND state='pending' AND expires_at>clock_timestamp()
+                    AND principal_id=$5 AND station_id=$6 AND $2::jsonb @> proof_failures
+                    AND (SELECT count(*) FROM jsonb_object_keys($2::jsonb)) =
+                        (SELECT count(*) FROM jsonb_object_keys(proof_failures)) + 1")
+                    .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(&record.recovery_session_id))
+                    .bind::<Jsonb,_>(serde_json::to_value(&record.proof_failures)
+                        .map_err(|e| PersistenceError::Internal(e.to_string()))?)
+                    .bind::<Text,_>(session_state_label(record.state))
+                    .bind::<Timestamptz,_>(record.updated_at)
+                    .bind::<Text,_>(account.principal_id.as_str())
+                    .bind::<Text,_>(account.station_id.as_str())
+                    .execute(&mut *conn).await.map_err(PersistenceError::database)?
+            }
+            RecoverySessionLifecycle::Expired => sql_query(
+                "UPDATE recovery_sessions SET state='expired',updated_at=$2
+                 WHERE id=$1 AND state IN ('pending','verified') AND expires_at<=$2
+                 AND principal_id=$3 AND station_id=$4")
+                .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(&record.recovery_session_id))
+                .bind::<Timestamptz,_>(record.updated_at)
+                .bind::<Text,_>(account.principal_id.as_str())
+                .bind::<Text,_>(account.station_id.as_str())
+                .execute(&mut *conn).await.map_err(PersistenceError::database)?,
+            _ => return Err(PersistenceError::Conflict("invalid recovery session update".into())),
+        };
         if affected == 0 {
             return Err(PersistenceError::NotFound(format!(
                 "recovery_session_id `{}` not found",

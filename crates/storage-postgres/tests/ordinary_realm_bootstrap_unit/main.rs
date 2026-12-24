@@ -6584,7 +6584,7 @@ fn identity_payload(unit: &OrdinaryRealmBootstrapCommitUnit, name: &str) -> serd
         .require_realm_id()
         .expect("Realm fixture");
     serde_json::json!({
-        "member_actor_id":actor,"segment":"member_identity","replaces":[],
+        "member_actor_id":actor,"segment":"member_identity",
         "identity_payload":{"member_identity":{
             "schema":"ak.schema.member_identity.v1","realm_id":realm,"actor_id":actor,
             "subject_actor_id":actor,"display_profile":{"display_name":name},
@@ -6596,7 +6596,7 @@ fn identity_payload(unit: &OrdinaryRealmBootstrapCommitUnit, name: &str) -> serd
 }
 
 #[tokio::test]
-async fn member_identity_accepted_assertions_keep_bad_proofs_edges_and_restart_exact_payloads() {
+async fn member_identity_snapshot_and_restart_keep_only_latest_complete_payload() {
     use coland_storage::MemberIdentityStore as _;
     let database = TestDatabase::lease().await;
     let pool = database.pool();
@@ -6623,9 +6623,6 @@ async fn member_identity_accepted_assertions_keep_bad_proofs_edges_and_restart_e
             .event_inserted
     );
     let mut second_payload = identity_payload(&unit, "Unverified second");
-    second_payload["replaces"] = serde_json::json!([{
-        "event_id":first.authority_commit.event.event_id,"payload_digest":format!("sha256:{}","1".repeat(64))
-    }]);
     second_payload["expected_commit_id"] =
         serde_json::json!(first.authority_commit.commit.commit_id);
     let second = realm_event_request_as(
@@ -6638,10 +6635,6 @@ async fn member_identity_accepted_assertions_keep_bad_proofs_edges_and_restart_e
     let mut third_payload = identity_payload(&unit, "Replacement");
     third_payload["expected_commit_id"] =
         serde_json::json!(second.authority_commit.commit.commit_id);
-    third_payload["replaces"] = serde_json::json!([{
-        "event_id":first.authority_commit.event.event_id,
-        "payload_digest":arkret_canonical::canonical_sha256(&first_payload["identity_payload"]).unwrap()
-    }]);
     let third = realm_event_request_as(
         &second,
         &actor,
@@ -6663,25 +6656,7 @@ async fn member_identity_accepted_assertions_keep_bad_proofs_edges_and_restart_e
         revision, value, ..
     } = entry;
     assert_eq!(revision.commit_id, third.authority_commit.commit.commit_id);
-    assert_eq!(value["assertions"].as_array().unwrap().len(), 3);
-    for (request, payload) in [
-        (&first, &first_payload),
-        (&second, &second_payload),
-        (&third, &third_payload),
-    ] {
-        let tag = format!("{}:0", request.authority_commit.event.event_id);
-        assert_eq!(
-            value["assertions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|item| item["tag_id"] == tag)
-                .unwrap()["value"],
-            *payload
-        );
-    }
-    // Recreate the durable reader; hydration reads every accepted assertion,
-    // including unverified display carriers, directly from Event/Commit facts.
+    assert_eq!(value, &third_payload);
     let restarted = coland_storage_postgres::PgMemberIdentityStore { pool: pool.clone() };
     let records = restarted
         .snapshot_events()
@@ -6690,10 +6665,8 @@ async fn member_identity_accepted_assertions_keep_bad_proofs_edges_and_restart_e
         .into_iter()
         .filter(|record| record.subject.realm_id == realm.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(records.len(), 3);
-    assert!(records.iter().any(|record| record.event_id
-        == first.authority_commit.event.event_id.as_str()
-        && record.raw_event["payload"] == first_payload));
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].raw_event["payload"], third_payload);
     let mut stale = identity_payload(&unit, "stale");
     stale["expected_commit_id"] = serde_json::json!(first.authority_commit.commit.commit_id);
     let request = realm_event_request_as(
@@ -6704,7 +6677,7 @@ async fn member_identity_accepted_assertions_keep_bad_proofs_edges_and_restart_e
     );
     let error = uow.commit_event(request.clone()).await.unwrap_err();
     assert!(
-        error.to_string().contains("member_identity_state_mismatch"),
+        error.to_string().contains("cas_conflict"),
         "{error}"
     );
     assert_eq!(

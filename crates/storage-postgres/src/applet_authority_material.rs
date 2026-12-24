@@ -428,8 +428,8 @@ async fn current_binding(
         return Err(unavailable());
     }
     let installed = match install.get("status").and_then(Value::as_str) {
-        Some("installed" | "partially_installed") => true,
-        Some("revoking" | "rejected" | "revoked") => false,
+        Some("installed") => true,
+        Some("revoked") => false,
         _ => return Err(unavailable()),
     };
     let revoked_at: Option<arkret_canonical::Timestamp> = decode(install["revoked_at"].clone())?;

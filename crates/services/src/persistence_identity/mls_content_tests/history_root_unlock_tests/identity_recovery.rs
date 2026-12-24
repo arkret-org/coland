@@ -10,7 +10,6 @@ use arkret_models_kernel::events_payloads::device_identity::{
     DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, DeviceReanchorPayload,
     device_authorize_payload_digest,
 };
-use arkret_models_kernel::events_payloads::signature::SignatureMaterial;
 use arkret_wire::*;
 use coland_storage::{
     PersistenceStore, RecoveryAuthorityContext, RecoverySessionLifecycle, RecoverySessionRecord,
@@ -124,20 +123,7 @@ pub(super) async fn recover(
         )
         .unwrap(),
     ];
-    // Re-sign the possession transcript after binding this unique session.
     authorize_payload.recovery_session_id = Some(session_id.clone());
-    authorize_payload.device_signature = SignatureMaterial::NonEmptyString(
-        NonEmptyString::new(
-            signature(
-                replacement_seed,
-                &authorize_payload
-                    .device_possession_signature_input(&account)
-                    .unwrap(),
-            )
-            .to_string(),
-        )
-        .unwrap(),
-    );
     let authorize_value = serde_json::to_value(&authorize_payload).unwrap();
     let factor_key = material.recovery_proof_public_key_multikey.clone();
     let factor_method = DidUrl::new(format!("did:key:{factor_key}#{factor_key}")).unwrap();
@@ -239,6 +225,7 @@ pub(super) async fn recover(
             challenge: challenge.to_string(),
             state: RecoverySessionLifecycle::Verified,
             proof_payload: Some(json!({"proof": proof})),
+            proof_failures: Default::default(),
             transaction_id: None,
             created_at: now,
             updated_at: now,

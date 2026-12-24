@@ -150,7 +150,7 @@ async fn live(conn: &mut AsyncPgConnection, event: &Event) -> PersistenceResult<
     {
         return Ok(false);
     }
-    let exists=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM agent_status_current_states s JOIN agent_key_current_states k USING(realm_id,agent_id) CROSS JOIN LATERAL jsonb_array_elements(k.value->'authorizations') entry WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.value=to_jsonb('active'::text) AND entry->>'tag_id'=($3 || ':1'))) AS payload")
+    let exists=sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM agent_status_current_states s JOIN agent_key_current_states k USING(realm_id,agent_id) WHERE s.realm_id=$1 AND s.agent_id=$2 AND s.value=to_jsonb('active'::text) AND k.value->>'tag_id'=($3 || ':1'))) AS payload")
         .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(key.agent_id.as_str()).bind::<Text,_>(event.event_id.as_str())
         .get_result::<JsonPayloadRow>(conn).await.map_err(PersistenceError::database)?;
     serde_json::from_value(exists.payload).map_err(unavailable)

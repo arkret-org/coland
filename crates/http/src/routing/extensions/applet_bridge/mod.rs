@@ -8,7 +8,6 @@ mod authority_material;
 mod bot;
 mod configuration;
 mod endpoints;
-mod ghost;
 mod install;
 mod management_review;
 pub(crate) mod record;

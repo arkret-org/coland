@@ -107,7 +107,7 @@ jobs:
         working-directory: arkret-org/coland
 
       - name: Crate layering gate
-        run: cargo +1.99 run -p xtask --bin check_layering --locked
+        run: cargo +1.99 xtask check-layering
         working-directory: arkret-org/coland
 
       - name: Rustfmt

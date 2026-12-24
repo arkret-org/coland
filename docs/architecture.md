@@ -19,8 +19,8 @@ state, and persistence adapters can be verified independently.
 | `xtask` | Workspace layering checks. |
 | `coland-test-support` | Development-only state builders and integration-test fixtures. |
 
-The hard dependency policy lives in `xtask/src/bin/check_layering.rs` and runs
-in CI. `coland-http` may depend on deterministic domain logic and storage port
+The hard dependency policy lives in `xtask/src/layering.rs` and runs
+with `cargo xtask check-layering` locally and in CI. `coland-http` may depend on deterministic domain logic and storage port
 contracts, but not on concrete storage adapters. Only
 `coland-storage-postgres` may depend on Diesel.
 

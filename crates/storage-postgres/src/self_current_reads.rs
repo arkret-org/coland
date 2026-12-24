@@ -652,7 +652,15 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         };
         return owned_agent_grant_read(conn, request, selector, account, issuer).await;
     }
-    let (generation, head) = match member_cut(conn, &request_realm_id, &caller, issuer).await? {
+    let cut = match member_cut(conn, &request_realm_id, &caller, issuer).await {
+        Err(PgTransactionError::Storage(PersistenceError::Conflict(_) | PersistenceError::NotFound(_)))
+            if matches!(request.selector, ExactCurrentStateSelector::ObjectRedaction(_)) =>
+        {
+            return Ok(SelfExactCurrentRead::NotFound);
+        }
+        other => other?,
+    };
+    let (generation, head) = match cut {
         MemberCut::NotVisible => return Ok(SelfExactCurrentRead::NotFound),
         MemberCut::ForeignTenure { .. } => {
             return Ok(SelfExactCurrentRead::Unresolved(
@@ -815,6 +823,55 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             outcome
                 .validate_for_request(request, generation)
                 .map_err(|error| corrupt(error.to_string()))?;
+            return Ok(SelfExactCurrentRead::Answer(outcome));
+        }
+        ExactCurrentStateSelector::ObjectRedaction(selector) => {
+            use arkret_models_applet::exact_current_state::{
+                CurrentObjectRedaction, ObjectRedactionSelector,
+            };
+            let ObjectRedactionSelector::ObjectRedaction { target_ref } = selector;
+            // The member/controller cut above is shared by self, peer and
+            // managed-device reads. Only probe the exact current assertion,
+            // never the original object or its (possibly withheld) Event.
+            if head.stream_ref != request.stream_ref {
+                return Ok(SelfExactCurrentRead::NotFound);
+            }
+            let Some(row) = sql_query(
+                "SELECT r.current_commit_id, r.current_stream_position, r.value, c.stream_ref \
+                 FROM object_redaction_current_states r \
+                 JOIN stream_commits c ON c.commit_id = r.current_commit_id \
+                 WHERE r.realm_id=$1 AND r.target_ref=$2 AND c.realm_id=r.realm_id \
+                   AND c.stream_position=r.current_stream_position AND c.stream_ref=$3",
+            )
+            .bind::<Text, _>(request_realm_id.as_str())
+            .bind::<Text, _>(target_ref)
+            .bind::<Jsonb, _>(serde_json::to_value(&request.stream_ref).map_err(PersistenceError::database)?)
+            .get_result::<CurrentRow>(&mut *conn)
+            .await
+            .optional()?
+            else {
+                return Ok(SelfExactCurrentRead::NotFound);
+            };
+            let revision = CurrentRevision {
+                commit_id: row.current_commit_id.parse().map_err(PersistenceError::database)?,
+                stream_position: to_u64(row.current_stream_position, "redaction position")?,
+            };
+            let value: arkret_models_collaboration::events_payloads::redaction::ObjectRedactionCurrentValue =
+                serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+            value.validate_at_revision(target_ref, &revision).map_err(PersistenceError::database)?;
+            value.validate_realm(&request_realm_id).map_err(PersistenceError::database)?;
+            let outcome = ExactCurrentStateReadResponseBody::Present {
+                governance_generation: generation,
+                effective_stream_head: head,
+                attribution: None,
+                carrier_event_ref: None,
+                current_state: ExactCurrentState::ObjectRedaction(CurrentObjectRedaction {
+                    selector: selector.clone(),
+                    value,
+                    revision,
+                }),
+            };
+            outcome.validate_for_request(request, generation).map_err(|e| corrupt(e.to_string()))?;
             return Ok(SelfExactCurrentRead::Answer(outcome));
         }
         ExactCurrentStateSelector::MessageRevision(selector) => {

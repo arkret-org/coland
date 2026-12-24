@@ -44,6 +44,17 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
+    pub async fn has_redaction_predecessor(
+        &self,
+        realm: &arkret_wire::RealmId,
+        target: &str,
+    ) -> ServiceResult<bool> {
+        Ok(self
+            .store()
+            .has_redaction_predecessor(realm, target)
+            .await?)
+    }
+
     /// Store one verified committed replica (`federation.md` §4.1.1).
     pub async fn install_committed_replica(
         &self,

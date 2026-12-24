@@ -37,7 +37,7 @@ async fn register_with_not_onboarded_gateway_fails_closed_without_writes_body() 
 
     use arkret_push::models_push::{PushRegisterDeviceIntent, PushUnregisterDeviceIntent};
     let intent:PushRegisterDeviceIntent=serde_json::from_value(serde_json::json!({
-        "device_id":device_id,"request_id":"ak:request:01964137-0000-7000-8000-000000000001",
+        "request_id":"ak:request:01964137-0000-7000-8000-000000000001",
         "push_gateway_url":"https://push.example","push_key":"opaque-provider-token","platform":"desktop","app_id":"inkson"
     })).unwrap();
     let gateway = arkret_wire::DidCoreId::new("ak:did_core:web:push.example").unwrap();
@@ -50,6 +50,23 @@ async fn register_with_not_onboarded_gateway_fails_closed_without_writes_body() 
     }));
     let request = intent.with_event(event);
     assert_eq!(request.expected_response_revision().unwrap(), 1);
+    for (field, value) in [
+        ("device_id", device_id.as_str()),
+        ("display_name", "legacy name"),
+    ] {
+        let mut legacy = serde_json::to_value(&request).unwrap();
+        legacy[field] = serde_json::json!(value);
+        let mut response =
+            TestClient::post("http://server/_arkret/edge/push/device-registrations/register")
+                .add_header("authorization", format!("Bearer {token}"), true)
+                .json(&legacy)
+                .send(&service)
+                .await;
+        assert_eq!(response.status_code, Some(StatusCode::UNPROCESSABLE_ENTITY));
+        let body: Value = response.take_json().await.expect("problem JSON");
+        assert_eq!(problem_code(&body), "schema_violation");
+        assert!(!body.to_string().contains("opaque-provider-token"));
+    }
     for attempt in ["first", "retry"] {
         let mut response =
             TestClient::post("http://server/_arkret/edge/push/device-registrations/register")

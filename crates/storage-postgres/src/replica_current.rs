@@ -545,6 +545,47 @@ async fn upsert_call_genesis(
     require_one_current_write(changed)
 }
 
+/// Materialize the verified terminal projection without replaying a withheld source.
+async fn install_redaction(
+    conn: &mut AsyncPgConnection,
+    realm_id: &arkret_wire::RealmId,
+    target_ref: &str,
+    revision: &arkret_wire::CurrentRevision,
+    value: &Value,
+    installed_at: arkret_canonical::Timestamp,
+) -> PersistenceResult<()> {
+    let row = Revision {
+        commit_id: revision.commit_id.as_str(),
+        stream_position: position(revision.stream_position)?,
+        updated_at: installed_at,
+    };
+
+    let current:arkret_models_collaboration::events_payloads::redaction::ObjectRedactionCurrentValue=serde_json::from_value(value.clone()).map_err(malformed)?;
+    current
+        .validate_at_revision(target_ref, revision)
+        .map_err(malformed)?;
+    current.validate_realm(realm_id).map_err(malformed)?;
+    if let Some(stub) = current.redacted_message {
+        let changed=diesel::sql_query("INSERT INTO message_revision_current_states(realm_id,message_id,current_commit_id,current_stream_position,redacted_message,updated_at) VALUES($1,$2,$3,$4,$5,$6)
+                        ON CONFLICT(message_id) DO UPDATE SET value=NULL,redacted_message=EXCLUDED.redacted_message,current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,updated_at=EXCLUDED.updated_at
+                        WHERE message_revision_current_states.realm_id=EXCLUDED.realm_id AND (message_revision_current_states.current_stream_position<EXCLUDED.current_stream_position OR (message_revision_current_states.current_stream_position=EXCLUDED.current_stream_position AND message_revision_current_states.current_commit_id=EXCLUDED.current_commit_id AND message_revision_current_states.redacted_message=EXCLUDED.redacted_message))")
+                        .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(target_ref).bind::<Text,_>(row.commit_id)
+                        .bind::<BigInt,_>(row.stream_position).bind::<Jsonb,_>(stub).bind::<Timestamptz,_>(installed_at)
+                        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
+        require_one_current_write(changed)?;
+    }
+    upsert_keyed(
+        conn,
+        realm_id,
+        "object_redaction_current_states",
+        Some(("target_ref", target_ref)),
+        &row,
+        value,
+    )
+    .await?;
+    Ok(())
+}
+
 /// Upsert one row of a family keyed by `(realm_id)` or `(realm_id, key)`.
 async fn upsert_keyed(
     conn: &mut AsyncPgConnection,
@@ -1286,15 +1327,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                 .await?;
             }
             S::ObjectRedaction { target_ref } => {
-                upsert_keyed(
-                    conn,
-                    realm_id,
-                    "object_redaction_current_states",
-                    Some(("target_ref", target_ref.as_str())),
-                    &row,
-                    value,
-                )
-                .await?;
+                install_redaction(conn,realm_id,target_ref.as_str(),revision,value,installed_at).await?;
             }
             S::MessageReactions { target_ref } => {
                 let set: arkret_models_collaboration::events_payloads::reaction::MessageReactionsCurrentValue =
@@ -1378,10 +1411,128 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
 
 /// Advance the member Station's typed current with one committed replica
 /// that directly follows its anchored held head.
+#[cfg(test)]
 pub(crate) async fn advance_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
+) -> PersistenceResult<()> {
+    advance_scanned_in_connection(conn, event, commit, None).await
+}
+
+async fn apply_scan_redaction(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::StreamCommit,
+    supplied: Option<&arkret_wire::CurrentState>,
+) -> PersistenceResult<bool> {
+    use arkret_models_collaboration::events_payloads::redaction::ObjectRedactionCurrentValue;
+    let unavailable = || PersistenceError::Conflict("revision_unavailable".into());
+    let target = match event.kind {
+        arkret_wire::EventKind::MessageRedact => {
+            event.payload.get("message_id").and_then(|v| v.as_str())
+        }
+        arkret_wire::EventKind::Redaction => event
+            .payload
+            .get("target_ref")
+            .and_then(|v| v.as_str())
+            .filter(|s| s.starts_with("ak:event:")),
+        _ => None,
+    };
+    let Some(target) = target else {
+        return if supplied.is_some() {
+            Err(unavailable())
+        } else {
+            Ok(false)
+        };
+    };
+    let dot = arkret_models_kernel::exact_current_state::CanonicalEventDot::new(
+        event.event_id.clone(),
+        0,
+    )
+    .map_err(malformed)?;
+    let check = |revision: &arkret_wire::CurrentRevision,
+                 value: &Value|
+     -> PersistenceResult<ObjectRedactionCurrentValue> {
+        let current: ObjectRedactionCurrentValue =
+            serde_json::from_value(value.clone()).map_err(malformed)?;
+        current
+            .validate_at_revision(target, revision)
+            .map_err(|_| unavailable())?;
+        current.validate_realm(realm).map_err(|_| unavailable())?;
+        if revision.stream_position < commit.stream_position
+            || (revision.stream_position == commit.stream_position
+                && revision.commit_id != commit.commit_id)
+            || !current.assertions.iter().any(|a| {
+                a.tag_id == dot && serde_json::json!(a.value) == serde_json::json!(event.payload)
+            })
+        {
+            return Err(unavailable());
+        }
+        Ok(current)
+    };
+    #[derive(diesel::QueryableByName)]
+    struct Prior {
+        #[diesel(sql_type=Jsonb)]
+        value: Value,
+        #[diesel(sql_type=Text)]
+        current_commit_id: String,
+        #[diesel(sql_type=BigInt)]
+        current_stream_position: i64,
+    }
+    let prior=diesel::sql_query("SELECT value,current_commit_id,current_stream_position FROM object_redaction_current_states WHERE realm_id=$1 AND target_ref=$2 FOR UPDATE")
+        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(target).get_result::<Prior>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    if let Some(old) = &prior
+        && old.current_stream_position >= position(commit.stream_position)?
+    {
+        let revision = arkret_wire::CurrentRevision {
+            stream_position: old.current_stream_position as u64,
+            commit_id: arkret_wire::StreamCommitId::new(old.current_commit_id.clone())
+                .map_err(malformed)?,
+        };
+        check(&revision, &old.value)?;
+        if supplied.is_none_or(|arkret_wire::CurrentState::Value { revision: new, .. }| {
+            new.stream_position < revision.stream_position
+        }) {
+            return Ok(true);
+        }
+    }
+    let Some(supplied) = supplied else {
+        return Ok(false);
+    };
+    let arkret_wire::CurrentState::Value {
+        selector: arkret_wire::CurrentSelector::ObjectRedaction { target_ref },
+        revision,
+        value,
+    } = supplied
+    else {
+        return Err(unavailable());
+    };
+    if target_ref != target {
+        return Err(unavailable());
+    }
+    let current = check(revision, value)?;
+    if let Some(old) = prior {
+        let previous: ObjectRedactionCurrentValue =
+            serde_json::from_value(old.value).map_err(malformed)?;
+        if !previous.assertions.iter().all(|a| {
+            current.assertions.iter().any(|b| {
+                a.tag_id == b.tag_id && serde_json::json!(a.value) == serde_json::json!(b.value)
+            })
+        }) {
+            return Err(unavailable());
+        }
+    }
+    install_redaction(conn, realm, target, revision, value, commit.committed_at).await?;
+    Ok(true)
+}
+
+pub(crate) async fn advance_scanned_in_connection(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    commit: &arkret_wire::StreamCommit,
+    scan_redaction: Option<&arkret_wire::CurrentState>,
 ) -> PersistenceResult<()> {
     let event_realm_id = event
         .require_realm_id()
@@ -1486,7 +1637,10 @@ pub(crate) async fn advance_in_connection(
             .await?;
         }
         arkret_wire::EventKind::ActorProfileCreate | arkret_wire::EventKind::ActorProfileUpdate => {
-            return Err(PersistenceError::Conflict("private profiles cannot enter Realm replicas".into()).into());
+            return Err(PersistenceError::Conflict(
+                "private profiles cannot enter Realm replicas".into(),
+            )
+            .into());
         }
         arkret_wire::EventKind::RealmTombstone | arkret_wire::EventKind::RealmLifecycleSet => {
             crate::realm_lifecycle_current_states::commit_in_connection(conn, event, commit)
@@ -1663,9 +1817,23 @@ pub(crate) async fn advance_in_connection(
                 value: Value,
             }
             let current = diesel::sql_query("SELECT value FROM moderation_state_current_states WHERE realm_id=$1 AND target_ref=$2 FOR UPDATE").bind::<Text, _>(event_realm_id.as_str()).bind::<Text, _>(&target).get_result::<StateRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-            let state:arkret_models_applet::exact_current_state::ModerationStateValue=current.map(|r|serde_json::from_value(r.value)).transpose().map_err(PersistenceError::database)?.unwrap_or_default();
-            let assertion=serde_json::from_value(body).map_err(PersistenceError::database)?;
-            let next=state.apply_at_commit(&event.event_id, &assertion, commit.committed_at, &arkret_wire::CurrentRevision { commit_id:commit.commit_id.clone(), stream_position:commit.stream_position }).map_err(PersistenceError::wire_validation)?;
+            let state: arkret_models_applet::exact_current_state::ModerationStateValue = current
+                .map(|r| serde_json::from_value(r.value))
+                .transpose()
+                .map_err(PersistenceError::database)?
+                .unwrap_or_default();
+            let assertion = serde_json::from_value(body).map_err(PersistenceError::database)?;
+            let next = state
+                .apply_at_commit(
+                    &event.event_id,
+                    &assertion,
+                    commit.committed_at,
+                    &arkret_wire::CurrentRevision {
+                        commit_id: commit.commit_id.clone(),
+                        stream_position: commit.stream_position,
+                    },
+                )
+                .map_err(PersistenceError::wire_validation)?;
             upsert_keyed(
                 conn,
                 &event_realm_id,
@@ -1887,12 +2055,22 @@ pub(crate) async fn advance_in_connection(
             )
             .await?;
         }
+        arkret_wire::EventKind::MessageRedact | arkret_wire::EventKind::Redaction
+            if apply_scan_redaction(conn, &event_realm_id, event, commit, scan_redaction)
+                .await? => {}
         arkret_wire::EventKind::MessageRedact => {
             let payload: arkret_models_collaboration::events_payloads::message::MessageRedactPayload =
                 serde_json::from_value(payload()?)
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             let message_id = payload.message_id.clone();
-            let value = crate::object_redaction_current_states::message_redaction_current_value(conn,&event_realm_id,event,payload,commit).await?;
+            let value = crate::object_redaction_current_states::message_redaction_current_value(
+                conn,
+                &event_realm_id,
+                event,
+                payload,
+                commit,
+            )
+            .await?;
             upsert_keyed(
                 conn,
                 &event_realm_id,
@@ -1965,6 +2143,122 @@ mod tests {
     struct ValueRow {
         #[diesel(sql_type = Jsonb)]
         value: Value,
+    }
+
+    #[tokio::test]
+    async fn withheld_message_snapshot_and_scan_converge_without_creation_history() {
+        use arkret_wire::{
+            AccountId, ActorId, CommitStreamHead, CurrentRevision, CurrentSelector, CurrentState,
+            DidCoreId, MessageId, RealmId, ScopeRef, StrandId, StreamRef,
+        };
+        let db = TestDatabase::lease().await;
+        let pool = db.pool();
+        let mut conn = pool.get().await.unwrap();
+        let origin =
+            arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x42; 32]);
+        let realm = RealmId::from_event_id(&origin);
+        let id = MessageId::from_event_id(&origin);
+        let scope = ScopeRef::Realm {
+            realm_id: realm.clone(),
+        };
+        let actor = ActorId::account(AccountId::new(
+            DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
+            DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+        ));
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let make = |n, keep: Vec<&str>| {
+            let event = arkret_wire::test_support::raw_event_for_actor_at(
+                "ak.message.redact",
+                scope.clone(),
+                actor.clone(),
+                json!({"message_id":id,"preserve":keep}),
+                at,
+            )
+            .unwrap();
+            let commit = arkret_wire::test_support::structural_stream_commit_at(
+                &event,
+                realm.clone(),
+                n,
+                arkret_wire::DidUrl::new("did:web:station.example#authority").unwrap(),
+                at,
+            );
+            (event, commit)
+        };
+        let (first, c1) = make(3, vec!["created_at", "created_by"]);
+        let (second, c2) = make(4, vec!["created_at"]);
+        let head = CommitStreamHead {
+            stream_ref: StreamRef::Realm {
+                realm_id: realm.clone(),
+            },
+            commit_id: c2.commit_id.clone(),
+            stream_position: 4,
+        };
+        let mut assertions = [&first, &second]
+            .map(|e| json!({"tag_id":format!("{}:0",e.event_id),"value":e.payload}));
+        assertions.sort_by(|a, b| a["tag_id"].as_str().cmp(&b["tag_id"].as_str()));
+        let stub = json!({"id":id,"schema":"ak.schema.message.v1","effective_scope":scope,
+            "strand_id":StrandId::from_event_id(&origin),"state":"redacted","state_changed_at":arkret_canonical::format_timestamp_canonical(at),
+            "revision_root_id":id,"redaction_event_id":first.event_id,"created_at":"2026-01-01T00:00:00.000Z"});
+        let row = CurrentState::Value {
+            selector: CurrentSelector::ObjectRedaction {
+                target_ref: id.to_string(),
+            },
+            revision: CurrentRevision {
+                commit_id: c2.commit_id.clone(),
+                stream_position: 4,
+            },
+            value: json!({"assertions":assertions,"redacted_message":stub}),
+        };
+        let read = "SELECT jsonb_build_array(m.value,m.redacted_message,r.value->'redacted_message',m.current_stream_position) AS value FROM message_revision_current_states m JOIN object_redaction_current_states r ON r.realm_id=m.realm_id AND r.target_ref=m.message_id WHERE m.message_id=$1";
+        for snapshot in [true, false] {
+            diesel::sql_query("BEGIN").execute(&mut conn).await.unwrap();
+            if snapshot {
+                install_snapshot_in_connection(
+                    &mut conn,
+                    &realm,
+                    &head,
+                    std::slice::from_ref(&row),
+                    at,
+                )
+                .await
+                .unwrap();
+            } else {
+                let mut bad = row.clone();
+                let CurrentState::Value { value, .. } = &mut bad;
+                value["redacted_message"]["created_by"] = json!(actor);
+                assert!(
+                    advance_scanned_in_connection(&mut conn, &first, &c1, Some(&bad))
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    diesel::sql_query(read)
+                        .bind::<Text, _>(id.as_str())
+                        .get_result::<ValueRow>(&mut conn)
+                        .await
+                        .optional()
+                        .unwrap()
+                        .is_none()
+                );
+                advance_scanned_in_connection(&mut conn, &first, &c1, Some(&row))
+                    .await
+                    .unwrap();
+                advance_scanned_in_connection(&mut conn, &second, &c2, None)
+                    .await
+                    .unwrap();
+            }
+            let stored: ValueRow = diesel::sql_query(read)
+                .bind::<Text, _>(id.as_str())
+                .get_result(&mut conn)
+                .await
+                .unwrap();
+            assert_eq!(stored.value, json!([null, stub, stub, 4]));
+            diesel::sql_query("ROLLBACK")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]
@@ -3895,7 +4189,7 @@ mod tests {
             let arkret_wire::CurrentState::Value {
                 value, revision, ..
             } = &mut malformed_entry;
-            value["read_receipt_policy"]=invalid;
+            value["read_receipt_policy"] = invalid;
             revision.commit_id = arkret_wire::StreamCommitId::from_digest([8; 32]);
             revision.stream_position = 8;
             let malformed_head = arkret_wire::CommitStreamHead {
@@ -3949,7 +4243,10 @@ mod tests {
                 realm_id: realm.clone(),
             },
             actor,
-            {policy["read_receipt_policy"]=json!({"disclosure":"disabled"});json!({"expected_commit_id":head.commit_id,"settings":policy})},
+            {
+                policy["read_receipt_policy"] = json!({"disclosure":"disabled"});
+                json!({"expected_commit_id":head.commit_id,"settings":policy})
+            },
             at,
         )
         .unwrap();
@@ -4005,6 +4302,6 @@ mod tests {
         .get_result(&mut conn)
         .await
         .unwrap();
-        assert_eq!(actual.value,policy);
+        assert_eq!(actual.value, policy);
     }
 }

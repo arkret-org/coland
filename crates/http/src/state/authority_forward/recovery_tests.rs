@@ -890,6 +890,7 @@ async fn accepted_forward_witness_recovery_scenario() {
     };
     store
         .install_committed_replica(&CommittedReplica {
+            scan_redaction: None,
             endpoint_auth_bundle: join
                 .forwarded_producer_evidence
                 .as_ref()
@@ -2687,6 +2688,7 @@ fn accepted_own_leave_scenario(
         let commit = &join.authority_commit.commit;
         if let Some(opened) = pending {
             let opening = CommittedReplica {
+                scan_redaction: None,
                 endpoint_auth_bundle: None,
                 local_service_id: origin.service_core_id(),
                 authority: join.authority_commit.expected_authority.clone(),
@@ -2723,6 +2725,7 @@ fn accepted_own_leave_scenario(
             let ev = &terminal.authority_commit.event;
             let lc = &terminal.authority_commit.commit;
             let replica = CommittedReplica {
+                scan_redaction: None,
                 endpoint_auth_bundle: None,
                 event: ev.clone(),
                 commit: lc.clone(),
@@ -2830,6 +2833,7 @@ fn accepted_own_leave_scenario(
                 .await
                 .unwrap();
             let new_join = CommittedReplica {
+                scan_redaction: None,
                 endpoint_auth_bundle: None,
                 event: newer.authority_commit.event.clone(),
                 commit: newer.authority_commit.commit.clone(),

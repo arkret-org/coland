@@ -484,15 +484,15 @@ impl ProjectionState {
         target: &str,
         refs: &[String],
     ) -> Result<Vec<String>, String> {
+        let refs = serde_json::json!(refs);
+        let bindings=arkret_schema::redaction_schema_bindings(target,Some(&refs))
+            .map_err(|_| "schema_violation".to_owned())?;
         let mut docs = Vec::new();
-        for id in refs {
-            if id == arkret_wire::SchemaId::CALENDAR_EVENT_V1 && target.starts_with("ak:strand:") {
-                continue;
-            }
+        for id in bindings.custom_ids() {
             let key = format!("schema:{realm}/{id}");
             docs.push(self.schema_definitions.get(&key).ok_or(key)?.clone());
         }
-        arkret_schema::redaction_allowed_paths(target, &docs)
+        bindings.allowed_paths(&docs)
             .map_err(|_| "schema_violation".to_owned())
     }
 

@@ -164,6 +164,7 @@ async fn install_opening_anchor(
     let tx = &join.authority_commit;
     store
         .install_committed_replica(&CommittedReplica {
+            scan_redaction: None,
             endpoint_auth_bundle: join
                 .forwarded_producer_evidence
                 .as_ref()

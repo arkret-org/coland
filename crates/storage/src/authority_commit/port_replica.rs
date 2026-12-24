@@ -2,6 +2,15 @@ use super::*;
 
 #[async_trait]
 pub trait ReplicaPort: Send + Sync {
+    /// An absent predecessor requires an authenticated exact read before scan installation.
+    async fn has_redaction_predecessor(
+        &self,
+        _realm: &arkret_wire::RealmId,
+        _target: &str,
+    ) -> PersistenceResult<bool> {
+        Ok(false)
+    }
+
     async fn install_genesis_authority(
         &self,
         authority: &CurrentRealmAuthority,

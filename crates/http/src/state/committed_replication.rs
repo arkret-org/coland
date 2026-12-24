@@ -488,6 +488,7 @@ async fn prepare_or_replicate_one(
         CommittedReplicaRole::HeldStream
     };
     let replica = CommittedReplica {
+        scan_redaction: None,
         endpoint_auth_bundle: item
             .producer_signer_fact
             .as_ref()

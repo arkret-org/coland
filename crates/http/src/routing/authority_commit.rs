@@ -365,6 +365,16 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             );
         }
         match error.conflict_code() {
+            Some(coland_storage::ConflictCode::RedactionProfilePathLocked) => {
+                return crate::error::render_error_with_reason_code(
+                    res,
+                    StatusCode::CONFLICT,
+                    ErrorCode::FAILED_PRECONDITION,
+                    detail,
+                    arkret_wire::ReasonCode::REDACTION_PRESERVE_INVALID_PATH,
+                    None,
+                );
+            }
             Some(coland_storage::ConflictCode::RealmAlreadyExists) => {
                 return crate::error::render_error_with_reason_code(
                     res,
@@ -2353,6 +2363,12 @@ mod tests {
                 StatusCode::CONFLICT,
                 "failed_precondition",
                 Some("redaction_preserve_not_strict_subset"),
+            ),
+            (
+                ConflictCode::RedactionProfilePathLocked,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some("redaction_preserve_invalid_path"),
             ),
             (
                 ConflictCode::RedactionPreserveInvalidPath,

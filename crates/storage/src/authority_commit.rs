@@ -1678,6 +1678,8 @@ pub enum CommittedReplicaRole {
 /// hosted-member basis and visibility under its own locks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommittedReplica {
+    /// Exact, peer-validated projection for withheld scan predecessors only.
+    pub scan_redaction: Option<Box<arkret_wire::CurrentState>>,
     pub endpoint_auth_bundle: Option<arkret_wire::EndpointAuthBundleEntry>,
     pub join_grant: Option<Box<arkret_wire::MlsJoinKeypackageGrant>>,
     /// This Station's own service id; a replica never names it as governance.

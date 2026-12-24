@@ -2,6 +2,26 @@ use super::*;
 
 #[async_trait]
 impl ReplicaPort for PgAuthorityCommitStore {
+    async fn has_redaction_predecessor(
+        &self,
+        realm: &arkret_wire::RealmId,
+        target: &str,
+    ) -> PersistenceResult<bool> {
+        let mut conn = pg_conn(&self.pool).await?;
+        let sql = if target.starts_with("ak:message:") {
+            "SELECT to_jsonb(EXISTS(SELECT 1 FROM message_revision_current_states WHERE realm_id=$1 AND message_id=$2 AND value IS NOT NULL)) AS payload"
+        } else {
+            "SELECT to_jsonb(EXISTS(SELECT 1 FROM canonical_events WHERE realm_id=$1 AND envelope->>'event_id'=$2 AND state='committed')) AS payload"
+        };
+        let row = sql_query(sql)
+            .bind::<diesel::sql_types::Text, _>(realm.as_str())
+            .bind::<diesel::sql_types::Text, _>(target)
+            .get_result::<crate::JsonPayloadRow>(&mut conn)
+            .await
+            .map_err(PersistenceError::database)?;
+        Ok(row.payload == true)
+    }
+
     async fn install_genesis_authority(
         &self,
         authority: &CurrentRealmAuthority,

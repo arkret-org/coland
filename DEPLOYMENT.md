@@ -962,3 +962,10 @@ an Account session or grants. A public/global URL is transferable by design;
 Room/provider removal refuses new MIMI requests, while already public bytes
 remain governed by the deployment-public allowlist. Non-public assets and
 provider-proxy/OHTTP/mirror modes are not converted to direct bearer URLs.
+
+Before enabling stub-based replica bootstrap, replace the former assertions-only
+CHECK on object_redaction_current_states with the baseline target-specific
+checks. Backfill Message stubs from the verified redacted_message projection
+and Event stubs from verified history at the final assertion intersection
+and current revision. Validate each row before resuming reads. If the source
+is unavailable, reinstall a verified snapshot instead of inventing metadata.

@@ -23,6 +23,7 @@ fn coordinates<'a>(
     request_stream: &'a StreamRef,
 ) -> PersistenceResult<(&'a StreamRef, &'a CurrentRevision)> {
     Ok(match entry {
+        Entry::ObjectRedaction(row) => (request_stream, &row.revision),
         Entry::MessageRevision(row) => (request_stream, &row.revision),
         Entry::Relation(row) => (request_stream, &row.revision),
         Entry::ModerationState(row) => (request_stream, &row.revision),

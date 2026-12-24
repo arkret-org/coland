@@ -909,4 +909,39 @@ async fn strand_update_calendar_profile_requires_ref_and_subtree_together() {
     assert!(error.contains("calendar_activation_mismatch"), "{error}");
     assert_eq!(current(&pool, &discussion.strand_id).await, confirmed);
     assert_eq!(realm_counts(&pool, &realm_id).await, counts);
+
+    let redact = |preserve: Vec<&str>| {
+        next_request(
+            &accepted.authority_commit,
+            arkret_wire::EventKind::Redaction,
+            &author,
+            json!({"target_ref":discussion.strand_id,"preserve":preserve}),
+            at,
+        )
+    };
+    let locked = Box::pin(ordinary_realm::source_request(
+        &pool,
+        redact(vec!["metadata.fields.calendar"]),
+    ))
+    .await;
+    let error = uow.commit_event(locked).await.unwrap_err().to_string();
+    assert!(error.contains("redaction_profile_path_locked"), "{error}");
+    assert_eq!(current(&pool, &discussion.strand_id).await, confirmed);
+    assert_eq!(realm_counts(&pool, &realm_id).await, counts);
+    let erase = Box::pin(ordinary_realm::source_request(&pool, redact(vec![]))).await;
+    uow.commit_event(erase.clone()).await.unwrap();
+    let cropped = current(&pool, &discussion.strand_id).await;
+    assert_eq!(cropped.value["schema_refs"], confirmed.value["schema_refs"]);
+    assert!(cropped.value.pointer("/metadata/fields/calendar").is_none());
+    assert!(cropped.value.get("encrypted_metadata").is_none());
+    let cleared = source(&pool, &discussion.strand_id).await;
+    assert!(cleared.source.is_none() && cleared.metadata_context.is_none());
+    assert_eq!(
+        cleared.strand_revision.commit_id,
+        erase.authority_commit.commit.commit_id
+    );
+    assert_eq!(
+        cleared.strand_revision.stream_position,
+        erase.authority_commit.commit.stream_position
+    );
 }

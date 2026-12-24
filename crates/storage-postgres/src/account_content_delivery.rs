@@ -2058,6 +2058,7 @@ async fn revalidate_projection_inputs_in_connection(
                     "MLS group current requires the member endpoint",
                 ));
             }
+            Entry::ObjectRedaction(row) => (&request.stream_ref, &row.revision),
             Entry::MessageRevision(row) => (&request.stream_ref, &row.revision),
             Entry::Relation(row) => (&request.stream_ref, &row.revision),
             Entry::ActorProfileRealmOverride(row) => (&request.stream_ref, &row.revision),

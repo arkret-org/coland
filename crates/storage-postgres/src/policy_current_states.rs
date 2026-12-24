@@ -1026,6 +1026,19 @@ async fn check_policy_cas_in_connection(
             "Management Policy expected_commit_id differs from current",
         ));
     }
+    // The Realm authorization lock is already held. Count distinct validated
+    // current ids across scopes, not revisions or individual review rules.
+    if current.is_none()
+        && let Some(kind) = management_kind
+        && read_management_policy_domains_at_cut(conn, &event_realm_id, false, &kind, None, None)
+            .await?
+            .len()
+            >= 6
+    {
+        return Err(PersistenceError::Conflict(
+            coland_storage::ConflictCode::StateEntryLimitExceeded.to_string(),
+        ));
+    }
     Ok(())
 }
 fn schema(e: impl std::fmt::Display) -> PersistenceError {
@@ -1832,6 +1845,52 @@ mod scoped_current_tests {
 
     // Imported accepted history tests the real PostgreSQL reader/writer/CAS,
     // not producer authentication or enabling the closed management gates.
+    #[tokio::test]
+    async fn seventh_management_policy_is_refused_but_a_revision_fits() {
+        let database = TestDatabase::lease().await;
+        let mut conn = database.pool().get().await.unwrap();
+        sql_query("BEGIN").execute(&mut conn).await.unwrap();
+        let mut head = seed(&mut conn).await;
+        let scope = arkret_wire::ScopeRef::Realm { realm_id: realm() };
+        for i in 1..=6u8 {
+            head = accepted(
+                &mut conn,
+                &policy(None, &i.to_string()),
+                scope.clone(),
+                u64::from(i),
+                Some(&head),
+                81 + i,
+            )
+            .await;
+        }
+        let seventh = policy(None, "7");
+        let event = fixture(EventKind::PolicySet, scope.clone(), json!(seventh), 88);
+        let commit = basis(&event, 7, Some(&head), 88);
+        let error = check_policy_cas_in_connection(&mut conn, &event, &commit, &seventh)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.conflict_code(),
+            Some(coland_storage::ConflictCode::StateEntryLimitExceeded)
+        );
+        accepted(
+            &mut conn,
+            &policy(Some(&head), "6"),
+            scope,
+            7,
+            Some(&head),
+            89,
+        )
+        .await;
+        assert_eq!(
+            read_scoped_agent_management_policies_in_connection(&mut conn, &realm())
+                .await
+                .unwrap()
+                .len(),
+            6
+        );
+        sql_query("ROLLBACK").execute(&mut conn).await.unwrap();
+    }
     #[tokio::test]
     async fn realm_policy_updates_require_the_exact_prior_revision() {
         let database = TestDatabase::lease().await;

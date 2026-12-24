@@ -5367,7 +5367,16 @@ CREATE TABLE object_redaction_current_states (
  updated_at TIMESTAMPTZ NOT NULL,
  PRIMARY KEY(realm_id,target_ref),
  CHECK(jsonb_typeof(value)='object'),
- CHECK((value - 'assertions')='{}'::jsonb),
+ CHECK(value ? 'assertions' AND (value - 'assertions' - 'redacted_message' - 'redacted_event_stub')='{}'::jsonb),
+ CHECK((target_ref LIKE 'ak:message:%') = (value ? 'redacted_message')),
+ CHECK((target_ref LIKE 'ak:event:%') = (value ? 'redacted_event_stub')),
+ CHECK(NOT (value ? 'redacted_message') OR (
+    value#>>'{redacted_message,id}'=target_ref AND value#>>'{redacted_message,state}'='redacted'
+    AND ((value->'redacted_message') - ARRAY['id','schema','effective_scope','strand_id','state','state_changed_at','revision_root_id','redaction_event_id','created_by','updated_by','created_at','updated_at'])='{}'::jsonb) IS TRUE),
+ CHECK(NOT (value ? 'redacted_event_stub') OR (
+    value#>>'{redacted_event_stub,event_id}'=target_ref AND value#>>'{redacted_event_stub,redaction_revision,commit_id}'=current_commit_id
+    AND value#>>'{redacted_event_stub,redaction_revision,stream_position}'=current_stream_position::text
+    AND ((value->'redacted_event_stub') - ARRAY['event_id','kind','scope_ref','redaction_revision','actor_id','created_at'])='{}'::jsonb) IS TRUE),
  CHECK(jsonb_typeof(value->'assertions')='array'),
  CHECK(jsonb_array_length(value->'assertions')>0)
 );

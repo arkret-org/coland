@@ -3332,6 +3332,42 @@ async fn account_scan_withholds_expired_and_redacted_messages_on_their_commits()
         arkret_wire::CurrentState::Value { selector: arkret_wire::CurrentSelector::Strand { strand_id: id }, .. } if id == &strand_id)));
     assert!(after.current_state_entries.iter().any(|row| matches!(row,
         arkret_wire::CurrentState::Value { selector: arkret_wire::CurrentSelector::ObjectRedaction { target_ref }, .. } if target_ref == redacted_message.as_str())));
+    {
+        use arkret_models_applet::exact_current_state::{
+            ExactCurrentState, ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
+            ExactCurrentStateSelector, ObjectRedactionSelector,
+        };
+        use coland_storage::SelfExactCurrentRead;
+        let request = |target_ref| ExactCurrentStateReadRequestBody {
+            stream_ref: redaction.authority_commit.commit.stream_ref.clone(),
+            selector: ExactCurrentStateSelector::ObjectRedaction(
+                ObjectRedactionSelector::ObjectRedaction { target_ref },
+            ),
+        };
+        let visible = request(redacted_message.to_string());
+        let SelfExactCurrentRead::Answer(ExactCurrentStateReadResponseBody::Present {
+            current_state: ExactCurrentState::ObjectRedaction(row),
+            carrier_event_ref: None,
+            ..
+        }) = store.exact_current_state_for_account(&visible,&creator,&issuer).await.unwrap()
+        else {panic!("committed redaction should be readable without its hidden original")};
+        assert_eq!(row.revision.commit_id,redaction.authority_commit.commit.commit_id);
+        assert!(after.current_state_entries.iter().any(|entry| matches!(
+            entry, arkret_wire::CurrentState::Value {
+                selector:arkret_wire::CurrentSelector::ObjectRedaction { target_ref },revision,value
+            } if target_ref==redacted_message.as_str() && revision==&row.revision &&
+                value==&serde_json::to_value(&row.value).unwrap()
+        )));
+        let mut outsider=creator.clone();
+        outsider.principal_id=arkret_wire::DidCoreId::new("ak:did_core:web:outsider.example").unwrap();
+        for (query,caller) in [
+            (visible,&outsider),
+            (request(arkret_wire::MessageId::from_event_id(&kept.authority_commit.event.event_id).to_string()),&creator),
+            (request(arkret_wire::MessageId::from_event_id(&strand.authority_commit.event.event_id).to_string()),&creator),
+        ]{
+            assert!(matches!(store.exact_current_state_for_account(&query,caller,&issuer).await.unwrap(),SelfExactCurrentRead::NotFound));
+        }
+    }
     assert_no_message_revisions(&safe_before.current_state_entries);
     let now_ms = arkret_canonical::Timestamp::now().as_millisecond();
     let window = store

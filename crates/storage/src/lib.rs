@@ -287,6 +287,7 @@ pub enum ConflictCode {
     SpaceNotActive,
     /// A Space restore targets one that is not archived.
     SpaceNotArchived,
+    RedactionProfilePathLocked,
     RedactionPreserveInvalidPath,
     RedactionPreserveNotStrictSubset,
     /// A Space lifecycle write targets a tombstoned Space.
@@ -445,7 +446,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 111] = [
+    pub const ALL: [Self; 112] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -483,6 +484,7 @@ impl ConflictCode {
         Self::StrandAlreadyTerminal,
         Self::SpaceNotActive,
         Self::SpaceNotArchived,
+        Self::RedactionProfilePathLocked,
         Self::RedactionPreserveInvalidPath,
         Self::RedactionPreserveNotStrictSubset,
         Self::SpaceAlreadyTerminal,
@@ -629,6 +631,7 @@ impl ConflictCode {
             Self::StrandNotArchived => arkret_wire::ReasonCode::STRAND_NOT_ARCHIVED,
             Self::StrandAlreadyTerminal => arkret_wire::ReasonCode::STRAND_ALREADY_TERMINAL,
             Self::SpaceNotActive => arkret_wire::ReasonCode::SPACE_NOT_ACTIVE,
+            Self::RedactionProfilePathLocked => "redaction_profile_path_locked",
             Self::RedactionPreserveInvalidPath => {
                 arkret_wire::ReasonCode::REDACTION_PRESERVE_INVALID_PATH
             }

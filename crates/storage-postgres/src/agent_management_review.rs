@@ -642,6 +642,9 @@ pub(crate) async fn approval_accounts(
     signatures: &[arkret_wire::ApprovalSignature],
 ) -> PersistenceResult<Vec<AccountId>> {
     use arkret_models_kernel::governance::operation_wire::PolicySetValue;
+    if signatures.len() > 64 {
+        return Err(invalid("Event submission exceeds 64 approval signatures"));
+    }
     let realm = event.require_realm_id().map_err(invalid)?;
     let mut accounts = std::collections::BTreeSet::new();
     if let Some(controller) = event.actor_id.as_account_id() {

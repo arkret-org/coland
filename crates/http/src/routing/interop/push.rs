@@ -60,6 +60,7 @@ pub(super) fn derive_push_target_id(
     feature = "openapi",
     salvo::oapi::endpoint(
         operation_id = "ak.edge.push.device_registration.command.register",
+        request_body = PushRegisterDeviceRequestBody,
         tags("interop")
     )
 )]
@@ -69,14 +70,11 @@ pub(super) fn derive_push_target_id(
     fields(op = "ak.edge.push.device_registration.command.register.v1")
 )]
 pub(super) async fn push_register(
-    body: JsonBody<PushRegisterDeviceRequestBody>,
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<arkret_push::models_push::PushRegisterDeviceResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let auth_result = authenticated_session(state, req);
-    let body = body.into_inner();
-    let session = match auth_result.await {
+    let session = match authenticated_session(state, req).await {
         Ok(session) => session,
         Err((_status, code, message)) => {
             return Err(AppError::from_rejection(
@@ -86,11 +84,19 @@ pub(super) async fn push_register(
             ));
         }
     };
-    if session.human_device_id().map(String::as_str) != Some(body.device_id.as_str()) {
-        return Err(AppError::capability_denied(
-            "push device does not match holder",
-        ));
-    }
+    // Use the protocol error instead of a framework extraction error. Never
+    // echo the body or a provider token in a rejection.
+    let body = req
+        .parse_json::<PushRegisterDeviceRequestBody>()
+        .await
+        .map_err(|_| AppError::schema_violation("invalid push registration body"))?;
+    let device_id = arkret_wire::DeviceId::new(
+        session
+            .human_device_id()
+            .cloned()
+            .ok_or_else(|| AppError::capability_denied("push requires a device holder"))?,
+    )
+    .map_err(|e| AppError::param_invalid(e.to_string()))?;
     let account_id = crate::routing::identity::auth_grant_dpop::authenticated_session_account_id(
         state, &session,
     )
@@ -100,12 +106,11 @@ pub(super) async fn push_register(
             "registration account must belong to this Station",
         ));
     }
-    let device_id = body.device_id.as_str().to_owned();
     let authorization =
         crate::routing::identity::device_generation::active_device_revocation_gate_selector(
             state,
             account_id.principal_id.as_str(),
-            &device_id,
+            device_id.as_str(),
         )
         .await
         .map_err(|error| AppError::capability_denied(error.to_string()))?;
@@ -137,7 +142,7 @@ pub(super) async fn push_register(
         state,
         &session,
         &account_id,
-        &body.device_id,
+        &device_id,
         &body.event,
         body.registration_intent_digest()
             .map_err(|e| AppError::param_invalid(e.to_string()))?,
@@ -320,7 +325,8 @@ pub(super) fn registration_fixture(value: serde_json::Value) -> PushRegisterDevi
     };
     let intent: arkret_push::models_push::PushRegisterDeviceIntent =
         serde_json::from_value(value).unwrap();
-    let device = &intent.device_id;
+    let device =
+        arkret_wire::DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap();
     let account = AccountId::new(
         DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
         DidCoreId::new("ak:did_core:web:station.example").unwrap(),
@@ -360,7 +366,6 @@ mod tests {
 
     fn registration() -> PushRegisterDeviceRequestBody {
         registration_fixture(json!({
-            "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
             "request_id": "ak:request:01964137-0000-7000-8000-000000000001",
             "push_gateway_url": "https://push.example/",
             "push_key": "provider-token",
@@ -383,10 +388,22 @@ mod tests {
             derive_push_target_id(key, account, device, route, epoch).unwrap()
         };
         let epoch = "ak.push.salt_epoch.42";
-        let target = derive(&[7; 32], &account, body.device_id.as_str(), &route, epoch);
+        let target = derive(
+            &[7; 32],
+            &account,
+            body.event.payload["device_id"].as_str().unwrap(),
+            &route,
+            epoch,
+        );
         assert_eq!(
             target,
-            derive(&[7; 32], &account, body.device_id.as_str(), &route, epoch)
+            derive(
+                &[7; 32],
+                &account,
+                body.event.payload["device_id"].as_str().unwrap(),
+                &route,
+                epoch
+            )
         );
         for changed_route in [
             push_route_id_for_registration(&other_gateway, &body).unwrap(),
@@ -406,7 +423,7 @@ mod tests {
                 derive(
                     &[7; 32],
                     &account,
-                    body.device_id.as_str(),
+                    body.event.payload["device_id"].as_str().unwrap(),
                     &changed_route,
                     epoch
                 )
@@ -427,7 +444,7 @@ mod tests {
                 derive(
                     &[7; 32],
                     &changed_account,
-                    body.device_id.as_str(),
+                    body.event.payload["device_id"].as_str().unwrap(),
                     &route,
                     epoch
                 )
@@ -448,14 +465,20 @@ mod tests {
             derive(
                 &[7; 32],
                 &account,
-                body.device_id.as_str(),
+                body.event.payload["device_id"].as_str().unwrap(),
                 &route,
                 "ak.push.salt_epoch.43"
             )
         );
         assert_ne!(
             target,
-            derive(&[8; 32], &account, body.device_id.as_str(), &route, epoch)
+            derive(
+                &[8; 32],
+                &account,
+                body.event.payload["device_id"].as_str().unwrap(),
+                &route,
+                epoch
+            )
         );
         assert_eq!(
             URL_SAFE_NO_PAD

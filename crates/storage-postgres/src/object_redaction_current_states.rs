@@ -4,9 +4,8 @@
 //! committed redaction one assertion in the set of its verbatim target: the
 //! element is tagged by the accepting Event's `<event_id>:0` dot and carries
 //! the complete redact payload, and no writer removes an element. The first assertion fixes the
-//! terminal state. Later writes may only narrow the effective metadata set. The Message's own state
-//! is never mirrored here; every read path derives the withheld Message from
-//! this family.
+//! terminal state. Later writes may only narrow the effective metadata set. Only closed stubs
+//! survive for Message and Event targets.
 //!
 //! Authorization is the same-cut evaluator of
 //! [`crate::realm_authorization_cut`]: a joined member holding
@@ -55,26 +54,25 @@ pub(crate) async fn bound_paths(
     object: &serde_json::Value,
     before: i64,
 ) -> PersistenceResult<Vec<String>> {
+    let bindings = arkret_schema::redaction_schema_bindings(target, object.get("schema_refs"))
+        .map_err(schema_violation)?;
     let mut documents = Vec::new();
-    if let Some(refs) = object.get("schema_refs") {
-        let refs = refs
-            .as_array()
-            .ok_or_else(|| schema_violation("invalid schema_refs"))?;
-        for id in refs {
-            let id = id
-                .as_str()
-                .ok_or_else(|| schema_violation("invalid schema id"))?;
-            if id == arkret_wire::SchemaId::CALENDAR_EVENT_V1 && target.starts_with("ak:strand:") {
-                continue;
-            }
-            let row=diesel::sql_query("SELECT value AS payload FROM schema_definition_current_states WHERE realm_id=$1 AND schema_id=$2 AND current_stream_position<$3 AND value->>'$id'=$2")
- .bind::<Text,_>(realm.as_str()).bind::<Text,_>(id).bind::<BigInt,_>(before)
- .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
- .ok_or_else(||PersistenceError::Conflict("dependency_missing: uncommitted schema_ref".into()))?;
-            documents.push(row.payload);
-        }
+    for id in bindings.custom_ids() {
+        let row = diesel::sql_query(
+            "SELECT value AS payload FROM schema_definition_current_states \
+             WHERE realm_id=$1 AND schema_id=$2 AND current_stream_position<$3 AND value->>'$id'=$2",
+        )
+        .bind::<Text, _>(realm.as_str())
+        .bind::<Text, _>(id)
+        .bind::<BigInt, _>(before)
+        .get_result::<crate::JsonPayloadRow>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+        .ok_or_else(|| PersistenceError::Conflict("dependency_missing: uncommitted schema_ref".into()))?;
+        documents.push(row.payload);
     }
-    arkret_schema::redaction_allowed_paths(target, &documents).map_err(schema_violation)
+    bindings.allowed_paths(&documents).map_err(schema_violation)
 }
 
 /// Shared cross-object `ak.redaction` writer (authority admission and replica apply).
@@ -166,6 +164,27 @@ pub(crate) async fn apply_cross_object_redaction(
             .payload;
     }
     let allowed = bound_paths(conn, &event_realm_id, &target, &object, before).await?;
+    if target.starts_with("ak:strand:")
+        && object
+            .get("schema_refs")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|refs| {
+                refs.iter()
+                    .any(|id| id == arkret_wire::SchemaId::CALENDAR_EVENT_V1)
+            })
+        && payload
+            .preserve
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|p| p == "metadata.fields.calendar")
+    {
+        return Err(PersistenceError::Conflict(
+            coland_storage::ConflictCode::RedactionProfilePathLocked
+                .as_str()
+                .to_string(),
+        ));
+    }
     if first && target.starts_with("ak:space:") {
         let space = arkret_wire::SpaceId::new(&target).map_err(schema_violation)?;
         crate::space_current_states::require_no_live_dependents_in_connection(
@@ -186,8 +205,33 @@ pub(crate) async fn apply_cross_object_redaction(
             &allowed,
         )
         .map_err(redaction_error)?;
+    let revision = arkret_wire::CurrentRevision {
+        commit_id: commit.commit_id.clone(),
+        stream_position: commit.stream_position,
+    };
+    if target.starts_with("ak:event:") {
+        if first {
+            let source=diesel::sql_query("SELECT e.envelope AS payload FROM canonical_events e JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id WHERE e.realm_id=$1 AND e.envelope->>'event_id'=$2 AND e.state='committed' AND c.stream_ref=$3 AND c.stream_position<$4")
+                .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(&target)
+                .bind::<Jsonb,_>(serde_json::json!(commit.stream_ref)).bind::<BigInt,_>(before)
+                .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+                .ok_or_else(||PersistenceError::Conflict("dependency_missing: Event unavailable".into()))?;
+            let original: arkret_wire::Event =
+                serde_json::from_value(source.payload).map_err(schema_violation)?;
+            if original.scope_ref != event.scope_ref {
+                return Err(PersistenceError::NotFound("Event unavailable".into()));
+            }
+            value.redacted_event_stub = Some(
+                value
+                    .event_stub(&original, revision.clone())
+                    .map_err(schema_violation)?,
+            );
+        } else if let Some(stub) = &mut value.redacted_event_stub {
+            stub.redaction_revision = revision.clone();
+        }
+    }
     value
-        .validate_for_subject(&target)
+        .validate_at_revision(&target, &revision)
         .map_err(schema_violation)?;
     let row = serde_json::json!({"selector":{"kind":"object_redaction","target_ref":target},
         "revision":{"stream_position":commit.stream_position,"commit_id":commit.commit_id},"value":value});
@@ -322,7 +366,7 @@ async fn load_redactions(
     .map(|previous| serde_json::from_value::<ObjectRedactionCurrentValue>(previous.value))
     .transpose()
     .map_err(PersistenceError::database)?
-    .unwrap_or_else(|| ObjectRedactionCurrentValue { assertions: vec![] });
+    .unwrap_or_else(|| ObjectRedactionCurrentValue::default());
     Ok(value)
 }
 
@@ -374,6 +418,24 @@ pub(crate) async fn message_redaction_current_value(
         &arkret_canonical::format_timestamp_canonical(commit.committed_at),
         event.event_id.as_str(),
     );
+    value.redacted_message = Some(stub.clone());
+    let revision = arkret_wire::CurrentRevision {
+        commit_id: commit.commit_id.clone(),
+        stream_position: commit.stream_position,
+    };
+    value
+        .validate_at_revision(message_id.as_str(), &revision)
+        .map_err(schema_violation)?;
+    let row = serde_json::json!({"selector":{"kind":"object_redaction","target_ref":message_id},"revision":revision,"value":value});
+    if arkret_canonical::canonical_json_bytes(&row)
+        .map_err(schema_violation)?
+        .len()
+        > 1_048_576
+    {
+        return Err(PersistenceError::Conflict(
+            "state_entry_limit_exceeded".into(),
+        ));
+    }
     diesel::sql_query("UPDATE message_revision_current_states SET value=NULL,redacted_message=$3,current_commit_id=$4,current_stream_position=$5,updated_at=$6 WHERE realm_id=$1 AND message_id=$2")
       .bind::<Text,_>(realm.as_str()).bind::<Text,_>(message_id.as_str()).bind::<Jsonb,_>(stub)
       .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(schema_violation)?)

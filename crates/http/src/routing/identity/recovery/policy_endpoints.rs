@@ -135,17 +135,7 @@ pub(super) async fn recovery_policy_get(
         let (generation, head, context) = recovery_snapshot(state, &active, at).await?;
         response.evaluated_at = Some(at);
         response.current_device_generation = Some(generation);
-        response.authority_stream_head = Some(arkret_models_crypto::RecoveryAuthorityStreamHead {
-            source_commit_ref: Some(
-                Hash::new(
-                    arkret_canonical::canonical_sha256(&head)
-                        .map_err(|e| AppError::internal(e.to_string()))?,
-                )
-                .map_err(|e| stored_recovery_type_error("PCR stream checkpoint", e))?,
-            ),
-            observed_at: Some(at),
-            ..Default::default()
-        });
+        response.authority_stream_head = Some(head);
         response.publication_authority_context_digest = context
             .as_ref()
             .map(|context| context.checked_recovery_digest(&active.acceptance_basis))

@@ -1186,6 +1186,7 @@ fn replica(
         CommittedReplicaRole::HeldStream
     };
     CommittedReplica {
+        scan_redaction: None,
         endpoint_auth_bundle: None,
         join_grant: None,
         producer_signer_fact: request.authority_commit.producer_signer_fact.clone(),
@@ -5118,6 +5119,7 @@ fn recipient_replica(
     opens_stream: bool,
 ) -> CommittedReplica {
     CommittedReplica {
+        scan_redaction: None,
         endpoint_auth_bundle: None,
         local_service_id: station.core.clone(),
         ..replica(unit, request, opens_stream)

@@ -665,7 +665,6 @@ pub(crate) async fn refresh_current_baseline(
     Ok(())
 }
 
-
 /// Pull only the missing tails of this already verified original. Re-fetching
 /// a newer Snapshot after every replica lag can starve a continuously busy
 /// stream. This retains real authenticated chain nodes, never invented heads.
@@ -1214,11 +1213,23 @@ pub(crate) async fn verify_foreign_project_history(
     if outcome.request_id != request.request_id {
         return Err(unavailable());
     }
-    outcome.snapshot.validate_coverage().map_err(|_| unavailable())?;
+    outcome
+        .snapshot
+        .validate_coverage()
+        .map_err(|_| unavailable())?;
     if outcome.snapshot.realm_id != request.realm_id
-        || !outcome.snapshot.visible_stream_heads.iter().any(|h| h.stream_ref == query.scan.stream_ref)
-        || outcome.snapshot.active_realm_member_revision(&arkret_wire::ActorId::account(query.member_account_id.clone()))
-            .is_none_or(|r| r.commit_id != query.membership_commit_id) {
+        || !outcome
+            .snapshot
+            .visible_stream_heads
+            .iter()
+            .any(|h| h.stream_ref == query.scan.stream_ref)
+        || outcome
+            .snapshot
+            .active_realm_member_revision(&arkret_wire::ActorId::account(
+                query.member_account_id.clone(),
+            ))
+            .is_none_or(|r| r.commit_id != query.membership_commit_id)
+    {
         return Err(unavailable());
     }
     let nonce = crate::routing::realm_join::nonce_for_request(&request.request_id)
@@ -1255,9 +1266,12 @@ pub(crate) async fn verify_foreign_project_history(
             .map_err(|_| denied())?;
         let current = &outcome.snapshot;
         let member = arkret_wire::ActorId::account(query.member_account_id.clone());
-        let still_covered = original.visible_stream_heads.iter().any(|head| head.stream_ref == query.scan.stream_ref)
+        let still_covered = original
+            .visible_stream_heads
+            .iter()
+            .any(|head| head.stream_ref == query.scan.stream_ref)
             && original.active_realm_member_revision(&member)
-            == current.active_realm_member_revision(&member)
+                == current.active_realm_member_revision(&member)
             && original.visible_stream_heads.iter().all(|old| {
                 current.visible_stream_heads.iter().any(|new| {
                     new.stream_ref == old.stream_ref
@@ -1834,6 +1848,7 @@ async fn fill_to_head(
         }
         verify_scanned_page(state, realm_id, located, &held, &page).await?;
         require_scanned_snapshot_target(&page, target)?;
+        let mut baselines = scan_redaction_baselines(state, governance, anchored, &page).await?;
         let mut index = 0;
         let mut facts = page.producer_signer_facts.iter();
         while index < page.committed_events.len() {
@@ -1855,6 +1870,7 @@ async fn fill_to_head(
                 &held,
                 item,
                 ScannedItemEvidence {
+                    redaction: baselines.remove(&item.commit().stream_position),
                     bundles: &page.endpoint_auth_bundles,
                     producer_signer_fact: fact,
                 },
@@ -2069,6 +2085,7 @@ pub(crate) async fn ensure_forwarded_target(
         for item in &page.committed_events {
             validate_forward_scan_target(item, event, expected)?;
         }
+        let mut baselines = scan_redaction_baselines(state, governance, anchored, &page).await?;
         let mut facts = page.producer_signer_facts.iter();
         for item in &page.committed_events {
             let commit = item.commit();
@@ -2130,6 +2147,7 @@ pub(crate) async fn ensure_forwarded_target(
                 &held,
                 item,
                 ScannedItemEvidence {
+                    redaction: baselines.remove(&item.commit().stream_position),
                     bundles: &page.endpoint_auth_bundles,
                     producer_signer_fact: fact,
                 },
@@ -2320,6 +2338,7 @@ async fn open_forwarded_join(
         require_forward_source(state, session, event, located).await?;
         let installed = commits
             .install_committed_replica(&CommittedReplica {
+                scan_redaction: None,
                 join_grant: None,
                 local_service_id: state.service_core_id(),
                 authority: located.current_authority(),
@@ -2578,7 +2597,148 @@ async fn require_forward_visibility(
     }
 }
 
+/// Authenticate supplemental projections before the first write of this physical
+/// page. They are disclosure evidence, never a replacement stream cursor.
+async fn scan_redaction_baselines(
+    state: &AppState,
+    governance: &DidCoreId,
+    anchored: &CommitStreamHead,
+    page: &arkret_models_kernel::authority_commit::PeerStreamScanResponseBody,
+) -> Result<std::collections::BTreeMap<u64, Box<arkret_wire::CurrentState>>, String> {
+    use arkret_models_applet::exact_current_state::{
+        ExactCurrentState, ExactCurrentStateReadRequestBody, ExactCurrentStateReadResponseBody,
+        ExactCurrentStateSelector, ObjectRedactionSelector, PeerExactCurrentStateReadRequestBody,
+    };
+    let unavailable = || "revision_unavailable".to_owned();
+    let mut rows = std::collections::BTreeMap::new();
+    let mut bytes_used = 0usize;
+    for item in &page.committed_events {
+        let CommittedEventView::Full(view) = item else {
+            continue;
+        };
+        let commit = item.commit();
+        if commit.stream_position <= anchored.stream_position {
+            continue;
+        }
+        let target = match view.event.kind {
+            arkret_wire::EventKind::MessageRedact => view
+                .event
+                .payload
+                .get("message_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(unavailable)?,
+            arkret_wire::EventKind::Redaction => {
+                let target = view
+                    .event
+                    .payload
+                    .get("target_ref")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(unavailable)?;
+                if !target.starts_with("ak:event:") {
+                    continue;
+                }
+                target
+            }
+            _ => continue,
+        };
+        let arkret_wire::StreamRef::Realm { realm_id } = &commit.stream_ref else {
+            return Err(unavailable());
+        };
+        let commits = state.authority_commits();
+        if commits
+            .has_redaction_predecessor(realm_id, target)
+            .await
+            .map_err(|_| unavailable())?
+        {
+            continue;
+        }
+        let anchor = commits
+            .replica_anchor_for_stream(&commit.stream_ref)
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+        if anchor.member_account_id.station_id != state.service_core_id()
+            || commit.stream_ref != anchored.stream_ref
+        {
+            return Err(unavailable());
+        }
+        let request = ExactCurrentStateReadRequestBody {
+            stream_ref: commit.stream_ref.clone(),
+            selector: ExactCurrentStateSelector::ObjectRedaction(
+                ObjectRedactionSelector::ObjectRedaction {
+                    target_ref: target.to_owned(),
+                },
+            ),
+        };
+        let peer = PeerExactCurrentStateReadRequestBody {
+            realm_id: realm_id.clone(),
+            requester_account_id: anchor.member_account_id,
+            selector: request.selector.clone(),
+        };
+        let bytes = post_peer(
+            state,
+            governance,
+            "/_arkret/peer/current-state/exact",
+            &peer,
+            2 * 1024 * 1024,
+        )
+        .await
+        .map_err(|_| unavailable())?;
+        bytes_used += bytes.len();
+        if bytes_used > SCAN_MAX_BYTES {
+            return Err(unavailable());
+        }
+        let response: ExactCurrentStateReadResponseBody =
+            serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+        response
+            .validate_for_request(&request, commit.governance_generation)
+            .map_err(|_| unavailable())?;
+        let ExactCurrentStateReadResponseBody::Present {
+            current_state: ExactCurrentState::ObjectRedaction(entry),
+            ..
+        } = response
+        else {
+            return Err(unavailable());
+        };
+        let tag = arkret_models_kernel::exact_current_state::CanonicalEventDot::new(
+            view.event.event_id.clone(),
+            0,
+        )
+        .map_err(|_| unavailable())?;
+        if entry.revision.stream_position < commit.stream_position
+            || (entry.revision.stream_position == commit.stream_position
+                && entry.revision.commit_id != commit.commit_id)
+            || !entry.value.assertions.iter().any(|e| {
+                e.tag_id == tag
+                    && serde_json::json!(e.value) == serde_json::json!(view.event.payload)
+            })
+        {
+            return Err(unavailable());
+        }
+        entry
+            .value
+            .validate_at_revision(target, &entry.revision)
+            .map_err(|_| unavailable())?;
+        entry
+            .value
+            .validate_realm(realm_id)
+            .map_err(|_| unavailable())?;
+        rows.insert(
+            commit.stream_position,
+            Box::new(arkret_wire::CurrentState::Value {
+                selector: arkret_wire::CurrentSelector::ObjectRedaction {
+                    target_ref: target.to_owned(),
+                },
+                revision: entry.revision,
+                value: serde_json::to_value(entry.value).map_err(|_| unavailable())?,
+            }),
+        );
+    }
+    Ok(rows)
+}
+
 struct ScannedItemEvidence<'a> {
+    redaction: Option<Box<arkret_wire::CurrentState>>,
     bundles: &'a [arkret_wire::EndpointAuthBundleEntry],
     producer_signer_fact:
         Option<&'a arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
@@ -2680,6 +2840,7 @@ async fn store_scanned(
 
             let outcome = commits
                 .install_committed_replica(&CommittedReplica {
+                    scan_redaction: evidence.redaction,
                     join_grant: None,
                     local_service_id: state.service_core_id(),
                     authority: located.current_authority(),

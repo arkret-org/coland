@@ -3719,6 +3719,7 @@ async fn assert_direct_replica_governance_fixed(
         realm.digest_suite_code().digest_suite(),
     ).unwrap();
     let replica = coland_storage::CommittedReplica {
+        scan_redaction: None,
         endpoint_auth_bundle: Some(
             coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(
                 &PgPersistenceStore::new(pair.pool.clone()),

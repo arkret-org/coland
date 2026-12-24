@@ -70,14 +70,14 @@ pub(super) async fn register(
     let push_target_id = super::push::derive_push_target_id(
         state.deliveries().push_target_hmac_key(),
         &input.account_id,
-        input.body.device_id.as_str(),
+        payload.device_id.as_str(),
         &push_route_id,
         &super::push::push_target_salt_epoch_id_at(input.prepared_at),
     )?;
     let source_station_id = state.service_core_id();
     let local_route = PushRegistrationHandoffRouteLocator {
         account_id: input.account_id.clone(),
-        device_id: input.body.device_id.clone(),
+        device_id: payload.device_id.clone(),
         push_route_id: push_route_id.clone(),
         destination_gateway_id: gateway.service_id().clone(),
     };
@@ -885,7 +885,11 @@ fn registration_id_for_intent(
     let bytes = arkret_canonical::canonical_json_bytes(&(
         "ak.edge.push.device_registration.command.register.v1",
         account,
-        &body.device_id,
+        body.event
+            .payload
+            .get("device_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| AppError::param_invalid("missing signed push device"))?,
         &body.request_id,
     ))
     .map_err(|error| AppError::internal(error.to_string()))?;
@@ -1135,7 +1139,6 @@ mod tests {
 
     fn client_body() -> PushRegisterDeviceRequestBody {
         super::super::push::registration_fixture(json!({
-            "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
             "request_id": "ak:request:01964137-0000-7000-8000-000000000001",
             "push_gateway_url": "https://push.example/_arkret/edge/push/notify",
             "push_key": "provider-secret",

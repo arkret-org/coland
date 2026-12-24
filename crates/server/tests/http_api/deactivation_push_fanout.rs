@@ -511,7 +511,7 @@ async fn opaque_deactivation_recovery_body() {
     let account = fixture.history.account.clone();
     let device = fixture.history.founding_device_id.clone();
     let admin = dev_token(state.clone()).await;
-    let intent:arkret_push::models_push::PushRegisterDeviceIntent=serde_json::from_value(serde_json::json!({"device_id":device,"request_id":"ak:request:01964137-0000-7000-8000-000000000001","push_gateway_url":base,"push_key":"provider-private-token","platform":"desktop","app_id":"inkson"})).unwrap();
+    let intent:arkret_push::models_push::PushRegisterDeviceIntent=serde_json::from_value(serde_json::json!({"request_id":"ak:request:01964137-0000-7000-8000-000000000001","push_gateway_url":base,"push_key":"provider-private-token","platform":"desktop","app_id":"inkson"})).unwrap();
     let gateway_id =
         arkret_wire::DidCoreId::new("ak:did_core:web:push.deactivation.internal").unwrap();
     let realm_id = fixture.unit.transactions[0]

@@ -31,7 +31,7 @@ use coland_services::committed_receipt::{
 };
 use coland_storage::{
     CommittedChainNode, CommittedReplica, CommittedReplicaRole, ReplicaAnchorInstall,
-    ReplicaStreamAnchor,
+    ReplicaStreamAnchor, ScannedReplica,
 };
 
 use super::AppState;
@@ -1822,6 +1822,23 @@ async fn verify_bootstrap_genesis(
     Ok(original)
 }
 
+/// Revalidate the nonce-bound chain for every physical page. A changed
+/// cut invalidates this attempt, including its snapshot or forward target.
+async fn refresh_scan_authority(
+    state: &AppState,
+    realm: &RealmId,
+    located: &mut LocatedRealmAuthority,
+) -> Result<(), String> {
+    let fresh = super::authority_locator::scan_authority(state, realm)
+        .await
+        .map_err(|_| "revision_unavailable".to_owned())?;
+    if fresh.current_authority() != located.current_authority() {
+        return Err("revision_unavailable".into());
+    }
+    *located = fresh;
+    Ok(())
+}
+
 /// Pull every Commit after the held head from the governing Station and
 /// store it in order, until the peer scan reports no more.
 async fn fill_to_head(
@@ -1858,6 +1875,7 @@ async fn fill_to_head(
             direction: StreamScanDirection::After(Some(held.stream_position)),
             limit: SCAN_PAGE_LIMIT,
         };
+        refresh_scan_authority(state, realm_id, located).await?;
         if governance != located.authority.current_service_id()
             || state
                 .authority_commits()
@@ -1890,6 +1908,8 @@ async fn fill_to_head(
         require_scanned_snapshot_target(&page, target)?;
         let mut baselines =
             scan_redaction_baselines(state, governance, located, anchored, &page).await?;
+        let atomic = !baselines.is_empty();
+        let mut staged = Vec::new();
         let mut index = 0;
         let mut facts = page.producer_signer_facts.iter();
         while index < page.committed_events.len() {
@@ -1903,10 +1923,9 @@ async fn fill_to_head(
                 }
                 _ => None,
             };
-            store_scanned(
+            let row = prepare_scanned(
                 state,
                 realm_id,
-                anchored,
                 located,
                 &held,
                 item,
@@ -1917,8 +1936,15 @@ async fn fill_to_head(
                 },
             )
             .await?;
+            staged.push(row);
+            if !atomic {
+                install_scanned(state, anchored, &mut staged, false, false).await?;
+            }
             held = item.commit().clone();
             index += 1;
+        }
+        if atomic {
+            install_scanned(state, anchored, &mut staged, true, false).await?;
         }
         // Fold the complete authenticated page, including any observed
         // revocation after the target, before rechecking Account disclosure.
@@ -2111,6 +2137,7 @@ pub(crate) async fn ensure_forwarded_target(
             direction: StreamScanDirection::After(Some(held.stream_position)),
             limit: SCAN_PAGE_LIMIT,
         };
+        refresh_scan_authority(state, &event_realm_id, located).await?;
         if governance != located.authority.current_service_id() {
             return Err("revision_unavailable".to_owned());
         }
@@ -2131,6 +2158,8 @@ pub(crate) async fn ensure_forwarded_target(
         }
         let mut baselines =
             scan_redaction_baselines(state, governance, located, anchored, &page).await?;
+        let atomic = !baselines.is_empty();
+        let mut staged = Vec::new();
         let mut facts = page.producer_signer_facts.iter();
         for item in &page.committed_events {
             let commit = item.commit();
@@ -2169,7 +2198,7 @@ pub(crate) async fn ensure_forwarded_target(
                 require_forward_source(state, session, event, located).await?;
                 // Ordinary Event identity is complete by itself. A scan cannot
                 // reconstruct the original complete MLS retry status or key.
-                if event.kind != arkret_wire::EventKind::MlsCommit {
+                if !atomic && event.kind != arkret_wire::EventKind::MlsCommit {
                     commits
                         .retain_forwarded_outcome(
                             event,
@@ -2184,10 +2213,9 @@ pub(crate) async fn ensure_forwarded_target(
                 }
             }
             require_forward_source(state, session, event, located).await?;
-            store_scanned(
+            let row = prepare_scanned(
                 state,
                 &event_realm_id,
-                anchored,
                 located,
                 &held,
                 item,
@@ -2198,6 +2226,12 @@ pub(crate) async fn ensure_forwarded_target(
                 },
             )
             .await?;
+            staged.push(row);
+            if !atomic || is_target {
+                require_forward_source(state, session, event, located).await?;
+                let retain = atomic && is_target && event.kind != arkret_wire::EventKind::MlsCommit;
+                install_scanned(state, anchored, &mut staged, atomic, retain).await?;
+            }
             require_forward_source(state, session, event, located).await?;
             held = commit.clone();
             if is_target {
@@ -2206,6 +2240,10 @@ pub(crate) async fn ensure_forwarded_target(
                 require_forward_source(state, session, event, located).await?;
                 return Ok(Some(commit.clone()));
             }
+        }
+        if atomic {
+            require_forward_source(state, session, event, located).await?;
+            install_scanned(state, anchored, &mut staged, true, false).await?;
         }
         if !page.truncated {
             return if expected.is_some() {
@@ -2840,15 +2878,14 @@ fn verify_scanned_page<'a>(
     })
 }
 
-async fn store_scanned(
+async fn prepare_scanned(
     state: &AppState,
     realm_id: &RealmId,
-    anchored: &CommitStreamHead,
     located: &mut LocatedRealmAuthority,
     held: &StreamCommit,
     item: &CommittedEventView,
     evidence: ScannedItemEvidence<'_>,
-) -> Result<(), String> {
+) -> Result<ScannedReplica, String> {
     let fact = evidence.producer_signer_fact;
     let commit = item.commit();
     ensure_historical_method_key(state, located, &commit.signature).await?;
@@ -2866,7 +2903,6 @@ async fn store_scanned(
             ensure_call_issuer_history(state, &binding.issuer_kid).await?;
         }
     }
-    let commits = state.authority_commits();
     match item {
         CommittedEventView::Full(view) => {
             verify_committed_event_receipt_with_source(
@@ -2883,54 +2919,39 @@ async fn store_scanned(
             .await
             .map_err(temporary)?;
 
-            let outcome = commits
-                .install_committed_replica(&CommittedReplica {
-                    scan_redaction: evidence.redaction,
-                    join_grant: None,
-                    local_service_id: state.service_core_id(),
-                    authority: located.current_authority(),
-                    historical_commit: (commit.governance_generation
-                        < located.authority.current_generation())
-                    .then(|| {
-                        located
-                            .authority
-                            .verify_historical_commit(commit, &located.keys)
-                    })
-                    .transpose()
-                    .map_err(temporary)?,
-                    event: view.event.clone(),
-                    commit: commit.clone(),
-                    producer_signer_fact: fact.cloned(),
-                    endpoint_auth_bundle: fact
-                        .and_then(|f| f.user_bundle_id())
-                        .and_then(|id| {
-                            evidence
-                                .bundles
-                                .iter()
-                                .find(|entry| &entry.endpoint_bundle_id == id)
-                        })
-                        .cloned(),
-                    genesis_event_ref: None,
-                    role: CommittedReplicaRole::HeldStream,
-                    received_at: crate::wire::now(),
-                    // A scanned item carries no Welcome; its item's
-                    // committed replication queues them.
-                    welcomes: Vec::new(),
+            Ok(ScannedReplica::Full(Box::new(CommittedReplica {
+                scan_redaction: evidence.redaction,
+                join_grant: None,
+                local_service_id: state.service_core_id(),
+                authority: located.current_authority(),
+                historical_commit: (commit.governance_generation
+                    < located.authority.current_generation())
+                .then(|| {
+                    located
+                        .authority
+                        .verify_historical_commit(commit, &located.keys)
                 })
-                .await
-                .map_err(temporary)?;
-            // The prefix up to the anchor snapshot is history that precedes
-            // this Station's hosted join; only a Commit after the anchor is
-            // a live source Event for its accounts' notifications.
-            if matches!(outcome, coland_storage::CommittedReplicaOutcome::Stored)
-                && commit.stream_position > anchored.stream_position
-            {
-                crate::routing::events::notify::dispatch_committed_event_notifications(
-                    state,
-                    &view.event,
-                )
-                .await;
-            }
+                .transpose()
+                .map_err(temporary)?,
+                event: view.event.clone(),
+                commit: commit.clone(),
+                producer_signer_fact: fact.cloned(),
+                endpoint_auth_bundle: fact
+                    .and_then(|f| f.user_bundle_id())
+                    .and_then(|id| {
+                        evidence
+                            .bundles
+                            .iter()
+                            .find(|entry| &entry.endpoint_bundle_id == id)
+                    })
+                    .cloned(),
+                genesis_event_ref: None,
+                role: CommittedReplicaRole::HeldStream,
+                received_at: crate::wire::now(),
+                // A scanned item carries no Welcome; its item's
+                // committed replication queues them.
+                welcomes: Vec::new(),
+            })))
         }
         CommittedEventView::Withheld(_) => {
             located
@@ -2938,28 +2959,68 @@ async fn store_scanned(
                 .verify_commit(commit, &located.keys)
                 .map_err(temporary)?;
             commit.validate_successor_of(held).map_err(temporary)?;
-            commits
-                .install_committed_chain_node(&CommittedChainNode {
-                    local_service_id: state.service_core_id(),
-                    authority: located.current_authority(),
-                    historical_commit: (commit.governance_generation
-                        < located.authority.current_generation())
-                    .then(|| {
-                        located
-                            .authority
-                            .verify_historical_commit(commit, &located.keys)
-                    })
-                    .transpose()
-                    .map_err(temporary)?,
-                    commit: commit.clone(),
+            Ok(ScannedReplica::Withheld(Box::new(CommittedChainNode {
+                local_service_id: state.service_core_id(),
+                authority: located.current_authority(),
+                historical_commit: (commit.governance_generation
+                    < located.authority.current_generation())
+                .then(|| {
+                    located
+                        .authority
+                        .verify_historical_commit(commit, &located.keys)
                 })
-                .await
-                .map_err(temporary)?;
+                .transpose()
+                .map_err(temporary)?,
+                commit: commit.clone(),
+            })))
         }
     }
-    tracing::debug!(%realm_id, position = commit.stream_position,
-        prefix = commit.stream_position <= anchored.stream_position,
-        "held Realm replica filled one position");
+}
+
+async fn install_scanned(
+    state: &AppState,
+    anchored: &CommitStreamHead,
+    staged: &mut Vec<ScannedReplica>,
+    atomic: bool,
+    retain_forward: bool,
+) -> Result<(), String> {
+    let commits = state.authority_commits();
+    let outcomes = if atomic {
+        commits
+            .install_scan_page(staged, retain_forward)
+            .await
+            .map_err(|err| match err {
+                coland_services::ServiceError::Conflict(reason)
+                    if reason == "revision_unavailable" =>
+                {
+                    reason
+                }
+                other => temporary(other),
+            })?
+    } else {
+        let [row] = staged.as_slice() else {
+            return Err("expected a single unbatched scan item".to_owned());
+        };
+        vec![
+            match row {
+                ScannedReplica::Full(row) => commits.install_committed_replica(row).await,
+                ScannedReplica::Withheld(node) => commits.install_committed_chain_node(node).await,
+            }
+            .map_err(temporary)?,
+        ]
+    };
+    // No notifications for transactions that roll back or for anchor history.
+    for (item, outcome) in staged.drain(..).zip(outcomes) {
+        if let ScannedReplica::Full(row) = item
+            && matches!(outcome, coland_storage::CommittedReplicaOutcome::Stored)
+            && row.commit.stream_position > anchored.stream_position
+        {
+            crate::routing::events::notify::dispatch_committed_event_notifications(
+                state, &row.event,
+            )
+            .await;
+        }
+    }
     Ok(())
 }
 

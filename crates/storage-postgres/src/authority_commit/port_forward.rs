@@ -15,7 +15,6 @@ impl ForwardPort for PgAuthorityCommitStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
-
     async fn retain_forwarded_submission(
         &self,
         event: &arkret_wire::Event,
@@ -168,67 +167,12 @@ impl ForwardPort for PgAuthorityCommitStore {
         outcome: &arkret_wire::AuthoritySubmitResponseBody,
         at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<()> {
-        use arkret_wire::AuthoritySubmitResponseBody;
-        event.validate_for_submit_structural().map_err(invalid)?;
-        event
-            .verify_event_id_matches_content_with_digest_suite(
-                event.event_id.digest_suite_code().digest_suite(),
-            )
-            .map_err(invalid)?;
-        outcome.validate_shape().map_err(invalid)?;
-        if let AuthoritySubmitResponseBody::Accepted { commit, .. } = outcome {
-            commit.validate_content_address().map_err(invalid)?;
-            if commit.event_ref != event.event_id
-                || *commit
-                    .require_realm_id()
-                    .map_err(coland_storage::PersistenceError::wire_validation)?
-                    != event
-                        .require_realm_id()
-                        .map_err(coland_storage::PersistenceError::wire_validation)?
-                || commit.stream_ref != event.stream_ref().map_err(invalid)?
-            {
-                return Err(invalid(
-                    "forward outcome does not bind its exact Event and stream",
-                ));
-            }
-        } else if event.kind != arkret_wire::EventKind::MlsCommit {
-            return Err(invalid(
-                "only a complete MLS forward retains a terminal refusal",
-            ));
-        }
-        let token = ids::parse_event_id(event.event_id.as_str())
-            .ok_or_else(|| invalid("invalid Event token"))?;
-        let incoming = serde_json::to_value(outcome).map_err(PersistenceError::database)?;
-        let event_json = serde_json::to_value(event).map_err(PersistenceError::database)?;
-        let is_mls = event.kind == arkret_wire::EventKind::MlsCommit;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            // G already answered. A terminal hosting owner skips only this
-            // optional private copy, not G's authenticated authority result.
-            if !lock_forward_private_projection(conn, event).await? {
-                return Ok(());
-            }
-            let written = sql_query(
-                "UPDATE authority_forward_attempts f SET \
-                   terminal_outcome_json=COALESCE(f.terminal_outcome_json,$2), \
-                   peer_request_json=CASE WHEN $5 THEN NULL ELSE f.peer_request_json END, \
-                   status=CASE WHEN COALESCE(f.terminal_outcome_json,$2)->>'status'='rejected' THEN 'rejected' ELSE 'forwarding' END, \
-                   reason_code=COALESCE(f.terminal_outcome_json,$2)->>'reason_code', \
-                   attempted_at=CASE WHEN f.terminal_outcome_json IS NULL THEN $3 ELSE f.attempted_at END \
-                 FROM canonical_events e WHERE f.event_pk=e.pk AND e.id=$1 AND e.envelope=$4 \
-                   AND f.original_submission_json IS NOT NULL \
-                   AND (NOT $5 OR f.original_submission_json ? 'commit_event') \
-                   AND (f.terminal_outcome_json IS NULL OR \
-                     CASE WHEN $5 THEN f.terminal_outcome_json=$2 \
-                     ELSE f.terminal_outcome_json->'commit'=$2->'commit' END)"
-            ).bind::<Binary,_>(token.to_vec()).bind::<Jsonb,_>(&incoming)
-             .bind::<Timestamptz,_>(at).bind::<Jsonb,_>(&event_json).bind::<Bool,_>(is_mls)
-             .execute(&mut *conn).await?;
-            if written != 1 {
-                return Err(forward_original_conflict("forward outcome differs from its frozen original").into());
-            }
-            Ok(())
-        }).await.map_err(PgTransactionError::into_persistence)
+            retain_forwarded_outcome_in_connection(conn, event, outcome, at).await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
     }
 
     async fn record_forward_attempt(
@@ -398,4 +342,68 @@ impl ForwardPort for PgAuthorityCommitStore {
         })
         .transpose()
     }
+}
+
+pub(super) async fn retain_forwarded_outcome_in_connection(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    outcome: &arkret_wire::AuthoritySubmitResponseBody,
+    at: arkret_canonical::Timestamp,
+) -> Result<(), PgTransactionError> {
+    use arkret_wire::AuthoritySubmitResponseBody;
+    event.validate_for_submit_structural().map_err(invalid)?;
+    event
+        .verify_event_id_matches_content_with_digest_suite(
+            event.event_id.digest_suite_code().digest_suite(),
+        )
+        .map_err(invalid)?;
+    outcome.validate_shape().map_err(invalid)?;
+    if let AuthoritySubmitResponseBody::Accepted { commit, .. } = outcome {
+        commit.validate_content_address().map_err(invalid)?;
+        if commit.event_ref != event.event_id
+            || *commit
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?
+                != event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?
+            || commit.stream_ref != event.stream_ref().map_err(invalid)?
+        {
+            return Err(invalid("forward outcome does not bind its exact Event and stream").into());
+        }
+    } else if event.kind != arkret_wire::EventKind::MlsCommit {
+        return Err(invalid("only a complete MLS forward retains a terminal refusal").into());
+    }
+    let token = ids::parse_event_id(event.event_id.as_str())
+        .ok_or_else(|| invalid("invalid Event token"))?;
+    let incoming = serde_json::to_value(outcome).map_err(PersistenceError::database)?;
+    let event_json = serde_json::to_value(event).map_err(PersistenceError::database)?;
+    let is_mls = event.kind == arkret_wire::EventKind::MlsCommit;
+    // G already answered. A terminal hosting owner skips only this
+    // optional private copy, not G's authenticated authority result.
+    if !lock_forward_private_projection(conn, event).await? {
+        return Ok(());
+    }
+    let written = sql_query(
+                "UPDATE authority_forward_attempts f SET \
+                   terminal_outcome_json=COALESCE(f.terminal_outcome_json,$2), \
+                   peer_request_json=CASE WHEN $5 THEN NULL ELSE f.peer_request_json END, \
+                   status=CASE WHEN COALESCE(f.terminal_outcome_json,$2)->>'status'='rejected' THEN 'rejected' ELSE 'forwarding' END, \
+                   reason_code=COALESCE(f.terminal_outcome_json,$2)->>'reason_code', \
+                   attempted_at=CASE WHEN f.terminal_outcome_json IS NULL THEN $3 ELSE f.attempted_at END \
+                 FROM canonical_events e WHERE f.event_pk=e.pk AND e.id=$1 AND e.envelope=$4 \
+                   AND f.original_submission_json IS NOT NULL \
+                   AND (NOT $5 OR f.original_submission_json ? 'commit_event') \
+                   AND (f.terminal_outcome_json IS NULL OR \
+                     CASE WHEN $5 THEN f.terminal_outcome_json=$2 \
+                     ELSE f.terminal_outcome_json->'commit'=$2->'commit' END)"
+            ).bind::<Binary,_>(token.to_vec()).bind::<Jsonb,_>(&incoming)
+             .bind::<Timestamptz,_>(at).bind::<Jsonb,_>(&event_json).bind::<Bool,_>(is_mls)
+             .execute(&mut *conn).await?;
+    if written != 1 {
+        return Err(
+            forward_original_conflict("forward outcome differs from its frozen original").into(),
+        );
+    }
+    Ok(())
 }

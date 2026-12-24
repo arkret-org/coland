@@ -1716,6 +1716,28 @@ pub struct CommittedChainNode {
     pub commit: arkret_wire::StreamCommit,
 }
 
+/// A verified member-scan item staged for a single transaction. Withheld
+/// evidence stays a chain node and never enters the Event reducer.
+pub enum ScannedReplica {
+    Full(Box<CommittedReplica>),
+    Withheld(Box<CommittedChainNode>),
+}
+
+impl ScannedReplica {
+    pub fn commit(&self) -> &arkret_wire::StreamCommit {
+        match self {
+            Self::Full(row) => &row.commit,
+            Self::Withheld(row) => &row.commit,
+        }
+    }
+    pub fn authority(&self) -> &CurrentRealmAuthority {
+        match self {
+            Self::Full(row) => &row.authority,
+            Self::Withheld(row) => &row.authority,
+        }
+    }
+}
+
 /// Result of storing one committed replica.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommittedReplicaOutcome {

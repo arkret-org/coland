@@ -105,6 +105,93 @@ impl ReplicaPort for PgAuthorityCommitStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
+    async fn install_scan_page(
+        &self,
+        page: &[coland_storage::ScannedReplica],
+        retain_forward: bool,
+    ) -> PersistenceResult<Vec<coland_storage::CommittedReplicaOutcome>> {
+        use coland_storage::ScannedReplica;
+        let first = page
+            .first()
+            .ok_or_else(|| invalid("empty scan installation"))?;
+        let authority = first.authority();
+        let stream = &first.commit().stream_ref;
+        for item in page {
+            if item.authority() != authority || &item.commit().stream_ref != stream {
+                return Err(invalid("scan page crosses stream or authority"));
+            }
+        }
+        for pair in page.windows(2) {
+            pair[1]
+                .commit()
+                .validate_successor_of(pair[0].commit())
+                .map_err(invalid)?;
+        }
+        let mut failed = 0;
+        let outcome = {
+            let mut conn = pg_conn(&self.pool).await?;
+            conn.transaction::<_, PgTransactionError, _>(async |conn| {
+                replica::require_stream_not_quarantined_in_connection(conn, stream).await?;
+                let current = locked_authority(conn, &authority.realm_id).await?;
+                if current.as_ref() != Some(authority) {
+                    return Err(PersistenceError::Conflict("revision_unavailable".into()).into());
+                }
+                // Lock every affected prior projection and reject a conflicting
+                // cut before writing the first Full, chain node or receipt.
+                // Installation checks again against earlier rows in this page.
+                for item in page {
+                    if let ScannedReplica::Full(row) = item
+                        && let Some(exact) = row.scan_redaction.as_deref()
+                    {
+                        crate::replica_current::check_scan_redaction(
+                            conn,
+                            &authority.realm_id,
+                            &row.event,
+                            &row.commit,
+                            Some(exact),
+                            crate::replica_current::ScanRedactionPass::Preflight,
+                        )
+                        .await?;
+                    }
+                }
+                let mut outcomes = Vec::with_capacity(page.len());
+                for (index, item) in page.iter().enumerate() {
+                    failed = index;
+                    if retain_forward && index + 1 == page.len() {
+                        let ScannedReplica::Full(row) = item else {
+                            return Err(invalid("withheld forward target").into());
+                        };
+                        port_forward::retain_forwarded_outcome_in_connection(
+                            conn,
+                            &row.event,
+                            &arkret_wire::AuthoritySubmitResponseBody::Accepted {
+                                status: arkret_wire::AuthorityCommitStatus::Duplicate,
+                                commit: row.commit.clone(),
+                            },
+                            row.received_at,
+                        )
+                        .await?;
+                    }
+                    outcomes.push(match item {
+                        ScannedReplica::Full(row) => {
+                            Box::pin(replica::install_committed_replica_in_connection(conn, row))
+                                .await?
+                        }
+                        ScannedReplica::Withheld(node) => {
+                            replica::install_committed_chain_node_in_connection(conn, node).await?
+                        }
+                    });
+                }
+                Ok(outcomes)
+            })
+            .await
+            .map_err(PgTransactionError::into_persistence)
+        };
+        self.persist_equivocation_on_quarantine(&outcome, page[failed].commit())
+            .await?;
+        outcome
+    }
+
     async fn install_committed_replica(
         &self,
         replica: &coland_storage::CommittedReplica,

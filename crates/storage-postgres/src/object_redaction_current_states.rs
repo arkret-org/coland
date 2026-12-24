@@ -38,7 +38,8 @@ fn schema_violation(detail: impl std::fmt::Display) -> PersistenceError {
 fn redaction_error(error: arkret_wire::WireError) -> PersistenceError {
     match &error {
         arkret_wire::WireError::Protocol(code)
-            if code == arkret_wire::ReasonCode::REDACTION_PRESERVE_NOT_STRICT_SUBSET
+            if code == arkret_wire::ReasonCode::STATE_ENTRY_LIMIT_EXCEEDED
+                || code == arkret_wire::ReasonCode::REDACTION_PRESERVE_NOT_STRICT_SUBSET
                 || code == arkret_wire::ReasonCode::REDACTION_PRESERVE_INVALID_PATH =>
         {
             PersistenceError::Conflict(code.clone())
@@ -232,18 +233,7 @@ pub(crate) async fn apply_cross_object_redaction(
     }
     value
         .validate_at_revision(&target, &revision)
-        .map_err(schema_violation)?;
-    let row = serde_json::json!({"selector":{"kind":"object_redaction","target_ref":target},
-        "revision":{"stream_position":commit.stream_position,"commit_id":commit.commit_id},"value":value});
-    if arkret_canonical::canonical_json_bytes(&row)
-        .map_err(schema_violation)?
-        .len()
-        > 1_048_576
-    {
-        return Err(PersistenceError::Conflict(
-            "state_entry_limit_exceeded".into(),
-        ));
-    }
+        .map_err(redaction_error)?;
     if first && target.starts_with("ak:relation:") {
         crate::unit_of_work::redact_relation(conn, event, commit, &target).await?;
     }
@@ -425,17 +415,7 @@ pub(crate) async fn message_redaction_current_value(
     };
     value
         .validate_at_revision(message_id.as_str(), &revision)
-        .map_err(schema_violation)?;
-    let row = serde_json::json!({"selector":{"kind":"object_redaction","target_ref":message_id},"revision":revision,"value":value});
-    if arkret_canonical::canonical_json_bytes(&row)
-        .map_err(schema_violation)?
-        .len()
-        > 1_048_576
-    {
-        return Err(PersistenceError::Conflict(
-            "state_entry_limit_exceeded".into(),
-        ));
-    }
+        .map_err(redaction_error)?;
     diesel::sql_query("UPDATE message_revision_current_states SET value=NULL,redacted_message=$3,current_commit_id=$4,current_stream_position=$5,updated_at=$6 WHERE realm_id=$1 AND message_id=$2")
       .bind::<Text,_>(realm.as_str()).bind::<Text,_>(message_id.as_str()).bind::<Jsonb,_>(stub)
       .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(schema_violation)?)

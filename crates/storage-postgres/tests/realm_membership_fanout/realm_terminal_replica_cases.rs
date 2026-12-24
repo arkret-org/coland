@@ -640,3 +640,98 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
         previous_rows = rows;
     }
 }
+
+/// The second Full fails inside its installer after the first has advanced
+/// the held head. Neither the head nor the first Event may survive rollback.
+#[tokio::test]
+async fn scan_page_rolls_back_a_bad_tail_and_rechecks_locked_tenure() {
+    heap_future(scan_page_rolls_back_a_bad_tail_and_rechecks_locked_tenure_case).await;
+}
+
+async fn scan_page_rolls_back_a_bad_tail_and_rechecks_locked_tenure_case() {
+    use coland_storage::ScannedReplica;
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let governor = TestDatabase::lease().await;
+    let governor_pool = governor.pool();
+    let unit = heap_future(|| admit(&governor_pool, "scan-page-rollback", "public")).await;
+    let alice = remote_member("scan-page-alice");
+    let join = membership_request(
+        unit.transactions.last().unwrap(),
+        alice.clone(),
+        &alice,
+        "join",
+    );
+    store
+        .install_committed_replica(&replica(&unit, &join, true))
+        .await
+        .unwrap();
+    anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &alice)]).await;
+    let stream = &join.authority_commit.commit.stream_ref;
+    let before = store.held_stream_head_commit(stream).await.unwrap();
+    let bob = remote_member("scan-page-bob");
+    let second_join = membership_request(&join.authority_commit, bob.clone(), &bob, "join");
+    let leave = membership_request(&second_join.authority_commit, bob.clone(), &bob, "leave");
+    let first = replica(&unit, &second_join, false);
+    let second = replica(&unit, &leave, false);
+    let mut bad = second.clone();
+    bad.event = first.event.clone();
+    let page = |tail| {
+        [
+            ScannedReplica::Full(Box::new(first.clone())),
+            ScannedReplica::Full(Box::new(tail)),
+        ]
+    };
+    // A stale exact answer naming another message must be refused in
+    // preflight, before the first row is even offered to the installer.
+    let mut stale = second.clone();
+    stale.event.kind = arkret_wire::EventKind::MessageRedact;
+    stale.event.payload = serde_json::from_value(serde_json::json!({
+        "message_id": arkret_wire::MessageId::from_event_id(&first.event.event_id)
+    }))
+    .unwrap();
+    stale.scan_redaction = Some(Box::new(arkret_wire::CurrentState::Value {
+        selector: arkret_wire::CurrentSelector::ObjectRedaction {
+            target_ref: arkret_wire::MessageId::from_event_id(&second.event.event_id).to_string(),
+        },
+        revision: arkret_wire::CurrentRevision {
+            commit_id: second.commit.commit_id.clone(),
+            stream_position: second.commit.stream_position,
+        },
+        value: serde_json::json!({}),
+    }));
+    let error = store
+        .install_scan_page(&page(stale), false)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("revision_unavailable"));
+    assert_eq!(store.held_stream_head_commit(stream).await.unwrap(), before);
+    assert!(store.install_scan_page(&page(bad), false).await.is_err());
+    assert_eq!(store.held_stream_head_commit(stream).await.unwrap(), before);
+    assert!(
+        store
+            .committed_event(&first.event.event_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let valid = page(second);
+    assert_eq!(
+        store.install_scan_page(&valid, false).await.unwrap(),
+        vec![CommittedReplicaOutcome::Stored; 2]
+    );
+    let after = store.held_stream_head_commit(stream).await.unwrap();
+    assert_eq!(after.as_ref(), Some(&leave.authority_commit.commit));
+    store
+        .record_remote_authority(
+            &successor_authority(governance_authority(&unit)),
+            &member_station(),
+        )
+        .await
+        .unwrap();
+    // A stale page cannot use duplicate handling to bypass the authority fence.
+    let err = store.install_scan_page(&valid, false).await.unwrap_err();
+    assert!(err.to_string().contains("revision_unavailable"));
+    assert_eq!(store.held_stream_head_commit(stream).await.unwrap(), after);
+}

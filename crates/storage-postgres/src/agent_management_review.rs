@@ -46,14 +46,31 @@ fn pinned_policy<'a>(
     pins: &'a Value,
     expected_commit_id: &arkret_wire::StreamCommitId,
 ) -> PersistenceResult<&'a str> {
+    pinned_policy_with_missing(pins, expected_commit_id, || {
+        refused("signature_invalid", "management Policy revision differs")
+    })
+}
+
+fn pinned_policy_for_observation<'a>(
+    pins: &'a Value,
+    expected_commit_id: &arkret_wire::StreamCommitId,
+) -> PersistenceResult<&'a str> {
+    pinned_policy_with_missing(pins, expected_commit_id, || {
+        refused("approval_required", "approval Policy is no longer current")
+    })
+}
+
+fn pinned_policy_with_missing<'a>(
+    pins: &'a Value,
+    expected_commit_id: &arkret_wire::StreamCommitId,
+    missing: impl FnOnce() -> PersistenceError,
+) -> PersistenceResult<&'a str> {
     let mut matches = pins["policy_revisions"]
         .as_array()
         .ok_or_else(hidden)?
         .iter()
         .filter(|pin| pin["current_commit_id"].as_str() == Some(expected_commit_id.as_str()));
-    let pin = matches
-        .next()
-        .ok_or_else(|| refused("signature_invalid", "management Policy revision differs"))?;
+    let pin = matches.next().ok_or_else(missing)?;
     if matches.next().is_some() {
         return Err(refused(
             "signature_invalid",
@@ -634,6 +651,29 @@ async fn current_administrator(
     Ok(Some(basis))
 }
 
+// Both prefetch and final qualification must select the same exact Actor
+// from the winning group. Other operations, priorities and defaults may
+// legitimately name this signing principal at another Station.
+fn selected_approver(
+    requirements: &[PolicyRequirement],
+    policy_id: &str,
+    principal: &arkret_wire::DidCoreId,
+) -> PersistenceResult<ActorId> {
+    let mut actors = requirements
+        .iter()
+        .filter(|(id, _)| id.as_str() == policy_id)
+        .flat_map(|(_, requirement)| &requirement.approver_actor_ids)
+        .filter(|actor| actor.signing_principal_id() == Some(principal));
+    let selected = actors.next();
+    match selected {
+        Some(actor) if actors.all(|other| other == actor) => Ok(actor.clone()),
+        _ => Err(refused(
+            "capability_denied",
+            "management approver or Policy version does not match",
+        )),
+    }
+}
+
 /// Resolve only the accounts to observe. The write transaction reselects all
 /// rules, versions, current qualifications and exact producer evidence.
 pub(crate) async fn approval_accounts(
@@ -641,7 +681,6 @@ pub(crate) async fn approval_accounts(
     event: &Event,
     signatures: &[arkret_wire::ApprovalSignature],
 ) -> PersistenceResult<Vec<AccountId>> {
-    use arkret_models_kernel::governance::operation_wire::PolicySetValue;
     if signatures.len() > 64 {
         return Err(invalid("Event submission exceeds 64 approval signatures"));
     }
@@ -650,51 +689,75 @@ pub(crate) async fn approval_accounts(
     if let Some(controller) = event.actor_id.as_account_id() {
         accounts.insert(controller.clone());
     }
+    let Some((operation, scope)) =
+        signatures
+            .iter()
+            .find_map(|vote| match &vote.input.approval_context {
+                arkret_wire::ApprovalContext::Management {
+                    management_operation,
+                    effective_scope,
+                    ..
+                } => Some((*management_operation, effective_scope)),
+                _ => None,
+            })
+    else {
+        return Ok(accounts.into_iter().collect());
+    };
+
+    // Resolve the candidate once for every vote. Do not fetch AA observations
+    // for unselected rosters, even as a fallback for an ambiguous principal.
+    let at = Timestamp::now();
+    let (policies, required) =
+        if matches!(
+            event.kind,
+            EventKind::RealmActorCreate | EventKind::RealmGhostCreate
+        ) {
+            let (policies, _, required) =
+                Box::pin(applet::select_current_creation(conn, event, at)).await?;
+            (policies, required)
+        } else if event.applet_id.is_some() {
+            let registration = crate::managed_message_actor::registration(conn, event).await?;
+            let (policies, _, required) = Box::pin(
+                crate::applet_device_admission::select_management(conn, event, &registration, at),
+            )
+            .await?;
+            (policies, required)
+        } else {
+            let candidate = ManagementCandidate {
+                management_operation: operation,
+                effective_scope: scope.clone(),
+                requester_actor_id: event.actor_id.clone(),
+                event,
+            };
+            let (_, controller, agent) = target(&candidate)?;
+            let policies =
+                crate::policy_current_states::read_scoped_agent_management_policies_in_connection(
+                    conn, &realm,
+                )
+                .await?;
+            let required = requirements(&policies, event, &controller, &agent, operation, at)?;
+            (policies, required)
+        };
+    let revisions = evidence::policy_revisions(conn, &policies).await?;
+    let pins = json!({"policy_revisions":revisions});
     for vote in signatures {
         let arkret_wire::ApprovalContext::Management {
-            expected_commit_id, ..
+            expected_commit_id,
+            management_operation,
+            effective_scope,
+            ..
         } = &vote.input.approval_context
         else {
             continue;
         };
+        if *management_operation != operation || effective_scope != scope {
+            return Err(refused("signature_invalid", "management context differs"));
+        }
         let principal =
             arkret_wire::project_did_to_core_id(&vote.input.approver_did).map_err(invalid)?;
-        let mut rows=sql_query("SELECT value FROM policy_current_states WHERE realm_id=$1 AND current_commit_id=$2 LIMIT 2")
-            .bind::<Text, _>(realm.as_str())
-            .bind::<Text, _>(expected_commit_id.as_str())
-            .load::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-        // The current projection was read successfully. A vote bound to a
-        // different Commit cannot satisfy the current approval requirement.
-        let row = rows
-            .pop()
-            .ok_or_else(|| refused("approval_required", "approval Policy is no longer current"))?;
-        if !rows.is_empty() {
-            return Err(refused(
-                "signature_invalid",
-                "ambiguous management Policy revision",
-            ));
-        }
-        let PolicySetValue::Governance(policy) =
-            serde_json::from_value(row.value).map_err(invalid)?
-        else {
-            return Err(hidden());
-        };
-        let actors = policy
-            .rules
-            .iter()
-            .filter_map(|r| r.review_requirement.as_ref())
-            .chain(policy.default_review_requirement.iter())
-            .flat_map(|r| r.approver_actor_ids.iter())
-            .filter(|a| a.signing_principal_id() == Some(&principal))
-            .filter_map(|a| a.as_account_id().cloned())
-            .collect::<std::collections::BTreeSet<_>>();
-        if actors.len() != 1 {
-            return Err(refused(
-                "capability_denied",
-                "ambiguous or missing designated management approver",
-            ));
-        }
-        accounts.extend(actors);
+        let id = pinned_policy_for_observation(&pins, expected_commit_id)?;
+        let actor = selected_approver(&required, id, &principal)?;
+        accounts.insert(actor.as_account_id().ok_or_else(hidden)?.clone());
     }
     Ok(accounts.into_iter().collect())
 }
@@ -820,25 +883,7 @@ async fn qualify(
                 "duplicate management vote for one policy",
             ));
         }
-        let mut actors = std::collections::BTreeSet::new();
-        for (policy, requirement) in &row.requirements {
-            if policy.as_str() == policy_id {
-                actors.extend(
-                    requirement
-                        .approver_actor_ids
-                        .iter()
-                        .filter(|actor| actor.signing_principal_id() == Some(principal))
-                        .cloned(),
-                );
-            }
-        }
-        if actors.len() != 1 {
-            return Err(refused(
-                "capability_denied",
-                "management approver or Policy version does not match",
-            ));
-        }
-        let selected_actor = actors.into_iter().next().ok_or_else(hidden)?;
+        let selected_actor = selected_approver(&row.requirements, policy_id, principal)?;
         // A Realm Bot beneficiary has no independent DID. Check complete
         // actor identity and exclude every account of a signing principal.
         if [
@@ -1258,6 +1303,71 @@ mod tests {
         assert!(pinned_policy(&pins, &stale).is_err());
         pins["policy_revisions"][1]["current_commit_id"] = json!(first);
         assert!(pinned_policy(&pins, &first).is_err());
+    }
+
+    #[test]
+    fn observation_and_qualification_only_use_the_selected_management_group() {
+        let event = candidate();
+        let admin = account("admin");
+        let at_station = |station: &str| {
+            ActorId::account(AccountId::new(
+                admin.principal_id.clone(),
+                format!("ak:did_core:web:{station}.example")
+                    .parse()
+                    .unwrap(),
+            ))
+        };
+        let rule_for = |id: &str, op: &str, priority, station: &str| {
+            let mut value = rule(id, priority, "admin", 1);
+            value["agent_operations"] = json!([op]);
+            value["review_requirement"]["approver_actor_ids"] = json!([at_station(station)]);
+            value
+        };
+        let mut document = policy(
+            &event,
+            json!([
+                rule_for("low", "join", 0, "lower"),
+                rule_for("high", "join", 1, "selected"),
+                rule_for("same", "join", 1, "selected"),
+                rule_for("publish", "publish", 1, "publisher")
+            ]),
+        );
+        document.default_effect = PolicyEffect::RequireReview;
+        document.default_operations = Some(vec![
+            ManagementOperation::Join,
+            ManagementOperation::Publish,
+        ]);
+        document.default_review_requirement = Some(ManagementReviewRequirement {
+            approver_actor_ids: vec![at_station("fallback")],
+            min_approver_count: 1,
+            max_age_ms: 1000,
+        });
+        let selected = |document: &Policy, operation| -> PersistenceResult<ActorId> {
+            let active = requirements(
+                std::slice::from_ref(document),
+                &event,
+                &account("controller"),
+                &account("agent"),
+                operation,
+                event.created_at,
+            )?;
+            selected_approver(&active, document.id.as_str(), &admin.principal_id)
+        };
+        assert_eq!(
+            selected(&document, ManagementOperation::Join).unwrap(),
+            at_station("selected")
+        );
+        assert_eq!(
+            selected(&document, ManagementOperation::Publish).unwrap(),
+            at_station("publisher")
+        );
+        document.rules.pop();
+        assert_eq!(
+            selected(&document, ManagementOperation::Publish).unwrap(),
+            at_station("fallback")
+        );
+        document.rules[0].priority = Some(1);
+        assert!(selected(&document, ManagementOperation::Join).is_err());
     }
 
     #[test]

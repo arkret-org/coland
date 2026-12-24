@@ -55,6 +55,14 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
+    pub async fn install_scan_page(
+        &self,
+        page: &[coland_storage::ScannedReplica],
+        retain_forward: bool,
+    ) -> ServiceResult<Vec<coland_storage::CommittedReplicaOutcome>> {
+        Ok(self.store().install_scan_page(page, retain_forward).await?)
+    }
+
     /// Store one verified committed replica (`federation.md` §4.1.1).
     pub async fn install_committed_replica(
         &self,

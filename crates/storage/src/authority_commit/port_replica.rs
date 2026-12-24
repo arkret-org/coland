@@ -39,6 +39,14 @@ pub trait ReplicaPort: Send + Sync {
         at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool>;
 
+    /// Apply an authenticated scan page or authorized forward prefix atomically.
+    /// A forwarded terminal receipt (if requested) belongs to its final Full.
+    async fn install_scan_page(
+        &self,
+        page: &[ScannedReplica],
+        retain_forward: bool,
+    ) -> PersistenceResult<Vec<CommittedReplicaOutcome>>;
+
     async fn install_committed_replica(
         &self,
         replica: &CommittedReplica,

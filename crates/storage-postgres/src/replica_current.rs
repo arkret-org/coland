@@ -1420,12 +1420,18 @@ pub(crate) async fn advance_in_connection(
     advance_scanned_in_connection(conn, event, commit, None).await
 }
 
-async fn apply_scan_redaction(
+pub(crate) enum ScanRedactionPass {
+    Preflight,
+    Install,
+}
+
+pub(crate) async fn check_scan_redaction(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
     supplied: Option<&arkret_wire::CurrentState>,
+    pass: ScanRedactionPass,
 ) -> PersistenceResult<bool> {
     use arkret_models_collaboration::events_payloads::redaction::ObjectRedactionCurrentValue;
     let unavailable = || PersistenceError::Conflict("revision_unavailable".into());
@@ -1514,6 +1520,11 @@ async fn apply_scan_redaction(
     }
     let current = check(revision, value)?;
     if let Some(old) = prior {
+        if old.current_stream_position == position(revision.stream_position)?
+            && (old.current_commit_id != revision.commit_id.as_str() || &old.value != value)
+        {
+            return Err(unavailable());
+        }
         let previous: ObjectRedactionCurrentValue =
             serde_json::from_value(old.value).map_err(malformed)?;
         // A later cut may omit fields, but cannot repopulate a field that
@@ -1533,7 +1544,9 @@ async fn apply_scan_redaction(
             return Err(unavailable());
         }
     }
-    install_redaction(conn, realm, target, revision, value, commit.committed_at).await?;
+    if matches!(pass, ScanRedactionPass::Install) {
+        install_redaction(conn, realm, target, revision, value, commit.committed_at).await?;
+    }
     Ok(true)
 }
 
@@ -2065,7 +2078,9 @@ pub(crate) async fn advance_scanned_in_connection(
             .await?;
         }
         arkret_wire::EventKind::MessageRedact | arkret_wire::EventKind::Redaction
-            if apply_scan_redaction(conn, &event_realm_id, event, commit, scan_redaction)
+            if check_scan_redaction(
+                conn, &event_realm_id, event, commit, scan_redaction, ScanRedactionPass::Install,
+            )
                 .await? => {}
         arkret_wire::EventKind::MessageRedact => {
             let payload: arkret_models_collaboration::events_payloads::message::MessageRedactPayload =

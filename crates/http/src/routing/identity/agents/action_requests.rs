@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use arkret_canonical::Timestamp;
 use arkret_wire::{
-    AccountId, AgentActionRequestDecision, AgentActionRequestItem, AgentActionRequestPage,
+    AccountId, AgentActionRequestDecision, AgentActionRequestPage, AgentActionRequestView,
     AgentRequestTarget, ErrorCode, EventAdmissionSubmission, EventId, EventKind,
     HomeRequestAttestation, HomeRequestDescriptor, PeerAgentActionRequestSettleRequestBody,
     ReasonCode, SelfAgentActionRequestSettleRequestBody,
@@ -402,10 +402,10 @@ pub(super) async fn list_self_agent_action_requests(
     let mut requests = Vec::with_capacity(records.len());
     for record in &records {
         let attestation = record.attestation.clone();
-        requests.push(AgentActionRequestItem {
-            descriptor: validated_local_descriptor(record)?,
+        requests.push(AgentActionRequestView {
             attestation,
             terminal_decision: record.terminal_decision.clone(),
+            descriptor: validated_local_descriptor(record)?,
         });
     }
 

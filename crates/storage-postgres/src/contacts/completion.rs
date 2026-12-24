@@ -464,7 +464,7 @@ async fn install_evidence(
                     .map_err(invalid)?,
             },
             request_receipts: vec![response_receipt.request_receipt.clone()],
-            normal_response_receipt: Some(response_receipt.clone()),
+            normal_response_receipt: response_receipt.clone(),
         };
         record
             .current_state

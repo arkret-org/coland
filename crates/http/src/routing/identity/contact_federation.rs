@@ -661,20 +661,19 @@ pub(crate) async fn verify_round_originals(
         ))
         .await?;
     }
-    if let Some(receipt) = &basis.normal_response_receipt {
-        let event = events
-            .iter()
-            .find(|e| e.event_id == receipt.response_event_ref)
-            .ok_or_else(|| contact_error("round original acceptance missing"))?;
-        Box::pin(verify_original_contact_operation(
-            state,
-            &ContactOperationEvidence::Response {
-                signed_event: event.clone(),
-                response_receipt: receipt.clone(),
-            },
-        ))
-        .await?;
-    }
+    let receipt = &basis.normal_response_receipt;
+    let event = events
+        .iter()
+        .find(|e| e.event_id == receipt.response_event_ref)
+        .ok_or_else(|| contact_error("round original acceptance missing"))?;
+    Box::pin(verify_original_contact_operation(
+        state,
+        &ContactOperationEvidence::Response {
+            signed_event: event.clone(),
+            response_receipt: receipt.clone(),
+        },
+    ))
+    .await?;
     Ok(())
 }
 async fn verify_current_proof(
@@ -2021,7 +2020,7 @@ async fn apply_delivered_operation(
                             contact_round_id: response_receipt.contact_round_id.clone(),
                             contact_round: core,
                             request_receipts: vec![response_receipt.request_receipt.clone()],
-                            normal_response_receipt: Some(response_receipt.clone()),
+                            normal_response_receipt: response_receipt.clone(),
                         },
                         vec![request, signed_event.clone()],
                     )

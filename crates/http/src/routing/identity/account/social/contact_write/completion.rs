@@ -526,12 +526,11 @@ fn receipt_assertion_methods(
         serde_json::from_value(document).map_err(|error| AppError::internal(error.to_string()))?;
     document
         .verification_method
-        .iter()
+        .into_iter()
         .filter(|method| document.assertion_method.contains(&method.id))
         .map(|method| {
             Ok((
-                DidUrl::new(method.id.clone())
-                    .map_err(|error| AppError::internal(error.to_string()))?,
+                method.id,
                 arkret_canonical::decode_ed25519_multibase(&method.public_key_multibase)
                     .map_err(|error| AppError::internal(error.to_string()))?,
             ))

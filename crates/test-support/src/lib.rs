@@ -585,7 +585,8 @@ pub fn stored_identity_for_inception(
         .identity()
         .expect("fixture has a serving identity")
         .clone();
-    let verification_method = format!("{}#station-signing", identity.did);
+    let verification_method = arkret_wire::DidUrl::new(format!("{}#station-signing", identity.did))
+        .expect("valid Station signing method");
     let prepared_matches_identity = prepared.did == identity.did.as_str();
     let did_document = if prepared_matches_identity {
         serde_json::from_value(
@@ -614,7 +615,7 @@ pub fn stored_identity_for_inception(
             authentication: vec![verification_method.clone()],
             assertion_method: vec![verification_method],
             service: vec![ServiceDidEndpoint {
-                id: format!("{}#service", identity.did),
+                id: arkret_wire::DidUrl::new(format!("{}#service", identity.did)).unwrap(),
                 endpoint_type: "ArkretService".to_owned(),
                 service_kind: ServiceKind::Station,
                 service_endpoint: identity.registration_key.public_base_url().clone(),
@@ -813,7 +814,11 @@ pub async fn native_control_source_footprint(
 
 /// Supply the authenticated Account Authority input to the persistence tests.
 /// Production ingress resolves and verifies this assertion key before storage.
-pub fn approve_device_revoke(account: &arkret_wire::AccountId, authorizer: &arkret_wire::DeviceId, event: &arkret_wire::Event) -> arkret_wire::DeviceRevokeApproval {
+pub fn approve_device_revoke(
+    account: &arkret_wire::AccountId,
+    authorizer: &arkret_wire::DeviceId,
+    event: &arkret_wire::Event,
+) -> arkret_wire::DeviceRevokeApproval {
     use ed25519_dalek::Signer as _;
     let issuer = account.station_id.clone();
     let issued_at =

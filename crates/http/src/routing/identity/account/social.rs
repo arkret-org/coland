@@ -368,20 +368,19 @@ async fn contact_peer_endpoint(
         tracing::debug!(%error, "stored Contact peer endpoint evidence unavailable");
         return None;
     }
-    if let Some(response) = &bundle.normal_response_receipt {
-        // The response is authored by the request's peer (the target).
-        if response.request_receipt.core.peer.contact_actor_id() == *peer
-            && response.issuer_id == account.station_id
-            && record.response_event_ref.as_ref() == Some(&response.response_event_ref)
-            && response.contact_round_id == bundle.contact_round_id
-        {
-            return ContactPeerEndpoint::from_verified_producer(
-                account,
-                response.response_event_ref.clone(),
-                &response.producer_signer,
-            )
-            .ok();
-        }
+    let response = &bundle.normal_response_receipt;
+    // The response is authored by the request's peer (the target).
+    if response.request_receipt.core.peer.contact_actor_id() == *peer
+        && response.issuer_id == account.station_id
+        && record.response_event_ref.as_ref() == Some(&response.response_event_ref)
+        && response.contact_round_id == bundle.contact_round_id
+    {
+        return ContactPeerEndpoint::from_verified_producer(
+            account,
+            response.response_event_ref.clone(),
+            &response.producer_signer,
+        )
+        .ok();
     }
     let receipts = bundle
         .request_receipts

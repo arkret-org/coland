@@ -710,7 +710,7 @@ fn validate_external_account_authority_authorization(
         .verification_method
         .iter()
         .find(|method| method.id == method_id)
-        .filter(|_| stored.did_document.assertion_method.contains(&method_id));
+        .filter(|method| stored.did_document.assertion_method.contains(&method.id));
     match (authorized, expected_key) {
         (Some(method), Some(expected)) if method.public_key_multibase != expected => {
             anyhow::bail!(
@@ -2649,7 +2649,7 @@ mod tests {
             .find(|method| method.id == method_id)
             .expect("the delegated key is authorized");
         assert_eq!(method.public_key_multibase, authority_key);
-        assert!(rotated.did_document.assertion_method.contains(&method_id));
+        assert!(rotated.did_document.assertion_method.contains(&method.id));
         assert_ne!(
             rotated.identity.version_id, minted.identity.version_id,
             "the document changed, so the log advanced"

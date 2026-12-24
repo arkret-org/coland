@@ -831,9 +831,7 @@ impl AppState {
         .map_err(|error| error.to_string())?;
         let document_digest = arkret_identity::document_canonical_digest(&normalized_document)
             .map_err(|error| error.to_string())?;
-        let assertion_method = arkret_wire::DidUrl::new(assertion_method.id.clone())
-            .map_err(|error| error.to_string())?;
-        Ok((document_digest, assertion_method))
+        Ok((document_digest, assertion_method.id.clone()))
     }
 
     pub async fn stored_service_identity(
@@ -2119,7 +2117,9 @@ mod committed_event_hydration_tests {
         let expected_policy = unit
             .transactions
             .iter()
-            .find(|transaction| transaction.event.kind == arkret_wire::EventKind::RealmSettingsUpdate)
+            .find(|transaction| {
+                transaction.event.kind == arkret_wire::EventKind::RealmSettingsUpdate
+            })
             .unwrap()
             .event
             .payload["settings"]["policy_components"]

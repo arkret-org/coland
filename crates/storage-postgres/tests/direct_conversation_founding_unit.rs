@@ -324,7 +324,7 @@ fn normal_round(
         contact_round_id: contact_round_id.clone(),
         contact_round: contact_round.clone(),
         request_receipts: vec![request_receipt.clone()],
-        normal_response_receipt: Some(normal.clone()),
+        normal_response_receipt: normal.clone(),
     };
     let proof = |account: &AccountId, peer: ContactPeer, head: &arkret_wire::EventId| {
         ContactCurrentProof::sign_with(
@@ -353,7 +353,7 @@ fn normal_round(
         contact_round_id: contact_round_id.clone(),
         contact_round,
         request_receipts: vec![request_receipt],
-        normal_response_receipt: Some(normal),
+        normal_response_receipt: normal,
         current_proofs: vec![
             proof(requester, responder_peer, request_event_ref),
             proof(responder, requester_peer, response_event_ref),

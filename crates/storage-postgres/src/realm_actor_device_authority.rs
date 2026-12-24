@@ -233,7 +233,7 @@ pub(crate) fn current_in_connection<'a>(
             authorization_ref: source.clone(),
             applet_id: state.applet_id,
             source_service_id: state.service_id,
-            native_did: arkret_wire::Did::new(authorization.device_public_key_did.clone())
+            native_did: arkret_wire::Did::new(authorization.device_public_key_did.as_str())
                 .map_err(invalid)?,
             realm_id: subject.realm_id.clone(),
             current_device_generation: source

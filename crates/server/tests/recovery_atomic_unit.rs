@@ -888,6 +888,7 @@ async fn fixture_with_damage(
             challenge: challenge.to_string(),
             state: RecoverySessionLifecycle::Verified,
             proof_payload: Some(json!({"proof": proof})),
+            create_response: None,
             proof_failures: Default::default(),
             transaction_id: None,
             created_at: now,

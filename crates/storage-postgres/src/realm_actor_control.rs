@@ -300,6 +300,7 @@ pub(crate) async fn commit_creation(
             .bind::<Text,_>(revision.commit_id.as_str()).bind::<BigInt,_>(i64::try_from(revision.stream_position).map_err(denied)?)
             .bind::<Jsonb,_>(value).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     }
+    Box::pin(check_installation_capacity(conn, &candidate.actor_id)).await?;
     Ok(())
 }
 
@@ -356,11 +357,74 @@ pub(crate) async fn write_current(
         .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Jsonb,_>(json!(selector))
         .bind::<Jsonb,_>(json!(commit.stream_ref)).bind::<Text,_>(commit.commit_id.as_str())
         .bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(denied)?).bind::<Jsonb,_>(value)
-        .execute(conn).await.map_err(PersistenceError::database)?;
+        .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     if written != 1 {
         return Err(denied(
             "private current writer did not advance its accepted source",
         ));
+    }
+    if matches!(
+        selector,
+        arkret_wire::CurrentSelector::RealmActorState { .. }
+    ) {
+        Box::pin(check_installation_capacity(conn, actor)).await?;
+    }
+    Ok(())
+}
+
+/// Run after the tentative manager or membership write, before the same
+/// authority transaction commits. Only installation-dependent residents count.
+pub(crate) async fn check_installation_capacity(
+    conn: &mut AsyncPgConnection,
+    actor: &ActorId,
+) -> PersistenceResult<()> {
+    let Some(subject) = actor.as_realm_actor_id() else {
+        return Ok(());
+    };
+    let realm = &subject.realm_id;
+    #[derive(QueryableByName)]
+    struct Installation {
+        #[diesel(sql_type=Jsonb)]
+        record: Value,
+    }
+    let installed = sql_query("SELECT i.record FROM realm_actor_current_states a
+        JOIN applet_installations i ON i.applet_id=a.value->>'applet_id' AND i.service_id=a.value->>'service_id'
+        WHERE a.realm_id=$1 AND a.actor_id=$2 AND a.selector->>'kind'='realm_actor_state'
+        AND i.record->>'portal_realm_id'=$1 AND i.record->>'status'='installed'
+        AND (SELECT count(*) FROM realm_actor_current_states b
+             WHERE b.realm_id=$1 AND b.selector->>'kind'='realm_actor_state'
+             AND b.value->>'applet_id'=i.applet_id AND b.value->>'service_id'=i.service_id)>64
+        FOR UPDATE OF i")
+        .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(actor))
+        .get_result::<Installation>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    if let Some(Installation { record }) = installed {
+        let selector = coland_storage::AppletWidgetInstallSelector {
+            applet_id: serde_json::from_value(record["applet_id"].clone()).map_err(denied)?,
+            registration_event_ref: serde_json::from_value(
+                record["install_response"]["registration_event_id"].clone(),
+            )
+            .map_err(denied)?,
+            registration_epoch: serde_json::from_value(
+                record["package"]["registration_epoch"].clone(),
+            )
+            .map_err(denied)?,
+            effective_scope: ScopeRef::realm(realm.clone()),
+        };
+        let service =
+            serde_json::from_value(record["package"]["service_id"].clone()).map_err(denied)?;
+        let inventory = crate::realm_actor_creation::revoke_inventory(
+            conn,
+            &selector,
+            &service,
+            arkret_wire::AppletRevokeMode::RevokeRuntimeOnly,
+        )
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)?;
+        if inventory.members.len() > 64 {
+            return Err(PersistenceError::Conflict(
+                coland_storage::ConflictCode::LimitExceeded.to_string(),
+            ));
+        }
     }
     Ok(())
 }

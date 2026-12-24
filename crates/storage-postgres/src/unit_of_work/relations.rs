@@ -58,8 +58,8 @@ pub(super) fn relation_current_value_for_create(
         encrypted_fields: payload.relation.encrypted_fields,
         state: Some(arkret_wire::RelationState::Active),
         state_changed_at: None,
-        created_by: event.actor_id.clone(),
-        created_at: lifecycle_time,
+        created_by: Some(event.actor_id.clone()),
+        created_at: Some(lifecycle_time),
         updated_by: None,
         updated_at: None,
     })

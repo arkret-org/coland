@@ -384,7 +384,7 @@ fn install_relation_current_states(
                 source_event_id: Some(source_event_id.to_string()),
                 source_event_digest: Some(source_event_id.event_digest().to_string()),
                 created_at: relation.created_at,
-                updated_at: relation.updated_at.unwrap_or(relation.created_at),
+                updated_at: relation.updated_at,
             },
         );
     }
@@ -1166,6 +1166,7 @@ pub async fn hydrate_projections_from_persistence(
     // Rebuild the process-local Space/Strand cache from the StreamCommit-backed
     // typed current rows used by canonical list reads.
     let current_objects = persistence.object_current_snapshot().snapshot().await?;
+    proj.schema_definitions = current_objects.schema_definitions;
     for space in current_objects.spaces {
         let id = space.id.ok_or_else(|| {
             coland_storage::PersistenceError::Internal(
@@ -1181,6 +1182,10 @@ pub async fn hydrate_projections_from_persistence(
             arkret_wire::SpaceState::Archived => SpaceContainerLifecycleState::Archived,
             arkret_wire::SpaceState::Tombstoned => SpaceContainerLifecycleState::Tombstoned,
         };
+        proj.space_schema_refs.insert(
+            id.to_string(),
+            space.schema_refs.into_option().unwrap_or_default(),
+        );
         proj.space_containers.insert(
             id.to_string(),
             SpaceContainerProjection {
@@ -1195,7 +1200,7 @@ pub async fn hydrate_projections_from_persistence(
                 state,
                 state_changed_at: space.state_changed_at,
                 created_by: space.created_by.to_string(),
-                created_at: space.created_at,
+                created_at: Some(space.created_at),
                 updated_by: space.updated_by.map(|id| id.to_string()),
                 updated_at: space.updated_at,
                 orphaned: false,
@@ -1243,13 +1248,72 @@ pub async fn hydrate_projections_from_persistence(
                 stage: strand.stage,
                 stage_changed_at: strand.stage_changed_at,
                 created_by: strand.created_by.to_string(),
-                created_at: strand.created_at,
+                created_at: Some(strand.created_at),
                 updated_by: strand.updated_by.map(|id| id.to_string()),
                 updated_at: strand.updated_at,
                 schema_refs: strand.schema_refs.unwrap_or_default(),
                 schedule_revision_source: None,
             },
         );
+    }
+    for (object, preserve) in current_objects.redacted {
+        let id = object.id;
+        let created_by = object.created_by.map(|v| v.to_string()).unwrap_or_default();
+        let updated_by = object.updated_by.map(|v| v.to_string());
+        let realm_id = object.realm_id.to_string();
+        proj.snapshot_preserves.insert(id.clone(), preserve);
+        proj.redactions.insert(id.clone());
+        if id.starts_with("ak:space:") {
+            proj.space_schema_refs
+                .insert(id.clone(), object.schema_refs);
+            proj.space_containers.insert(
+                id.clone(),
+                SpaceContainerProjection {
+                    container_space_id: id,
+                    realm_id,
+                    kind: object.kind.ok_or_else(|| {
+                        coland_storage::PersistenceError::Internal(
+                            "redacted Space lacks kind".into(),
+                        )
+                    })?,
+                    title: String::new(),
+                    fields: object.fields,
+                    parent_ref: object.parent_space_id.map(|v| v.to_string()),
+                    rank: object.rank,
+                    state: SpaceContainerLifecycleState::Tombstoned,
+                    state_changed_at: Some(object.state_changed_at),
+                    created_by,
+                    created_at: object.created_at,
+                    updated_by,
+                    updated_at: object.updated_at,
+                    orphaned: false,
+                },
+            );
+        } else {
+            canonical_strands.insert(
+                id.clone(),
+                StrandProjection {
+                    strand_id: id,
+                    realm_id,
+                    tracks: object.tracks,
+                    title: String::new(),
+                    summary: None,
+                    content: None,
+                    encrypted_content: None,
+                    fields: object.metadata.map(|v| v.fields).unwrap_or_default(),
+                    state: ObjectLifecycleState::Redacted,
+                    state_changed_at: Some(object.state_changed_at),
+                    stage: object.stage,
+                    stage_changed_at: object.stage_changed_at,
+                    created_by,
+                    created_at: object.created_at,
+                    updated_by,
+                    updated_at: object.updated_at,
+                    schema_refs: object.schema_refs,
+                    schedule_revision_source: None,
+                },
+            );
+        }
     }
     proj.strands.extend(canonical_strands.clone());
     // MLS KeyPackage projection â€” the claim selector reads ONLY this in-memory
@@ -1328,6 +1392,7 @@ pub async fn hydrate_projections_from_persistence(
                     | arkret_wire::EventKind::StrandRestore
                     | arkret_wire::EventKind::RsvpSet
                     | arkret_wire::EventKind::MessageCreate
+                    | arkret_wire::EventKind::MessageRedact
                     | arkret_wire::EventKind::ModerationDecision
                     | arkret_wire::EventKind::ModerationDecisionLift
                     | arkret_wire::EventKind::ModerationReviewResolve
@@ -1338,7 +1403,8 @@ pub async fn hydrate_projections_from_persistence(
         replay_events.into_iter().partition(|event| {
             matches!(
                 arkret_wire::EventKind::from_wire(&event.kind),
-                arkret_wire::EventKind::ModerationDecision
+                arkret_wire::EventKind::MessageRedact
+                    | arkret_wire::EventKind::ModerationDecision
                     | arkret_wire::EventKind::ModerationDecisionLift
                     | arkret_wire::EventKind::ModerationReviewResolve
             ) || event.kind == arkret_wire::EventKind::MessageCreate.as_str()
@@ -1410,6 +1476,10 @@ pub async fn hydrate_projections_from_persistence(
     // Exact typed current remains the final object truth. Historical replay
     // contributes only the derived Calendar source that this cache needs.
     for (id, mut strand) in canonical_strands {
+        if strand.state == ObjectLifecycleState::Redacted {
+            proj.strands.insert(id, strand);
+            continue;
+        }
         strand.schedule_revision_source = proj
             .strands
             .get(&id)
@@ -2159,8 +2229,8 @@ mod relation_current_state_hydration_tests {
                 state: "active".to_owned(),
                 source_event_id: None,
                 source_event_digest: None,
-                created_at: arkret_canonical::Timestamp::now(),
-                updated_at: arkret_canonical::Timestamp::now(),
+                created_at: Some(arkret_canonical::Timestamp::now()),
+                updated_at: Some(arkret_canonical::Timestamp::now()),
             },
         );
 

@@ -671,7 +671,7 @@ const EFFECT_MANIFEST: &[EffectRegistration] = &[
         owner: EventEffectOwnership::TypedStateWriter,
         scope: EventWireScope::DurableEvent,
         reducer_input: true,
-        slot: CacheSlot::FailClosed,
+        slot: CacheSlot::Shared(apply_schema_define_dispatch),
     },
     EffectRegistration {
         kind: arkret_wire::event_kind_str::AGENT_DEACTIVATE,

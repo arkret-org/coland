@@ -229,3 +229,68 @@ fn object_redaction_pending_replays_after_object_create() {
     assert!(!state.pending_replay.contains_key(STRAND));
     assert_eq!(state.strands[STRAND].state, ObjectLifecycleState::Redacted);
 }
+
+#[test]
+fn redaction_requires_same_realm_schema_and_strictly_decreasing_paths() {
+    use arkret_wire::EventKind;
+    use serde_json::json;
+    let mut state = ProjectionState::new();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
+    let define = |realm: &str| {
+        make_operation(
+            EventKind::SchemaDefine,
+            realm,
+            json!({"value":{
+                "$id":"ak.schema.one.v1","$schema":"https://json-schema.org/draft/2020-12/schema",
+                "properties":{"metadata":{"properties":{"fields":{"properties":{"note":{"preservable_on_redaction":true}}}}}}
+            }}),
+        )
+    };
+    let mut create = strand_create();
+    create.payload["object"]["schema_refs"] = json!(["ak.schema.one.v1"]);
+    create.payload["object"]["metadata"]["fields"] = json!({"note":"public","secret":"private"});
+    state.apply(&define(RELATION_TARGET), &hlc);
+    assert!(matches!(
+        state.apply(&create, &hlc),
+        ProjectionEffect::PendingReplayQueued { .. }
+    ));
+    assert!(!state.strands.contains_key(STRAND));
+    state.apply(&define(REALM), &hlc);
+    assert!(state.strands.contains_key(STRAND));
+    let redact = |paths: Value| {
+        make_operation(
+            EventKind::Redaction,
+            REALM,
+            json!({"target_ref":STRAND,"preserve":paths}),
+        )
+    };
+    assert!(matches!(
+        state.apply(&redact(json!(["metadata.fields.secret"])), &hlc),
+        ProjectionEffect::Rejected { .. }
+    ));
+    assert!(!state.redaction_cells.contains_key(STRAND));
+    state.apply(&redact(json!(["created_by", "metadata.fields.note"])), &hlc);
+    let first = state.redaction_cells[STRAND].clone();
+    assert_eq!(state.strands[STRAND].fields.len(), 1);
+    assert_eq!(state.strands[STRAND].fields["note"], "public");
+    state.apply(&redact(json!(["created_by"])), &hlc);
+    assert!(state.strands[STRAND].fields.is_empty());
+    assert_eq!(
+        state.redaction_cells[STRAND].redaction_event_id,
+        first.redaction_event_id
+    );
+    assert_eq!(state.redaction_cells[STRAND].redacted_at, first.redacted_at);
+    for invalid in [
+        json!(["created_by"]),
+        json!(["metadata.fields.note"]),
+        json!(["created_by", "metadata.fields.note"]),
+    ] {
+        assert_eq!(
+            state.check_redaction_target_transition(&redact(invalid)),
+            Err("redaction_preserve_not_strict_subset")
+        );
+    }
+    state.apply(&redact(json!([])), &hlc);
+    assert!(state.strands[STRAND].created_by.is_empty());
+    assert!(state.redaction_cells[STRAND].preserve.is_empty());
+}

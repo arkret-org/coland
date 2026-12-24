@@ -10,6 +10,18 @@ pub(super) async fn resolve_recovery_read_account(
     account_id_param: Option<String>,
 ) -> Result<arkret_wire::AccountId, AppError> {
     let session = aa.authenticated_session(state, req).await?;
+    if session.human_device_id().is_none() {
+        return Err(crate::app_error!(
+            CapabilityDenied,
+            "recovery policy requires a human device or recovery candidate"
+        ));
+    }
+    if session.session_grant.as_ref().is_some_and(|grant| {
+        grant.credential_class
+            == arkret_models_identity::SessionGrantCredentialClass::RecoverySession
+    }) {
+        recovery_grant_coordinates(&session)?;
+    }
     let session_actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
     let account_id = session_actor.as_account_id().cloned().ok_or_else(|| {
@@ -107,13 +119,44 @@ pub(super) async fn recovery_policy_get(
         .map(typed_recovery_policy_summary)
         .transpose()?;
     let recovery_policy_ref = active_policy.as_ref().map(recovery_policy_ref_from_summary);
-    json_ok(RecoveryPolicyStatusView {
+    let mut response = RecoveryPolicyStatusView {
         account_id: Some(account),
         active_policy,
         recovery_policy_ref,
-        evaluated_at: active.as_ref().map(|record| record.accepted_at),
+        evaluated_at: None,
         authority_stream_head: None,
-    })
+        current_device_generation: None,
+        publication_authority_context: None,
+        publication_authority_context_digest: None,
+    };
+    if let Some(active) = active {
+        let at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let (generation, head, context) = recovery_snapshot(state, &active, at).await?;
+        response.evaluated_at = Some(at);
+        response.current_device_generation = Some(generation);
+        response.authority_stream_head = Some(arkret_models_crypto::RecoveryAuthorityStreamHead {
+            source_commit_ref: Some(
+                Hash::new(
+                    arkret_canonical::canonical_sha256(&head)
+                        .map_err(|e| AppError::internal(e.to_string()))?,
+                )
+                .map_err(|e| stored_recovery_type_error("PCR stream checkpoint", e))?,
+            ),
+            observed_at: Some(at),
+            ..Default::default()
+        });
+        response.publication_authority_context_digest = context
+            .as_ref()
+            .map(|context| context.checked_recovery_digest(&active.acceptance_basis))
+            .transpose()
+            .map_err(|e| stored_recovery_type_error("publication digest", e))?;
+        response.publication_authority_context = context;
+    }
+    response
+        .validate_shape()
+        .map_err(|e| stored_recovery_type_error("policy status", e))?;
+    json_ok(response)
 }
 
 crate::extension_operations::extension_endpoint! { ["org.arkret.coland.identity.recovery_policies.get", tags("identity")];

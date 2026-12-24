@@ -211,6 +211,8 @@ struct RecoverySessionRow {
     state: String,
     #[diesel(sql_type = Nullable<Jsonb>)]
     proof_payload: Option<Value>,
+    #[diesel(sql_type = Nullable<Jsonb>)]
+    create_response: Option<Value>,
     #[diesel(sql_type = Jsonb)]
     proof_failures: Value,
     #[diesel(sql_type = Nullable<sql_types::Uuid>)]
@@ -328,6 +330,7 @@ impl TryFrom<RecoverySessionRow> for RecoverySessionRecord {
             challenge: row.challenge,
             state,
             proof_payload: row.proof_payload,
+            create_response: row.create_response,
             proof_failures: serde_json::from_value(row.proof_failures)
                 .map_err(|error| PersistenceError::Internal(error.to_string()))?,
             transaction_id: row
@@ -343,7 +346,7 @@ const RECOVERY_SESSION_COLUMNS: &str = "id AS recovery_session_id, request_id, c
      trust_domain, policy_id, policy_version, identity_model, \
      current_device_generation, accepted_stream_head, \
      policy_payload, authority_context, publication_authority_context, publication_authority_context_digest, \
-     challenge, state, proof_payload, proof_failures, transaction_id, created_at, updated_at, expires_at";
+     challenge, state, proof_payload, create_response, proof_failures, transaction_id, created_at, updated_at, expires_at";
 
 /// Snake_case wire name of the canonical SDK `SessionState`, matching the
 /// `identity_model` text-column encoding above.
@@ -421,90 +424,17 @@ impl RecoverySessionStore for PgRecoverySessionStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, crate::PgTransactionError, _>(async move |conn| {
-        crate::key_backup_unlock::validate_recovery_unlock_policy(conn, &recovery_policy_session_value(&record), arkret_canonical::Timestamp::now()).await?;
-        #[derive(QueryableByName)]
-        struct PolicyVersion { #[diesel(sql_type=Integer)] version:i32 }
-        let head=sql_query("SELECT version FROM recovery_policies WHERE principal_id=$1 AND station_id=$2 ORDER BY version DESC LIMIT 1")
-            .bind::<Text,_>(&record.principal_id).bind::<Text,_>(&record.station_id)
-            .get_result::<PolicyVersion>(&mut *conn).await.map_err(PersistenceError::database)?;
-        if i64::from(head.version)!=i64::from(record.policy_version) {
-            return Err(PersistenceError::Conflict("recovery policy changed before session creation".to_owned()).into());
-        }
-        sql_query(
-            "INSERT INTO recovery_sessions \
-             (id, request_id, create_intent_digest, session_grant_issuer_id, session_grant_id, session_grant_cnf_jkt, principal_id, station_id, requesting_device_id, requesting_device_public_key_did, trust_domain, policy_id, \
-              policy_version, identity_model, current_device_generation, \
-              accepted_stream_head, policy_payload, \
-              authority_context, publication_authority_context, publication_authority_context_digest, challenge, \
-              state, proof_payload, transaction_id, created_at, updated_at, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)",
-        )
-        .bind::<sql_types::Uuid, _>(ids::typed_uuid_part_expect_internal(
-            &record.recovery_session_id,
-        ))
-        .bind::<Text, _>(&record.request_id)
-        .bind::<Text, _>(&record.create_intent_digest)
-        .bind::<Text, _>(record.session_grant_ref.issuer_id.as_str())
-        .bind::<Text, _>(record.session_grant_ref.id.as_str())
-        .bind::<Text, _>(&record.session_grant_cnf_jkt)
-        .bind::<Text, _>(&record.principal_id)
-        .bind::<Text, _>(&record.station_id)
-        .bind::<Text, _>(&record.requesting_device_id)
-        .bind::<Text, _>(&record.requesting_device_public_key_did)
-        .bind::<Text, _>(&record.trust_domain)
-        .bind::<sql_types::Uuid, _>(ids::typed_uuid_part_expect_internal(&record.policy_id))
-        .bind::<Integer, _>(record.policy_version as i32)
-        .bind::<Text, _>(match record.identity_model {
-            arkret_models_crypto::RecoveryIdentityModel::PcrPolicy => "pcr_policy",
-        })
-        .bind::<Nullable<sql_types::BigInt>, _>(Some(i64::try_from(
-            record.current_device_generation,
-        )
-        .map_err(|_| {
-            PersistenceError::Internal(
-                "recovery session current_device_generation exceeds PostgreSQL bigint"
-                    .to_owned(),
+            crate::key_backup_unlock::validate_recovery_unlock_policy(
+                conn,
+                &recovery_policy_session_value(&record),
+                arkret_canonical::Timestamp::now(),
             )
-        })?))
-        .bind::<Nullable<Jsonb>, _>(Some(
-            serde_json::to_value(&record.accepted_stream_head).map_err(|error| {
-                PersistenceError::Internal(format!(
-                    "recovery session accepted_stream_head encode failed: {error}"
-                ))
-            })?,
-        ))
-        .bind::<Jsonb, _>(&record.policy_payload)
-        .bind::<Jsonb, _>(
-            serde_json::to_value(&record.authority_context).map_err(|error| {
-                PersistenceError::Internal(format!(
-                    "recovery session authority_context encode failed: {error}"
-                ))
-            })?,
-        )
-        .bind::<Jsonb, _>(
-            serde_json::to_value(&record.publication_authority_context).map_err(|error| {
-                PersistenceError::Internal(format!(
-                    "recovery session publication_authority_context encode failed: {error}"
-                ))
-            })?,
-        )
-        .bind::<Text, _>(record.publication_authority_context_digest.as_str())
-        .bind::<Text, _>(&record.challenge)
-        .bind::<Text, _>(session_state_label(record.state))
-        .bind::<Nullable<Jsonb>, _>(record.proof_payload.as_ref())
-        .bind::<Nullable<sql_types::Uuid>, _>(
-            record
-                .transaction_id
-                .as_deref()
-                .map(ids::typed_uuid_part_expect_internal),
-        )
-        .bind::<Timestamptz, _>(record.created_at)
-        .bind::<Timestamptz, _>(record.updated_at)
-        .bind::<Timestamptz, _>(record.expires_at)
-        .execute(&mut *conn)
-        .await.map_err(PersistenceError::database)?;
-        Ok(())
-        }).await.map_err(crate::PgTransactionError::into_persistence)
+            .await?;
+            insert_new_session(conn, &record).await?;
+            Ok(())
+        })
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)
     }
 
     async fn save_verified_with_unlock_manifest(
@@ -543,8 +473,18 @@ impl RecoverySessionStore for PgRecoverySessionStore {
         conn.transaction::<_,crate::PgTransactionError,_>(async move |conn| {
             #[derive(QueryableByName)]
             struct SnapshotRevision { #[diesel(sql_type=sql_types::BigInt)] revision:i64 }
-            crate::key_backup_unlock::validate_active_basis(conn,&snapshot).await?;
-            crate::key_backup_unlock::validate_recovery_unlock_policy(conn,&recovery_policy_session_value(&record),arkret_canonical::Timestamp::now()).await?;
+            // Shared unlock checks run before the final creation CAS. A policy
+            // rotation or key expiry can already surface here, before any write.
+            let inline = record.proof_payload.as_ref().and_then(|value| value.get("inline_proof"));
+            let creation_error = |error| match error {
+                crate::PgTransactionError::Storage(PersistenceError::Conflict(_)) if inline.is_some() =>
+                    crate::PgTransactionError::Storage(inline_mismatch()),
+                other => other,
+            };
+            crate::key_backup_unlock::validate_active_basis(conn,&snapshot).await.map_err(creation_error)?;
+            crate::key_backup_unlock::validate_recovery_unlock_policy(
+                conn,&recovery_policy_session_value(&record),arkret_canonical::Timestamp::now(),
+            ).await.map_err(creation_error)?;
             let realm=snapshot["realm_id"].as_str().ok_or_else(||PersistenceError::Conflict("manifest Realm missing".to_owned()))?;
             // The same Realm advisory lock is held by authority-commit append; the table
             // lock also excludes backup insert/delete phantoms while the frozen manifest commits.
@@ -565,12 +505,17 @@ impl RecoverySessionStore for PgRecoverySessionStore {
             if (!entries.is_empty() && occupied >= 4) || !delivery_fits(record.expires_at - verified_at, delivery_ms) {
                 return Err(PersistenceError::Conflict("insufficient guaranteed recovery delivery capacity".into()).into());
             }
+            if let Some(inline) = inline {
+                validate_inline_creation_cut(conn,&record,inline,realm,verified_at).await?;
+                insert_new_session(conn,&record).await?;
+            } else {
             let updated=sql_query("UPDATE recovery_sessions SET state='verified',proof_payload=$2,updated_at=$3 WHERE id=$1 AND principal_id=$4 AND station_id=$5 AND state='pending' AND expires_at>$3")
                 .bind::<sql_types::Uuid,_>(ids::typed_uuid_part_expect_internal(&record.recovery_session_id))
                 .bind::<Nullable<Jsonb>,_>(record.proof_payload.as_ref()).bind::<Timestamptz,_>(record.updated_at)
                 .bind::<Text,_>(record.principal_id.as_str()).bind::<Text,_>(record.station_id.as_str())
                 .execute(&mut *conn).await.map_err(PersistenceError::database)?;
             if updated!=1 {return Err(PersistenceError::Conflict("recovery session verification raced or expired".to_owned()).into());}
+            }
             let account=arkret_wire::AccountId::new(record.principal_id.clone(),record.station_id.clone());
             let canonical_account=arkret_canonical::canonical_json_string(&account).map_err(PersistenceError::database)?;
             let challenge=serde_json::json!({"account_id":account,"requesting_device_id":record.requesting_device_id,"challenge":record.challenge,"recovery_session_id":record.recovery_session_id});
@@ -647,11 +592,256 @@ impl RecoverySessionStore for PgRecoverySessionStore {
     }
 }
 
+fn inline_mismatch() -> PersistenceError {
+    PersistenceError::Conflict("recovery_policy_mismatch".into())
+}
+
+/// Rebuild after the Account, recovery policy and PCR stream are locked, before
+/// inserting the session (the unique nonce reservation) or delivery manifest.
+async fn validate_inline_creation_cut(
+    conn: &mut crate::AsyncPgConnection,
+    record: &RecoverySessionRecord,
+    inline: &Value,
+    realm: &str,
+    verified_at: arkret_canonical::Timestamp,
+) -> Result<(), crate::PgTransactionError> {
+    let proof: arkret_models_crypto::InlineRecoveryProof =
+        serde_json::from_value(inline.clone()).map_err(PersistenceError::database)?;
+    if !arkret_wire::ProtocolTimeToleranceScenario::InlineRecovery.accepts_window(
+        proof.created_at,
+        proof.expires_at,
+        verified_at,
+    ) || record.expires_at <= verified_at
+        || record.authority_context.realm_id.as_str() != realm
+    {
+        return Err(inline_mismatch().into());
+    }
+    #[derive(QueryableByName)]
+    struct Head {
+        #[diesel(sql_type=Text)]
+        commit_id: String,
+    }
+    let head=sql_query("SELECT commit_id FROM stream_commits WHERE stream_ref=$1 ORDER BY stream_position DESC LIMIT 1")
+                    .bind::<Jsonb,_>(serde_json::to_value(&record.accepted_stream_head.stream_ref).map_err(PersistenceError::database)?)
+                    .get_result::<Head>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    if head.is_none_or(|head| head.commit_id != record.accepted_stream_head.commit_id.as_str()) {
+        return Err(inline_mismatch().into());
+    }
+    #[derive(QueryableByName)]
+    struct Generation {
+        #[diesel(sql_type=Jsonb)]
+        value: Value,
+    }
+    let generation = sql_query(
+        "SELECT value FROM pcr_device_generation_current_states WHERE realm_id=$1 FOR SHARE",
+    )
+    .bind::<Text, _>(realm)
+    .get_result::<Generation>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    if generation.and_then(|row| row.value["current_device_generation"].as_u64())
+        != Some(record.current_device_generation)
+        || Some(proof.device_generation) != record.current_device_generation.checked_add(1)
+        || proof.publication_authority_context_digest != record.publication_authority_context_digest
+        || record.policy_payload["cooldown_ms"].as_u64().unwrap_or(0) != 0
+    {
+        return Err(inline_mismatch().into());
+    }
+
+    let policy: arkret_models_crypto::RecoveryPolicy =
+        serde_json::from_value(record.policy_payload.clone())
+            .map_err(PersistenceError::database)?;
+    let mut roots = Vec::new();
+    let mut devices = std::collections::BTreeMap::new();
+    if policy.methods.iter().any(|m| {
+        matches!(
+            m,
+            arkret_models_crypto::RecoveryMethod::DidRoot
+                | arkret_models_crypto::RecoveryMethod::DeviceQuorum { .. }
+        )
+    }) {
+        sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind::<Text, _>(record.principal_id.as_str())
+            .execute(&mut *conn)
+            .await?;
+        #[derive(QueryableByName)]
+        struct Principal {
+            #[diesel(sql_type=Text)]
+            did: String,
+            #[diesel(sql_type=Text)]
+            method_head: String,
+        }
+        let principal=sql_query("SELECT projection->>'did' AS did,projection->>'method_history_head' AS method_head FROM principal_resolutions WHERE principal_id=$1 AND station_id=$2 AND pcr_realm_id=$3 FOR SHARE")
+            .bind::<Text,_>(record.principal_id.as_str()).bind::<Text,_>(record.station_id.as_str()).bind::<Text,_>(realm)
+            .get_result::<Principal>(&mut *conn).await.optional()?.ok_or_else(inline_mismatch)?;
+        for method in &policy.methods {
+            match method {
+                arkret_models_crypto::RecoveryMethod::DidRoot => {
+                    // The pinned DID history was verified at ingress against this exact
+                    // method head. Never substitute keys from an unverified resolver.
+                    let head=sql_query("SELECT id AS commit_id FROM webvh_log_events WHERE split_part(did,':',3)=split_part($1,':',3) ORDER BY sequence DESC LIMIT 1")
+                        .bind::<Text,_>(&principal.did).get_result::<Head>(&mut *conn).await.optional()?;
+                    if head.is_none_or(|h| h.commit_id != principal.method_head) {
+                        return Err(inline_mismatch().into());
+                    }
+                    roots.extend(
+                        record
+                            .publication_authority_context
+                            .authority_set_policy
+                            .authorization_rules
+                            .iter()
+                            .filter(|r| r.rule_id == "did_root")
+                            .flat_map(|r| {
+                                r.issuers
+                                    .iter()
+                                    .map(|issuer| issuer.verification_method.clone())
+                            }),
+                    );
+                }
+                arkret_models_crypto::RecoveryMethod::DeviceQuorum { member_ids, .. } => {
+                    for id in member_ids {
+                        let status=crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(conn,&policy.account_id,id,verified_at).await?;
+                        if status.is_some_and(|s| {
+                            matches!(
+                                s.admission(),
+                                arkret_wire::AccountDeviceRevocationAdmissionDecision::Allow
+                            )
+                        }) {
+                            let vm = arkret_wire::DidUrl::new(format!("{}#{id}", principal.did))
+                                .map_err(PersistenceError::database)?;
+                            devices.insert(id.clone(), vm);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let basis = &record.publication_authority_context.authority_commit_id;
+    let recomputed = arkret_models_crypto::PublicationAuthorityContext::at_recovery_cut(
+        &policy,
+        basis,
+        &record.authority_context.realm_id,
+        verified_at,
+        &roots,
+        &devices,
+    )
+    .map_err(PersistenceError::database)?
+    .ok_or_else(inline_mismatch)?;
+    if recomputed != record.publication_authority_context
+        || recomputed
+            .checked_recovery_digest(basis)
+            .map_err(PersistenceError::database)?
+            != proof.publication_authority_context_digest
+    {
+        return Err(inline_mismatch().into());
+    }
+    Ok(())
+}
+
+async fn insert_new_session(
+    conn: &mut crate::AsyncPgConnection,
+    record: &RecoverySessionRecord,
+) -> Result<(), crate::PgTransactionError> {
+    #[derive(QueryableByName)]
+    struct PolicyVersion {
+        #[diesel(sql_type=Integer)]
+        version: i32,
+    }
+    let head=sql_query("SELECT version FROM recovery_policies WHERE principal_id=$1 AND station_id=$2 ORDER BY version DESC LIMIT 1")
+            .bind::<Text,_>(&record.principal_id).bind::<Text,_>(&record.station_id)
+            .get_result::<PolicyVersion>(&mut *conn).await.map_err(PersistenceError::database)?;
+    if i64::from(head.version) != i64::from(record.policy_version) {
+        return Err(inline_mismatch().into());
+    }
+    let inserted=sql_query(
+            "INSERT INTO recovery_sessions \
+             (id, request_id, create_intent_digest, session_grant_issuer_id, session_grant_id, session_grant_cnf_jkt, principal_id, station_id, requesting_device_id, requesting_device_public_key_did, trust_domain, policy_id, \
+              policy_version, identity_model, current_device_generation, \
+              accepted_stream_head, policy_payload, \
+              authority_context, publication_authority_context, publication_authority_context_digest, challenge, \
+              state, proof_payload, transaction_id, created_at, updated_at, expires_at, create_response) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28) ON CONFLICT DO NOTHING",
+        )
+        .bind::<sql_types::Uuid, _>(ids::typed_uuid_part_expect_internal(
+            &record.recovery_session_id,
+        ))
+        .bind::<Text, _>(&record.request_id)
+        .bind::<Text, _>(&record.create_intent_digest)
+        .bind::<Text, _>(record.session_grant_ref.issuer_id.as_str())
+        .bind::<Text, _>(record.session_grant_ref.id.as_str())
+        .bind::<Text, _>(&record.session_grant_cnf_jkt)
+        .bind::<Text, _>(&record.principal_id)
+        .bind::<Text, _>(&record.station_id)
+        .bind::<Text, _>(&record.requesting_device_id)
+        .bind::<Text, _>(&record.requesting_device_public_key_did)
+        .bind::<Text, _>(&record.trust_domain)
+        .bind::<sql_types::Uuid, _>(ids::typed_uuid_part_expect_internal(&record.policy_id))
+        .bind::<Integer, _>(record.policy_version as i32)
+        .bind::<Text, _>(match record.identity_model {
+            arkret_models_crypto::RecoveryIdentityModel::PcrPolicy => "pcr_policy",
+        })
+        .bind::<Nullable<sql_types::BigInt>, _>(Some(i64::try_from(
+            record.current_device_generation,
+        )
+        .map_err(|_| {
+            PersistenceError::Internal(
+                "recovery session current_device_generation exceeds PostgreSQL bigint"
+                    .to_owned(),
+            )
+        })?))
+        .bind::<Nullable<Jsonb>, _>(Some(
+            serde_json::to_value(&record.accepted_stream_head).map_err(|error| {
+                PersistenceError::Internal(format!(
+                    "recovery session accepted_stream_head encode failed: {error}"
+                ))
+            })?,
+        ))
+        .bind::<Jsonb, _>(&record.policy_payload)
+        .bind::<Jsonb, _>(
+            serde_json::to_value(&record.authority_context).map_err(|error| {
+                PersistenceError::Internal(format!(
+                    "recovery session authority_context encode failed: {error}"
+                ))
+            })?,
+        )
+        .bind::<Jsonb, _>(
+            serde_json::to_value(&record.publication_authority_context).map_err(|error| {
+                PersistenceError::Internal(format!(
+                    "recovery session publication_authority_context encode failed: {error}"
+                ))
+            })?,
+        )
+        .bind::<Text, _>(record.publication_authority_context_digest.as_str())
+        .bind::<Text, _>(&record.challenge)
+        .bind::<Text, _>(session_state_label(record.state))
+        .bind::<Nullable<Jsonb>, _>(record.proof_payload.as_ref())
+        .bind::<Nullable<sql_types::Uuid>, _>(
+            record
+                .transaction_id
+                .as_deref()
+                .map(ids::typed_uuid_part_expect_internal),
+        )
+        .bind::<Timestamptz, _>(record.created_at)
+        .bind::<Timestamptz, _>(record.updated_at)
+        .bind::<Timestamptz, _>(record.expires_at)
+        .bind::<Nullable<Jsonb>, _>(record.create_response.as_ref())
+        .execute(&mut *conn)
+        .await.map_err(PersistenceError::database)?;
+
+    if inserted != 1 {
+        return Err(PersistenceError::Conflict("recovery_session_already_exists".into()).into());
+    }
+    Ok(())
+}
+
 fn recovery_policy_session_value(record: &RecoverySessionRecord) -> Value {
     serde_json::json!({
         "principal_id": record.principal_id,
         "station_id": record.station_id,
         "policy_payload": record.policy_payload,
+        "state": session_state_label(record.state),
         "proof_payload": record.proof_payload,
     })
 }

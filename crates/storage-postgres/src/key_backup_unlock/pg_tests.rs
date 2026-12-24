@@ -340,6 +340,7 @@ impl Fixture {
         session["policy_version"] = json!(public_session.policy_revision);
         session["policy_payload"] = policy.clone();
         session["proof_payload"] = proof_payload;
+        session["proof_failures"] = json!({});
         assert_eq!(
             arkret_canonical::base64url_decode(&signature)
                 .unwrap()

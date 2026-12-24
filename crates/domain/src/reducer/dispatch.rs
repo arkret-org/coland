@@ -174,6 +174,31 @@ pub(crate) fn apply_service_effect(
     }
 }
 
+fn apply_schema_define_dispatch(
+    s: &mut ProjectionState,
+    op: &Operation,
+    h: &ServerHlc,
+) -> ProjectionEffect {
+    let doc = &op.payload["value"];
+    let (Ok(realm), Some(id)) = (op.require_realm_id(), doc["$id"].as_str()) else {
+        return ProjectionEffect::Rejected {
+            reason: "schema_violation".into(),
+        };
+    };
+    let key = format!("schema:{realm}/{id}");
+    if arkret_schema::validate_schema_definition_payload(&serde_json::json!({"value":doc})).is_err()
+        || s.schema_definitions
+            .get(&key)
+            .is_some_and(|prior| prior != doc)
+    {
+        return ProjectionEffect::Rejected {
+            reason: "schema_violation".into(),
+        };
+    }
+    s.schema_definitions.insert(key, doc.clone());
+    apply_durable_fact_dispatch(s, op, h)
+}
+
 fn apply_durable_fact_dispatch(
     _state: &mut ProjectionState,
     operation: &Operation,
@@ -304,7 +329,7 @@ fn apply_realm_lifecycle_dispatch(
     op: &Operation,
     _hlc: &ServerHlc,
 ) -> ProjectionEffect {
-    s.apply_realm_lifecycle(op,op.created_at,arkret_wire::EventKind::RealmLifecycleSet)
+    s.apply_realm_lifecycle(op, op.created_at, arkret_wire::EventKind::RealmLifecycleSet)
 }
 fn apply_realm_tombstone_dispatch(
     s: &mut ProjectionState,
@@ -452,7 +477,6 @@ fn apply_strand_track_touch_dispatch(
 ) -> ProjectionEffect {
     s.apply_strand_track_touch(op, op.created_at)
 }
-
 
 fn apply_sidecar_create_dispatch(
     s: &mut ProjectionState,
@@ -607,7 +631,11 @@ fn apply_realm_bootstrap_facet_dispatch(
     s.apply_realm_bootstrap_facet(op)
 }
 
-fn apply_realm_settings_dispatch(s:&mut ProjectionState,op:&Operation,_hlc:&ServerHlc)->ProjectionEffect{
+fn apply_realm_settings_dispatch(
+    s: &mut ProjectionState,
+    op: &Operation,
+    _hlc: &ServerHlc,
+) -> ProjectionEffect {
     s.apply_realm_settings(op)
 }
 

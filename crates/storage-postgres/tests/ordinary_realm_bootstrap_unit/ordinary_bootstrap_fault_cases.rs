@@ -157,6 +157,7 @@ fn approvals(unit: &mut OrdinaryRealmBootstrapCommitUnit, slot: usize) {
     );
     unit.event_approvals.resize(unit.transactions.len(), None);
     unit.event_approvals[slot] = Some(coland_storage::EventApprovalCommit {
+        carrier: arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
         management_current: None,
         event_id: event.event_id.clone(),
         event_digest: digest,

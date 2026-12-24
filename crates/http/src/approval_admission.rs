@@ -75,6 +75,7 @@ pub(crate) async fn prepare_event_approvals(
         Some(current)
     };
     Ok(Some(EventApprovalCommit {
+        carrier: arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
         event_id: submission.event.event_id.clone(),
         event_digest: arkret_canonical::canonical_sha256(&submission.event)
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?,

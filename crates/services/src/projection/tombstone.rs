@@ -46,6 +46,7 @@ const TOMBSTONE_DERIVED_FIELD_KEYS: &[&str] = &[
 
 #[derive(Clone, Debug)]
 pub struct MessageRedactionMarker {
+    pub preserve: Vec<String>,
     pub redacted_at: arkret_canonical::Timestamp,
     pub redaction_event_id: String,
 }
@@ -54,10 +55,27 @@ pub fn message_redactions_from_events(
     events: &[ProjectionEventRecord],
     projection: &coland_domain::reducer::ProjectionState,
 ) -> HashMap<String, MessageRedactionMarker> {
-    let mut redactions = HashMap::new();
+    // Canonical scans need not arrive in commit order. Strictly decreasing
+    // raw sets identify the initial assertion by its greatest cardinality.
+    let mut redactions: HashMap<String, (usize, MessageRedactionMarker)> = HashMap::new();
+    let mut record = |id: String, marker: MessageRedactionMarker| {
+        redactions
+            .entry(id)
+            .and_modify(|(initial_size, prior)| {
+                if marker.preserve.len() > *initial_size {
+                    *initial_size = marker.preserve.len();
+                    prior.redacted_at = marker.redacted_at;
+                    prior
+                        .redaction_event_id
+                        .clone_from(&marker.redaction_event_id);
+                }
+                prior.preserve.retain(|p| marker.preserve.contains(p))
+            })
+            .or_insert((marker.preserve.len(), marker));
+    };
     for redaction_event in events
         .iter()
-        .filter(|event| arkret_wire::events::kinds::is_redaction_kind(&event.event_kind))
+        .filter(|event| event.event_kind == arkret_wire::EventKind::MessageRedact)
     {
         let Some(target_ref) =
             coland_domain::reducer::message_redaction_target_ref(&redaction_event.payload)
@@ -75,6 +93,15 @@ pub fn message_redactions_from_events(
             .map(|message| message.message_id.as_str())
             .unwrap_or(target_ref.as_str());
         let marker = MessageRedactionMarker {
+            preserve: redaction_event
+                .payload
+                .get("preserve")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
             redacted_at: redaction_event.created_at,
             redaction_event_id: redaction_event.event_id.clone(),
         };
@@ -84,11 +111,11 @@ pub fn message_redactions_from_events(
             .values()
             .filter(|message| message.message_id == target_message_id)
         {
-            redactions.insert(message.event_id.clone(), marker.clone());
+            record(message.event_id.clone(), marker.clone());
             matched = true;
         }
         if !matched && target_ref.starts_with("ak:message:") {
-            redactions.insert(
+            record(
                 target_ref.replacen("ak:message:", "ak:event:", 1),
                 marker.clone(),
             );
@@ -104,11 +131,14 @@ pub fn message_redactions_from_events(
                 || event.payload.get("message_id").and_then(Value::as_str)
                     == Some(target_message_id))
             {
-                redactions.insert(event.event_id.clone(), marker.clone());
+                record(event.event_id.clone(), marker.clone());
             }
         }
     }
     redactions
+        .into_iter()
+        .map(|(id, (_, marker))| (id, marker))
+        .collect()
 }
 
 pub fn tombstone_projection_event_for_message_redaction(
@@ -136,10 +166,20 @@ pub fn tombstone_projection_event_for_message_redaction(
     let redaction_ref = cell
         .and_then(|cell| cell.redaction_event_id.as_deref())
         .or_else(|| durable.map(|marker| marker.redaction_event_id.as_str()));
-    arkret_models_collaboration::events_payloads::redaction::redaction_tombstone_message_value(
+    let mut preserve = cell
+        .map(|c| c.preserve.clone())
+        .or_else(|| durable.map(|m| m.preserve.clone()))
+        .unwrap_or_default();
+    if let Some(marker) = durable {
+        preserve.retain(|p| marker.preserve.contains(p));
+    }
+    let message_id = event.event_id.replacen("ak:event:", "ak:message:", 1);
+    arkret_models_collaboration::events_payloads::redaction::project_redacted_object(
         &mut event.payload,
-        redacted_at,
-        redaction_ref,
+        &message_id,
+        &preserve,
+        &arkret_canonical::format_timestamp_canonical(redacted_at),
+        redaction_ref.unwrap_or_default(),
     );
 }
 
@@ -369,7 +409,7 @@ mod tests {
             operation_kind: "create".to_owned(),
             operation_id: None,
             sender: Some("did:web:alice.example".to_owned()),
-            payload: json!({"content": {"kind": "ak.content.text", "body": "secret"}}),
+            payload: json!({"created_by":"visible","updated_by":"private","content": {"kind": "ak.content.text", "body": "secret"}}),
             created_at: now,
             received_at: now,
         };
@@ -380,11 +420,20 @@ mod tests {
             operation_kind: "redact".to_owned(),
             operation_id: None,
             sender: Some("did:web:alice.example".to_owned()),
-            payload: json!({"message_id": message_id}),
+            payload: json!({"message_id": message_id,"preserve":["created_by"]}),
             created_at: now,
             received_at: now,
         };
 
+        let mut tightened = redaction_event.clone();
+        tightened.event_id = "ak:event:AUiaY2u0jL7j0v1YowBxmn8e4QEpBDWA7QtOlNdhtZ1N".into();
+        tightened.payload["preserve"] = json!([]);
+        let reversed = message_redactions_from_events(
+            &[message_event.clone(), tightened, redaction_event.clone()],
+            &projection,
+        );
+        assert_eq!(reversed[event_id].redaction_event_id, redaction_event_id);
+        assert!(reversed[event_id].preserve.is_empty());
         let redactions =
             message_redactions_from_events(&[message_event.clone(), redaction_event], &projection);
         tombstone_projection_event_for_message_redaction(
@@ -393,7 +442,8 @@ mod tests {
             &mut message_event,
         );
 
-        assert_eq!(message_event.payload["redacted"], json!(true));
+        assert_eq!(message_event.payload["created_by"], "visible");
+        assert!(message_event.payload.get("updated_by").is_none());
         assert_eq!(message_event.payload["state"], json!("redacted"));
         assert_eq!(
             message_event.payload["redaction_event_id"],
@@ -427,6 +477,7 @@ mod tests {
         projection.redaction_cells.insert(
             event_id.to_owned(),
             RedactionCellValue {
+                preserve: vec![],
                 redacted_at: now,
                 by: "did:web:alice.example".to_owned(),
                 reason: Some("policy".to_owned()),

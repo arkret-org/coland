@@ -319,10 +319,16 @@ struct RelationEdgeView {
     rank: Option<String>,
     fields: BTreeMap<String, Value>,
     state: String,
-    #[serde(serialize_with = "arkret_canonical::serde_helpers::serialize_canonical_timestamp")]
-    created_at: Timestamp,
-    #[serde(serialize_with = "arkret_canonical::serde_helpers::serialize_canonical_timestamp")]
-    updated_at: Timestamp,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "arkret_canonical::serde_helpers::non_null_optional_canonical_timestamp"
+    )]
+    created_at: Option<Timestamp>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "arkret_canonical::serde_helpers::non_null_optional_canonical_timestamp"
+    )]
+    updated_at: Option<Timestamp>,
     /// Present only for the current value of a directly writable primary
     /// domain. Historical/derived edges have no Relation CAS revision.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -386,7 +392,7 @@ fn relation_current_edge_view(
         fields: relation.fields.into_value(),
         state: state.to_owned(),
         created_at: relation.created_at,
-        updated_at: relation.updated_at.unwrap_or(relation.created_at),
+        updated_at: relation.updated_at,
         primary_conflict_domain: Some(record.primary_conflict_domain),
         current_revision: Some(record.revision),
     })
@@ -598,8 +604,8 @@ mod relation_actor_endpoint_tests {
                     state: "active".to_owned(),
                     source_event_id: Some(event.to_string()),
                     source_event_digest: None,
-                    created_at: arkret_canonical::Timestamp::now(),
-                    updated_at: arkret_canonical::Timestamp::now(),
+                    created_at: Some(arkret_canonical::Timestamp::now()),
+                    updated_at: Some(arkret_canonical::Timestamp::now()),
                 },
             );
         }

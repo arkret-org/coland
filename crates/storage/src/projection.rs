@@ -21,10 +21,52 @@ pub trait RealmMetaStore: Send + Sync {
 /// never the older reducer mirror tables.
 #[derive(Clone, Debug)]
 pub struct ObjectCurrentSnapshot {
+    pub redacted: Vec<(RedactedObjectSnapshot, Vec<String>)>,
+    pub schema_definitions: BTreeMap<String, serde_json::Value>,
     pub spaces: Vec<arkret_models_collaboration::objects::space::Space>,
     pub strands: Vec<arkret_models_collaboration::objects::strand::Strand>,
 }
 
+/// Sparse terminal view. An erased actor or timestamp has no replacement.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct RedactedObjectSnapshot {
+    pub id: String,
+    pub realm_id: arkret_wire::RealmId,
+    pub kind: Option<String>,
+    pub parent_space_id: Option<arkret_wire::SpaceId>,
+    pub rank: Option<String>,
+    #[serde(default)]
+    pub fields: BTreeMap<String, serde_json::Value>,
+    pub metadata: Option<RedactedMetadata>,
+    #[serde(default)]
+    pub tracks: BTreeMap<String, arkret_models_collaboration::objects::profiles::StrandTrack>,
+    pub stage: Option<arkret_wire::ObjectStage>,
+    #[serde(
+        default,
+        with = "arkret_canonical::serde_helpers::optional_canonical_timestamp"
+    )]
+    pub stage_changed_at: Option<arkret_canonical::Timestamp>,
+    #[serde(default)]
+    pub schema_refs: Vec<String>,
+    #[serde(with = "arkret_canonical::serde_helpers::canonical_timestamp")]
+    pub state_changed_at: arkret_canonical::Timestamp,
+    #[serde(
+        default,
+        with = "arkret_canonical::serde_helpers::optional_canonical_timestamp"
+    )]
+    pub created_at: Option<arkret_canonical::Timestamp>,
+    #[serde(
+        default,
+        with = "arkret_canonical::serde_helpers::optional_canonical_timestamp"
+    )]
+    pub updated_at: Option<arkret_canonical::Timestamp>,
+    pub created_by: Option<arkret_wire::ActorId>,
+    pub updated_by: Option<arkret_wire::ActorId>,
+}
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct RedactedMetadata {
+    pub fields: BTreeMap<String, serde_json::Value>,
+}
 #[async_trait]
 pub trait ObjectCurrentSnapshotStore: Send + Sync {
     async fn snapshot(&self) -> PersistenceResult<ObjectCurrentSnapshot>;

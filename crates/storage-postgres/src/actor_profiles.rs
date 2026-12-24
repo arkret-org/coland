@@ -502,6 +502,15 @@ async fn locked_profile(
         }
         return Ok(None);
     };
+    if row.value["state"] == "redacted" {
+        let terminal: arkret_models_identity::RedactedActorProfile =
+            serde_json::from_value(row.value).map_err(corrupt)?;
+        terminal.validate().map_err(corrupt)?;
+        return Err(rejected(
+            ConflictCode::FailedPrecondition,
+            "redacted Actor Profile is terminal",
+        ));
+    }
     let source: Event = serde_json::from_value(
         row.envelope
             .ok_or_else(|| corrupt("Profile has no exact accepted Event"))?,
@@ -910,17 +919,13 @@ pub(crate) async fn admit_accountability_grant_in_connection(
     let binding = grant
         .canonical_proof_binding_bytes()
         .map_err(|error| rejected(ConflictCode::SignatureInvalid, &error.to_string()))?;
-    arkret_signatures::verify_ed25519_payload_proof(
-        &grant.proof,
-        &binding,
-        &signer.device_key,
-    )
-    .map_err(|_| {
-        rejected(
-            ConflictCode::SignatureInvalid,
-            "accountability grant issuer proof does not match the issuer's active device key",
-        )
-    })?;
+    arkret_signatures::verify_ed25519_payload_proof(&grant.proof, &binding, &signer.device_key)
+        .map_err(|_| {
+            rejected(
+                ConflictCode::SignatureInvalid,
+                "accountability grant issuer proof does not match the issuer's active device key",
+            )
+        })?;
 
     commit_verified(conn, &write.commit, write.queued_at, WHAT).await?;
     write_identity_accountability_in_connection(
@@ -1187,6 +1192,14 @@ impl coland_storage::ActorProfileStore for PgActorProfileStore {
         .await
         .optional()
         .map_err(PersistenceError::database)?;
+        if let Some(row) = &row
+            && row.value["state"] == "redacted"
+        {
+            let terminal: arkret_models_identity::RedactedActorProfile =
+                serde_json::from_value(row.value.clone()).map_err(PersistenceError::database)?;
+            terminal.validate().map_err(PersistenceError::database)?;
+            return Ok(None);
+        }
         row.map(profile_record)
             .transpose()
             .map_err(PgTransactionError::into_persistence)

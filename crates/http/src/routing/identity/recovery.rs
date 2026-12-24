@@ -17,19 +17,16 @@ use std::collections::BTreeSet;
 
 use arkret_identifiers::{Hash, PolicyId, RealmId, RecoverySessionId, TrustDomainId};
 use arkret_models_crypto::{
-    AuthoritySetAuthorizationIssuer, AuthoritySetAuthorizationRule, AuthoritySetIssuerRole,
-    AuthoritySetPolicy, DidRootRecoveryTranscript, GenericRecoveryTranscript,
-    PublicationAuthorityContext, RecoveryIdentityModel, RecoveryPolicy, RecoveryPolicyRef,
-    RecoveryPolicyStatusView, RecoveryPolicySummary, RecoveryProofKind,
-    RecoverySession as RecoverySessionState, RecoverySessionCreateRequestBody,
-    RecoverySessionProofSubmitRequestBody, RecoverySessionProofSubmitResponseBody,
-    RecoverySessionProofSummary as ProofSummary, RecoveryTranscriptProofBody, SecurityTransaction,
-    SecurityTransactionCreateRequestBody, TrustedRecoveryServiceProofBody,
-    TrustedRecoveryServiceProofBodyWithSignature,
+    DidRootRecoveryTranscript, GenericRecoveryTranscript, PublicationAuthorityContext,
+    RecoveryIdentityModel, RecoveryPolicy, RecoveryPolicyRef, RecoveryPolicyStatusView,
+    RecoveryPolicySummary, RecoveryProofKind, RecoverySession as RecoverySessionState,
+    RecoverySessionCreateRequestBody, RecoverySessionProofSubmitRequestBody,
+    RecoverySessionProofSubmitResponseBody, RecoverySessionProofSummary as ProofSummary,
+    RecoveryTranscriptProofBody, SecurityTransaction, SecurityTransactionCreateRequestBody,
+    TrustedRecoveryServiceProofBody, TrustedRecoveryServiceProofBodyWithSignature,
 };
 use arkret_wire::{
-    AccountId, AuthoritySetId, AuthoritySetPolicyKind, Base64UrlString as Challenge, DeviceId,
-    DidUrl, RequestId, SchemaId, TransactionId,
+    AccountId, Base64UrlString as Challenge, DeviceId, DidUrl, RequestId, SchemaId, TransactionId,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -61,8 +58,8 @@ use session_endpoints::*;
 mod security_transaction_endpoints;
 pub(crate) use security_transaction_endpoints::verify_device_revoke_approval;
 use security_transaction_endpoints::*;
+#[cfg(test)]
 mod signatures;
-use signatures::*;
 mod validation;
 use validation::*;
 mod wire;

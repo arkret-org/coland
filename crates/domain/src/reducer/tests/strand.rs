@@ -638,7 +638,7 @@ fn redaction_with_strand_target_ref_flips_to_redacted() {
 /// Preflight rejects `ak.redaction` against an already-terminal
 /// Strand with `strand_already_terminal`.
 #[test]
-fn redaction_preflight_rejects_against_already_terminal() {
+fn redaction_preflight_requires_strict_tightening() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     let realm_id = "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb";
@@ -685,7 +685,7 @@ fn redaction_preflight_rejects_against_already_terminal() {
     );
     assert_eq!(
         state.check_redaction_target_transition(&second_redact),
-        Err("strand_already_terminal")
+        Err("redaction_preserve_not_strict_subset")
     );
 }
 

@@ -148,7 +148,7 @@ impl ProjectionState {
             state: SpaceContainerLifecycleState::Active,
             state_changed_at: None,
             created_by,
-            created_at: now,
+            created_at: Some(now),
             updated_by: None,
             updated_at: None,
             orphaned: false,

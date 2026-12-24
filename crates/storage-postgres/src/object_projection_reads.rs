@@ -22,6 +22,33 @@ use serde_json::Value;
 
 use crate::{PgPool, PgTransactionError};
 
+// A terminal projection has no active-object attribution requirements.
+// Copy only the members owned by the list DTO, never stale cached data.
+fn terminal_projection(value: &Value, realm: &RealmId, space: bool) -> PersistenceResult<Value> {
+    if value["realm_id"].as_str() != Some(realm.as_str()) || !value["state_changed_at"].is_string()
+    {
+        return Err(corrupt("terminal projection scope or timestamp differs"));
+    }
+    let mut row = serde_json::json!({"realm_id":realm,"state":value["state"],"state_changed_at":value["state_changed_at"]});
+    let extra: &[&str] = if space {
+        row["space_id"] = value["id"].clone();
+        &["kind", "rank", "parent_space_id"]
+    } else {
+        row["strand_id"] = value["id"].clone();
+        row["is_default_strand"] = Value::Bool(false);
+        &["stage", "stage_changed_at", "updated_by"]
+    };
+    for key in extra
+        .iter()
+        .chain(["created_by", "created_at", "updated_at"].iter())
+    {
+        if let Some(v) = value.get(*key) {
+            row[*key] = v.clone();
+        }
+    }
+    Ok(row)
+}
+
 #[derive(diesel::QueryableByName)]
 struct ValueRow {
     #[diesel(sql_type = Jsonb)]
@@ -110,11 +137,47 @@ fn hydration_source_sql(row: &str, selector: &str) -> String {
     )
 }
 
+fn redacted_snapshot(
+    value: Value,
+    id: &str,
+    realm: &str,
+    mask: Vec<String>,
+    space: bool,
+) -> PersistenceResult<(coland_storage::RedactedObjectSnapshot, Vec<String>)> {
+    if value["id"].as_str() != Some(id)
+        || value["realm_id"].as_str() != Some(realm)
+        || if space {
+            SpaceId::new(id).is_err()
+                || value["state"] != "tombstoned"
+                || !value["kind"].is_string()
+        } else {
+            StrandId::new(id).is_err() || value["state"] != "redacted"
+        }
+    {
+        return Err(corrupt("redacted snapshot subject mismatch"));
+    }
+    let mut projected = value.clone();
+    arkret_models_collaboration::events_payloads::redaction::project_redacted_object(
+        &mut projected,
+        id,
+        &mask,
+        "",
+        "",
+    );
+    if projected != value {
+        return Err(corrupt("unexpected content on redacted snapshot"));
+    }
+    Ok((
+        serde_json::from_value(value).map_err(PersistenceError::database)?,
+        mask,
+    ))
+}
+
 #[async_trait::async_trait]
 impl ObjectCurrentSnapshotStore for PgObjectCurrentSnapshotStore {
     async fn snapshot(&self) -> PersistenceResult<ObjectCurrentSnapshot> {
         let mut conn = self.pool.get().await.map_err(PersistenceError::database)?;
-        let (space_rows, strand_rows) = conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+        let (space_rows, strand_rows, redactions, definitions) = conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 .execute(&mut *conn).await?;
             let orphan_sibling: crate::ExistsRow = diesel::sql_query(
@@ -146,58 +209,100 @@ impl ObjectCurrentSnapshotStore for PgObjectCurrentSnapshotStore {
                  {strand_source} AS source_stream_ref FROM strand_current_states s \
                  ORDER BY s.realm_id,s.strand_id",
             )).load::<StrandSnapshotRow>(&mut *conn).await?;
-            Ok((spaces,strands))
+            let r_source=hydration_source_sql("mask","jsonb_build_object('kind','object_redaction','target_ref',mask.target_ref)");
+            let d_source=hydration_source_sql("s","jsonb_build_object('kind','schema_definition','schema_id',s.schema_id)");
+            let redactions=diesel::sql_query(format!("SELECT mask.target_ref AS id,mask.realm_id,mask.value,COALESCE({r_source}=jsonb_build_object('kind','realm','realm_id',mask.realm_id),false) AS proved FROM object_redaction_current_states mask WHERE mask.target_ref LIKE 'ak:space:%' OR mask.target_ref LIKE 'ak:strand:%'")).load::<CurrentObjectRow>(&mut *conn).await?;
+            let definitions=diesel::sql_query(format!("SELECT s.schema_id AS id,s.realm_id,s.value,COALESCE({d_source}={realm_source},false) AS proved FROM schema_definition_current_states s")).load::<CurrentObjectRow>(&mut *conn).await?;
+            Ok((spaces,strands,redactions,definitions))
         }).await.map_err(PgTransactionError::into_persistence)?;
-        let spaces = space_rows
-            .into_iter()
-            .map(|row| {
-                if !row.proved {
-                    return Err(corrupt(
-                        "Space current sibling has no covering StreamCommit",
-                    ));
-                }
-                let mut value = row.value;
-                if value
-                    .get("parent_space_id")
-                    .is_some_and(serde_json::Value::is_null)
-                {
-                    value.as_object_mut().unwrap().remove("parent_space_id");
-                }
-                let space: Space =
-                    serde_json::from_value(value).map_err(PersistenceError::database)?;
-                if space.id.as_ref().is_none_or(|id| id.as_str() != row.id)
-                    || space.realm_id.as_str() != row.realm_id
-                {
-                    return Err(corrupt("Space current identity mismatch"));
-                }
-                Ok(space)
-            })
-            .collect::<PersistenceResult<Vec<_>>>()?;
-        let strands = strand_rows
-            .into_iter()
-            .map(|row| {
-                let strand: Strand =
-                    serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-                if strand.id.as_ref().is_none_or(|id| id.as_str() != row.id)
-                    || strand.realm_id.as_str() != row.realm_id
-                {
-                    return Err(corrupt("Strand current identity mismatch"));
-                }
-                let expected_stream_ref = StreamRef::Realm {
-                    realm_id: strand.realm_id.clone(),
-                };
-                let source_stream_ref = row
-                    .source_stream_ref
-                    .ok_or_else(|| corrupt("Strand current has no covering StreamCommit"))?;
-                let source_stream_ref: StreamRef = serde_json::from_value(source_stream_ref)
-                    .map_err(|_| corrupt("Strand current has invalid source stream"))?;
-                if source_stream_ref != expected_stream_ref {
-                    return Err(corrupt("Strand current source stream mismatches its scope"));
-                }
-                Ok(strand)
-            })
-            .collect::<PersistenceResult<Vec<_>>>()?;
-        Ok(ObjectCurrentSnapshot { spaces, strands })
+        let mut schema_definitions = BTreeMap::new();
+        for row in definitions {
+            if !row.proved || row.value["$id"].as_str() != Some(row.id.as_str()) {
+                return Err(corrupt("invalid schema definition snapshot"));
+            }
+            schema_definitions.insert(format!("schema:{}/{}", row.realm_id, row.id), row.value);
+        }
+        let mut masks = BTreeMap::new();
+        for row in redactions {
+            if !row.proved {
+                return Err(corrupt("unproved redaction snapshot"));
+            }
+            let current:arkret_models_collaboration::events_payloads::redaction::ObjectRedactionCurrentValue=serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+            let preserve = current
+                .effective_preserve(&row.id)
+                .map_err(PersistenceError::database)?;
+            masks.insert((row.realm_id, row.id), preserve);
+        }
+        let mut redacted = Vec::new();
+        let mut spaces = Vec::new();
+        let mut strands = Vec::new();
+        for mut row in space_rows {
+            if !row.proved {
+                return Err(corrupt(
+                    "Space current sibling has no covering StreamCommit",
+                ));
+            }
+            if row.value.get("parent_space_id").is_some_and(Value::is_null) {
+                row.value.as_object_mut().unwrap().remove("parent_space_id");
+            }
+            if let Some(mask) = masks.remove(&(row.realm_id.clone(), row.id.clone())) {
+                redacted.push(redacted_snapshot(
+                    row.value,
+                    &row.id,
+                    &row.realm_id,
+                    mask,
+                    true,
+                )?);
+                continue;
+            }
+            let space: Space =
+                serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+            if space.id.as_ref().is_none_or(|id| id.as_str() != row.id)
+                || space.realm_id.as_str() != row.realm_id
+            {
+                return Err(corrupt("Space current identity mismatch"));
+            }
+            spaces.push(space);
+        }
+        for row in strand_rows {
+            let source_stream_ref = row
+                .source_stream_ref
+                .ok_or_else(|| corrupt("Strand current has no covering StreamCommit"))?;
+            let source_stream_ref: StreamRef = serde_json::from_value(source_stream_ref)
+                .map_err(|_| corrupt("Strand current has invalid source stream"))?;
+            if !matches!(source_stream_ref,StreamRef::Realm{realm_id} if realm_id.as_str()==row.realm_id)
+            {
+                return Err(corrupt("Strand current source stream mismatches its scope"));
+            }
+            if let Some(mask) = masks.remove(&(row.realm_id.clone(), row.id.clone())) {
+                redacted.push(redacted_snapshot(
+                    row.value,
+                    &row.id,
+                    &row.realm_id,
+                    mask,
+                    false,
+                )?);
+                continue;
+            }
+            let strand: Strand =
+                serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+            if strand.id.as_ref().is_none_or(|id| id.as_str() != row.id)
+                || strand.realm_id.as_str() != row.realm_id
+                || strand.state == Some(ObjectState::Redacted)
+            {
+                return Err(corrupt("Strand current identity or redaction mismatch"));
+            }
+            strands.push(strand);
+        }
+        if !masks.is_empty() {
+            return Err(corrupt("redaction without current subject"));
+        }
+        Ok(ObjectCurrentSnapshot {
+            spaces,
+            strands,
+            redacted,
+            schema_definitions,
+        })
     }
 }
 
@@ -283,6 +388,7 @@ pub(crate) async fn lists_for_actor_in_connection(
     .await?;
     let mut spaces = Vec::new();
     let mut space_objects = BTreeMap::new();
+    let mut terminal_spaces = BTreeSet::new();
     for row in space_rows {
         let mut value = row.value;
         if value
@@ -290,6 +396,19 @@ pub(crate) async fn lists_for_actor_in_connection(
             .is_some_and(serde_json::Value::is_null)
         {
             value.as_object_mut().unwrap().remove("parent_space_id");
+        }
+        if value["state"] == "tombstoned"
+            && value.get("title").is_none()
+            && value.get("encrypted_metadata").is_none()
+        {
+            let view: SpaceView =
+                serde_json::from_value(terminal_projection(&value, realm_id, true)?)
+                    .map_err(PersistenceError::database)?;
+            terminal_spaces.insert(view.space_id.clone());
+            if include_terminal {
+                spaces.push(view);
+            }
+            continue;
         }
         let space: Space = serde_json::from_value(value).map_err(PersistenceError::database)?;
         if space.realm_id != *realm_id {
@@ -421,6 +540,15 @@ pub(crate) async fn lists_for_actor_in_connection(
     .await?;
     let mut strands = Vec::new();
     for row in strand_rows {
+        if row.value["state"] == "redacted" {
+            let view: StrandView =
+                serde_json::from_value(terminal_projection(&row.value, realm_id, false)?)
+                    .map_err(PersistenceError::database)?;
+            if include_terminal {
+                strands.push(view);
+            }
+            continue;
+        }
         let strand: Strand =
             serde_json::from_value(row.value).map_err(PersistenceError::database)?;
         if strand.realm_id != *realm_id {
@@ -433,6 +561,11 @@ pub(crate) async fn lists_for_actor_in_connection(
         let id = strand.id.ok_or_else(|| corrupt("Strand id absent"))?;
         let mut placement = None;
         for (board_id, position) in positions.remove(&id).unwrap_or_default() {
+            if terminal_spaces.contains(&board_id)
+                || terminal_spaces.contains(&position.list_space_id)
+            {
+                continue;
+            }
             let board = space_objects
                 .get(&board_id)
                 .ok_or_else(|| corrupt("position Board metadata absent"))?;
@@ -811,15 +944,24 @@ fn list_dependencies(
         } = row;
         let keep = match selector {
             Selector::Space { space_id } if space_ids.contains(space_id) => {
-                let space: Space =
-                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                if space.id.as_ref() != Some(space_id)
-                    || &space.realm_id != realm_id
-                    || space.parent_space_id.is_some()
-                {
-                    return Err(corrupt(
-                        "projection Space dependency identity or family differs",
-                    ));
+                if value["state"] == "tombstoned" {
+                    if value["id"].as_str() != Some(space_id.as_str())
+                        || value["realm_id"].as_str() != Some(realm_id.as_str())
+                        || value.get("parent_space_id").is_some()
+                    {
+                        return Err(corrupt("terminal dependency identity differs"));
+                    }
+                } else {
+                    let space: Space = serde_json::from_value(value.clone())
+                        .map_err(PersistenceError::database)?;
+                    if space.id.as_ref() != Some(space_id)
+                        || &space.realm_id != realm_id
+                        || space.parent_space_id.is_some()
+                    {
+                        return Err(corrupt(
+                            "projection Space dependency identity or family differs",
+                        ));
+                    }
                 }
                 *space_families.entry(space_id.clone()).or_default() |= 1;
                 true
@@ -829,10 +971,18 @@ fn list_dependencies(
                 true
             }
             Selector::Strand { strand_id } if strand_ids.contains(strand_id) => {
-                let strand: Strand =
-                    serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
-                if strand.id.as_ref() != Some(strand_id) || &strand.realm_id != realm_id {
-                    return Err(corrupt("projection Strand dependency identity differs"));
+                if value["state"] == "redacted" {
+                    if value["id"].as_str() != Some(strand_id.as_str())
+                        || value["realm_id"].as_str() != Some(realm_id.as_str())
+                    {
+                        return Err(corrupt("terminal dependency identity differs"));
+                    }
+                } else {
+                    let strand: Strand = serde_json::from_value(value.clone())
+                        .map_err(PersistenceError::database)?;
+                    if strand.id.as_ref() != Some(strand_id) || &strand.realm_id != realm_id {
+                        return Err(corrupt("projection Strand dependency identity differs"));
+                    }
                 }
                 proved_strands.insert(strand_id.clone());
                 true
@@ -911,6 +1061,9 @@ pub(crate) async fn visible_strand_in_connection(
     let Some(row) = row else {
         return Ok(None);
     };
+    if row.value["state"] == "redacted" {
+        return Ok(None);
+    }
     let strand: Strand = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
     if strand.realm_id != *realm_id || strand.id.as_ref() != Some(strand_id) {
         return Err(corrupt("Strand current identity disagrees with its row").into());
@@ -959,6 +1112,26 @@ mod tests {
     use diesel::sql_types::{BigInt, Timestamptz};
 
     use super::*;
+
+    #[test]
+    fn redacted_snapshot_does_not_invent_erased_members() {
+        let realm = "ak:realm:ARQRpvtCGBgQfVQzTK4_Hgbg0D0HSnc3gPCvXOQUICir";
+        let id = "ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW";
+        let mut value = serde_json::json!({"id":id,"realm_id":realm,"state":"redacted","state_changed_at":"2026-12-24T00:00:00.000Z","metadata":{"fields":{"note":"public"}}});
+        assert!(redacted_snapshot(value.clone(), id, realm, vec![], false).is_err());
+        let preserve = vec!["metadata.fields.note".to_owned()];
+        let (obj, _) =
+            redacted_snapshot(value.clone(), id, realm, preserve.clone(), false).unwrap();
+        assert_eq!(obj.metadata.unwrap().fields["note"], "public");
+        assert!(
+            obj.created_at.is_none()
+                && obj.created_by.is_none()
+                && obj.updated_at.is_none()
+                && obj.updated_by.is_none()
+        );
+        value["content"] = serde_json::json!({"body":"secret"});
+        assert!(redacted_snapshot(value, id, realm, preserve, false).is_err());
+    }
 
     #[test]
     fn projection_dependencies_require_complete_parent_families() {

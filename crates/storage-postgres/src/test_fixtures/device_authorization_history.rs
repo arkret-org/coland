@@ -218,7 +218,7 @@ pub(super) fn possession_with_authority(
         authorization_binding_kind: spec.binding,
         authorized_device_generation: spec.authorized_device_generation,
         device_signature: (spec.binding == DeviceAuthorizationBindingKind::AcceptedDevice)
-            .then(|| SignatureMaterial::NonEmptyString(NonEmptyString::new("unsigned").unwrap())),
+            .then(|| arkret_wire::Ed25519Signature::new("A".repeat(86)).unwrap()),
         recovery_session_id: (spec.binding == DeviceAuthorizationBindingKind::PcrRecovery).then(
             || {
                 RecoverySessionId::new("ak:recovery_session:01904100-0000-7000-8000-000000000002")
@@ -231,12 +231,12 @@ pub(super) fn possession_with_authority(
     };
     if payload.device_signature.is_some() {
         let bytes = payload.device_possession_signature_input(account).unwrap();
-        payload.device_signature = Some(SignatureMaterial::NonEmptyString(
-            NonEmptyString::new(arkret_canonical::base64url_encode(
+        payload.device_signature = Some(
+            arkret_wire::Ed25519Signature::new(arkret_canonical::base64url_encode(
                 key.sign(&bytes).to_bytes(),
             ))
             .unwrap(),
-        ));
+        );
     }
     payload
 }

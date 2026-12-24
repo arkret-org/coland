@@ -21,6 +21,8 @@ use crate::state::AppState;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ConfirmedDeviceAuthorization {
+    not_before: arkret_canonical::Timestamp,
+    expires_at: Option<arkret_canonical::Timestamp>,
     device_id: DeviceId,
     generation: u64,
     event_id: EventId,
@@ -46,6 +48,16 @@ pub(crate) struct ConfirmedDeviceHistory {
 }
 
 impl ConfirmedDeviceHistory {
+    pub(crate) fn generation(&self) -> u64 {
+        self.current_generation
+    }
+
+    pub(crate) fn active_at(&self, device: &DeviceId, at: arkret_canonical::Timestamp) -> bool {
+        self.current_authorization(device).is_some_and(|entry| {
+            entry.not_before <= at && entry.expires_at.is_none_or(|end| at < end)
+        })
+    }
+
     pub(crate) fn realm_id(&self) -> &RealmId {
         &self.realm_id
     }
@@ -210,6 +222,8 @@ fn apply_device_event(
                 ));
             }
             let authorization = ConfirmedDeviceAuthorization {
+                not_before: payload.not_before,
+                expires_at: payload.expires_at,
                 device_id: payload.device_id.clone(),
                 generation: payload.authorized_device_generation,
                 event_id: event.event_id.clone(),
@@ -505,6 +519,8 @@ mod tests {
             EventId::new("ak:event:AQsHmGu_9sPOyJ4aG8VlWQBp8wGGhdC-BjfAaXqrIbk-".to_owned())
                 .unwrap();
         let authorization = ConfirmedDeviceAuthorization {
+            not_before: arkret_canonical::Timestamp::UNIX_EPOCH,
+            expires_at: None,
             device_id: device_id.clone(),
             generation: 1,
             event_id: authorization_id.clone(),
@@ -565,11 +581,15 @@ mod tests {
             EventId::new("ak:event:AQYqC06461HNyfIIzUY8eXmafXvmC9i29nNObXCIbj0-".to_owned())
                 .unwrap();
         let first = ConfirmedDeviceAuthorization {
+            not_before: arkret_canonical::Timestamp::UNIX_EPOCH,
+            expires_at: None,
             device_id: device_id.clone(),
             generation: 1,
             event_id: first_id.clone(),
         };
         let successor = ConfirmedDeviceAuthorization {
+            not_before: arkret_canonical::Timestamp::UNIX_EPOCH,
+            expires_at: None,
             device_id: device_id.clone(),
             generation: 1,
             event_id: successor_id.clone(),

@@ -235,6 +235,8 @@ pub enum ConflictCode {
     /// A KeyBackup request's pointer, series or device generation is no
     /// longer current (key-management.md §7.6).
     BackupRevisionStale,
+    LimitExceeded,
+    SupersededSeriesLimitExceeded,
     /// The Event producer holds no capability, at the accepting cut, for the
     /// transition it requests, or is not a joined member of its Realm.
     CapabilityDenied,
@@ -285,6 +287,8 @@ pub enum ConflictCode {
     SpaceNotActive,
     /// A Space restore targets one that is not archived.
     SpaceNotArchived,
+    RedactionPreserveInvalidPath,
+    RedactionPreserveNotStrictSubset,
     /// A Space lifecycle write targets a tombstoned Space.
     SpaceAlreadyTerminal,
     /// A Space tombstone still has a live child or Strand placement.
@@ -441,7 +445,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 107] = [
+    pub const ALL: [Self; 111] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -450,6 +454,8 @@ impl ConflictCode {
         Self::AppletE2eeJoinUnauthorized,
         Self::AccountabilityGrantMissing,
         Self::BackupRevisionStale,
+        Self::LimitExceeded,
+        Self::SupersededSeriesLimitExceeded,
         Self::CapabilityDenied,
         Self::CasConflict,
         Self::DependencyMissing,
@@ -477,6 +483,8 @@ impl ConflictCode {
         Self::StrandAlreadyTerminal,
         Self::SpaceNotActive,
         Self::SpaceNotArchived,
+        Self::RedactionPreserveInvalidPath,
+        Self::RedactionPreserveNotStrictSubset,
         Self::SpaceAlreadyTerminal,
         Self::SpaceHasLiveDependents,
         Self::SpaceParentMismatch,
@@ -580,6 +588,10 @@ impl ConflictCode {
             Self::AccountabilityGrantMissing => {
                 arkret_wire::ReasonCode::ACCOUNTABILITY_GRANT_MISSING
             }
+            Self::LimitExceeded => arkret_wire::ReasonCode::LIMIT_EXCEEDED,
+            Self::SupersededSeriesLimitExceeded => {
+                arkret_wire::ReasonCode::SUPERSEDED_SERIES_LIMIT_EXCEEDED
+            }
             Self::BackupRevisionStale => arkret_wire::ReasonCode::BACKUP_REVISION_STALE,
             Self::CapabilityDenied => arkret_wire::ErrorCode::CAPABILITY_DENIED,
             Self::CasConflict => "cas_conflict",
@@ -617,6 +629,12 @@ impl ConflictCode {
             Self::StrandNotArchived => arkret_wire::ReasonCode::STRAND_NOT_ARCHIVED,
             Self::StrandAlreadyTerminal => arkret_wire::ReasonCode::STRAND_ALREADY_TERMINAL,
             Self::SpaceNotActive => arkret_wire::ReasonCode::SPACE_NOT_ACTIVE,
+            Self::RedactionPreserveInvalidPath => {
+                arkret_wire::ReasonCode::REDACTION_PRESERVE_INVALID_PATH
+            }
+            Self::RedactionPreserveNotStrictSubset => {
+                arkret_wire::ReasonCode::REDACTION_PRESERVE_NOT_STRICT_SUBSET
+            }
             Self::SpaceNotArchived => arkret_wire::ReasonCode::SPACE_NOT_ARCHIVED,
             Self::SpaceAlreadyTerminal => arkret_wire::ReasonCode::SPACE_ALREADY_TERMINAL,
             Self::SpaceHasLiveDependents => arkret_wire::ReasonCode::SPACE_HAS_LIVE_DEPENDENTS,

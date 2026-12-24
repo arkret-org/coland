@@ -203,6 +203,12 @@ pub(crate) async fn issue(
     .await?;
     let scope = coland_storage::applet_effective_scope_key(&record.install.effective_scope)?;
     let value = serde_json::to_value(record).map_err(PersistenceError::database)?;
+    let active = inventory(conn, &record.install, Timestamp::now()).await?;
+    if active.len() >= 256 && !active.iter().any(|row| row.token_ref == record.token_ref) {
+        return Err(PersistenceError::Conflict(
+            coland_storage::ConflictCode::LimitExceeded.to_string(),
+        ));
+    }
     let inserted=sql_query("INSERT INTO applet_widget_tokens(token_ref,token_digest,applet_id,effective_scope_key,registration_event_ref,registration_epoch,record,issued_at,expires_at,service_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING")
         .bind::<Text,_>(&record.token_ref).bind::<Text,_>(record.token_digest.as_str()).bind::<Text,_>(record.install.applet_id.as_str())
         .bind::<Text,_>(scope).bind::<Text,_>(record.install.registration_event_ref.as_str()).bind::<Text,_>(record.install.registration_epoch.as_str())
@@ -232,7 +238,7 @@ pub(crate) async fn inventory(
 ) -> PersistenceResult<Vec<AppletWidgetTokenRecord>> {
     lock_install(conn, install, false).await?;
     let scope = coland_storage::applet_effective_scope_key(&install.effective_scope)?;
-    sql_query("SELECT record FROM applet_widget_tokens WHERE applet_id=$1 AND effective_scope_key=$2 AND registration_event_ref=$3 AND registration_epoch=$4 AND invalidated_at IS NULL AND expires_at>$5 ORDER BY token_ref")
+    sql_query("SELECT record FROM applet_widget_tokens WHERE applet_id=$1 AND effective_scope_key=$2 AND registration_event_ref=$3 AND registration_epoch=$4 AND invalidated_at IS NULL AND expires_at>$5 ORDER BY token_ref COLLATE \"C\"")
         .bind::<Text,_>(install.applet_id.as_str()).bind::<Text,_>(scope).bind::<Text,_>(install.registration_event_ref.as_str())
         .bind::<Text,_>(install.registration_epoch.as_str()).bind::<Timestamptz,_>(at)
         .load::<RecordRow>(&mut *conn).await.map_err(PersistenceError::database)?.into_iter()

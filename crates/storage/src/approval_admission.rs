@@ -15,6 +15,8 @@ pub struct ApprovalHistoricalMethod {
 /// be deserialized from a caller-supplied wire object.
 #[derive(Clone, Debug)]
 pub struct EventApprovalCommit {
+    /// Fixed by the accepting command, never inferred from a vote.
+    pub carrier: &'static str,
     pub event_id: EventId,
     pub event_digest: String,
     pub committed_at: Timestamp,

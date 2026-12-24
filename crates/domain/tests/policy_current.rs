@@ -206,6 +206,7 @@ fn policy_action_rejects_unknown_action_and_zero_quorum() {
     for (field, value) in [
         ("action", serde_json::json!("ak.future.unknown")),
         ("min_approver_count", serde_json::json!(0)),
+        ("min_approver_count", serde_json::json!(9)),
     ] {
         let mut payload = policy_action_payload(None, Some("slot"));
         payload["value"][field] = value;

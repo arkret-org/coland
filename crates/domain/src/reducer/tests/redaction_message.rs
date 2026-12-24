@@ -616,3 +616,26 @@ fn accepted_revision_above_floor_materializes_without_hidden_body() {
     );
     assert!(state.pending_replay.is_empty());
 }
+
+#[test]
+fn trimming_an_event_never_retracts_its_derived_message() {
+    let mut state = ProjectionState::new();
+    let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
+    let id = "ak:event:AR8FzptqPhujyMqtDIr2CTaKC301-QQGktovEDdHy_6R";
+    redact_make_message(&mut state, &hlc, id);
+    state.apply(
+        &make_operation(
+            arkret_wire::EventKind::Redaction,
+            "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
+            serde_json::json!({"target_ref":id,"preserve":["actor_id"]}),
+        ),
+        &hlc,
+    );
+    assert!(state.redaction_cells.contains_key(id));
+    assert!(
+        state
+            .redaction_cell_for_message(&state.messages[id])
+            .is_none()
+    );
+    assert!(state.messages[id].redacted_at.is_none());
+}

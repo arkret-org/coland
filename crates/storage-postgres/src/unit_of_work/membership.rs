@@ -774,6 +774,18 @@ pub(crate) async fn commit_parent_membership_current_states(
             .execute(&mut *conn)
             .await
             .map_err(PersistenceError::database)?;
+            if membership == "join" {
+                let actor = if event.kind == arkret_wire::EventKind::MemberState {
+                    serde_json::from_value(event.payload["member_actor_id"].clone())
+                        .map_err(PersistenceError::database)?
+                } else {
+                    event.actor_id.clone()
+                };
+                Box::pin(crate::realm_actor_control::check_installation_capacity(
+                    conn, &actor,
+                ))
+                .await?;
+            }
         }
         _ => {}
     }

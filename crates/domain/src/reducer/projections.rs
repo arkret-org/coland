@@ -183,7 +183,7 @@ pub struct SpaceContainerProjection {
     pub state: SpaceContainerLifecycleState,
     pub state_changed_at: Option<arkret_canonical::Timestamp>,
     pub created_by: String,
-    pub created_at: arkret_canonical::Timestamp,
+    pub created_at: Option<arkret_canonical::Timestamp>,
     pub updated_by: Option<String>,
     pub updated_at: Option<arkret_canonical::Timestamp>,
     /// A tombstoned home Realm leaves this container read-only.
@@ -266,7 +266,7 @@ pub struct StrandProjection {
     /// untouched by a same-value self-transition (`common-fields.md` §5.3.3).
     pub stage_changed_at: Option<arkret_canonical::Timestamp>,
     pub created_by: String,
-    pub created_at: arkret_canonical::Timestamp,
+    pub created_at: Option<arkret_canonical::Timestamp>,
     pub updated_by: Option<String>,
     pub updated_at: Option<arkret_canonical::Timestamp>,
     /// `schema_refs` — the profile activation axis. Its calendar entry and the
@@ -360,6 +360,7 @@ impl ObjectLifecycleState {
 /// `redaction_ref` on the message tombstone (strand-and-message.md §9).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RedactionCellValue {
+    pub preserve: Vec<String>,
     pub redacted_at: arkret_canonical::Timestamp,
     pub by: String,
     pub reason: Option<String>,
@@ -459,8 +460,8 @@ pub struct ColandRelationState {
     pub state: String,
     pub source_event_id: Option<String>,
     pub source_event_digest: Option<String>,
-    pub created_at: arkret_canonical::Timestamp,
-    pub updated_at: arkret_canonical::Timestamp,
+    pub created_at: Option<arkret_canonical::Timestamp>,
+    pub updated_at: Option<arkret_canonical::Timestamp>,
 }
 
 /// Restart-safe metadata for the one authoritative current Relation value in

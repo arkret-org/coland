@@ -509,7 +509,7 @@ pub(crate) async fn commit_applet_revoke(
     request: &arkret_models_applet::AppletRevokeRequestBody,
     mut unit: coland_storage::AppletRevokeCommit,
 ) -> ServiceResult<arkret_models_applet::AppletRevokeResponseBody> {
-    use arkret_models_applet::{AppletRevokeLocalEffectRef, AppletRevokeResponseBody};
+    use arkret_models_applet::AppletRevokeResponseBody;
     let stale = || ServiceError::Conflict("failed_precondition: Applet revoke plan changed".into());
     let mut commands = Vec::new();
     let mut projections = Vec::new();
@@ -566,7 +566,10 @@ pub(crate) async fn commit_applet_revoke(
         previous = Some(commit.clone());
         commands.push(*prepared.command);
         projections.push(prepared.projection);
-        unit.approvals.push(prepared.event_approvals);
+        unit.approvals.push(prepared.event_approvals.map(|mut approval| {
+            approval.carrier = arkret_wire::ServiceOperationId::SELF_APPLET_COMMAND_REVOKE_V1;
+            approval
+        }));
         unit.budgets.push(
             coland_storage::session_budget::SessionBudgetAdmission::bound(
                 &submission.event,
@@ -575,22 +578,7 @@ pub(crate) async fn commit_applet_revoke(
             .with_clock(session.issuer_clock.clone()),
         );
     }
-    let mut local_effect_refs = unit
-        .plan
-        .widget_token_refs
-        .iter()
-        .cloned()
-        .map(AppletRevokeLocalEffectRef::new)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| stale())?;
-    if request.revoke_mode != arkret_wire::AppletRevokeMode::RevokeWidgetOnly
-        || unit.expected["widget_fenced"] != true
-    {
-        local_effect_refs.push(
-            AppletRevokeLocalEffectRef::new(unit.plan.applet_id.to_string())
-                .map_err(|_| stale())?,
-        );
-    }
+    let local_effect_refs = unit.plan.local_effects().map_err(|_| stale())?;
     let members = refs.split_off(request.capability_revoke_events.len());
     let outcome = AppletRevokeResponseBody {
         revoke_plan_digest: request.revoke_plan_digest.clone(),

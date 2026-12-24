@@ -1665,7 +1665,7 @@ pub(crate) async fn advance_in_connection(
             let current = diesel::sql_query("SELECT value FROM moderation_state_current_states WHERE realm_id=$1 AND target_ref=$2 FOR UPDATE").bind::<Text, _>(event_realm_id.as_str()).bind::<Text, _>(&target).get_result::<StateRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
             let state:arkret_models_applet::exact_current_state::ModerationStateValue=current.map(|r|serde_json::from_value(r.value)).transpose().map_err(PersistenceError::database)?.unwrap_or_default();
             let assertion=serde_json::from_value(body).map_err(PersistenceError::database)?;
-            let next=state.apply(&event.event_id,&assertion,commit.committed_at).map_err(PersistenceError::wire_validation)?;
+            let next=state.apply_at_commit(&event.event_id, &assertion, commit.committed_at, &arkret_wire::CurrentRevision { commit_id:commit.commit_id.clone(), stream_position:commit.stream_position }).map_err(PersistenceError::wire_validation)?;
             upsert_keyed(
                 conn,
                 &event_realm_id,
@@ -1892,7 +1892,7 @@ pub(crate) async fn advance_in_connection(
                 serde_json::from_value(payload()?)
                     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
             let message_id = payload.message_id.clone();
-            let value = crate::object_redaction_current_states::message_redaction_current_value(conn,&event_realm_id,event,payload).await?;
+            let value = crate::object_redaction_current_states::message_redaction_current_value(conn,&event_realm_id,event,payload,commit).await?;
             upsert_keyed(
                 conn,
                 &event_realm_id,

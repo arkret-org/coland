@@ -154,7 +154,7 @@ impl ProjectionState {
             .get_mut(&old_id)
             .expect("validated active Relation");
         old.state = "tombstoned".to_owned();
-        old.updated_at = now;
+        old.updated_at = Some(now);
         self.relation_current_metadata.remove(&old_key);
         self.install_relation(
             operation,
@@ -194,8 +194,8 @@ impl ProjectionState {
             state: "active".to_owned(),
             source_event_id,
             source_event_digest,
-            created_at: now,
-            updated_at: now,
+            created_at: Some(now),
+            updated_at: Some(now),
         };
         self.relations.insert(relation_id.clone(), state);
         self.relation_current.insert(
@@ -491,7 +491,7 @@ impl ProjectionState {
         if let Some(patch) = &patch {
             apply_relation_patch(relation, patch);
         }
-        relation.updated_at = now;
+        relation.updated_at = Some(now);
         self.relation_current_metadata.remove(&(
             operation_realm.to_string(),
             relation_primary_domain_key(&payload.primary_conflict_domain),
@@ -533,7 +533,7 @@ impl ProjectionState {
         };
         {
             relation.state = "tombstoned".to_owned();
-            relation.updated_at = operation.created_at;
+            relation.updated_at = Some(operation.created_at);
         }
         self.relation_current_metadata.remove(&(
             operation_realm.to_string(),

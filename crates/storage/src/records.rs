@@ -206,6 +206,8 @@ pub struct RecoverySessionRecord {
     pub state: RecoverySessionLifecycle,
     /// The submitted proof payload (recorded on `/proofs`; verified in C-P3).
     pub proof_payload: Option<Value>,
+    /// Exact, immutable create outcome, independent of later session transitions.
+    pub create_response: Option<Value>,
     /// Deterministic refusals by full-body hash. The session fixes grant and JKT.
     pub proof_failures: std::collections::BTreeMap<String, Value>,
     pub transaction_id: Option<String>,

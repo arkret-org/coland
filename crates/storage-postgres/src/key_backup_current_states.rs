@@ -51,10 +51,41 @@ struct ConfirmedPointerRow {
     pointer_commit_json: Option<Value>,
     #[diesel(sql_type = BigInt)]
     tail_mutation_revision: i64,
+    #[diesel(sql_type = Jsonb)]
+    retained: Value,
+    #[diesel(sql_type = BigInt)]
+    retention_revision: i64,
 }
 
 fn invalid(message: impl Into<String>) -> PersistenceError {
     PersistenceError::SchemaViolation(message.into())
+}
+
+/// Called under both locks before inserting a tombstone or replacing the PCR row.
+/// The signed list already passed static record validation.
+fn require_signed_inventory(expected: &[String], signed: &[arkret_wire::BackupSeriesId]) -> PersistenceResult<()> {
+    use coland_storage::ConflictCode;
+    if expected.len() > 64 {
+        return Err(PersistenceError::Conflict(ConflictCode::SupersededSeriesLimitExceeded.to_string()));
+    }
+    if !signed.iter().map(|id| id.as_str()).eq(expected.iter().map(String::as_str)) {
+        return Err(PersistenceError::Conflict(ConflictCode::BackupRevisionStale.to_string()));
+    }
+    Ok(())
+}
+
+#[test]
+fn locked_inventory_checks_capacity_before_equality() {
+    use coland_storage::ConflictCode;
+    let ids: Vec<_> = (0..65).map(|n| arkret_wire::BackupSeriesId::new(
+        format!("ak:backup_series:01964137-1000-7000-8000-{n:012}")).unwrap()).collect();
+    let expected: Vec<_> = ids.iter().map(ToString::to_string).collect();
+    assert_eq!(require_signed_inventory(&expected, &ids[..64]).unwrap_err().conflict_code(),
+        Some(ConflictCode::SupersededSeriesLimitExceeded));
+    require_signed_inventory(&expected[1..], &ids[1..]).unwrap();
+    assert_eq!(require_signed_inventory(&expected[2..], &ids[1..]).unwrap_err().conflict_code(),
+        Some(ConflictCode::BackupRevisionStale));
+    require_signed_inventory(&expected[2..], &ids[2..]).unwrap();
 }
 
 /// Project the exact signed payload in the same transaction as its accepting
@@ -94,6 +125,7 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
         .as_account_id()
         .ok_or_else(|| invalid("KeyBackup pointer actor is not an account"))?;
     let coverage_policy = crate::key_backup::core_keys::lock_account(conn, account).await?;
+    crate::key_backup::lock_backup_series_in_connection(conn, &record.actor_id).await?;
     let current_key =
         derive_key_backup_active_series_current_key(&record.actor_id, record.backup_kind)
             .map_err(|error| invalid(error.to_string()))?;
@@ -151,6 +183,17 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
             "key_backup_active_series_pointer_version_not_advanced".to_owned(),
         ));
     }
+    if record.backup_kind == BackupKind::SecretStorage {
+        let retained = sql_query("SELECT to_jsonb(ARRAY(SELECT series_id FROM superseded_secret_storage WHERE realm_id=$1 AND erased_at IS NULL ORDER BY series_id COLLATE \"C\")) AS payload")
+            .bind::<Text,_>(event_realm_id.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        let mut expected: Vec<String> =
+            serde_json::from_value(retained.payload).map_err(PersistenceError::database)?;
+        if let Some(old) = prior.as_ref().filter(|old| old.active_series_id != record.active_series_id) {
+            expected.push(old.active_series_id.to_string());
+            expected.sort_unstable();
+        }
+        require_signed_inventory(&expected, &record.previous_series_ids)?;
+    }
     crate::key_backup::core_keys::guard_pointer_activation(
         conn,
         account,
@@ -185,22 +228,6 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    }
-    if record.backup_kind == BackupKind::SecretStorage {
-        let retained = sql_query("SELECT to_jsonb(COALESCE(array_agg(series_id ORDER BY series_id),ARRAY[]::text[])) AS payload FROM superseded_secret_storage WHERE realm_id=$1 AND erased_at IS NULL")
-            .bind::<Text,_>(event_realm_id.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-        let expected: Vec<String> =
-            serde_json::from_value(retained.payload).map_err(PersistenceError::database)?;
-        if expected.len() > 64
-            || record
-                .previous_series_ids
-                .iter()
-                .any(|id| !expected.iter().any(|old| old == id.as_str()))
-        {
-            return Err(invalid(
-                "previous series must be unerased and within the retention limit",
-            ));
-        }
     }
     let position = i64::try_from(commit.stream_position)
         .map_err(|_| invalid("KeyBackup pointer stream position overflow"))?;
@@ -468,15 +495,17 @@ pub(crate) async fn commit_key_backup_pointer_unit_in_connection(
     .optional()?;
     if let Some(existing) = existing {
         let envelope = serde_json::to_value(event).map_err(PersistenceError::database)?;
-        let presented = serde_json::to_value(commit).map_err(PersistenceError::database)?;
-        return match existing.commit_json {
-            Some(stored) if existing.envelope == envelope && stored == presented => {
-                Ok(Outcome::Duplicate(commit.clone()))
+        // The Station may have prepared a different successor while another
+        // request won the lock. The immutable Event is the replay key.
+        if existing.envelope == envelope && let Some(stored) = existing.commit_json {
+            let accepted: StreamCommit = serde_json::from_value(stored).map_err(PersistenceError::database)?;
+            if accepted.event_ref == event.event_id && accepted.stream_ref == commit.stream_ref {
+                return Ok(Outcome::Duplicate(accepted));
             }
-            _ => Err(pointer_rejected(
-                "KeyBackup pointer Event is already known with different content or Commit",
-            )),
-        };
+        }
+        return Err(pointer_rejected(
+            "KeyBackup pointer Event is already known with different content or missing Commit",
+        ));
     }
 
     let status = crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
@@ -631,6 +660,9 @@ pub(crate) async fn confirmed_key_backup_pointer_basis_in_connection(
     let current_key =
         derive_key_backup_active_series_current_key(&actor, BackupKind::SecretStorage)
             .map_err(|error| invalid(error.to_string()))?;
+    // Each permanent tombstone contributes one supersession and, once
+    // erased, one removal. The monotone revision and inventory share the
+    // same statement snapshot as the pointer, including exact replays.
     let row = sql_query(
         "SELECT p.pcr_realm_id, h.commit_id AS head_commit_id, \
                 h.stream_position AS head_position, h.commit_json AS head_commit_json, \
@@ -638,6 +670,8 @@ pub(crate) async fn confirmed_key_backup_pointer_basis_in_connection(
                 b.current_commit_id AS pointer_commit_id, \
                 b.current_event_id AS pointer_event_id, \
                 b.current_stream_position AS pointer_position, \
+                to_jsonb(ARRAY(SELECT series_id FROM superseded_secret_storage WHERE realm_id=p.pcr_realm_id AND erased_at IS NULL ORDER BY series_id COLLATE \"C\")) AS retained, \
+                (SELECT COUNT(*) + COUNT(erased_at) FROM superseded_secret_storage WHERE realm_id=p.pcr_realm_id) AS retention_revision, \
                 b.value AS pointer_value, c.commit_json AS pointer_commit_json, \
                 COALESCE((SELECT r.series_tail_mutation_revision FROM key_backup_tail_revisions r \
                           WHERE r.actor_id=$4 AND r.series_id=b.value->>'active_series_id'), 0) AS tail_mutation_revision \
@@ -736,7 +770,14 @@ pub(crate) async fn confirmed_key_backup_pointer_basis_in_connection(
             }
             let series_tail_mutation_revision = u64::try_from(row.tail_mutation_revision)
                 .map_err(|_| invalid("stored KeyBackup tail mutation revision is negative"))?;
+            let retained_superseded_series_ids: Vec<arkret_wire::BackupSeriesId> =
+                serde_json::from_value(row.retained).map_err(PersistenceError::database)?;
+            if retained_superseded_series_ids.len() > 64 || retained_superseded_series_ids.contains(&record.active_series_id) {
+                return Err(invalid("inconsistent superseded backup inventory"));
+            }
             BackupActiveSeriesPointer::Active {
+                retained_superseded_series_ids,
+                superseded_retention_revision: u64::try_from(row.retention_revision).map_err(|_|invalid("invalid retention revision"))?,
                 active_series_id: record.active_series_id,
                 current_commit_id: commit.commit_id,
                 series_pointer_revision: record.series_pointer_revision,

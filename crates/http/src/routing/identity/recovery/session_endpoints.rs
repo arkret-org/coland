@@ -1,5 +1,6 @@
 use arkret_models_crypto::{
-    DeviceQuorumProofBodyWithSignatures, DidRootProofBody, RecoverySessionProof,
+    DeviceQuorumProofBodyWithSignatures, DidRootProofBody, InlineRecoveryProof,
+    InlineRecoveryTranscript, RecoveryDevicePossessionTranscript, RecoverySessionProof,
     RecoveryUnlockProofBody, RecoveryUnlockProofBodyWithSignature,
 };
 use coland_services::identity::RecoverySessionState as RecoverySessionServiceState;
@@ -10,7 +11,7 @@ fn verify_recovery_device_possession(
     payload: &RecoverySessionCreateRequestBody,
     session_grant_ref: &arkret_wire::SessionGrantRef,
     session_grant_cnf_jkt: &str,
-) -> Result<(), AppError> {
+) -> Result<RecoveryDevicePossessionTranscript, AppError> {
     let possession = arkret_models_crypto::RecoveryDevicePossessionTranscript {
         schema: arkret_models_crypto::RECOVERY_DEVICE_POSSESSION_DOMAIN.to_owned(),
         request_id: payload.request_id.clone(),
@@ -49,7 +50,7 @@ fn verify_recovery_device_possession(
             )
             .with_reason_code("recovery_evidence_unbound")
         })?;
-    Ok(())
+    Ok(possession)
 }
 
 const RECOVERY_SESSION_TTL_SECS: i64 = arkret_models_crypto::RECOVERY_SESSION_DEFAULT_TTL_SECONDS;
@@ -263,7 +264,62 @@ pub(super) fn verified_recovery_evidence(
     Some((proof, summary))
 }
 
+fn inline_transcript(
+    record: &RecoverySessionServiceState,
+) -> Result<Option<InlineRecoveryTranscript>, AppError> {
+    let Some(evidence) = record
+        .proof_payload
+        .as_ref()
+        .filter(|p| p.get("inline_proof").is_some())
+    else {
+        return Ok(None);
+    };
+    let proof: InlineRecoveryProof = serde_json::from_value(evidence["inline_proof"].clone())
+        .map_err(|e| stored_recovery_type_error("inline proof", e))?;
+    let possession: RecoveryDevicePossessionTranscript =
+        serde_json::from_value(evidence["possession"].clone())
+            .map_err(|e| stored_recovery_type_error("inline possession", e))?;
+    let transcript = proof.transcript(possession);
+    let summary = transcript
+        .proof_summary()
+        .map_err(|e| stored_recovery_type_error("inline proof summary", e))?;
+    if evidence.get("proof").is_some()
+        || json!(summary) != evidence["proof_summary"]
+        || transcript.possession.request_id.as_str() != record.request_id
+        || transcript.possession.session_grant_ref != record.session_grant_ref
+        || transcript.possession.session_grant_cnf_jkt.as_str() != record.session_grant_cnf_jkt
+        || transcript.possession.account_id
+            != AccountId::new(record.principal_id.clone(), record.station_id.clone())
+        || transcript.possession.requesting_device_id.as_str() != record.requesting_device_id
+        || transcript
+            .possession
+            .requesting_device_public_key_did
+            .as_str()
+            != record.requesting_device_public_key_did
+        || transcript.possession.trust_domain.as_str() != record.trust_domain
+        || transcript
+            .possession
+            .expected_recovery_policy_ref
+            .as_ref()
+            .is_none_or(|policy| {
+                policy.policy_id.as_str() != record.policy_id
+                    || policy.policy_revision != u64::from(record.policy_version)
+            })
+        || Some(transcript.device_generation) != record.current_device_generation.checked_add(1)
+        || transcript.publication_authority_context_digest
+            != record.publication_authority_context_digest
+    {
+        return Err(recovery_evidence_unbound_error(
+            "stored inline evidence binding differs",
+        ));
+    }
+    Ok(Some(transcript))
+}
+
 pub(super) fn recovery_proof_summary(record: &RecoverySessionServiceState) -> Option<ProofSummary> {
+    if let Some(inline) = inline_transcript(record).ok()? {
+        return inline.proof_summary().ok();
+    }
     verified_recovery_evidence(record).map(|(_, summary)| summary)
 }
 
@@ -470,6 +526,9 @@ async fn current_recovery_root_authority(
         .map_err(|e| {
             recovery_proof_authority_error(format!("current root history unavailable: {e}"))
         })?;
+    if pinned.log_head_digest.as_str() != authority.projection.method_history_head {
+        return Err(inline_policy_mismatch());
+    }
     let methods = pinned
         .document
         .get("verificationMethod")
@@ -487,266 +546,73 @@ async fn current_recovery_root_authority(
             DidUrl::new(id.to_owned()).map_err(|e| recovery_proof_authority_error(e.to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if methods.len() != 1 {
+    if proof_submission && methods.is_empty() {
         return Err(recovery_proof_authority_error(
-            "accepted root history must identify exactly one root method",
+            "accepted root history has no executable root method",
         ));
     }
     Ok((pinned.document, methods))
 }
 
-async fn device_quorum_methods_at_policy_basis(
+/// Use the same committed generation, active grants and evaluation time for GET and create.
+pub(super) async fn recovery_snapshot(
     state: &AppState,
     active: &RecoveryPolicyState,
-    policy: &RecoveryPolicy,
-) -> Result<std::collections::BTreeMap<DeviceId, DidUrl>, AppError> {
-    let mut methods = std::collections::BTreeMap::new();
-    let Some(arkret_models_crypto::RecoveryMethod::DeviceQuorum { member_ids, .. }) =
-        recovery_method(policy, RecoveryProofKind::DeviceQuorum)
-    else {
-        return Ok(methods);
-    };
-    let authority = state
-        .principal_directory()
-        .principal_resolution_by_account_id(&active.account_id)
-        .await
-        .map_err(|e| AppError::internal(format!("principal authority lookup failed: {e}")))?
-        .ok_or_else(|| recovery_proof_authority_error("accepted principal resolution missing"))?;
-    let basis = state
-        .authority_commits()
-        .committed_event_by_commit_id(&active.acceptance_basis)
-        .await
-        .map_err(|e| {
-            recovery_proof_authority_error(format!("policy acceptance Commit unavailable: {e}"))
-        })?
-        .ok_or_else(|| recovery_proof_authority_error("policy acceptance Commit is missing"))?;
-    if *basis
-        .commit
-        .require_realm_id()
-        .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
-        != authority.pcr_realm_id
-        || basis.commit.stream_ref
-            != (arkret_wire::StreamRef::Realm {
-                realm_id: basis
-                    .commit
-                    .require_realm_id()
-                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
-                    .clone(),
-            })
+    at: arkret_canonical::Timestamp,
+) -> Result<
+    (
+        u64,
+        arkret_wire::CommitStreamHead,
+        Option<PublicationAuthorityContext>,
+    ),
+    AppError,
+> {
+    let policy: RecoveryPolicy = serde_json::from_value(active.raw_payload.clone())
+        .map_err(|e| stored_recovery_type_error("policy", e))?;
+    let history = crate::routing::identity::device_generation::load_confirmed_device_history(
+        state,
+        &active.account_id,
+    )
+    .await
+    .map_err(recovery_proof_authority_error)?
+    .ok_or_else(|| AppError::conflict("no confirmed PCR generation"))?;
+    let mut devices = std::collections::BTreeMap::new();
+    if let Some(arkret_models_crypto::RecoveryMethod::DeviceQuorum { member_ids, .. }) =
+        recovery_method(&policy, RecoveryProofKind::DeviceQuorum)
     {
-        return Err(recovery_proof_authority_error(
-            "policy acceptance basis is not a PCR StreamCommit",
-        ));
-    }
-    let mut after_position = None;
-    let mut events = Vec::new();
-    let mut found_basis = false;
-    loop {
-        let page = state
-            .authority_commits()
-            .scan_stream(&arkret_wire::StreamScanRequestBody {
-                stream_ref: basis.commit.stream_ref.clone(),
-                direction: arkret_wire::StreamScanDirection::After(after_position),
-                limit: 1000,
-            })
+        let authority = state
+            .principal_directory()
+            .principal_resolution_by_account_id(&active.account_id)
             .await
-            .map_err(|e| {
-                recovery_proof_authority_error(format!(
-                    "PCR history at policy basis unavailable: {e}"
-                ))
-            })?;
-        if page.committed_events.is_empty() {
-            return Err(recovery_proof_authority_error(
-                "PCR history ended before the policy acceptance Commit",
-            ));
-        }
-        for item in &page.committed_events {
-            let commit = item.commit();
-            if commit.stream_position > basis.commit.stream_position {
-                break;
-            }
-            let event = item.reducer_input().ok_or_else(|| {
-                recovery_proof_authority_error(
-                    "PCR history withheld a device Event before policy acceptance",
-                )
-            })?;
-            events.push(event.clone());
-            if commit.commit_id == active.acceptance_basis {
-                found_basis = true;
-                break;
-            }
-        }
-        if found_basis {
-            break;
-        }
-        after_position = page
-            .committed_events
-            .last()
-            .map(|item| item.commit().stream_position);
-        if !page.truncated {
-            return Err(recovery_proof_authority_error(
-                "policy acceptance Commit not found in PCR history",
-            ));
+            .map_err(|e| AppError::internal(e.to_string()))?
+            .ok_or_else(|| AppError::conflict("missing PCR principal"))?;
+        for id in member_ids.iter().filter(|id| history.active_at(id, at)) {
+            let method = DidUrl::new(format!("{}#{id}", authority.projection.did))
+                .map_err(|e| recovery_proof_authority_error(e.to_string()))?;
+            devices.insert(id.clone(), method);
         }
     }
-    for member in member_ids {
-        let relevant = events
-            .iter()
-            .filter(|event| {
-                event.actor_id.canonical_key().is_ok_and(|key| {
-                    authorization_event_actor_matches_account(&key, &active.account_id)
-                }) && event.realm_id().as_ref() == Some(&authority.pcr_realm_id)
-                    && event.payload.get("device_id").and_then(Value::as_str)
-                        == Some(member.as_str())
-            })
-            .collect::<Vec<_>>();
-        if !relevant
-            .iter()
-            .any(|event| event.kind == arkret_wire::EventKind::DeviceAuthorize)
-            || relevant
-                .iter()
-                .any(|event| event.kind == arkret_wire::EventKind::DeviceRevoke)
-        {
-            return Err(recovery_proof_authority_error(format!(
-                "quorum member {member} is not active at policy basis"
-            )));
-        }
-        methods.insert(
-            member.clone(),
-            DidUrl::new(format!("{}#{member}", authority.projection.did))
-                .map_err(|e| recovery_proof_authority_error(e.to_string()))?,
-        );
-    }
-    Ok(methods)
-}
-
-fn materialize_recovery_authorization_rules(
-    policy: &RecoveryPolicy,
-    now: arkret_canonical::Timestamp,
-    root_methods: &[DidUrl],
-    device_methods: &std::collections::BTreeMap<DeviceId, DidUrl>,
-) -> Result<Vec<AuthoritySetAuthorizationRule>, AppError> {
-    let mut rules = Vec::new();
-    for method in &policy.methods {
-        let (role, methods, min_signature_count) = match method {
-            arkret_models_crypto::RecoveryMethod::DidRoot => (
-                AuthoritySetIssuerRole::IdentityRecovery,
-                root_methods.to_vec(),
-                1,
-            ),
-            arkret_models_crypto::RecoveryMethod::RecoveryUnlock { keys } => (
-                AuthoritySetIssuerRole::IdentityRecovery,
-                keys.iter()
-                    .filter(|key| {
-                        key.not_before <= now
-                            && now < key.expires_at
-                            && key.revoked_at.is_none_or(|revoked_at| now < revoked_at)
-                    })
-                    .map(|key| key.verification_method.clone())
-                    .collect(),
-                1,
-            ),
-            arkret_models_crypto::RecoveryMethod::DeviceQuorum {
-                min_device_count,
-                member_ids,
-            } => (
-                AuthoritySetIssuerRole::AcceptedDevice,
-                member_ids
-                    .iter()
-                    .filter_map(|id| device_methods.get(id).cloned())
-                    .collect(),
-                *min_device_count,
-            ),
-            arkret_models_crypto::RecoveryMethod::TrustedRecoveryService { services } => (
-                AuthoritySetIssuerRole::IdentityRecovery,
-                services
-                    .iter()
-                    .map(|entry| entry.authorization_verification_method.clone())
-                    .collect(),
-                1,
-            ),
-        };
-        let methods = methods.into_iter().collect::<BTreeSet<_>>();
-        if methods.is_empty() || methods.len() < min_signature_count as usize {
-            return Err(recovery_proof_authority_error(format!(
-                "recovery method {} has no executable issuer set",
-                method.kind_str(),
-            )));
-        }
-        rules.push(AuthoritySetAuthorizationRule {
-            rule_id: method.kind_str().to_owned(),
-            issuer_role: role,
-            allowed_actions: vec![arkret_wire::event_kind_str::DEVICE_REANCHOR.to_owned()],
-            issuers: methods
-                .into_iter()
-                .map(|verification_method| AuthoritySetAuthorizationIssuer {
-                    verification_method,
-                })
-                .collect(),
-            min_signature_count,
-        });
-    }
-    if rules.is_empty() {
-        return Err(recovery_proof_authority_error(
-            "revoked recovery policy cannot authorize publication",
-        ));
-    }
-    Ok(rules)
-}
-
-async fn pcr_policy_recovery_publication_authority_context(
-    state: &AppState,
-    active: &RecoveryPolicyState,
-    realm_id: &RealmId,
-) -> Result<PublicationAuthorityContext, AppError> {
-    let policy: RecoveryPolicy =
-        serde_json::from_value(active.raw_payload.clone()).map_err(|error| {
-            AppError::internal(format!("stored recovery policy is invalid: {error}"))
-        })?;
-    policy.validate_shape().map_err(|error| {
-        AppError::conflict(format!(
-            "stored recovery policy cannot define publication authority: {error}"
-        ))
-        .with_internal_reason("recovery_publication_authority_invalid")
-    })?;
-    let device_methods = device_quorum_methods_at_policy_basis(state, active, &policy).await?;
-    let root_methods = if recovery_method(&policy, RecoveryProofKind::DidRoot).is_some() {
+    let roots = if recovery_method(&policy, RecoveryProofKind::DidRoot).is_some() {
         current_recovery_root_authority(state, &active.account_id, false)
             .await?
             .1
     } else {
         Vec::new()
     };
-    let derived_rules = materialize_recovery_authorization_rules(
+    let context = PublicationAuthorityContext::at_recovery_cut(
         &policy,
-        arkret_canonical::Timestamp::now(),
-        &root_methods,
-        &device_methods,
-    )?;
-
-    let authority_set_policy = AuthoritySetPolicy {
-        schema: SchemaId::AUTHORITY_SET_POLICY_V1.to_owned(),
-        authority_set_id: AuthoritySetId::RECOVERY_IDENTITY_REANCHOR_V1.to_owned(),
-        policy_kind: AuthoritySetPolicyKind::PrincipalControl,
-        scope_ref: arkret_wire::ScopeRef::Realm {
-            realm_id: realm_id.clone(),
-        },
-        source_commit_id: active.acceptance_basis.clone(),
-        authorization_rules: derived_rules,
-    };
-    let context = PublicationAuthorityContext {
-        authority_commit_id: active.acceptance_basis.clone(),
-        scope_ref: authority_set_policy.scope_ref.clone(),
-        authority_set_policy,
-        allowed_actions: vec![arkret_wire::event_kind_str::DEVICE_REANCHOR.to_owned()],
-    };
-    context.validate_shape().map_err(|error| {
-        AppError::conflict(format!(
-            "recovery publication authority context is invalid: {error}"
-        ))
-        .with_internal_reason("recovery_publication_authority_invalid")
-    })?;
-    Ok(context)
+        &active.acceptance_basis,
+        history.realm_id(),
+        at,
+        &roots,
+        &devices,
+    )
+    .map_err(|e| stored_recovery_type_error("publication authority", e))?;
+    Ok((
+        history.generation(),
+        history.confirmed_head().clone(),
+        context,
+    ))
 }
 
 /// Revalidate frozen authority against accepted expiry and explicit revocations.
@@ -821,9 +687,12 @@ pub(crate) async fn validate_frozen_session_policy(
         .map_err(|error| {
             recovery_proof_authority_error(format!("accepted policy invalid: {error}"))
         })?;
+    let inline = inline_transcript(record)?;
     let stored_proof;
     let proof = if let Some(submitted) = submitted_proof {
         Some(submitted)
+    } else if inline.is_some() {
+        None
     } else {
         stored_proof = record
             .proof_payload
@@ -854,6 +723,9 @@ pub(crate) async fn validate_frozen_session_policy(
             || policy
                 .expires_at
                 .is_some_and(|expires_at| now >= expires_at)
+            || inline
+                .as_ref()
+                .is_some_and(|value| !value.method_active(policy, now))
             || proof.is_some_and(|value| !selected_recovery_method_active(policy, value, now))
         {
             return Err(recovery_proof_authority_error(
@@ -901,7 +773,7 @@ pub(super) async fn load_owned_recovery_session(
     Ok(record)
 }
 
-fn recovery_grant_coordinates(
+pub(super) fn recovery_grant_coordinates(
     session: &SessionRecord,
 ) -> Result<(arkret_wire::SessionGrantRef, String, String), AppError> {
     let grant = session.session_grant.as_ref().ok_or_else(|| {
@@ -938,6 +810,102 @@ fn recovery_grant_coordinates(
     ))
 }
 
+fn inline_policy_mismatch() -> AppError {
+    AppError::conflict("inline recovery policy, method or context mismatch")
+        .with_rejection_code("recovery_policy_mismatch")
+}
+
+async fn verify_inline_recovery(
+    state: &AppState,
+    record: &RecoverySessionServiceState,
+    policy: &RecoveryPolicy,
+    proof: &InlineRecoveryProof,
+    possession: RecoveryDevicePossessionTranscript,
+) -> Result<Value, AppError> {
+    let transcript = proof.transcript(possession);
+    if !transcript.authorized_at_creation(policy, record.created_at)
+        || Some(proof.device_generation) != record.current_device_generation.checked_add(1)
+        || proof.publication_authority_context_digest != record.publication_authority_context_digest
+        || !arkret_wire::ProtocolTimeToleranceScenario::InlineRecovery.accepts_window(
+            proof.created_at,
+            proof.expires_at,
+            record.created_at,
+        )
+    {
+        return Err(inline_policy_mismatch());
+    }
+    let input = transcript
+        .signing_bytes()
+        .map_err(|_| inline_policy_mismatch())?;
+    if !record
+        .publication_authority_context
+        .authority_set_policy
+        .authorization_rules
+        .iter()
+        .any(|rule| {
+            rule.rule_id == recovery_kind_label(proof.kind)
+                && rule
+                    .issuers
+                    .iter()
+                    .any(|issuer| issuer.verification_method == proof.verification_method)
+        })
+    {
+        return Err(inline_policy_mismatch());
+    }
+    let method = proof.verification_method.as_str();
+    let key = match proof.kind {
+        RecoveryProofKind::DidRoot => {
+            let (document, roots) =
+                current_recovery_root_authority(state, &policy.account_id, true).await?;
+            if !roots.iter().any(|root| root.as_str() == method) {
+                return Err(inline_policy_mismatch());
+            }
+            let document = crate::jws_verify::decode_pinned_did_document(&document)
+                .map_err(recovery_signature_error)?;
+            arkret_identity::jws::resolve_ed25519_pubkey_from_document(&document, method)
+                .map_err(|_| inline_policy_mismatch())?
+        }
+        RecoveryProofKind::RecoveryUnlock => {
+            let entry =
+                resolve_recovery_key_entry(&record.policy_payload, method, record.created_at)?;
+            if entry.get("signature_algorithm").and_then(Value::as_str) != Some("Ed25519") {
+                return Err(inline_policy_mismatch());
+            }
+            decode_recovery_key_public_key(&entry)?
+        }
+        RecoveryProofKind::TrustedRecoveryService => {
+            crate::jws_verify::resolve_ed25519_pubkey_async(state, method)
+                .await
+                .map_err(|_| inline_policy_mismatch())?
+        }
+        RecoveryProofKind::DeviceQuorum => return Err(inline_policy_mismatch()),
+    };
+    let raw = arkret_canonical::base64url_decode(proof.signature.as_str())
+        .map_err(|_| inline_policy_mismatch())?;
+    let signature = Signature::from_slice(&raw).map_err(|_| inline_policy_mismatch())?;
+    key.verify_strict(&input, &signature)
+        .map_err(|_| inline_policy_mismatch())?;
+    let summary = transcript
+        .proof_summary()
+        .map_err(|_| inline_policy_mismatch())?;
+    Ok(json!({"inline_proof":proof,"possession":transcript.possession,"proof_summary":summary}))
+}
+
+fn original_creation(
+    record: &RecoverySessionServiceState,
+    res: &mut Response,
+) -> JsonResult<RecoverySessionState> {
+    let response = serde_json::from_value(
+        record
+            .create_response
+            .clone()
+            .ok_or_else(|| AppError::conflict("original recovery session response unavailable"))?,
+    )
+    .map_err(|e| stored_recovery_type_error("creation response", e))?;
+    res.status_code(StatusCode::CREATED);
+    json_ok(response)
+}
+
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
@@ -960,7 +928,20 @@ pub(super) async fn recovery_session_create(
         recovery_grant_coordinates(&session)?;
     let principal = session.actor.clone();
     let payload = body.into_inner();
-    verify_recovery_device_possession(&payload, &session_grant_ref, &session_grant_cnf_jkt)?;
+    let account_id = payload.account_id.clone();
+    if account_id.principal_id.as_str() != principal {
+        return Err(crate::app_error!(
+            CapabilityDenied,
+            "account_id.principal_id does not match the authenticated principal",
+        )
+        .with_reason_code("recovery_principal_isolation"));
+    }
+    if account_id.station_id.as_str() != state.service_id() {
+        return Err(
+            crate::app_error!(FailedPrecondition, "account_id does not bind this Station",)
+                .with_internal_reason("account_id_mismatch"),
+        );
+    }
     let create_intent_digest = Hash::new(arkret_canonical::canonical_sha256(&payload).map_err(
         |error| AppError::internal(format!("recovery create canonicalization failed: {error}")),
     )?)
@@ -978,18 +959,14 @@ pub(super) async fn recovery_session_create(
         .await
         .map_err(recovery_session_store_error)?
     {
-        if existing.session_grant_cnf_jkt != session_grant_cnf_jkt {
+        if existing.session_grant_cnf_jkt != session_grant_cnf_jkt
+            || existing.principal_id != account_id.principal_id
+            || existing.station_id != account_id.station_id
+        {
             return Err(AppError::conflict("recovery session holder differs"));
         }
         if existing.create_intent_digest == create_intent_digest.as_str() {
-            let existing = expire_if_elapsed(state, existing).await?;
-            if matches!(
-                existing.state,
-                SessionState::Pending | SessionState::Verified
-            ) {
-                validate_frozen_session_policy(state, &existing, None).await?;
-            }
-            return json_ok(typed_recovery_session_state(state, &existing).await?);
+            return original_creation(&existing, res);
         }
         return Err(AppError::conflict(
             "recovery request_id was already used with a different create intent",
@@ -1009,42 +986,8 @@ pub(super) async fn recovery_session_create(
         .with_wire_code("duplicate_conflict"));
     }
 
-    if let Some(proof) = &payload.recovery_proof {
-        let cut = arkret_canonical::Timestamp::now();
-        if !arkret_wire::ProtocolTimeToleranceScenario::InlineRecovery.accepts_window(
-            proof.created_at,
-            proof.expires_at,
-            cut,
-        ) || session
-            .session_grant
-            .as_ref()
-            .is_none_or(|grant| proof.expires_at > grant.expires_at)
-            || payload.expected_recovery_policy_ref.is_none()
-        {
-            return Err(recovery_proof_authority_error(
-                "invalid inline recovery window or policy binding".to_string(),
-            ));
-        }
-        // This handler only verifies the challenge-based transcript. Never
-        // silently downgrade an unverified inline proof to that other flow.
-        return Err(recovery_proof_authority_error(
-            "inline recovery signature verification is unavailable".to_string(),
-        ));
-    }
-    let account_id = payload.account_id;
-    if account_id.principal_id.as_str() != principal {
-        return Err(crate::app_error!(
-            CapabilityDenied,
-            "account_id.principal_id does not match the authenticated principal",
-        )
-        .with_reason_code("recovery_principal_isolation"));
-    }
-    if account_id.station_id.as_str() != state.service_id() {
-        return Err(
-            crate::app_error!(FailedPrecondition, "account_id does not bind this Station",)
-                .with_internal_reason("account_id_mismatch"),
-        );
-    }
+    let possession =
+        verify_recovery_device_possession(&payload, &session_grant_ref, &session_grant_cnf_jkt)?;
     let authority_record = state
         .principal_directory()
         .principal_resolution_by_account_id(&account_id)
@@ -1089,33 +1032,34 @@ pub(super) async fn recovery_session_create(
         ))
         .with_internal_reason("recovery_policy_trust_domain_mismatch"));
     }
-    if active
-        .raw_payload
-        .get("methods")
-        .and_then(Value::as_array)
-        .is_none_or(Vec::is_empty)
-    {
-        // An explicit-revocation policy (methods == []) cannot back a
-        // recovery session — there is no proof the requester_id could ever satisfy.
-        return Err(AppError::conflict(format!(
-            "active recovery policy `{}` permits no proof kinds (recovery disabled)",
-            active.policy_id
-        ))
-        .with_internal_reason("recovery_policy_revoked"));
-    }
-
+    let unavailable = || {
+        if payload.recovery_proof.is_some() {
+            inline_policy_mismatch()
+        } else {
+            AppError::conflict("no executable recovery authority")
+                .with_rejection_code("recovery_publication_authority_invalid")
+        }
+    };
     let active_policy: RecoveryPolicy = serde_json::from_value(active.raw_payload.clone())
         .map_err(|e| recovery_proof_authority_error(format!("accepted policy invalid: {e}")))?;
-    active_policy
-        .validate_shape()
-        .map_err(|e| recovery_proof_authority_error(e.to_string()))?;
-    let now = arkret_canonical::Timestamp::now();
-    if active_policy.not_before.is_some_and(|time| now < time)
+    if let Some(proof) = &payload.recovery_proof {
+        if active_policy.cooldown_ms.unwrap_or_default() != 0
+            || payload.expected_recovery_policy_ref.is_none()
+            || session
+                .session_grant
+                .as_ref()
+                .is_none_or(|grant| proof.expires_at > grant.expires_at)
+        {
+            return Err(inline_policy_mismatch());
+        }
+    }
+    active_policy.validate_shape().map_err(|_| unavailable())?;
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    if active_policy.methods.is_empty()
+        || active_policy.not_before.is_some_and(|time| now < time)
         || active_policy.expires_at.is_some_and(|time| now >= time)
     {
-        return Err(recovery_proof_authority_error(
-            "accepted recovery policy is outside its active interval",
-        ));
+        return Err(unavailable());
     }
     // Optional client CAS hint: if `expected_recovery_policy_ref` is present it
     // MUST match the policy the server is about to snapshot, else the client is
@@ -1131,45 +1075,14 @@ pub(super) async fn recovery_session_create(
         .with_rejection_code("recovery_policy_mismatch"));
     }
 
-    let device_generation =
-        crate::routing::identity::device_generation::current_device_generation(state, &principal)
-            .await
-            .map_err(recovery_store_error)?;
     let realm_id = authority_record.pcr_realm_id;
-    let (identity_model, current_device_generation, accepted_stream_head) =
-        if let Some(generation) = device_generation {
-            let accepted_stream_head =
-            crate::routing::identity::device_generation::accepted_device_generation_commit_head(
-                state, &principal, &realm_id,
-            )
-            .await
-            .map_err(recovery_store_error)?
-            .ok_or_else(|| {
-                AppError::conflict("recovery requires a non-empty accepted StreamCommit stream")
-                    .with_internal_reason("device_reanchor_frontier_mismatch")
-            })?;
-            (
-                RecoveryIdentityModel::PcrPolicy,
-                generation.current_ref,
-                accepted_stream_head,
-            )
-        } else {
-            return Err(
-                AppError::conflict("recovery requires an accepted device generation")
-                    .with_internal_reason("device_generation_missing"),
-            );
-        };
-
-    let publication_authority_context =
-        pcr_policy_recovery_publication_authority_context(state, &active, &realm_id).await?;
-    let publication_authority_context_digest = Hash::new(
-        arkret_canonical::canonical_sha256(&publication_authority_context).map_err(|error| {
-            AppError::internal(format!(
-                "recovery publication authority context digest failed: {error}"
-            ))
-        })?,
-    )
-    .map_err(|error| AppError::internal(format!("recovery authority digest: {error}")))?;
+    let identity_model = RecoveryIdentityModel::PcrPolicy;
+    let (current_device_generation, accepted_stream_head, context) =
+        recovery_snapshot(state, &active, now).await?;
+    let publication_authority_context = context.ok_or_else(unavailable)?;
+    let publication_authority_context_digest = publication_authority_context
+        .checked_recovery_digest(&active.acceptance_basis)
+        .map_err(|e| stored_recovery_type_error("publication digest", e))?;
     let current_authority = state
         .authority_commits()
         .current_authority(&realm_id)
@@ -1185,8 +1098,7 @@ pub(super) async fn recovery_session_create(
         authority_ref: current_authority.authority_ref,
         realm_stream_head: accepted_stream_head.clone(),
     };
-    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let record = RecoverySessionServiceState {
+    let mut record = RecoverySessionServiceState {
         request_id: payload.request_id.to_string(),
         create_intent_digest: create_intent_digest.to_string(),
         recovery_session_id: crate::ids::generate("recovery_session"),
@@ -1209,6 +1121,7 @@ pub(super) async fn recovery_session_create(
         challenge: generate_recovery_challenge(),
         state: SessionState::Pending,
         proof_payload: None,
+        create_response: None,
         proof_failures: Default::default(),
         transaction_id: None,
         created_at: now,
@@ -1218,12 +1131,31 @@ pub(super) async fn recovery_session_create(
             .min(active_policy.expires_at.unwrap_or(session.expires_at)),
     };
     require_recovery_window(&active_policy, now, record.expires_at)?;
+    if let Some(proof) = &payload.recovery_proof {
+        record.proof_payload =
+            Some(verify_inline_recovery(state, &record, &active_policy, proof, possession).await?);
+        record.state = SessionState::Verified;
+    }
     let response = typed_recovery_session_state(state, &record).await?;
-    if let Err(error) = state
-        .recovery_sessions()
-        .create_session(record.clone())
-        .await
-    {
+    record.create_response = Some(json!(response));
+    let inserted = if record.state == SessionState::Verified {
+        let manifest =
+            crate::routing::identity::key_backup::recovery_unlock_manifest(state, &account_id)
+                .await?;
+        state
+            .recovery_sessions()
+            .save_verified_with_unlock_manifest(record.clone(), manifest)
+            .await
+    } else {
+        state
+            .recovery_sessions()
+            .create_session(record.clone())
+            .await
+    };
+    if let Err(error) = inserted {
+        if error.conflict_code() == Some(coland_storage::ConflictCode::RecoveryPolicyMismatch) {
+            return Err(inline_policy_mismatch());
+        }
         if error.conflict_code() == Some(coland_storage::ConflictCode::RecoverySessionAlreadyExists)
         {
             if let Some(existing) = state
@@ -1235,7 +1167,7 @@ pub(super) async fn recovery_session_create(
                 if existing.session_grant_cnf_jkt == record.session_grant_cnf_jkt
                     && existing.create_intent_digest == record.create_intent_digest
                 {
-                    return json_ok(typed_recovery_session_state(state, &existing).await?);
+                    return original_creation(&existing, res);
                 }
                 return Err(AppError::conflict(
                     "recovery request_id was concurrently used with a different create intent",

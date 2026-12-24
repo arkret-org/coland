@@ -239,6 +239,43 @@ async fn retain_service_source(
             "Applet installation ID is empty".into(),
         ));
     }
+    if let Some(install_id) = installation_id {
+        // Both the initial batch and subsequent grants hold the installation
+        // serialization lock. Prior rows in the same transaction count too.
+        #[derive(diesel::QueryableByName)]
+        struct GrantRow {
+            #[diesel(sql_type=Jsonb)]
+            value: serde_json::Value,
+        }
+        let at = arkret_canonical::Timestamp::now();
+        let rows = sql_query(
+            "SELECT g.value FROM applet_grant_registration_sources s
+            JOIN capability_grant_current_states g USING(realm_id,grant_id)
+            WHERE s.realm_id=$1 AND s.applet_id=$2 AND s.service_id=$3 AND s.install_id=$4
+            AND g.status='active' FOR SHARE OF g",
+        )
+        .bind::<Text, _>(realm.as_str())
+        .bind::<Text, _>(applet.as_str())
+        .bind::<Text, _>(service.as_str())
+        .bind::<Text, _>(install_id)
+        .load::<GrantRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        let mut active = 0;
+        for row in rows {
+            let previous = serde_json::from_value(row.value).map_err(PersistenceError::database)?;
+            if coland_storage::capability_grant_expires_at(&previous)
+                .is_none_or(|expiry| expiry > at)
+            {
+                active += 1;
+                if active >= 64 {
+                    return Err(PersistenceError::Conflict(
+                        coland_storage::ConflictCode::LimitExceeded.to_string(),
+                    ));
+                }
+            }
+        }
+    }
     let count=sql_query("INSERT INTO applet_grant_registration_sources (realm_id,grant_id,applet_id,service_id,registration_event_ref,install_id) SELECT r.realm_id,$2,r.applet_id,r.service_id,c.commit_json->>'event_id',$6 FROM applet_registration_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.applet_id=$3 AND r.service_id=$4 AND r.value->>'registration_epoch'=$5")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(grant.id.as_str()).bind::<Text,_>(applet.as_str()).bind::<Text,_>(service.as_str()).bind::<Text,_>(epoch.as_str()).bind::<diesel::sql_types::Nullable<Text>,_>(installation_id)
         .execute(conn).await.map_err(PersistenceError::database)?;
@@ -293,10 +330,7 @@ async fn current_service_grant_installation(
         .get("globally_fenced_at")
         .is_some_and(|v| !v.is_null())
         || installation.get("revoked_at").is_some_and(|v| !v.is_null())
-        || !matches!(
-            installation["status"].as_str(),
-            Some("installed")
-        )
+        || !matches!(installation["status"].as_str(), Some("installed"))
         || installation
             .pointer("/package/registration_epoch")
             .and_then(serde_json::Value::as_str)

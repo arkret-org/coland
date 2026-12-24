@@ -202,6 +202,14 @@ pub(crate) async fn commit_space_create_current_states_in_connection(
     let values = space_create_current_values(event)?;
     let position = i64::try_from(commit.stream_position)
         .map_err(|_| reject("invalid Space stream position"))?;
+    crate::object_redaction_current_states::bound_paths(
+        conn,
+        &event_realm_id,
+        values.space_id.as_str(),
+        &values.space,
+        position,
+    )
+    .await?;
     if let Some(parent_id) = values.parent["parent_space_id"].as_str() {
         require_parent_in_connection(conn, event, position, parent_id).await?;
     }
@@ -455,6 +463,16 @@ pub(crate) async fn commit_space_update_in_connection(
     post["updated_at"] = json!(arkret_canonical::format_timestamp_canonical(
         event.created_at.max(commit.committed_at)
     ));
+    if post.get("schema_refs") != row.value.get("schema_refs") {
+        crate::object_redaction_current_states::bound_paths(
+            conn,
+            &event_realm_id,
+            payload.space_id.as_str(),
+            &post,
+            position,
+        )
+        .await?;
+    }
     let next: Space = serde_json::from_value(post.clone())
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     next.validate()
@@ -648,6 +666,14 @@ pub(crate) async fn commit_space_parent_in_connection(
     {
         return Err(reject("space_realm_mismatch"));
     }
+    crate::object_redaction_current_states::bound_paths(
+        conn,
+        &event_realm_id,
+        values.space_id.as_str(),
+        &values.space,
+        position,
+    )
+    .await?;
     if let Some(parent_id) = values.parent["parent_space_id"].as_str() {
         require_parent_in_connection(conn, event, position, parent_id).await?;
     }

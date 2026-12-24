@@ -378,6 +378,8 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             Some(
                 code @ (coland_storage::ConflictCode::RealmAuthorityRootMissing
                 | coland_storage::ConflictCode::RealmAuthorityControllerMismatch
+                | coland_storage::ConflictCode::BackupRevisionStale
+                | coland_storage::ConflictCode::SupersededSeriesLimitExceeded
                 | coland_storage::ConflictCode::PrimaryTrackRequired
                 | coland_storage::ConflictCode::WatchMustBeSelf),
             ) => {
@@ -390,7 +392,10 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                     None,
                 );
             }
-            Some(code @ coland_storage::ConflictCode::PatchAtomicConflict) => {
+            Some(
+                code @ (coland_storage::ConflictCode::PatchAtomicConflict
+                | coland_storage::ConflictCode::RedactionPreserveInvalidPath),
+            ) => {
                 return crate::error::render_error_with_reason_code(
                     res,
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -596,6 +601,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 | coland_storage::ConflictCode::StrandNotArchived
                 | coland_storage::ConflictCode::StrandAlreadyTerminal
                 | coland_storage::ConflictCode::SpaceNotActive
+                | coland_storage::ConflictCode::RedactionPreserveNotStrictSubset
                 | coland_storage::ConflictCode::SpaceNotArchived
                 | coland_storage::ConflictCode::SpaceAlreadyTerminal
                 | coland_storage::ConflictCode::SpaceHasLiveDependents
@@ -2341,6 +2347,18 @@ mod tests {
                 StatusCode::CONFLICT,
                 "failed_precondition",
                 Some("space_not_active"),
+            ),
+            (
+                ConflictCode::RedactionPreserveNotStrictSubset,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some("redaction_preserve_not_strict_subset"),
+            ),
+            (
+                ConflictCode::RedactionPreserveInvalidPath,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "schema_violation",
+                Some("redaction_preserve_invalid_path"),
             ),
             (
                 ConflictCode::SpaceNotArchived,

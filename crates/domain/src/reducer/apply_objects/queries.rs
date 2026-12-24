@@ -55,15 +55,7 @@ impl ProjectionState {
         &self,
         message: &MessageState,
     ) -> Option<&RedactionCellValue> {
-        self.redaction_cells
-            .get(&message.event_id)
-            .or_else(|| self.redaction_cells.get(&message.message_id))
-            .or_else(|| {
-                message
-                    .revision_of
-                    .as_deref()
-                    .and_then(|original_id| self.redaction_cells.get(original_id))
-            })
+        self.redaction_cells.get(&message.message_id)
     }
 }
 

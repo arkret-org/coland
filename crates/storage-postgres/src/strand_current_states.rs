@@ -319,6 +319,14 @@ async fn commit_strand_create_current_state_with_authority_in_connection(
     let stream_position = i64::try_from(commit.stream_position).map_err(|_| {
         PersistenceError::SchemaViolation("Strand stream position exceeds BIGINT".to_owned())
     })?;
+    crate::object_redaction_current_states::bound_paths(
+        conn,
+        &event_realm_id,
+        strand_id.as_str(),
+        &value,
+        stream_position,
+    )
+    .await?;
     let inserted = diesel::sql_query(
         "INSERT INTO strand_current_states \
          (realm_id,strand_id,current_commit_id,current_stream_position,value,updated_at) \
@@ -807,6 +815,18 @@ async fn store_patched_strand(
     position: i64,
     post: &Value,
 ) -> PersistenceResult<()> {
+    if post.get("schema_refs") != row.value.get("schema_refs") {
+        crate::object_redaction_current_states::bound_paths(
+            conn,
+            &event
+                .require_realm_id()
+                .map_err(PersistenceError::wire_validation)?,
+            payload.strand_id.as_str(),
+            post,
+            position,
+        )
+        .await?;
+    }
     let updated = diesel::sql_query(
         "UPDATE strand_current_states SET current_commit_id=$3,current_stream_position=$4,\
          value=$5,updated_at=$6 WHERE realm_id=$1 AND strand_id=$2 AND current_commit_id=$7",
@@ -1073,9 +1093,10 @@ fn validate_calendar_profile(
     strand: &arkret_models_collaboration::objects::strand::Strand,
 ) -> PersistenceResult<()> {
     if let Some(refs) = strand.schema_refs.as_ref() {
-        // v1 registers exactly one Strand profile. A second spelling cannot
-        // activate an unregistered namespace or the Strand container schema.
-        if refs.len() != 1 || refs[0] != arkret_wire::SchemaId::CALENDAR_EVENT_V1 {
+        if refs.is_empty()
+            || refs.iter().collect::<std::collections::BTreeSet<_>>().len() != refs.len()
+            || refs.iter().any(|id| id == "ak.schema.strand.v1")
+        {
             return Err(PersistenceError::SchemaViolation(
                 "Strand schema_refs contains an unregistered or duplicate profile".to_owned(),
             ));
@@ -1322,7 +1343,7 @@ mod encrypted_calendar_tests {
         malformed.encrypted_metadata.as_mut().unwrap().ciphertext = "invalid+".to_owned();
         assert!(validate_calendar_profile(&malformed).is_err());
         for refs in [
-            vec!["ak.schema.unregistered.v1".to_owned()],
+            vec!["ak.schema.strand.v1".to_owned()],
             vec!["ak.schema.calendar_event.v1".to_owned(); 2],
         ] {
             let mut invalid = strand.clone();

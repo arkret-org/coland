@@ -3365,6 +3365,7 @@ CREATE TABLE public.recovery_sessions (
     challenge text NOT NULL,
     state text DEFAULT 'pending'::text NOT NULL,
     proof_payload jsonb,
+    create_response jsonb,
     proof_failures jsonb DEFAULT '{}'::jsonb NOT NULL CHECK (jsonb_typeof(proof_failures) = 'object'),
     transaction_id uuid,
     expires_at timestamp with time zone NOT NULL,
@@ -3380,6 +3381,13 @@ CREATE TABLE public.recovery_sessions (
     CONSTRAINT recovery_sessions_session_grant_id_key UNIQUE (session_grant_issuer_id, session_grant_id),
     CONSTRAINT recovery_sessions_transaction_id_key UNIQUE (transaction_id)
 );
+
+-- A nonce is spent by the verified row itself, including after completion or expiry.
+CREATE UNIQUE INDEX recovery_sessions_inline_nonce_idx ON public.recovery_sessions (
+    principal_id, station_id,
+    (proof_payload #>> '{inline_proof,verification_method}'),
+    (proof_payload #>> '{inline_proof,client_nonce}')
+) WHERE proof_payload ? 'inline_proof';
 
 CREATE INDEX recovery_sessions_principal_idx ON public.recovery_sessions USING btree (principal_id);
 
@@ -3416,9 +3424,10 @@ CREATE TABLE public.superseded_secret_storage (
 
 CREATE TABLE public.secret_storage_erase_receipts (
     realm_id text NOT NULL,
+    series_id text NOT NULL,
     request_id text NOT NULL,
     request_digest text NOT NULL,
-    PRIMARY KEY (realm_id, request_id)
+    PRIMARY KEY (realm_id, series_id, request_id)
 );
 
 ALTER TABLE ONLY public.recovery_sessions
@@ -5114,8 +5123,15 @@ CREATE TABLE message_revision_current_states (
  message_id TEXT NOT NULL PRIMARY KEY,
  current_commit_id TEXT NOT NULL,
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position BETWEEN 0 AND 9007199254740991),
- value JSONB NOT NULL,
+ value JSONB,
+ redacted_message JSONB,
  updated_at TIMESTAMPTZ NOT NULL,
+ CHECK ((value IS NULL) = (redacted_message IS NOT NULL)),
+ CHECK (redacted_message IS NULL OR (
+    jsonb_typeof(redacted_message)='object'
+    AND redacted_message ?& ARRAY['id','schema','effective_scope','state','state_changed_at','redaction_event_id']
+    AND redacted_message->>'id'=message_id AND redacted_message->>'state'='redacted'
+    AND NOT redacted_message ?| ARRAY['content','encrypted_content','metadata','encrypted_metadata','edited_at'])),
  CHECK(jsonb_typeof(value)='object'),
  CHECK((realm_id IS NULL AND NOT (value ?| ARRAY['strand_id','track_name','message_id']))
     OR (realm_id IS NOT NULL AND value ? 'strand_id' AND value->>'track_name'='discussion' AND NOT value ? 'message_id')

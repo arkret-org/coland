@@ -319,8 +319,8 @@ pub(super) async fn erase_superseded_series(
     if live.lifecycle != PcrDeviceLifecycle::Active || live.authority.realm_id.as_str() != realm {
         return Err(rejected(ConflictCode::CapabilityDenied, "inactive device"));
     }
-    let receipt = sql_query("SELECT to_jsonb(request_digest) AS payload FROM secret_storage_erase_receipts WHERE realm_id=$1 AND request_id=$2")
-        .bind::<Text,_>(&realm).bind::<Text,_>(write.request.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?;
+    let receipt = sql_query("SELECT to_jsonb(request_digest) AS payload FROM secret_storage_erase_receipts WHERE realm_id=$1 AND request_id=$2 AND series_id=$3")
+        .bind::<Text,_>(&realm).bind::<Text,_>(write.request.as_str()).bind::<Text,_>(write.series.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?;
     if let Some(receipt) = receipt {
         if receipt.payload == write.digest {
             return Ok(());
@@ -367,8 +367,8 @@ pub(super) async fn erase_superseded_series(
     if count != rows.len() {
         return Err(rejected(ConflictCode::CasConflict, "series changed"));
     }
-    sql_query("INSERT INTO secret_storage_erase_receipts(realm_id, request_id, request_digest) VALUES ($1,$2,$3)")
-        .bind::<Text,_>(&realm).bind::<Text,_>(write.request.as_str()).bind::<Text,_>(&write.digest).execute(&mut *conn).await?;
+    sql_query("INSERT INTO secret_storage_erase_receipts(realm_id, request_id, request_digest, series_id) VALUES ($1,$2,$3,$4)")
+        .bind::<Text,_>(&realm).bind::<Text,_>(write.request.as_str()).bind::<Text,_>(&write.digest).bind::<Text,_>(write.series.as_str()).execute(&mut *conn).await?;
     sql_query("DELETE FROM secret_storage_rotation_needed n WHERE realm_id=$1 AND switch_commit_id IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM superseded_secret_storage s WHERE s.realm_id=n.realm_id AND s.erased_at IS NULL)")
         .bind::<Text,_>(&realm).execute(&mut *conn).await?;

@@ -323,7 +323,38 @@ pub(crate) async fn validate_recovery_unlock_policy(
         .and_then(|payload| payload.get("proof"))
         .filter(|proof| !proof.is_null())
         .cloned();
-    if session.get("state").and_then(Value::as_str) == Some("verified") && proof.is_none() {
+    let inline = session["proof_payload"]
+        .get("inline_proof")
+        .map(|value| {
+            serde_json::from_value::<arkret_models_crypto::InlineRecoveryProof>(value.clone())
+        })
+        .transpose()
+        .map_err(PersistenceError::database)?;
+    let inline = if let Some(inline) = inline {
+        let evidence = &session["proof_payload"];
+        let possession = serde_json::from_value(evidence["possession"].clone())
+            .map_err(PersistenceError::database)?;
+        let transcript = inline.transcript(possession);
+        if proof.is_some()
+            || transcript.possession.account_id != account
+            || serde_json::to_value(
+                transcript
+                    .proof_summary()
+                    .map_err(PersistenceError::database)?,
+            )
+            .map_err(PersistenceError::database)?
+                != evidence["proof_summary"]
+        {
+            return Err(rejected("inline recovery evidence mismatch").into());
+        }
+        Some(transcript)
+    } else {
+        None
+    };
+    if session.get("state").and_then(Value::as_str) == Some("verified")
+        && proof.is_none()
+        && inline.is_none()
+    {
         return Err(rejected("verified recovery session proof missing").into());
     }
     let proof = proof
@@ -332,6 +363,13 @@ pub(crate) async fn validate_recovery_unlock_policy(
         .map_err(PersistenceError::database)?;
     for policy in &updates {
         ensure_policy_payload_active(policy, now)?;
+        if let Some(inline) = &inline {
+            let current =
+                serde_json::from_value(policy.clone()).map_err(PersistenceError::database)?;
+            if !inline.method_active(&current, now) {
+                return Err(rejected("inline recovery method no longer active").into());
+            }
+        }
         if let Some(proof) = &proof {
             ensure_selected_recovery_method_active(policy, proof, now)?;
         }

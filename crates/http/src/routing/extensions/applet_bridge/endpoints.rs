@@ -22,9 +22,7 @@ use super::install::{
     registration_epoch_evidence_from_event, require_realm_admin, validate_applet_package,
     validate_formal_install_events, validate_preview_package,
 };
-use super::record::{
-    applet_id_param, applet_record, encode_applet_record, ensure_not_revoked, idempotency_key,
-};
+use super::record::{applet_id_param, applet_record, encode_applet_record, idempotency_key};
 use super::signature::{VerifiedAppletServiceSignature, require_inbound_transaction_signature};
 use super::transaction::process_verified_transaction;
 use super::types::{AppletRecord, COLAND_EDGE_APPLET_ID};
@@ -506,6 +504,9 @@ async fn revoke_install_inner(
         ));
     }
     let revoke = body.into_inner();
+    revoke
+        .validate_shape()
+        .map_err(|error| AppError::schema_violation(error.to_string()))?;
     let request_value = serde_json::to_value(&revoke)
         .map_err(|error| AppError::param_invalid(format!("revoke request invalid: {error}")))?;
     let request_digest = arkret_canonical::canonical_sha256(&request_value)
@@ -661,9 +662,6 @@ async fn build_revoke_plan(
     record: &AppletRecord,
     preview: &AppletRevokePreviewRequestBody,
 ) -> Result<AppletRevokePreviewResponseBody, AppError> {
-    if preview.revoke_mode != arkret_wire::AppletRevokeMode::RevokeWidgetOnly {
-        ensure_not_revoked(record)?;
-    }
     let inventory = state
         .authority_commits()
         .applet_revoke_inventory(
@@ -693,8 +691,8 @@ async fn build_revoke_plan(
     capability_revocations
         .sort_by(|left, right| left.grant_id.as_str().cmp(right.grant_id.as_str()));
     membership_removals.sort_by(|left, right| left.member_id.cmp(&right.member_id));
-    if capability_revocations.len() > 256
-        || membership_removals.len() > 256
+    if capability_revocations.len() > 64
+        || membership_removals.len() > 64
         || widget_token_refs.len() > 256
     {
         return Err(
@@ -702,7 +700,15 @@ async fn build_revoke_plan(
                 .with_wire_code("failed_precondition"),
         );
     }
+    let registration = &record.install_response.registration_event_ref;
     let plan = AppletRevokePlan {
+        registration_event_id: registration.clone(),
+        planned_fence_refs: AppletRevokePlan::fences(
+            registration,
+            preview.revoke_mode,
+            record.status == "revoked",
+            record.widget_fenced,
+        ),
         applet_id: record.applet_id.clone(),
         service_id: record.package.service_id.clone(),
         effective_scope: preview.effective_scope.clone(),
@@ -1259,6 +1265,8 @@ mod revoke_atomic_tests {
             "revoke_mode": "revoke_runtime_only",
             "capability_revocations": [],
             "membership_removals": [{"event_kind": "ak.member.state", "member_actor_id": member, "membership": "leave", "reason_code": "requested_by_admin"}],
+            "registration_event_id": "ak:event:AcQajqaKFvyDoMpqpSlBvMh0d4gheZsVPhbHaTlqXtkV",
+            "planned_fence_refs": ["ak:applet_fence:ak:event:AcQajqaKFvyDoMpqpSlBvMh0d4gheZsVPhbHaTlqXtkV:runtime"],
             "widget_token_refs": []
         })).unwrap();
         let mut request = AppletRevokeRequestBody {
@@ -1333,6 +1341,8 @@ mod revoke_atomic_tests {
                 "reason_code": "requested_by_admin"
             }],
             "membership_removals": [],
+            "registration_event_id": "ak:event:AcQajqaKFvyDoMpqpSlBvMh0d4gheZsVPhbHaTlqXtkV",
+            "planned_fence_refs": ["ak:applet_fence:ak:event:AcQajqaKFvyDoMpqpSlBvMh0d4gheZsVPhbHaTlqXtkV:runtime"],
             "widget_token_refs": []
         }))
         .unwrap();

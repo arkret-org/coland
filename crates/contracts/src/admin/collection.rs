@@ -132,8 +132,12 @@ pub struct AdminSpaceView {
     pub kind: String,
     pub member_count: usize,
     pub health: SpaceHealth,
-    #[serde(with = "arkret_canonical::serde_helpers::canonical_timestamp")]
-    pub created_at: Timestamp,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "arkret_canonical::serde_helpers::optional_canonical_timestamp"
+    )]
+    pub created_at: Option<Timestamp>,
     pub parent_space_id: Option<String>,
 }
 

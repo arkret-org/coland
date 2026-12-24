@@ -164,7 +164,7 @@ fn validate_candidate_with_operation_digest<'a>(
             "approval history does not bind this accepting cut",
         ));
     }
-    let operation = arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1;
+    let operation = prepared.carrier;
     for method in &prepared.methods {
         let signature = &method.signature;
         let crypt_code = if matches!(

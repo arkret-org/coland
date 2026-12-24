@@ -240,9 +240,7 @@ pub(crate) async fn revoke_inventory(
     .await?;
     if record["install_response"]["registration_event_id"] != json!(selector.registration_event_ref)
         || record["package"]["registration_epoch"] != json!(selector.registration_epoch)
-        || (record["status"] != "installed"
-            && !(mode == arkret_wire::AppletRevokeMode::RevokeWidgetOnly
-                && record["status"] == "revoked"))
+        || !matches!(record["status"].as_str(), Some("installed" | "revoked"))
     {
         return Err(invalid("Applet installation changed"));
     }
@@ -251,18 +249,15 @@ pub(crate) async fn revoke_inventory(
         members: Vec::new(),
         widget_tokens: Vec::new(),
     };
+    let at = arkret_canonical::Timestamp::now();
     if mode != arkret_wire::AppletRevokeMode::RevokeRuntimeOnly {
-        result.widget_tokens = crate::applet_widget_tokens::inventory(
-            conn,
-            selector,
-            arkret_canonical::Timestamp::now(),
-        )
-        .await?
-        .into_iter()
-        .map(|token| token.token_ref)
-        .collect();
+        result.widget_tokens = crate::applet_widget_tokens::inventory(conn, selector, at)
+            .await?
+            .into_iter()
+            .map(|token| token.token_ref)
+            .collect();
     }
-    if mode == arkret_wire::AppletRevokeMode::RevokeWidgetOnly {
+    if mode == arkret_wire::AppletRevokeMode::RevokeWidgetOnly || record["status"] == "revoked" {
         return Ok(result);
     }
     #[derive(diesel::QueryableByName)]
@@ -280,20 +275,27 @@ pub(crate) async fn revoke_inventory(
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(applet.as_str()).bind::<Text,_>(service.as_str())
         .bind::<Text,_>(record["install_id"].as_str().ok_or_else(||invalid("missing installation ID"))?)
         .load::<Source>(&mut *conn).await?;
+    let grants = crate::managed_message_actor::load_current_grants(conn, realm, true).await?;
     let mut parents = std::collections::BTreeSet::new();
     for row in sources {
         let id = row
             .grant_id
             .parse::<arkret_wire::GrantId>()
             .map_err(invalid)?;
-        if row.status == "active" {
+        if row.status == "active"
+            && coland_storage::capability_grant_expires_at(
+                grants
+                    .get(&id)
+                    .ok_or_else(|| invalid("active Applet grant missing"))?,
+            )
+            .is_none_or(|expires| expires > at)
+        {
             result
                 .revisions
                 .push((id.clone(), row.current_commit_id.parse().map_err(invalid)?));
         }
         parents.insert(id);
     }
-    let grants = crate::managed_message_actor::load_current_grants(conn, realm, true).await?;
     for pair in joined_memberships(conn, realm, applet, service).await? {
         if pair.event.applet_id.as_ref() != Some(applet)
             || pair.event.scope_ref != selector.effective_scope

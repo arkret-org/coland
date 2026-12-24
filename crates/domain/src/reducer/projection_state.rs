@@ -85,6 +85,11 @@ pub struct ProjectionState {
     /// Redacted event IDs (tombstones). This stays as a flat
     /// fast-lookup index over the parallel [`Self::redaction_cells`] map.
     pub redactions: BTreeSet<String>,
+    /// Verified, immutable schema definitions keyed by Realm and schema id.
+    pub schema_definitions: BTreeMap<String, Value>,
+    pub space_schema_refs: BTreeMap<String, Vec<String>>,
+    /// A confirmed snapshot may lack the original Event and its actor.
+    pub snapshot_preserves: BTreeMap<String, Vec<String>>,
     /// Parallel `redaction` cells keyed by the target
     /// event_id (subject). Each value is a [`RedactionCellValue`] holding
     /// the accepted redaction fact. The original message entry in [`Self::messages`] is
@@ -215,6 +220,9 @@ impl ProjectionState {
     }
 
     pub(crate) fn projected_ref_exists(&self, target_ref: &str) -> bool {
+        if target_ref.starts_with("schema:") {
+            return self.schema_definitions.contains_key(target_ref);
+        }
         if target_ref.starts_with("ak:space:") {
             return self.space_containers.contains_key(target_ref);
         }
@@ -355,8 +363,8 @@ impl ProjectionState {
                 state: "active".to_owned(),
                 source_event_id: None,
                 source_event_digest: None,
-                created_at: now,
-                updated_at: now,
+                created_at: Some(now),
+                updated_at: Some(now),
             });
         relation.realm_id = realm_id.to_owned();
         relation.relation_kind = "contains".to_owned();
@@ -372,7 +380,7 @@ impl ProjectionState {
             Value::String(list_space_id.to_owned()),
         );
         relation.state = "active".to_owned();
-        relation.updated_at = now;
+        relation.updated_at = Some(now);
     }
 
     /// Apply a single operation and return the effect.
@@ -402,7 +410,14 @@ impl ProjectionState {
                 reason: arkret_wire::ErrorCode::FAILED_PRECONDITION.to_owned(),
             };
         }
-        match APPLY_REGISTRY.get(&kind) {
+        let refs = match self.check_bound_schemas(&kind, operation) {
+            Ok(refs) => refs,
+            Err(target_ref) if target_ref.starts_with("schema:") => {
+                return self.queue_pending_replay(target_ref, operation, "dependency_missing");
+            }
+            Err(reason) => return ProjectionEffect::Rejected { reason },
+        };
+        let effect = match APPLY_REGISTRY.get(&kind) {
             Some(dispatch) => dispatch(self, operation, hlc),
             None => ProjectionEffect::Rejected {
                 reason: if kind.is_reducer_input() {
@@ -412,7 +427,18 @@ impl ProjectionState {
                 }
                 .to_owned(),
             },
+        };
+        if let (
+            Some(refs),
+            ProjectionEffect::SpaceContainerLifecycle {
+                container_space_id, ..
+            },
+        ) = (refs, &effect)
+        {
+            self.space_schema_refs
+                .insert(container_space_id.clone(), refs);
         }
+        effect
     }
 
     /// Apply the manifest's non-reducer service cache adapter. A private
@@ -452,30 +478,119 @@ impl ProjectionState {
     }
     // ── Strand projection state machine ──
 
-    /// Read-only preflight for `ak.redaction` events that
-    /// target a Strand via `object_ref`. Per spec common-fields.md
-    /// §5.1, redaction is legal only from `active` or `archived` source;
-    /// terminal source MUST `failed_precondition` with
-    /// `<kind>_already_terminal`. Unknown object tolerated (causal /
-    /// backfill window). Space containers are excluded — spec routes their
-    /// removal through `ak.space.tombstone` only.
+    fn bound_paths(
+        &self,
+        realm: &str,
+        target: &str,
+        refs: &[String],
+    ) -> Result<Vec<String>, String> {
+        let mut docs = Vec::new();
+        for id in refs {
+            if id == arkret_wire::SchemaId::CALENDAR_EVENT_V1 && target.starts_with("ak:strand:") {
+                continue;
+            }
+            let key = format!("schema:{realm}/{id}");
+            docs.push(self.schema_definitions.get(&key).ok_or(key)?.clone());
+        }
+        arkret_schema::redaction_allowed_paths(target, &docs)
+            .map_err(|_| "schema_violation".to_owned())
+    }
+
+    fn check_bound_schemas(
+        &self,
+        kind: &arkret_wire::EventKind,
+        op: &Operation,
+    ) -> Result<Option<Vec<String>>, String> {
+        use arkret_wire::EventKind;
+        let (field, target) = match kind {
+            EventKind::StrandCreate => ("object", event_derived_object_id(op, "ak:strand:")),
+            EventKind::SpaceCreate => ("object", event_derived_object_id(op, "ak:space:")),
+            EventKind::StrandUpdate => (
+                "patch",
+                strand_id_from_payload(&op.payload).map(str::to_owned),
+            ),
+            EventKind::SpaceUpdate => ("patch", space_container_id_from_payload(&op.payload)),
+            _ => return Ok(None),
+        };
+        let Some(entry) = op.payload[field].get("schema_refs") else {
+            return Ok(None);
+        };
+        if entry["$op"] == "unset" {
+            return Ok(Some(Vec::new()));
+        }
+        let refs: Vec<String> = serde_json::from_value(entry.get("value").unwrap_or(entry).clone())
+            .map_err(|_| "schema_violation")?;
+        if refs.iter().collect::<BTreeSet<_>>().len() != refs.len() {
+            return Err("schema_violation".into());
+        }
+        let realm = op.require_realm_id().map_err(|_| "realm_scope_required")?;
+        self.bound_paths(realm.as_str(), &target.ok_or("schema_violation")?, &refs)?;
+        Ok(Some(refs))
+    }
+
+    /// Check the submitted list itself. Intersecting it first would hide
+    /// attempts to reintroduce a path removed by a previous assertion.
     pub fn check_redaction_target_transition(
         &self,
         operation: &Operation,
     ) -> Result<(), &'static str> {
-        if crate::kinds::canonical_kind_for_operation(operation)
-            != Some(arkret_wire::EventKind::Redaction)
-        {
-            return Ok(());
-        }
-        let Some(object_ref) = redaction_object_ref(operation) else {
-            return Ok(());
+        use arkret_wire::EventKind;
+        let target = match crate::kinds::canonical_kind_for_operation(operation) {
+            Some(EventKind::Redaction) => redaction_object_ref(operation),
+            Some(EventKind::MessageRedact) => message_redaction_target_ref(&operation.payload),
+            _ => return Ok(()),
         };
-        if let Some(strand) = self.strands.get(&object_ref) {
-            if strand.state.is_terminal() {
+        let Some(target) = target else { return Ok(()) };
+        let prior = self
+            .redaction_cells
+            .get(&target)
+            .map(|c| &c.preserve)
+            .or_else(|| self.snapshot_preserves.get(&target));
+        let allowed = if let Some(strand) = self.strands.get(&target) {
+            if strand.state.is_terminal() && prior.is_none() {
                 return Err("strand_already_terminal");
             }
-            return Ok(());
+            self.bound_paths(&strand.realm_id, &target, &strand.schema_refs)
+        } else if let Some(space) = self.space_containers.get(&target) {
+            if space.state == SpaceContainerLifecycleState::Tombstoned && prior.is_none() {
+                return Err("space_already_terminal");
+            }
+            self.bound_paths(
+                &space.realm_id,
+                &target,
+                self.space_schema_refs
+                    .get(&target)
+                    .map_or(&[], Vec::as_slice),
+            )
+        } else {
+            if target.starts_with("ak:strand:") || target.starts_with("ak:space:") {
+                return Ok(());
+            }
+            self.bound_paths("", &target, &[])
+        }
+        .map_err(|reason| {
+            if reason.starts_with("schema:") {
+                "dependency_missing"
+            } else {
+                "schema_violation"
+            }
+        })?;
+        let preserve = operation
+            .payload
+            .get("preserve")
+            .map(|v| serde_json::from_value::<Vec<String>>(v.clone()))
+            .transpose()
+            .map_err(|_| "redaction_preserve_invalid_path")?
+            .unwrap_or_default();
+        if preserve.windows(2).any(|w| w[0] >= w[1])
+            || preserve.iter().any(|p| !allowed.contains(p))
+        {
+            return Err("redaction_preserve_invalid_path");
+        }
+        if let Some(cell) = prior
+            && (preserve.len() >= cell.len() || preserve.iter().any(|p| !cell.contains(p)))
+        {
+            return Err("redaction_preserve_not_strict_subset");
         }
         Ok(())
     }

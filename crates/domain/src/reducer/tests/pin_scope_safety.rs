@@ -161,21 +161,23 @@ fn pin_rejects_quarantined_message_target() {
     let mut state = ProjectionState::new();
     let hlc = ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
     seed_scoped_message(&mut state, &hlc);
-    // The decision is deliberately filed under a facet subject that is NOT the
-    // message: an active decision must be found by the `target_ref` it carries,
-    // not by the coordinate it happens to be stored at.
-    state.set_facet(
+    // Project a real moderation decision against the Message subject.
+    // The pin addresses the same object through the create Event id.
+    let decision = make_operation(
+        arkret_wire::EventKind::ModerationDecision,
         REALM_ID,
-        FacetRef::new(facet::MODERATION_STATE, "decision-pin-quarantine"),
-        serde_json::json!([{
-            "tag": "decision-pin-quarantine",
-            "value": {
-                "decision_id": "decision-pin-quarantine",
-                "target_ref": MESSAGE_EVENT_ID,
-                "decision": "quarantine",
-                "realm_id": REALM_ID
-            }
-        }]),
+        serde_json::json!({
+            "issuer_id":"ak:did_core:web:mod.example",
+            "target_ref":MESSAGE_EVENT_ID.replace("ak:event:","ak:message:"),
+            "decision":"quarantine",
+            "action":"quarantine_message",
+            "request_canonical_digest":format!("sha256:{}","a".repeat(64)),
+        }),
+    );
+    let effect = state.apply(&decision, &hlc);
+    assert!(
+        matches!(effect, ProjectionEffect::ModerationDecisionProjected { .. }),
+        "{effect:?}"
     );
 
     let operation = pin_add(serde_json::json!({"kind": "realm", "id": REALM_ID}));

@@ -159,13 +159,17 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
         .map_err(corrupt)?
         .unwrap_or_default();
     let next = state
-        .apply(&event.event_id, &assertion, commit.committed_at)
+        .apply_at_commit(
+            &event.event_id,
+            &assertion,
+            commit.committed_at,
+            &arkret_wire::CurrentRevision {
+                commit_id: commit.commit_id.clone(),
+                stream_position: commit.stream_position,
+            },
+        )
         .map_err(|e| conflict(e.to_string()))?;
     let value = serde_json::to_value(next).map_err(corrupt)?;
-    let row = json!({"selector":{"kind":"moderation_state","target_ref":target_ref},"revision":{"stream_position":commit.stream_position,"commit_id":commit.commit_id},"value":value});
-    if serde_json::to_vec(&row).map_err(corrupt)?.len() > 1_048_576 {
-        return Err(conflict("state_entry_limit_exceeded"));
-    }
     // Every referenced review is for this one exact scope, target and
     // candidate. Each required action uses the same locked authority cut.
     let mut approved = Vec::new();

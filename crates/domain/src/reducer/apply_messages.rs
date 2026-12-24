@@ -1,6 +1,7 @@
 use arkret_models_collaboration::events_payloads::{
     PollBlock, PollContentBlock, PollResponseBlock,
 };
+use arkret_models_collaboration::objects::profiles::StrandTrack;
 
 use super::*;
 
@@ -118,8 +119,8 @@ impl ProjectionState {
                     state: "active".to_owned(),
                     source_event_id: Some(event_id.clone()),
                     source_event_digest: None,
-                    created_at: now,
-                    updated_at: now,
+                    created_at: Some(now),
+                    updated_at: Some(now),
                 },
             );
         }
@@ -322,9 +323,7 @@ impl ProjectionState {
         {
             return reject();
         }
-        if self.redaction_cells.contains_key(target)
-            || self.redaction_cells.contains_key(&original_id)
-        {
+        if self.redaction_cells.contains_key(target) {
             return reject();
         }
         let revision = MessageState {
@@ -436,7 +435,8 @@ impl ProjectionState {
             == Some(arkret_wire::EventKind::MessageRedact);
         let resolved_message = target_ref
             .as_deref()
-            .and_then(|target| self.message_by_target_ref(target))
+            .filter(|_| message_redaction)
+            .and_then(|id| self.message_by_target_ref(id))
             .cloned();
         if message_redaction && resolved_message.is_none() {
             return self.queue_pending_replay(
@@ -445,77 +445,144 @@ impl ProjectionState {
                 "message_redaction_target_unknown",
             );
         }
-        let target = if message_redaction {
-            resolved_message
-                .as_ref()
-                .map(|message| message.message_id.clone())
+        let target = if let Some(message) = &resolved_message {
+            message.message_id.clone()
         } else {
-            target_ref.clone()
-        }
-        .unwrap_or_default();
-        if !target.is_empty() {
-            let cell = RedactionCellValue {
-                redacted_at: operation.created_at,
-                by: by.clone(),
-                reason: reason.clone(),
-                redaction_event_id: Some(redaction_event_id),
+            redaction_object_ref(operation).unwrap_or_default()
+        };
+        if target.is_empty() {
+            return ProjectionEffect::Rejected {
+                reason: "schema_violation".into(),
             };
-            self.redaction_cells.insert(target.clone(), cell);
-            if message_redaction {
-                for message in self
-                    .messages
-                    .values_mut()
-                    .filter(|message| message.message_id == target)
-                {
-                    message.redacted_at = Some(operation.created_at);
-                    self.redactions.insert(message.event_id.clone());
-                }
-            } else {
-                self.redactions.insert(target.clone());
-            }
         }
-
-        // Strand object-level redaction. If the payload's
-        // `target_ref` names a typed-id, push the projection to the Redacted terminal
-        // state. State-machine guard against terminal source is policed
-        // by `check_redaction_target_transition` preflight; by the time
-        // the reducer runs here, the source state is known-permissible.
-        let updated_by = Some(by);
-        if let Some(object_ref) = redaction_object_ref(operation) {
-            if let Some(strand) = self.strands.get_mut(&object_ref) {
-                if let Some(realm) = self.realm_states.get_mut(&strand.realm_id)
-                    && realm.default_strand_id.as_deref() == Some(object_ref.as_str())
-                {
-                    realm.default_strand_id = None;
-                    realm.updated_at = operation.created_at;
-                }
-                strand.state = ObjectLifecycleState::Redacted;
-                strand.state_changed_at = Some(operation.created_at);
-                // common-fields.md 5.2: every registered content slot MUST be
-                // cleared in the same transition that writes state=redacted, so
-                // the post-state satisfies strand.schema.json's redacted branch
-                // without replaying the event stream. For a Strand that is the
-                // top-level Description pair *and* the Synthesis track's pair.
-                strand.content = None;
-                strand.encrypted_content = None;
-                if let Some(synthesis) = strand.tracks.get_mut("synthesis") {
-                    synthesis.content = None;
-                    synthesis.encrypted_content = None;
-                }
-                strand.updated_by.clone_from(&updated_by);
-                strand.updated_at = Some(operation.created_at);
-                return ProjectionEffect::StrandLifecycle {
-                    strand_id: object_ref,
-                    new_state: ObjectLifecycleState::Redacted,
+        if ["ak:strand:", "ak:space:", "ak:relation:"]
+            .iter()
+            .any(|prefix| target.starts_with(prefix))
+            && !self.projected_ref_exists(&target)
+        {
+            return self.queue_pending_replay(target, operation, "redaction_object_unknown");
+        }
+        if let Err(reason) = self.check_redaction_target_transition(operation) {
+            return ProjectionEffect::Rejected {
+                reason: reason.into(),
+            };
+        }
+        let preserve: Vec<String> = operation.payload["preserve"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let at = operation
+            .context
+            .committed_at
+            .unwrap_or(operation.created_at);
+        let cell = self
+            .redaction_cells
+            .entry(target.clone())
+            .or_insert_with(|| RedactionCellValue {
+                preserve: Vec::new(),
+                redacted_at: at,
+                by,
+                reason,
+                redaction_event_id: Some(redaction_event_id),
+            });
+        cell.preserve = preserve;
+        let keep = |path: &str| cell.preserve.iter().any(|p| p == path);
+        if message_redaction {
+            for message in self
+                .messages
+                .values_mut()
+                .filter(|m| m.message_id == target)
+            {
+                message.redacted_at.get_or_insert(cell.redacted_at);
+                self.redactions.insert(message.event_id.clone());
+            }
+        } else {
+            self.redactions.insert(target.clone());
+        }
+        if let Some(strand) = self.strands.get_mut(&target) {
+            if let Some(realm) = self.realm_states.get_mut(&strand.realm_id)
+                && realm.default_strand_id.as_deref() == Some(target.as_str())
+            {
+                realm.default_strand_id = None;
+                realm.updated_at = at;
+            }
+            strand.state = ObjectLifecycleState::Redacted;
+            if !self.snapshot_preserves.contains_key(&target) {
+                strand.state_changed_at = Some(cell.redacted_at);
+            }
+            if !keep("created_at") {
+                strand.created_at = None;
+            }
+            strand.content = None;
+            strand.encrypted_content = None;
+            strand.title.clear();
+            strand.summary = None;
+            strand.schedule_revision_source = None;
+            strand
+                .tracks
+                .retain(|k, _| matches!(k.as_str(), "discussion" | "synthesis"));
+            for track in strand.tracks.values_mut() {
+                *track = StrandTrack {
+                    is_primary: track.is_primary,
+                    ..Default::default()
                 };
             }
-            if object_ref.starts_with("ak:strand:") {
-                return self.queue_pending_replay(
-                    object_ref,
-                    operation,
-                    "redaction_object_unknown",
-                );
+            strand
+                .fields
+                .retain(|name, _| keep(&format!("metadata.fields.{name}")));
+            if !keep("created_by") {
+                strand.created_by.clear()
             }
+            if !keep("updated_by") {
+                strand.updated_by = None
+            }
+            if !keep("updated_at") {
+                strand.updated_at = None
+            }
+            return ProjectionEffect::StrandLifecycle {
+                strand_id: target,
+                new_state: ObjectLifecycleState::Redacted,
+            };
+        }
+        if let Some(space) = self.space_containers.get_mut(&target) {
+            space.state = SpaceContainerLifecycleState::Tombstoned;
+            if !self.snapshot_preserves.contains_key(&target) {
+                space.state_changed_at = Some(cell.redacted_at);
+            }
+            if !keep("created_at") {
+                space.created_at = None;
+            }
+            space.title.clear();
+            space
+                .fields
+                .retain(|name, _| keep(&format!("fields.{name}")));
+            if !keep("created_by") {
+                space.created_by.clear()
+            }
+            if !keep("updated_by") {
+                space.updated_by = None
+            }
+            if !keep("updated_at") {
+                space.updated_at = None
+            }
+            return ProjectionEffect::SpaceContainerLifecycle {
+                container_space_id: target,
+                new_state: SpaceContainerLifecycleState::Tombstoned,
+            };
+        }
+        if let Some(relation) = self.relations.get_mut(&target) {
+            relation.state = "tombstoned".into();
+            relation.fields.clear();
+            if !keep("created_at") {
+                relation.created_at = None
+            }
+            if !keep("updated_at") {
+                relation.updated_at = None
+            }
+            return ProjectionEffect::RelationUpdated(relation.clone());
         }
 
         ProjectionEffect::MessageRedacted {

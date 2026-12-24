@@ -351,7 +351,7 @@ fn window_entry(
     windows.sort_by_key(|entry| {
         arkret_canonical::canonical_json_bytes(&entry.stream_ref).unwrap_or_default()
     });
-    RealmSyncEntry {
+    let mut detail = RealmSyncEntry {
         baseline: baseline_revision.map(|cut_revision| {
             arkret_models_collaboration::sync_frames::account_subscribe::RealmDetailBaseline {
                 snapshot_cursor: format!("ak:cursor:{}", uuid::Uuid::now_v7().as_simple()),
@@ -375,7 +375,15 @@ fn window_entry(
         }),
         committed_events: Some(window.committed_events),
         ..RealmSyncEntry::default()
+    };
+    if whole_coverage && !window.streams_limited {
+        detail.member_roster = coland_storage::disclosed_member_roster(&detail);
+        if detail.member_roster.is_some() && !arkret_canonical::canonical_json_bytes(&detail)
+            .is_ok_and(|bytes| bytes.len() <= ACCOUNT_SYNC_MAX_FRAME_BYTES - DETAIL_ENVELOPE_RESERVATION) {
+            detail.member_roster = None;
+        }
     }
+    detail
 }
 
 /// Order the requested Realms so the scan resumes after the Realm the

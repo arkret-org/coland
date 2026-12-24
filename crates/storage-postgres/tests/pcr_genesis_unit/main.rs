@@ -1568,7 +1568,7 @@ async fn key_backup_active_series_pointer_unit_commits_only_at_the_active_device
         .unwrap();
     assert_eq!(reread.authority_commit_id, second_commit.commit_id);
     assert!(
-        matches!(&reread.secret_storage, BackupActiveSeriesPointer::Active { active_series_id, series_pointer_revision: 2, .. } if *active_series_id == next_series)
+        matches!(&reread.secret_storage, BackupActiveSeriesPointer::Active { active_series_id, series_pointer_revision: 2, retained_superseded_series_ids, superseded_retention_revision: 1, .. } if *active_series_id == next_series && retained_superseded_series_ids == std::slice::from_ref(&series))
     );
     assert!(
         PgDeviceRevocationStore { pool: pool.clone() }

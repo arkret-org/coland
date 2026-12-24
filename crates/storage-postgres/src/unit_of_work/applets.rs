@@ -282,8 +282,19 @@ pub(super) async fn prepare_revoke(
         .await?
         .ok_or_else(stale)?;
     if unit.expected["target_station_id"] != serde_json::json!(authority.service_id)
-        || (unit.expected["status"] != "installed"
-            && !(plan.revoke_mode == RevokeWidgetOnly && unit.expected["status"] == "revoked"))
+        || !matches!(
+            unit.expected["status"].as_str(),
+            Some("installed" | "revoked")
+        )
+        || unit.expected["install_response"]["registration_event_id"]
+            != serde_json::json!(plan.registration_event_id)
+        || plan.planned_fence_refs
+            != arkret_models_applet::AppletRevokePlan::fences(
+                &plan.registration_event_id,
+                plan.revoke_mode,
+                unit.expected["status"] == "revoked",
+                unit.expected["widget_fenced"] == true,
+            )
         || unit.head.stream_ref
             != (arkret_wire::StreamRef::Realm {
                 realm_id: realm.clone(),
@@ -398,12 +409,16 @@ pub(super) async fn finish_revoke(
     let plan = &unit.plan;
     let mut record = unit.expected.clone();
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    if plan.revoke_mode != RevokeWidgetOnly {
+    if plan.revoke_mode != RevokeWidgetOnly && unit.expected["status"] != "revoked" {
         record["status"] = serde_json::json!("revoked");
         record["revoked_at"] = serde_json::json!(now);
     }
     if plan.revoke_mode != RevokeRuntimeOnly {
         record["widget_fenced"] = serde_json::json!(true);
+    }
+    if record == unit.expected {
+        crate::idempotency::record_exact_idempotency_in_connection(conn, &unit.idempotency).await?;
+        return Ok(());
     }
     let key = coland_storage::applet_effective_scope_key(&plan.effective_scope)?;
     let changed = sql_query("UPDATE applet_installations SET record=$4,updated_at=NOW() WHERE applet_id=$1 AND service_id=$2 AND effective_scope_key=$3 AND record=$5")
@@ -412,7 +427,7 @@ pub(super) async fn finish_revoke(
     if changed != 1 {
         return Err(conflict("failed_precondition: Applet revoke lost installation CAS").into());
     }
-    if plan.revoke_mode != RevokeWidgetOnly {
+    if plan.revoke_mode != RevokeWidgetOnly && unit.expected["status"] != "revoked" {
         // Membership loss already advances the Realm group in the member
         // reducer. Also fence current managed leaves in subordinate groups
         // and leaves retained by a member with independent residency.

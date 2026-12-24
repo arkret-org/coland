@@ -25,7 +25,7 @@ fn seed_strand(state: &mut ProjectionState, strand_id: &str) {
             stage: None,
             stage_changed_at: None,
             created_by: "ak:did_core:web:alice.example".to_owned(),
-            created_at: now,
+            created_at: Some(now),
             updated_by: None,
             updated_at: None,
             schema_refs: Vec::new(),

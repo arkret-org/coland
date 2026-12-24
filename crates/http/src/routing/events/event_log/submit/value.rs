@@ -22,6 +22,8 @@ pub(in crate::routing) fn guarded_unit_error(error: coland_services::ServiceErro
                 arkret_wire::ReasonCode::CALL_ALREADY_ANSWERED,
             ),
             Some(ConflictCode::DuplicateConflict) => (StatusCode::CONFLICT, "duplicate_conflict"),
+            Some(ConflictCode::BackupRevisionStale) => (StatusCode::CONFLICT, arkret_wire::ReasonCode::BACKUP_REVISION_STALE),
+            Some(ConflictCode::SupersededSeriesLimitExceeded) => (StatusCode::CONFLICT, arkret_wire::ReasonCode::SUPERSEDED_SERIES_LIMIT_EXCEEDED),
             Some(ConflictCode::StateEntryLimitExceeded) => (
                 StatusCode::CONFLICT,
                 arkret_wire::ReasonCode::STATE_ENTRY_LIMIT_EXCEEDED,

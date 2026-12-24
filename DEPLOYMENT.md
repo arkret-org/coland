@@ -862,6 +862,14 @@ Coland keeps the current pre-1.0 schema in
 run that migration as a unit; the historical per-feature R3 migration list is
 no longer part of this repository.
 
+For the Message redaction projection, an existing installation must first
+apply the nullable value, redacted_message column and mutually exclusive
+checks from message_revision_current_states in the baseline. Pause writers,
+back up and replay existing redactions in commit order using verified
+creation facts before serving reads. Verify that every redacted Message
+has a terminal projection and no revision payload. Never reconstruct a
+missing original or fill absent attribution from the redacting actor.
+
 An existing database with the initial migration recorded will **not** replay
 edits to that migration at startup. Before enabling Sidecar delivery on such
 a database, verify that the installed `invalidate_member_welcomes()` function

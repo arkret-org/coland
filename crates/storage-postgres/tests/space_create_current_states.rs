@@ -168,7 +168,7 @@ async fn space_lifecycle_narrow_allow_and_space_deny_override_realm_allow_at_the
         uow.commit_event(create.clone()).await.unwrap();
         head = create.authority_commit;
         if denied {
-            let expected_commit_id = create.authority_commit.commit.commit_id.clone();
+            let expected_commit_id = head.commit.commit_id.clone();
             let archive = ordinary_realm::next_human_request_for_actor(
                 &head,
                 arkret_wire::EventKind::SpaceArchive,

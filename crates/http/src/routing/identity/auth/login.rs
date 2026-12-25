@@ -29,50 +29,42 @@ fn initial_session_device_verification_state<'a>(
     }
 }
 
-#[cfg(any(test, feature = "conformance-harness"))]
-fn account_new_session_error(state: &AppState, actor: &str) -> Option<AppError> {
-    account_new_session_tuple(state, actor).map(|(_status, code, reason_detail, message)| {
-        AppError::capability_denied(message)
-            .with_wire_code(code)
-            .with_reason_detail(reason_detail)
-    })
-}
-
 /// Lifecycle gate for new session issuance. Wire codes come from the spec
 /// error-code-registry. These are account-lifecycle denials rather than
-/// generic policy denials, so the stable wire code names the lifecycle state.
+/// generic policy denials, so the stable reason code names the lifecycle state.
 #[cfg(any(test, feature = "conformance-harness"))]
-pub(crate) fn account_new_session_tuple(
-    state: &AppState,
-    actor: &str,
-) -> Option<(StatusCode, &'static str, &'static str, &'static str)> {
-    match state.local_account_lifecycle_state(actor).as_str() {
-        "locked" => Some((
-            StatusCode::FORBIDDEN,
-            ErrorCode::AccountStateBlocked.as_str(),
+fn account_new_session_error(state: &AppState, actor: &str) -> Option<AppError> {
+    let (reason, detail, message) = match state.local_account_lifecycle_state(actor).as_str() {
+        "locked" => (
+            arkret_wire::ReasonCode::ACCOUNT_LOCKED,
             "account_status=locked",
             "account is locked",
-        )),
-        "suspended" => Some((
-            StatusCode::FORBIDDEN,
-            ErrorCode::AccountStateBlocked.as_str(),
+        ),
+        "suspended" => (
+            arkret_wire::ReasonCode::ACCOUNT_SUSPENDED,
             "account_status=suspended",
             "account is suspended",
-        )),
-        "deactivated" => Some((
-            StatusCode::FORBIDDEN,
-            ErrorCode::AccountStateBlocked.as_str(),
+        ),
+        "deactivated" => (
+            arkret_wire::ReasonCode::ACCOUNT_DEACTIVATED,
             "account_status=deactivated",
             "account has been deactivated",
-        )),
-        "erasure_pending" => Some((
-            StatusCode::UNAUTHORIZED,
-            ErrorCode::AccountStateBlocked.as_str(),
+        ),
+        "erasure_pending" => (
+            arkret_wire::ReasonCode::ACCOUNT_ERASED,
             "account_status=erasure_pending",
             "account erasure is pending",
-        )),
-        _ => None,
+        ),
+        _ => return None,
+    };
+    let mut error = AppError::new(ErrorCode::AccountStateBlocked, message)
+        .with_reason_code(reason)
+        .with_reason_detail(detail);
+    if reason != arkret_wire::ReasonCode::ACCOUNT_ERASED {
+        error =
+            error.with_status_context(arkret_wire::ErrorStatusContext::SessionIssuanceOrRefresh);
     }
+    Some(error)
 }
 
 pub(crate) fn account_existing_session_error(
@@ -81,28 +73,28 @@ pub(crate) fn account_existing_session_error(
 ) -> Option<(StatusCode, &'static str, &'static str)> {
     // account-lifecycle.md §3: soft_logged_out, locked, deactivated, and
     // erasure_pending invalidate existing session grants. Preserve the
-    // lifecycle-specific code instead of collapsing to generic
+    // lifecycle-specific reason code instead of collapsing to generic
     // unauthenticated. `suspended` deliberately stays valid here: §3 only
     // refuses new grant issuance for it.
     match state.local_account_lifecycle_state(actor).as_str() {
         "soft_logged_out" => Some((
             StatusCode::UNAUTHORIZED,
-            ErrorCode::Unauthenticated.as_str(),
+            arkret_wire::ReasonCode::SOFT_LOGGED_OUT,
             "account session is logged out",
         )),
         "locked" => Some((
             StatusCode::UNAUTHORIZED,
-            ErrorCode::AccountStateBlocked.as_str(),
+            arkret_wire::ReasonCode::ACCOUNT_LOCKED,
             "account is locked",
         )),
         "deactivated" => Some((
             StatusCode::UNAUTHORIZED,
-            ErrorCode::AccountStateBlocked.as_str(),
+            arkret_wire::ReasonCode::ACCOUNT_DEACTIVATED,
             "account has been deactivated",
         )),
         "erasure_pending" => Some((
             StatusCode::UNAUTHORIZED,
-            ErrorCode::AccountStateBlocked.as_str(),
+            arkret_wire::ReasonCode::ACCOUNT_ERASED,
             "account erasure is pending",
         )),
         _ => None,

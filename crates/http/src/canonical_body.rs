@@ -275,7 +275,8 @@ impl Handler for CanonicalJsonBodyLimitMiddleware {
                     let error = crate::app_error!(
                         SignatureInvalid,
                         format!("MIMI signed content is not canonical JSON: {error}")
-                    );
+                    )
+                    .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID);
                     error.write(req, depot, res).await;
                     ctrl.skip_rest();
                     return;
@@ -573,16 +574,35 @@ mod tests {
     #[tokio::test]
     async fn mimi_body_preflight_keeps_exact_bytes_error_priority_and_public_exemption() {
         let service = canonical_body_test_service(16 * 1024 * 1024);
-        for (body, digest, signature, expected) in [
-            (" {\"ok\":true}", "{}", true, "http_signature_invalid"),
+        for (body, digest, signature, expected_type, expected_reason) in [
+            (
+                " {\"ok\":true}",
+                "{}",
+                true,
+                "signature_invalid",
+                "http_signature_invalid",
+            ),
             (
                 " {\"ok\":true}",
                 " {\"ok\":true}",
                 true,
+                "signature_invalid",
                 "http_signature_invalid",
             ),
-            ("not json", "not json", true, "http_signature_invalid"),
-            ("not json", "{}", false, "http_signature_required"),
+            (
+                "not json",
+                "not json",
+                true,
+                "signature_invalid",
+                "http_signature_invalid",
+            ),
+            (
+                "not json",
+                "{}",
+                false,
+                "unauthenticated",
+                "http_signature_required",
+            ),
         ] {
             let mut request =
                 TestClient::post("http://server/_arkret/peer/mimi/strands/room/notify")
@@ -614,8 +634,9 @@ mod tests {
                 serde_json::from_str(&response.take_string().await.unwrap()).unwrap();
             assert_eq!(
                 value["type"],
-                format!("https://arkret.org/problems/{expected}")
+                format!("https://arkret.org/problems/{expected_type}")
             );
+            assert_eq!(value["reason_code"], expected_reason);
         }
         // The echo target only tests body admission, not provider authority.
         let now = arkret_canonical::Timestamp::now().as_second();

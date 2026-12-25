@@ -836,9 +836,9 @@ async fn ordinary_writer_approval_transaction(
 
         let bad_payload = ordinary_command_payload(
             &original,
+            &original_commit_id,
             kind.clone(),
             &absent,
-            &realm,
             &arkret_wire::StrandId::from_event_id(&head.event.event_id),
             &setup.opened.head.authority_commit,
         );
@@ -882,9 +882,9 @@ async fn ordinary_writer_approval_transaction(
             &founder(),
             ordinary_command_payload(
                 &original,
+                &command.authority_commit.commit.commit_id,
                 kind.clone(),
                 &message_id,
-                &realm,
                 &setup.opened.strand_id,
                 &command.authority_commit,
             ),

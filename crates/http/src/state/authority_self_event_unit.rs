@@ -63,7 +63,6 @@ use coland_domain::reducer::decided_at_commit_cut;
 /// the signed scope and the closed binding or control object. Other payloads
 /// can contain extensible application fields, including ordinary text.
 fn validate_exchange_fields(event: &Event) -> ServiceResult<()> {
-    use arkret_wire::{EventKind, SchemaId, ScopeRef};
     use serde_json::Value;
     fn misplaced(value: &Value) -> bool {
         match value {
@@ -73,8 +72,8 @@ fn validate_exchange_fields(event: &Event) -> ServiceResult<()> {
                         && matches!(
                             child.as_str(),
                             Some(
-                                SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1
-                                    | SchemaId::SIDECAR_EXCHANGE_CONTROL_V1
+                                arkret_wire::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1
+                                    | arkret_wire::SchemaId::SIDECAR_EXCHANGE_CONTROL_V1
                             )
                         ))
                     || misplaced(child)
@@ -83,38 +82,7 @@ fn validate_exchange_fields(event: &Event) -> ServiceResult<()> {
             _ => false,
         }
     }
-    let private = matches!(event.scope_ref, ScopeRef::Realm { .. });
     for (name, value) in &event.payload {
-        if private
-            && matches!(
-                event.kind,
-                EventKind::MessageCreate | EventKind::MessageRevise
-            )
-            && name == "metadata"
-            && let Some(fields) = value.as_object()
-            && fields.contains_key("sidecar_exchange_binding")
-        {
-            arkret_event_draft::validate_event_payload(
-                &event.kind,
-                &serde_json::json!(event.payload),
-            )
-            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-            if fields.iter().all(|(field, child)| {
-                field == "sidecar_exchange_binding"
-                    || (field != "exchange_handle" && !misplaced(child))
-            }) {
-                continue;
-            }
-        }
-        if private && event.kind == EventKind::SidecarExchangeControl && name == "plaintext_control"
-        {
-            arkret_event_draft::validate_event_payload(
-                &event.kind,
-                &serde_json::json!(event.payload),
-            )
-            .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-            continue;
-        }
         if matches!(name.as_str(), "exchange_handle" | "sidecar_exchange_binding")
             || misplaced(value)
         {
@@ -1412,7 +1380,7 @@ mod claim_privacy_tests {
     use super::*;
 
     #[test]
-    fn native_plaintext_request_response_and_control_use_their_declared_carriers() {
+    fn native_sidecar_exchange_carriers_enforce_encrypted_message_metadata_and_declared_control() {
         use arkret_wire::{DidCoreId, EventId, ScopeRef};
         use serde_json::json;
         let id = |n| EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [n; 32]);
@@ -1422,13 +1390,14 @@ mod claim_privacy_tests {
         };
         let owner = DidCoreId::new("ak:did_core:web:owner.example").unwrap();
         let agent = DidCoreId::new("ak:did_core:web:runtime.example").unwrap();
+        let home = DidCoreId::new("ak:did_core:web:home.example").unwrap();
         let exchange = "exchange-fixture-0000001";
         let event = |kind: &str, subject: &DidCoreId, payload| {
             let event = arkret_wire::test_support::raw_event(
                 kind,
                 scope.clone(),
                 subject.clone(),
-                DidCoreId::new("ak:did_core:web:home.example").unwrap(),
+                home.clone(),
                 payload,
             )
             .unwrap();
@@ -1436,28 +1405,115 @@ mod claim_privacy_tests {
             validate_replay_event_identity(&wire).unwrap();
             wire.event_id
         };
-        let content = json!({"kind":"ak.content.text","format":"plain","body":"ak.schema.sidecar_exchange_control.v1"});
+        let content = json!({
+            "kind": "ak.content.text",
+            "format": "plain",
+            "body": "ak.schema.sidecar_exchange_control.v1"
+        });
+        let rejected = arkret_wire::test_support::raw_event(
+            "ak.message.create",
+            scope.clone(),
+            owner.clone(),
+            home.clone(),
+            json!({
+                "strand_id": strand,
+                "track_name": "discussion",
+                "content": content,
+                "metadata": {
+                    "sidecar_exchange_binding": {
+                        "schema": "ak.schema.sidecar_event_exchange_binding.v1",
+                        "exchange_handle": exchange,
+                        "role": "request",
+                        "request_context": {
+                            "source_track_ref": {
+                                "realm_id": arkret_wire::RealmId::from_event_id(&id(4)),
+                                "strand_id": strand,
+                                "track_name": "discussion"
+                            },
+                            "source_hlc": "0198ff000000-0001-0a0b0c0d",
+                            "client_order_key": "order-1",
+                            "addressed_agent_ids": [agent]
+                        }
+                    }
+                }
+            }),
+        )
+        .and_then(|raw| serde_json::from_value::<Event>(json!(raw)).map_err(Into::into));
+        assert!(
+            rejected
+                .expect_err("plaintext Sidecar exchange binding must be rejected")
+                .to_string()
+                .contains("authenticated encrypted metadata")
+        );
+
+        let encrypted_envelope = |content_type: &str, salt_byte: u8| {
+            json!({
+                "version": "1.0",
+                "content_type": content_type,
+                "encryption_profile": "ak.epoch.content_aead.v1",
+                "encryption_context": {
+                    "epoch": "0",
+                    "group_state_event_id": id(2),
+                    "content_key_salt": arkret_canonical::base64url_encode([salt_byte; 32]),
+                    "root_ref": arkret_canonical::sha256_digest([0x11; 32]),
+                    "key_commitment": arkret_canonical::sha256_digest([0x22; 32])
+                },
+                "ciphertext": arkret_canonical::base64url_encode([salt_byte; 48])
+            })
+        };
         let request = event(
             "ak.message.create",
             &owner,
-            json!({"strand_id":strand,"track_name":"discussion","content":content,"metadata":{"sidecar_exchange_binding":{
-            "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_handle":exchange,"role":"request",
-            "request_context":{"source_track_ref":{"realm_id":arkret_wire::RealmId::from_event_id(&id(4)),"strand_id":strand,"track_name":"discussion"},
-            "source_hlc":"0198ff000000-0001-0a0b0c0d","client_order_key":"order-1","addressed_agent_ids":[agent]}}}}),
+            json!({
+                "strand_id": strand,
+                "track_name": "discussion",
+                "encrypted_content": encrypted_envelope("application/vnd.arkret.message+json", 0x31),
+                "encrypted_metadata": encrypted_envelope("application/vnd.arkret.message-metadata+json", 0x32)
+            }),
         );
         let reply = event(
             "ak.message.create",
             &agent,
-            json!({"strand_id":strand,"track_name":"discussion","content":content,"metadata":{"sidecar_exchange_binding":{
-            "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_handle":exchange,"role":"user_facing_response","request_event_id":request}}}),
+            json!({
+                "strand_id": strand,
+                "track_name": "discussion",
+                "encrypted_content": encrypted_envelope("application/vnd.arkret.message+json", 0x41),
+                "encrypted_metadata": encrypted_envelope("application/vnd.arkret.message-metadata+json", 0x42)
+            }),
         );
         let mut basis = [request.clone(), reply.clone()];
         basis.sort();
+        let rejected_control = arkret_wire::test_support::raw_event(
+            "ak.sidecar.exchange.control",
+            scope.clone(),
+            owner.clone(),
+            home.clone(),
+            json!({
+                "strand_id": strand,
+                "plaintext_control": {
+                    "schema": "ak.schema.sidecar_exchange_control.v1",
+                    "exchange_handle": exchange,
+                    "request_event_id": request,
+                    "basis_event_ids": basis,
+                    "response_event_ids": [reply],
+                    "action": "close"
+                }
+            }),
+        )
+        .unwrap();
+        let rejected_control: Event = serde_json::from_value(json!(rejected_control)).unwrap();
+        assert!(validate_replay_event_identity(&rejected_control).is_err());
+
         event(
             "ak.sidecar.exchange.control",
             &owner,
-            json!({"source_context_ref":{"kind":"strand","strand_id":strand},"plaintext_control":{
-            "schema":"ak.schema.sidecar_exchange_control.v1","exchange_handle":exchange,"request_event_id":request,"basis_event_ids":basis,"response_event_ids":[reply],"action":"close"}}),
+            json!({
+                "strand_id": strand,
+                "encrypted_payload": encrypted_envelope(
+                    "application/vnd.arkret.sidecar-exchange-control+json",
+                    0x51
+                )
+            }),
         );
     }
 

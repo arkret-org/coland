@@ -203,7 +203,7 @@ async fn admit_effect(
             ))
         }
         DecodedEffect::ActionReject(payload) => {
-            let request_id = payload.request_id.clone();
+            let request_id = payload.request_id.as_str().to_owned();
             require_agent_controller(state, &payload.agent_id, owner, accepted_at).await?;
             Ok(ActorPrivateEventEffect::AgentActionReject {
                 payload,

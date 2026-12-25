@@ -130,7 +130,9 @@ async fn pcr_profile_blob_dependency_is_atomic_and_cannot_be_purged_or_rebound()
         head
     );
     let record = coland_storage::BlobRecord {
-        sha256: digest.trim_start_matches("sha256:").into(),
+        sha256: arkret_canonical::sha256_digest(b"retained profile avatar")
+            .trim_start_matches("sha256:")
+            .into(),
         size_bytes: 23,
         storage_backend: "local".into(),
         storage_key: "retained-profile-fixture".into(),

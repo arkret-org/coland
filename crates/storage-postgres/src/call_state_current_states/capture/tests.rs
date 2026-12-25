@@ -456,10 +456,12 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
         .bind::<Text,_>(grant_commit.commit_id.as_str())
         .bind::<Jsonb,_>(json!({"service_id":"ak:did_core:web:media.example","recording_supported":true,"foci":[{"focus_handle":"fra-1","focus_kind":"livekit","token_endpoint":"https://media.example/token","connect_url":"wss://media.example/connect"}]}))
         .bind::<Timestamptz,_>(grant_commit.committed_at).execute(&mut *conn).await.unwrap();
-    let sha256 = hex::encode(
-        &arkret_identifiers::decode_digest_token(artifact.blob_ref.as_str(), "ak:blob:")
-            .expect("33-octet BlobRef")[1..],
-    );
+    let sha256 = artifact
+        .blob_ref
+        .content_digest()
+        .as_str()
+        .trim_start_matches("sha256:")
+        .to_owned();
     let record = coland_storage::BlobRecord {
         sha256,
         size_bytes: artifact.size_bytes as i64, storage_backend: "test-private".into(), storage_key: "ciphertext".into(),

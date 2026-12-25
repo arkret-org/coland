@@ -6361,8 +6361,8 @@ async fn poll_responses_keep_accepted_history_and_reject_invalid_partition_heads
         arkret_wire::EventKind::MessageCreate,
         serde_json::json!({"strand_id":strand_id,"track_name":"discussion","reply_to_id":anchor_id,"content":{
             "kind":"ak.content.poll","body":"Choose","poll":{"kind":"disclosed","max_selection_count":2,
-            "answers":[{"id":"a","text":{"kind":"ak.content.text","body":"A"}},
-                       {"id":"b","text":{"kind":"ak.content.text","body":"B"}}]}}}),
+            "answers":[{"option_key":"a","text":{"kind":"ak.content.text","body":"A"}},
+                       {"option_key":"b","text":{"kind":"ak.content.text","body":"B"}}]}}}),
     );
     uow.commit_event(definition.clone()).await.unwrap();
     let poll_event = definition.authority_commit.event.event_id.clone();

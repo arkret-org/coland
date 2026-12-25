@@ -1692,11 +1692,13 @@ pub(crate) async fn upgrade(depot: &mut Depot, req: &mut Request, res: &mut Resp
         .await
         .is_err()
     {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_invalid",
+            "invalid_request",
             "WebSocket upgrade failed",
+            arkret_wire::ReasonCode::PARAM_INVALID,
+            None,
         );
     }
 }

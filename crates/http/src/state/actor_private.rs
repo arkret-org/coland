@@ -156,19 +156,11 @@ pub(crate) fn actor_private_refusal(error: ServiceError) -> AppError {
                 | ConflictCode::SchemaViolation
                 | ConflictCode::FailedPrecondition
                 | ConflictCode::TemporarilyUnavailable),
-            ) => coland_http::error::ErrorCode::from_wire(code.as_str()).map_or_else(
+            ) => arkret_wire::error_codes::problem_projection(code.as_str()).map_or_else(
                 || AppError::internal(format!("unregistered refusal code {code}")),
-                |wire| {
-                    let error = AppError::from_rejection(wire, detail.clone());
-                    if matches!(
-                        code,
-                        ConflictCode::AccountDeactivated | ConflictCode::AccountErased
-                    ) {
-                        error
-                            .with_status_context(arkret_wire::ErrorStatusContext::ProtectedResource)
-                    } else {
-                        error
-                    }
+                |(wire, _, _)| {
+                    AppError::from_rejection(wire, detail.clone())
+                        .with_rejection_code(code.as_str())
                 },
             ),
             _ => AppError::capability_denied(detail.clone()),
@@ -200,7 +192,8 @@ mod owner_refusal_tests {
                 "{}: exact owner terminal",
                 code.as_str()
             )));
-            assert_eq!(error.wire_code(), code.as_str());
+            assert_eq!(error.wire_code(), "account_state_blocked");
+            assert_eq!(error.reason_code.as_deref(), Some(code.as_str()));
             assert_eq!(error.http_status().as_u16(), 401);
         }
         let database =

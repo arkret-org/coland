@@ -213,7 +213,7 @@ impl Fixture {
         basis_commit.validate_shape().unwrap();
         let authority_policy = crypto::AuthoritySetPolicy {
             schema: wire::SchemaId::AUTHORITY_SET_POLICY_V1.to_owned(),
-            authority_set_id: wire::AuthoritySetId::RECOVERY_IDENTITY_REANCHOR_V1.to_owned(),
+            authority_set: wire::AuthoritySetId::RECOVERY_IDENTITY_REANCHOR_V1.to_owned(),
             policy_kind: wire::AuthoritySetPolicyKind::PrincipalControl,
             scope_ref: wire::ScopeRef::Realm {
                 realm_id: realm.clone(),

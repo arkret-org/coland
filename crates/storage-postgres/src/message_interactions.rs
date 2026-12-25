@@ -321,7 +321,7 @@ pub(crate) async fn require_poll_content_in_connection(
         .poll
         .answers
         .into_iter()
-        .map(|answer| answer.id)
+        .map(|answer| answer.option_key)
         .collect::<BTreeSet<_>>();
     VerifiedPollVote::new(
         partition,

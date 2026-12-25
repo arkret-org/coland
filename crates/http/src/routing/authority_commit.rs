@@ -424,7 +424,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 return crate::error::render_error_with_reason_code(
                     res,
                     StatusCode::CONFLICT,
-                    "conflict",
+                    ErrorCode::FAILED_PRECONDITION,
                     detail,
                     code.as_str(),
                     None,
@@ -581,7 +581,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 return crate::error::render_error_with_reason_code(
                     res,
                     StatusCode::CONFLICT,
-                    "conflict",
+                    ErrorCode::FAILED_PRECONDITION,
                     detail,
                     coland_storage::ConflictCode::DirectConversationSlotAlreadyCommitted.as_str(),
                     None,
@@ -672,7 +672,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
         {
             (StatusCode::FORBIDDEN, "quota_exceeded")
         }
-        ServiceError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
+        ServiceError::Conflict(_) => (StatusCode::CONFLICT, ErrorCode::FAILED_PRECONDITION),
         ServiceError::SchemaViolation(_) => (
             crate::error::error_http_status(ErrorCode::SchemaViolation),
             ErrorCode::SCHEMA_VIOLATION,
@@ -2284,7 +2284,7 @@ mod tests {
             ),
             (
                 ConflictCode::RevisionStale,
-                StatusCode::CONFLICT,
+                StatusCode::SERVICE_UNAVAILABLE,
                 "temporarily_unavailable",
                 Some(arkret_wire::ReasonCode::REVISION_STALE),
             ),

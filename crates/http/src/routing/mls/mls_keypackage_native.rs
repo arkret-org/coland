@@ -715,6 +715,7 @@ fn consume_error(error: coland_services::ServiceError) -> AppError {
                 EndpointRevokedOrFenced,
                 "native consume current Device is unavailable"
             )
+            .with_reason_code(arkret_wire::ReasonCode::DEVICE_UNAUTHORIZED)
         }
         Some(coland_storage::ConflictCode::CapabilityDenied) => {
             AppError::capability_denied("native consume current Device is unavailable")
@@ -753,10 +754,16 @@ mod consume_error_tests {
             error.message.as_ref(),
             "native consume current Device is unavailable"
         );
+        assert_eq!(
+            error.reason_code.as_deref(),
+            Some(arkret_wire::ReasonCode::DEVICE_UNAUTHORIZED)
+        );
         assert!(
             arkret_wire::ServiceOperationId::SelfKeysKeypackagesCommandConsumeV1
                 .operation_specific_errors()
-                .contains(&arkret_wire::OperationSpecificError::Code(error.code))
+                .contains(&arkret_wire::OperationSpecificError::Reason(
+                    arkret_wire::ReasonCode::DeviceUnauthorized
+                ))
         );
         let capability = consume_error(coland_services::ServiceError::protocol(
             arkret_wire::ErrorCode::CapabilityDenied,

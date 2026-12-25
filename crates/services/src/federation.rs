@@ -73,9 +73,12 @@ pub fn event_delivery_target_status(
             "linked Realm fanout row does not name the queried Event",
         ));
     }
-    let target_id = EventDeliveryTargetId::new(delivery.delivery.id.clone()).map_err(|error| {
-        crate::ServiceError::internal(format!("invalid durable Event delivery target id: {error}"))
-    })?;
+    let delivery_target_key =
+        EventDeliveryTargetId::new(delivery.delivery.id.clone()).map_err(|error| {
+            crate::ServiceError::internal(format!(
+                "invalid durable Event delivery target id: {error}"
+            ))
+        })?;
     let status = match (delivery.state, delivery.leased_from_state) {
         (FederationOutboxState::PendingRoute, None)
         | (FederationOutboxState::Leased, Some(FederationOutboxState::PendingRoute)) => {
@@ -96,7 +99,7 @@ pub fn event_delivery_target_status(
         }
     };
     Ok(Some(EventDeliveryTargetStatus {
-        target_id,
+        delivery_target_key,
         status,
         // Conditional disclosure depends on current caller authorization and
         // remains at the HTTP boundary.
@@ -711,7 +714,7 @@ mod tests {
             .unwrap()
             .unwrap();
             assert_eq!(projected.status, expected);
-            assert_eq!(projected.target_id.as_str(), "A_frozen_target_0001");
+            assert_eq!(projected.delivery_target_key.as_str(), "A_frozen_target_0001");
             assert!(projected.service_id.is_none());
         }
     }

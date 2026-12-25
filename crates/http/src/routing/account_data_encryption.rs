@@ -206,11 +206,11 @@ pub(crate) fn validate_encrypted_account_data_value_for_actor(
 
 fn validate_sidecar_view_state_key_tail(rest: &str) -> Result<(), AccountDataEncryptionError> {
     let tail = rest
-        .strip_prefix(':')
+        .strip_prefix('.')
         .filter(|tail| !tail.is_empty())
         .ok_or(AccountDataEncryptionError::InvalidKeyPattern)?;
     let (controller_account_key, coordinates) = tail
-        .split_once(':')
+        .split_once('.')
         .ok_or(AccountDataEncryptionError::InvalidKeyPattern)?;
     if controller_account_key.len() != 43
         || !controller_account_key
@@ -220,7 +220,7 @@ fn validate_sidecar_view_state_key_tail(rest: &str) -> Result<(), AccountDataEnc
         return Err(AccountDataEncryptionError::InvalidKeyPattern);
     }
     let (realm_id, strand_suffix) = coordinates
-        .rsplit_once(":ak:strand:")
+        .rsplit_once(".ak:strand:")
         .ok_or(AccountDataEncryptionError::InvalidKeyPattern)?;
     RealmId::new(realm_id.to_owned()).map_err(|_| AccountDataEncryptionError::InvalidKeyPattern)?;
     StrandId::new(format!("ak:strand:{strand_suffix}"))
@@ -596,17 +596,14 @@ mod tests {
         validate_encrypted_account_data_key(key).unwrap();
         validate_encrypted_account_data_value(key, &encrypted_envelope(key)).unwrap();
 
+        let shard_blob_ref = arkret_wire::BlobRef::from_sha256([0x11; 32]);
         let err = validate_encrypted_account_data_value(
             key,
             &json!({
                 "realm_id": "ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1",
                 "shards": [{
                     "shard_key": "term-derived-key",
-                    "blob_ref": {
-                        let mut token = [0x11_u8; 33];
-                        token[0] = 1;
-                        arkret_identifiers::encode_digest_token("ak:blob:", token)
-                    },
+                    "blob_ref": shard_blob_ref,
                     "ciphertext_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
                 }],
                 "encrypted_payload": encrypted_envelope(key)

@@ -165,7 +165,10 @@ async fn check_revocation(
     .await
     .map_err(super::events::sync::cursor_revoke_error)?
     {
-        return Err(crate::app_error!(StreamResyncRequired, "cursor has expired"));
+        return Err(
+            crate::app_error!(StreamResyncRequired, "cursor has expired")
+                .with_reason_code(arkret_wire::ReasonCode::CURSOR_EXPIRED),
+        );
     }
     Ok(())
 }
@@ -173,9 +176,13 @@ async fn check_revocation(
 pub(super) fn cursor_error(error: CursorAuthorityError) -> AppError {
     match error {
         CursorAuthorityError::ParamInvalid(message) => crate::app_error!(InvalidRequest, message),
-        CursorAuthorityError::Expired => crate::app_error!(StreamResyncRequired, "cursor has expired"),
+        CursorAuthorityError::Expired => {
+            crate::app_error!(StreamResyncRequired, "cursor has expired")
+                .with_reason_code(arkret_wire::ReasonCode::CURSOR_EXPIRED)
+        }
         CursorAuthorityError::IntegrityInvalid => {
             crate::app_error!(StreamResyncRequired, "cursor does not bind this query")
+                .with_reason_code(arkret_wire::ReasonCode::CURSOR_INTEGRITY_INVALID)
         }
     }
 }
@@ -227,7 +234,10 @@ mod tests {
                     checks += 1;
                     assert_eq!(owner.session_chain_handle.as_deref(), Some("session"));
                     if revoked {
-                        return Err(crate::app_error!(StreamResyncRequired, "revoked"));
+                        return Err(
+                            crate::app_error!(StreamResyncRequired, "revoked")
+                                .with_reason_code(arkret_wire::ReasonCode::CURSOR_EXPIRED),
+                        );
                     }
                     Ok(())
                 },
@@ -241,7 +251,10 @@ mod tests {
                     assert_eq!(value, 42);
                     assert_eq!(expiry, record.expires_at_ms);
                 }
-                Err(err) => assert_eq!(err.wire_code(), expected),
+                Err(err) => {
+                    assert_eq!(err.wire_code(), "stream_resync_required");
+                    assert_eq!(err.reason_code.as_deref(), Some(expected));
+                }
             }
         }
         let (expired, _) =
@@ -254,6 +267,8 @@ mod tests {
             async |_, _| panic!("checked expired token"),
         )
         .await;
-        assert_eq!(result.unwrap_err().wire_code(), "cursor_expired");
+        let err = result.unwrap_err();
+        assert_eq!(err.wire_code(), "stream_resync_required");
+        assert_eq!(err.reason_code.as_deref(), Some("cursor_expired"));
     }
 }

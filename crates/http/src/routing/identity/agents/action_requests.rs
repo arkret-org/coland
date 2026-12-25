@@ -262,7 +262,7 @@ fn validated_local_descriptor(
         || a.agent_id != record.agent_id
         || a.request_event_id != record.accepted_event_id
         || a.request_expires_at != record.request.expires_at
-        || record.request_id != descriptor.request_id
+        || record.request_id != descriptor.request_id.as_str()
         || a.verify_descriptor(&descriptor).is_err()
     {
         return Err(AppError::internal("invalid stored request binding"));
@@ -522,18 +522,12 @@ pub(super) async fn settle_self_agent_action_request(
         .map_err(|_| AppError::json_invalid("invalid JSON body"))?;
     let body: SelfAgentActionRequestSettleRequestBody = serde_json::from_value(parsed_value)
         .map_err(|e| AppError::schema_violation(e.to_string()))?;
-    if body.request_id.is_empty()
-        || body.request_id.starts_with("ak:")
-        || body.request_id.chars().count() > 256
-    {
-        return Err(AppError::schema_violation("invalid request identifier"));
-    }
     let found = run_control_command(
         state,
         account.clone(),
         AgentActionRequestControlCommand::GetHomeAgentActionRequest {
             agent_id: body.agent_id,
-            request_id: body.request_id,
+            request_id: body.request_id.into_string(),
         },
     )
     .await

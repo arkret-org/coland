@@ -450,9 +450,9 @@ pub(crate) async fn capture_closure(
         body.transcript_transition = Some(CallTranscriptTransition {
             recording_id: segment.clone(),
             from: if stopped {
-                CallTranscriptState::Stopped
+                CallTranscriptTransitionFrom::Stopped
             } else {
-                CallTranscriptState::Transcribing
+                CallTranscriptTransitionFrom::Transcribing
             },
             to: if stopped {
                 CallTranscriptState::Failed
@@ -472,9 +472,9 @@ pub(crate) async fn capture_closure(
         body.recording_transition = Some(CallRecordingTransition {
             recording_id: segment.clone(),
             from: if stopped {
-                CallRecordingState::Stopped
+                CallRecordingTransitionFrom::Stopped
             } else {
-                CallRecordingState::Recording
+                CallRecordingTransitionFrom::Recording
             },
             to: if stopped {
                 CallRecordingState::Failed

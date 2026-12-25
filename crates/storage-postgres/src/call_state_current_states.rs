@@ -1203,7 +1203,7 @@ async fn commit_state(
         ) {
             (Some(t), None)
                 if t.to == CallRecordingState::Ready
-                    && t.from == CallRecordingState::Stopped
+                    && t.from == CallRecordingTransitionFrom::Stopped
                     && t.timeout_basis.is_none() =>
             {
                 (
@@ -1214,7 +1214,7 @@ async fn commit_state(
             }
             (None, Some(t))
                 if t.to == CallTranscriptState::Ready
-                    && t.from == CallTranscriptState::Stopped
+                    && t.from == CallTranscriptTransitionFrom::Stopped
                     && t.timeout_basis.is_none() =>
             {
                 (

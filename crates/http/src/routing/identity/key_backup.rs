@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_public_key_returns_unsupported_hpke_suite_for_p256() {
+    fn recovery_public_key_rejects_unregistered_hpke_suite_schema_violation() {
         let mut enc = recovery_public_key_encryption();
         enc["aead"]["name"] = json!("aes_256_gcm");
         enc["aead"].as_object_mut().unwrap().remove("aead_profile");
@@ -400,7 +400,7 @@ mod tests {
 
         body["encryption"]["hpke_suite"] = json!("ak.hpke_p256_aead_aes256gcm.v1");
         let err = validate_key_backup_body(BACKUP_ID, ACTOR, &body).unwrap_err();
-        assert_eq!(err.code, ErrorCode::Unsupported);
+        assert_eq!(err.code, ErrorCode::SchemaViolation);
     }
 
     #[test]

@@ -230,11 +230,13 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let bytes = upload.content;
     let size = bytes.len();
     if u64::try_from(size).ok() != Some(upload.size_bytes) {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_invalid",
+            "invalid_request",
             "size_bytes must match the content part length",
+            arkret_wire::ReasonCode::PARAM_INVALID,
+            None,
         );
         return;
     }
@@ -335,11 +337,13 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         && !blob_content_digest_matches(declared, &bytes)
     {
         crate::metrics::record_digest_mismatch("blob_upload_content_digest");
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::UNPROCESSABLE_ENTITY,
-            "blob_digest_mismatch",
+            "schema_violation",
             "provided content_digest does not match blob content",
+            arkret_wire::ReasonCode::BLOB_DIGEST_MISMATCH,
+            None,
         );
         return;
     }
@@ -450,11 +454,13 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             Err(coland_storage::PersistenceError::Conflict(reason))
                 if reason == "blob_quota_exceeded" =>
             {
-                render_error(
+                crate::error::render_error_with_reason_code(
                     res,
                     StatusCode::FORBIDDEN,
-                    "blob_quota_exceeded",
+                    "quota_exceeded",
                     "Blob quota exceeded",
+                    arkret_wire::ReasonCode::BLOB_QUOTA_EXCEEDED,
+                    None,
                 );
                 return;
             }
@@ -522,7 +528,14 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         Err(coland_services::ServiceError::Conflict(detail))
             if detail.starts_with("blob_quota_exceeded:") =>
         {
-            render_error(res, StatusCode::FORBIDDEN, "blob_quota_exceeded", &detail);
+            crate::error::render_error_with_reason_code(
+                res,
+                StatusCode::FORBIDDEN,
+                "quota_exceeded",
+                &detail,
+                arkret_wire::ReasonCode::BLOB_QUOTA_EXCEEDED,
+                None,
+            );
             return;
         }
         Err(coland_services::ServiceError::Conflict(detail)) => {
@@ -567,20 +580,24 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>()
         .ok();
     if query_param(req, "blob_ref").is_some() {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_invalid",
+            "invalid_request",
             "blob_ref must be in the path",
+            arkret_wire::ReasonCode::PARAM_INVALID,
+            None,
         );
         return;
     }
     let Some(blob_ref) = req.param::<String>("blob_ref") else {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_missing",
+            "invalid_request",
             "blob_ref is required",
+            arkret_wire::ReasonCode::PARAM_MISSING,
+            None,
         );
         return;
     };
@@ -599,11 +616,13 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             .headers()
             .contains_key(salvo::http::header::AUTHORIZATION)
     {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_invalid",
+            "invalid_request",
             "Authorization and presign are mutually exclusive",
+            arkret_wire::ReasonCode::PARAM_INVALID,
+            None,
         );
         return;
     }
@@ -631,11 +650,13 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         return;
     }
     if !is_valid_blob_purpose(&purpose) {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_invalid",
+            "invalid_request",
             "invalid blob purpose",
+            arkret_wire::ReasonCode::PARAM_INVALID,
+            None,
         );
         return;
     }
@@ -723,12 +744,13 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             return;
         }
         if !matches!(barrier_result, Ok(true)) {
-            render_error(
-                res,
-                StatusCode::CONFLICT,
-                "revision_stale",
-                "blob authorization projection coverage unavailable",
-            );
+            crate::app_error!(
+                TemporarilyUnavailable,
+                "blob authorization projection coverage unavailable"
+            )
+            .with_reason_code(arkret_wire::ReasonCode::REVISION_STALE)
+            .write(req, depot, res)
+            .await;
             return;
         }
     }
@@ -973,7 +995,14 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     Ok(headers) => headers,
                     Err(BlobHeaderPreparationError::InvalidRange(message)) => {
                         release_delivery_guard(delivery_guard).await;
-                        render_error(res, StatusCode::BAD_REQUEST, "param_invalid", message);
+                        crate::error::render_error_with_reason_code(
+                            res,
+                            StatusCode::BAD_REQUEST,
+                            "invalid_request",
+                            message,
+                            arkret_wire::ReasonCode::PARAM_INVALID,
+                            None,
+                        );
                         return;
                     }
                     Err(BlobHeaderPreparationError::InvalidMetadata) => {
@@ -3235,11 +3264,13 @@ pub(super) fn creation_key(req: &Request, res: &mut Response) -> Option<String> 
     {
         return Some(key.to_owned());
     }
-    render_error(
+    crate::error::render_error_with_reason_code(
         res,
         StatusCode::BAD_REQUEST,
-        "param_invalid",
+        "invalid_request",
         "one Idempotency-Key required",
+        arkret_wire::ReasonCode::PARAM_INVALID,
+        None,
     );
     None
 }

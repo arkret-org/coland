@@ -5194,7 +5194,21 @@ async fn exercise_flat_topics(
         &realm,
     )
     .await;
-    let (mut head, first, second, chat_id, space) = boxed_source(|| async {
+    #[derive(diesel::QueryableByName)]
+    struct CommitRow {
+        #[diesel(sql_type = Text)]
+        current_commit_id: String,
+    }
+    let main_commit_id = {
+        let mut conn = pool.get().await.unwrap();
+        diesel::sql_query("SELECT current_commit_id FROM strand_current_states WHERE strand_id=$1")
+            .bind::<Text, _>(main.as_str())
+            .get_result::<CommitRow>(&mut *conn)
+            .await
+            .unwrap()
+            .current_commit_id
+    };
+    let (mut head, first, second, second_commit_id, chat_id, space) = boxed_source(|| async {
         let metadata = || {
             let mut envelope = fresh_envelope(1, group);
             envelope.content_type = "application/json".into();
@@ -5366,7 +5380,7 @@ async fn exercise_flat_topics(
             EventKind::StrandArchive,
             serde_json::json!({
                 "strand_id": main,
-                "expected_commit_id": pair.founding_commits[1].commit_id
+                "expected_commit_id": main_commit_id
             }),
         ),
         (

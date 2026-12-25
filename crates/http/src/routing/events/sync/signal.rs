@@ -1909,7 +1909,7 @@ mod tests {
             code: arkret_wire::ErrorCode::InvalidRequest,
             message: "signal TTL 90s exceeds the Session class ceiling of 30s".to_owned(),
         });
-        assert_eq!(error.wire_code(), "signal_ttl_out_of_range");
+        assert_eq!(error.wire_code(), "invalid_request");
         assert_eq!(error.http_status(), StatusCode::BAD_REQUEST);
     }
 
@@ -1918,7 +1918,7 @@ mod tests {
         let error = structural_error(arkret_wire::WireError::Protocol(
             "signal expires_at must be strictly after sent_at".to_owned(),
         ));
-        assert_eq!(error.wire_code(), "param_invalid");
+        assert_eq!(error.wire_code(), "invalid_request");
     }
 
     #[test]

@@ -492,11 +492,13 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     }
     if req.headers().get(H_UPLOAD_DEFER_LENGTH).is_some() {
         // creation-defer-length is not advertised in TUS_EXTENSIONS.
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_invalid",
+            "invalid_request",
             "Upload-Defer-Length is not supported; declare Upload-Length",
+            arkret_wire::ReasonCode::PARAM_INVALID,
+            None,
         );
         return;
     }
@@ -506,11 +508,13 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok())
     else {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_missing",
+            "invalid_request",
             "Upload-Length is required",
+            arkret_wire::ReasonCode::PARAM_MISSING,
+            None,
         );
         return;
     };
@@ -631,7 +635,14 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     )
                 }
                 coland_services::ServiceError::Conflict(detail) => {
-                    render_error(res, StatusCode::FORBIDDEN, "blob_quota_exceeded", &detail)
+                    crate::error::render_error_with_reason_code(
+                        res,
+                        StatusCode::FORBIDDEN,
+                        "quota_exceeded",
+                        &detail,
+                        arkret_wire::ReasonCode::BLOB_QUOTA_EXCEEDED,
+                        None,
+                    )
                 }
                 _ => render_error(
                     res,
@@ -662,11 +673,13 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                         .release_resumable_upload(&upload_id, actor, true)
                         .await;
                 }
-                render_error(
+                crate::error::render_error_with_reason_code(
                     res,
                     StatusCode::BAD_REQUEST,
-                    "json_invalid",
+                    "invalid_request",
                     "invalid creation-with-upload body",
+                    arkret_wire::ReasonCode::JSON_INVALID,
+                    None,
                 );
                 return;
             }
@@ -984,11 +997,13 @@ async fn tus_patch(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         .and_then(|value| value.to_str().ok())
         .is_some_and(|ct| ct.starts_with(CT_OFFSET_OCTET_STREAM));
     if !content_type_ok {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_invalid",
+            "invalid_request",
             "PATCH requires content-type application/offset+octet-stream",
+            arkret_wire::ReasonCode::PARAM_INVALID,
+            None,
         );
         return;
     }
@@ -998,11 +1013,13 @@ async fn tus_patch(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<u64>().ok())
     else {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_missing",
+            "invalid_request",
             "Upload-Offset is required",
+            arkret_wire::ReasonCode::PARAM_MISSING,
+            None,
         );
         return;
     };
@@ -1011,11 +1028,13 @@ async fn tus_patch(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let chunk = match req.payload().await {
         Ok(bytes) => bytes.to_vec(),
         Err(_) => {
-            render_error(
+            crate::error::render_error_with_reason_code(
                 res,
                 StatusCode::BAD_REQUEST,
-                "json_invalid",
+                "invalid_request",
                 "invalid chunk body",
+                arkret_wire::ReasonCode::JSON_INVALID,
+                None,
             );
             return;
         }
@@ -1340,11 +1359,13 @@ async fn complete_resumable_upload(
                 .await;
         }
         crate::metrics::record_digest_mismatch("blob_resumable_patch");
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::UNPROCESSABLE_ENTITY,
-            "blob_digest_mismatch",
+            "schema_violation",
             "provided content_digest does not match blob content",
+            arkret_wire::ReasonCode::BLOB_DIGEST_MISMATCH,
+            None,
         );
         return false;
     }
@@ -1447,11 +1468,13 @@ async fn complete_resumable_upload(
         Err(coland_services::ServiceError::Conflict(reason))
             if reason.starts_with("blob_quota_exceeded") =>
         {
-            render_error(
+            crate::error::render_error_with_reason_code(
                 res,
                 StatusCode::FORBIDDEN,
-                "blob_quota_exceeded",
+                "quota_exceeded",
                 "Blob quota exceeded",
+                arkret_wire::ReasonCode::BLOB_QUOTA_EXCEEDED,
+                None,
             );
             return false;
         }

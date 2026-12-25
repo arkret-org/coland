@@ -195,13 +195,13 @@ async fn stop_source(
     let matches = if transcript {
         payload.transcript_transition.as_ref().is_some_and(|t| {
             &t.recording_id == segment
-                && t.from == CallTranscriptState::Transcribing
+                && t.from == CallTranscriptTransitionFrom::Transcribing
                 && t.to == CallTranscriptState::Stopped
         })
     } else {
         payload.recording_transition.as_ref().is_some_and(|t| {
             &t.recording_id == segment
-                && t.from == CallRecordingState::Recording
+                && t.from == CallRecordingTransitionFrom::Recording
                 && t.to == CallRecordingState::Stopped
         })
     };
@@ -1034,8 +1034,11 @@ async fn validate_artifact_storage(
         || blob.size_bytes < 0
         || blob.size_bytes as u64 != size_bytes
         || blob.media_type != "application/octet-stream"
-        || !arkret_identifiers::decode_digest_token(blob_ref.as_str(), "ak:blob:")
-            .is_some_and(|token| token[0] == 1 && hex::encode(&token[1..]) == blob.sha256)
+        || blob_ref
+            .content_digest()
+            .as_str()
+            .strip_prefix("sha256:")
+            != Some(blob.sha256.as_str())
         || (blob.legal_hold && audit_lock != Some(true))
     {
         return Err(conflict(

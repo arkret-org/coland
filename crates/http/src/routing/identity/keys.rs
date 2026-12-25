@@ -1292,7 +1292,7 @@ mod tests {
         let signing_key = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
         let station_id = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
         let method = arkret_wire::DidUrl::new("did:web:station.example#station-signing").unwrap();
-        let bundle_id = {
+        let bundle_id: arkret_wire::EndpointBundleRef = {
             let mut token = [0xee_u8; 33];
             token[0] = 1;
             arkret_identifiers::encode_digest_token("ak:endpoint_bundle:", token)

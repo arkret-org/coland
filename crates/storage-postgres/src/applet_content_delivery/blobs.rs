@@ -30,8 +30,8 @@ pub(super) async fn commit_upload(
         || record.legal_hold
         || record.visibility
             != arkret_models_collaboration::objects::blob::BlobVisibility::RealmBound
-        || !arkret_identifiers::decode_digest_token(reference.as_str(), "ak:blob:")
-            .is_some_and(|token| token[0] == 1 && hex::encode(&token[1..]) == record.sha256)
+        || reference.content_digest().as_str().strip_prefix("sha256:")
+            != Some(record.sha256.as_str())
         || !guard.permits_handoff()
     {
         return Err(refused(

@@ -240,7 +240,7 @@ impl ProjectionState {
         if let Some(transition) = &payload.recording_transition {
             let subject = [call_id.as_str(), transition.recording_id.as_str()];
             let capture = FacetRef::composite(facet::CALL_RECORDING, &subject);
-            let from = call_recording_wire(transition.from);
+            let from = call_recording_from_wire(transition.from);
             let to = call_recording_wire(transition.to);
             if !matches!(
                 (from, to),
@@ -275,7 +275,7 @@ impl ProjectionState {
         if let Some(transition) = &payload.transcript_transition {
             let subject = [call_id.as_str(), transition.recording_id.as_str()];
             let capture = FacetRef::composite(facet::CALL_TRANSCRIPT, &subject);
-            let from = call_transcript_wire(transition.from);
+            let from = call_transcript_from_wire(transition.from);
             let to = call_transcript_wire(transition.to);
             if !matches!(
                 (from, to),
@@ -668,12 +668,32 @@ fn call_lifecycle_wire(state: CallLifecycleState) -> &'static str {
     }
 }
 
+fn call_recording_from_wire(
+    state: arkret_models_collaboration::events_payloads::call::CallRecordingTransitionFrom,
+) -> &'static str {
+    use arkret_models_collaboration::events_payloads::call::CallRecordingTransitionFrom;
+    match state {
+        CallRecordingTransitionFrom::Recording => "recording",
+        CallRecordingTransitionFrom::Stopped => "stopped",
+    }
+}
+
 fn call_recording_wire(state: CallRecordingState) -> &'static str {
     match state {
         CallRecordingState::Recording => "recording",
         CallRecordingState::Stopped => "stopped",
         CallRecordingState::Ready => "ready",
         CallRecordingState::Failed => "failed",
+    }
+}
+
+fn call_transcript_from_wire(
+    state: arkret_models_collaboration::events_payloads::call::CallTranscriptTransitionFrom,
+) -> &'static str {
+    use arkret_models_collaboration::events_payloads::call::CallTranscriptTransitionFrom;
+    match state {
+        CallTranscriptTransitionFrom::Transcribing => "transcribing",
+        CallTranscriptTransitionFrom::Stopped => "stopped",
     }
 }
 

@@ -397,13 +397,13 @@ pub(crate) async fn commit_strand_transition_in_connection(
             Some(body),
         )
     } else if event.kind == EventKind::StrandArchive {
-        use arkret_event_draft::EventTypedPayload;
+        use arkret_event_draft::EventPayloadExt;
         let body = event
             .as_strand_archive()
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
         (body.strand_id, body.expected_commit_id, None)
     } else {
-        use arkret_event_draft::EventTypedPayload;
+        use arkret_event_draft::EventPayloadExt;
         let body = event
             .as_strand_restore()
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;

@@ -329,6 +329,7 @@ pub(super) async fn authorize_key_backup_delete(
                 &policy,
                 branch.min_device_count,
                 &branch.signatures,
+                now,
             )
             .await?;
             quorum_devices = verified_members;
@@ -349,6 +350,7 @@ pub(super) async fn authorize_key_backup_delete(
                 &policy,
                 initiating_session_device_id,
                 branch,
+                now,
             )
             .await?;
             initiating_device = Some(verified_initiating_device);
@@ -519,14 +521,14 @@ fn verify_delete_leaf_proof(
     transcript: &serde_json::Value,
     proof: &PayloadProof,
     verifying_key: &VerifyingKey,
+    now: Timestamp,
 ) -> Result<(), AppError> {
     let Some(signature) = proof.signature.as_deref() else {
         return Err(AppError::schema_violation(
             "key backup delete proof signature is missing",
         ));
     };
-    if !arkret_wire::ProtocolTimeToleranceScenario::ChallengeProof
-        .accepts_at(proof.created_at, arkret_canonical::Timestamp::now())
+    if !arkret_wire::ProtocolTimeToleranceScenario::ChallengeProof.accepts_at(proof.created_at, now)
     {
         return Err(crate::app_error!(
             SignatureInvalid,
@@ -683,7 +685,7 @@ fn verify_recovery_unlock_delete_against_policy(
             "recovery_unlock signing key material is invalid: {error}"
         )
     })?;
-    verify_delete_leaf_proof(challenge, transcript, proof, &key)
+    verify_delete_leaf_proof(challenge, transcript, proof, &key, now)
 }
 
 /// Branch 2 (`device_quorum`): verify each signature against an active
@@ -696,6 +698,7 @@ fn verify_device_quorum_delete_with_resolved_keys(
     policy: &RecoveryPolicy,
     min_device_count: u32,
     signatures: &[HighRiskDeviceQuorumSignature],
+    now: Timestamp,
     resolve_device_key: impl Fn(&DeviceId, &DidUrl) -> Result<VerifyingKey, AppError>,
 ) -> Result<Vec<DeviceId>, AppError> {
     if challenge.policy_authority_commit_ref.is_none() {
@@ -735,7 +738,7 @@ fn verify_device_quorum_delete_with_resolved_keys(
             &contribution.device_id,
             &contribution.proof.verification_method,
         )?;
-        verify_delete_leaf_proof(challenge, transcript, &contribution.proof, &key)?;
+        verify_delete_leaf_proof(challenge, transcript, &contribution.proof, &key, now)?;
         deduplicated_devices.insert(contribution.device_id.clone());
     }
     if (deduplicated_devices.len() as u32) < *policy_min_device_count {
@@ -755,6 +758,7 @@ async fn verify_device_quorum_delete(
     policy: &RecoveryPolicy,
     min_device_count: u32,
     signatures: &[HighRiskDeviceQuorumSignature],
+    now: Timestamp,
 ) -> Result<Vec<DeviceId>, AppError> {
     let mut resolved_keys = std::collections::BTreeMap::new();
     for contribution in signatures {
@@ -780,6 +784,7 @@ async fn verify_device_quorum_delete(
         policy,
         min_device_count,
         signatures,
+        now,
         |device_id, method| {
             resolved_keys
                 .get(&(device_id.clone(), method.clone()))
@@ -896,7 +901,7 @@ async fn verify_did_root_delete(
     let key =
         resolve_did_root_verifying_key(state, &challenge.account_id, &proof.verification_method)
             .await?;
-    verify_delete_leaf_proof(challenge, transcript, proof, &key)?;
+    verify_delete_leaf_proof(challenge, transcript, proof, &key, now)?;
     Ok(parsed_active.map(|(record, _)| record.raw_payload.clone()))
 }
 
@@ -1081,6 +1086,7 @@ fn verify_trusted_service_delete_with_keys(
     body: &HighRiskTrustedRecoveryServiceProofBody,
     initiating_device_key: &VerifyingKey,
     recovery_service_key: &VerifyingKey,
+    now: Timestamp,
 ) -> Result<DeviceId, AppError> {
     if challenge.policy_authority_commit_ref.is_none() {
         return Err(crate::app_error!(
@@ -1129,12 +1135,14 @@ fn verify_trusted_service_delete_with_keys(
         transcript,
         &body.initiating_device_proof,
         initiating_device_key,
+        now,
     )?;
     verify_delete_leaf_proof(
         challenge,
         transcript,
         &body.recovery_service_proof,
         recovery_service_key,
+        now,
     )?;
     Ok(initiating_device_id)
 }
@@ -1144,6 +1152,7 @@ fn verify_trusted_service_delete_with_keys(
 /// authenticated active current-generation human device) and
 /// `recovery_service_proof` (signed by the active policy's matched service
 /// `authorization_verification_method`) over the identical transcript.
+#[allow(clippy::too_many_arguments)]
 async fn verify_trusted_service_delete(
     state: &AppState,
     challenge: &KeysBackupsDeleteChallenge,
@@ -1151,6 +1160,7 @@ async fn verify_trusted_service_delete(
     policy: &RecoveryPolicy,
     initiating_session_device_id: &str,
     body: &HighRiskTrustedRecoveryServiceProofBody,
+    now: Timestamp,
 ) -> Result<DeviceId, AppError> {
     let initiating_device_id = extract_initiating_device_id(
         &challenge.account_id.principal_id,
@@ -1195,6 +1205,7 @@ async fn verify_trusted_service_delete(
         body,
         &initiating_device_key,
         &service_key,
+        now,
     )
 }
 
@@ -1551,6 +1562,7 @@ mod high_risk_online_delete_tests {
             &policy,
             2,
             &[sig1.clone(), sig2.clone()],
+            proof_at_2,
             resolver,
         )
         .expect("two distinct active quorum members must verify");
@@ -1563,6 +1575,7 @@ mod high_risk_online_delete_tests {
             &policy,
             2,
             &[sig1.clone(), sig1.clone()],
+            proof_at_2,
             resolver,
         )
         .unwrap_err();
@@ -1575,6 +1588,7 @@ mod high_risk_online_delete_tests {
             &policy,
             2,
             &[sig1, sig3_non_member],
+            proof_at_2,
             resolver,
         )
         .unwrap_err();
@@ -1677,6 +1691,7 @@ mod high_risk_online_delete_tests {
             &dr_tx,
             &dr_leaf,
             &root_signer.verifying_key(),
+            now,
         )
         .expect("did_root leaf signature must verify");
         let ru_tx = unconfigured_challenge.delete_intent_transcript_for_recovery_unlock(None);
@@ -1685,7 +1700,8 @@ mod high_risk_online_delete_tests {
                 &unconfigured_challenge,
                 &ru_tx,
                 &dr_leaf,
-                &root_signer.verifying_key()
+                &root_signer.verifying_key(),
+                now,
             )
             .unwrap_err()
             .code,
@@ -1742,6 +1758,7 @@ mod high_risk_online_delete_tests {
             &body,
             &device_signer.verifying_key(),
             &service_signer.verifying_key(),
+            proof_at,
         )
         .expect("dual-signed online trusted_recovery_service proof must verify");
         assert_eq!(verified_device.as_str(), DEVICE_1);
@@ -1755,6 +1772,7 @@ mod high_risk_online_delete_tests {
             &body,
             &device_signer.verifying_key(),
             &service_signer.verifying_key(),
+            proof_at,
         )
         .unwrap_err();
         assert_eq!(wrong_session_err.code, ErrorCode::FailedPrecondition);
@@ -1768,6 +1786,7 @@ mod high_risk_online_delete_tests {
             &body,
             &device_signer.verifying_key(),
             &device_signer.verifying_key(),
+            proof_at,
         )
         .unwrap_err();
         assert_eq!(bad_sig_err.code, ErrorCode::SignatureInvalid);

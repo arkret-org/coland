@@ -296,7 +296,7 @@ async fn enforce_recovery_session_grant_operation(
     if state.local_account_lifecycle_state(&session.actor) == "erasure_pending" {
         return Err((
             StatusCode::UNAUTHORIZED,
-            arkret_wire::ErrorCode::AccountStateBlocked.as_str(),
+            arkret_wire::ReasonCode::ACCOUNT_ERASED,
             "account erasure is terminal for recovery candidates",
         ));
     }
@@ -351,7 +351,7 @@ async fn enforce_recovery_session_grant_operation(
     }) {
         return Err((
             StatusCode::CONFLICT,
-            "recovery_evidence_unbound",
+            arkret_wire::ReasonCode::RECOVERY_EVIDENCE_UNBOUND,
             "recovery grant does not bind the Account PCR",
         ));
     }
@@ -840,7 +840,7 @@ async fn enforce_session_device_revocation_gate(
         coland_storage::DeviceRevocationGateStatus::Active => Ok(()),
         coland_storage::DeviceRevocationGateStatus::Revoked { .. } => Err((
             StatusCode::CONFLICT,
-            "device_revoked",
+            arkret_wire::ReasonCode::DEVICE_REVOKED,
             "device generation is revoked",
         )),
         coland_storage::DeviceRevocationGateStatus::AuthorityMismatch
@@ -858,7 +858,7 @@ fn session_device_selector_error(
     if error.is_not_found() {
         (
             StatusCode::FORBIDDEN,
-            "device_unauthorized",
+            arkret_wire::ReasonCode::DEVICE_UNAUTHORIZED,
             "device authorization is not active",
         )
     } else if error.is_conflict_kind() {
@@ -1517,7 +1517,7 @@ mod tests {
             )),
             (
                 StatusCode::FORBIDDEN,
-                "device_unauthorized",
+                arkret_wire::ReasonCode::DEVICE_UNAUTHORIZED,
                 "device authorization is not active"
             )
         );

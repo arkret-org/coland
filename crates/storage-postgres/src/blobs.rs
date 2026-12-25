@@ -238,8 +238,8 @@ async fn charge_blob_upload(
     if blob.size_bytes < 0
         || blob.redacted
         || blob.legal_hold
-        || !arkret_identifiers::decode_digest_token(reference.as_str(), "ak:blob:")
-            .is_some_and(|token| token[0] == 1 && hex::encode(&token[1..]) == blob.sha256)
+        || reference.content_digest().as_str().strip_prefix("sha256:")
+            != Some(blob.sha256.as_str())
     {
         return Err(PersistenceError::SchemaViolation(
             "Blob upload differs from verified content metadata".into(),
@@ -445,8 +445,12 @@ impl BlobStore for PgBlobStore {
         if blob.size_bytes < 0
             || blob.redacted
             || blob.legal_hold
-            || !arkret_identifiers::decode_digest_token(outcome.blob_ref.as_str(), "ak:blob:")
-                .is_some_and(|token| token[0] == 1 && hex::encode(&token[1..]) == blob.sha256)
+            || outcome
+                .blob_ref
+                .content_digest()
+                .as_str()
+                .strip_prefix("sha256:")
+                != Some(blob.sha256.as_str())
             || blob.uploaded_by != resumable_quota_owner(creator)
             || outcome.size_bytes != blob.size_bytes as u64
             || outcome.media_type.as_deref() != Some(blob.media_type.as_str())

@@ -426,7 +426,7 @@ mod tests {
                 authorized_device_generation: 1,
             },
         );
-        let early = start - jiff::SignedDuration::from_secs(60);
+        let early = start - jiff::SignedDuration::from_secs(30);
         assert!(device_authorization_is_effective_at(&authorization, early));
         assert!(!device_authorization_is_effective_at(
             &authorization,

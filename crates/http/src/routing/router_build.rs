@@ -53,11 +53,13 @@ impl Handler for OperationBindingMiddleware {
             arkret_wire::ServiceOperationId::from_http_request(method, path)
         };
         if operation.is_some_and(|operation| !locally_advertises(state, operation, binding_kind)) {
-            crate::error::render_error(
+            crate::error::render_error_with_reason_code(
                 res,
                 StatusCode::NOT_FOUND,
-                "unrecognized_endpoint",
+                "not_found",
                 "no advertised Arkret operation is bound to this method and path",
+                arkret_wire::ReasonCode::UNRECOGNIZED_ENDPOINT,
+                None,
             );
             ctrl.skip_rest();
             return;

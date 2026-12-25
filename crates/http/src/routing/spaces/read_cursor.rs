@@ -307,7 +307,11 @@ mod tests {
         );
         let error = validate_caller_signed_read_cursor(&actor(), DEVICE_ID, &event)
             .expect_err("an explicit null must not collapse to an omitted key");
-        assert_eq!(error.wire_code(), "param_invalid");
+        assert_eq!(error.wire_code(), "invalid_request");
+        assert_eq!(
+            error.reason_code.as_deref(),
+            Some(arkret_wire::ReasonCode::PARAM_INVALID)
+        );
     }
 
     #[test]

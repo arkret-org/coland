@@ -75,31 +75,37 @@ pub(super) async fn embedded_webvh_record_for_request(
         return None;
     }
     let Some(raw_local_id) = req.param::<String>("local_id") else {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_missing",
+            "invalid_request",
             "local_id is required",
+            arkret_wire::ReasonCode::PARAM_MISSING,
+            None,
         );
         return None;
     };
     let Some(local_id) = normalize_webvh_local_id(&raw_local_id) else {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_invalid",
+            "invalid_request",
             "invalid local_id",
+            arkret_wire::ReasonCode::PARAM_INVALID,
+            None,
         );
         return None;
     };
     let Some(expected_log_url) =
         requested_webvh_log_url(req, &state.config().public_base_url, &local_id)
     else {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_invalid",
+            "invalid_request",
             "invalid WebVH hosting URL",
+            arkret_wire::ReasonCode::PARAM_INVALID,
+            None,
         );
         return None;
     };

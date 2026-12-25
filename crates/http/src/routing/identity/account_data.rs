@@ -733,7 +733,7 @@ mod tests {
             validate_account_data_holder(&event, &actor)
                 .unwrap_err()
                 .wire_code(),
-            "policy_violation"
+            "capability_denied"
         );
     }
 

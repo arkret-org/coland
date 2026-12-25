@@ -2978,6 +2978,10 @@ mod tests {
     fn replication_retry_resends_only_same_order_dependency_missing_rows() {
         let item = replication_item();
         let mut second = item.clone();
+        second["source_commit"]["stream_position"] = serde_json::json!(1);
+        second["source_commit"]["previous_commit_id"] = item["source_commit"]["commit_id"].clone();
+        second["source_commit"]["commit_id"] =
+            serde_json::json!("ak:stream_commit:AaqYRIvfU1dlhNUwPI738fd8hrfVhnXOuhoGWViFf258");
         second["source_commit"]["committed_at"] = serde_json::json!("2026-09-20T00:00:01.000Z");
         let request = serde_json::json!({
             "submission_kind": "committed_replication",

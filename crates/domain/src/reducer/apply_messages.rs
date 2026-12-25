@@ -183,7 +183,7 @@ impl ProjectionState {
             .poll
             .answers
             .iter()
-            .map(|option| option.id.clone())
+            .map(|option| option.option_key.clone())
             .collect::<BTreeSet<_>>();
         let selected = match validate_poll_selections(
             &response.selections,

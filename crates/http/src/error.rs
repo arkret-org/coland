@@ -62,6 +62,23 @@ fn request_id() -> String {
 pub(crate) use arkret_server::salvo::render_problem as render_problem_envelope;
 
 pub fn render_error(res: &mut Response, status: StatusCode, code: &str, message: &str) {
+    if code == arkret_wire::ReasonCode::RECOVERY_EVIDENCE_UNBOUND {
+        render_error_with_reason_code(
+            res,
+            StatusCode::CONFLICT,
+            ErrorCode::FAILED_PRECONDITION,
+            message,
+            code,
+            None,
+        );
+        return;
+    }
+    if !ErrorCode::is_registered(code)
+        && let Some((base, _, _)) = arkret_wire::error_codes::problem_projection(code)
+    {
+        render_error_with_reason_code(res, status, base.as_str(), message, code, None);
+        return;
+    }
     render_problem_envelope(
         res,
         status,
@@ -301,9 +318,9 @@ mod tests {
         // A *different* registered error code keeps its classifying value on
         // the unstable channel instead of being silently dropped.
         let error = AppError::new(ErrorCode::CapabilityDenied, "denied")
-            .with_internal_reason(arkret_wire::ReasonCode::REALM_FROZEN);
+            .with_internal_reason(ErrorCode::FAILED_PRECONDITION);
         assert_eq!(error.reason_code, None);
-        assert_eq!(error.reason_detail.as_deref(), Some("realm_frozen"));
+        assert_eq!(error.reason_detail.as_deref(), Some("failed_precondition"));
         // Unregistered internal discriminator → unstable reason_detail.
         let error = AppError::new(ErrorCode::SchemaViolation, "bad")
             .with_internal_reason("some_internal_discriminator");
@@ -593,6 +610,7 @@ impl AppError {
     /// `Content-Encoding` header. See `zh/conformance/scalability-constraints.md` §2.1.4.
     pub fn unsupported_content_encoding(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::InvalidRequest, message)
+            .with_rejection_code(arkret_wire::ReasonCode::UNSUPPORTED_CONTENT_ENCODING)
     }
 }
 

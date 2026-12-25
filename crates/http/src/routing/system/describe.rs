@@ -351,7 +351,7 @@ crate::extension_operations::extension_endpoint! { ["org.arkret.coland.system.de
 async fn coland_describe(depot: &mut Depot) -> JsonResult<ColandServiceDescription> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let service = build_server_description_resolved(state).await?;
-    let unsupported_profiles = unsupported_profiles_from_limits(&service.limits);
+    let unsupported_profiles = unsupported_profiles_from_extensions(&service.extensions);
     json_ok(ColandServiceDescription {
         service,
         unsupported_profiles,
@@ -363,12 +363,12 @@ async fn coland_describe(depot: &mut Depot) -> JsonResult<ColandServiceDescripti
 }
 }
 
-fn unsupported_profiles_from_limits(
-    limits: &arkret_models_discovery::service_description::ServerLimits,
+fn unsupported_profiles_from_extensions(
+    extensions: &arkret_wire::XExtensionMap,
 ) -> Vec<UnsupportedProfileDescriptor> {
-    limits
-        .extensions
-        .get("profile_status")
+    extensions
+        .get("x_coland")
+        .and_then(|value| value.get("profile_status"))
         .and_then(|value| value.get("unsupported_profiles"))
         .and_then(Value::as_array)
         .into_iter()

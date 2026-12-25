@@ -107,7 +107,7 @@ mod direct_mention_tests {
                             "kind":"realm",
                             "realm_actor_id":{
                                 "realm_id":realm,
-                                "principal_id":"ak:did_core:webvh:z6mkfixtureBot"
+                                "bot_id":"ak:bot:AdkQ-RmB1a8zyc52yl9GWAsodQ_EUle1WAVZqbO7pc19"
                             }
                         }
                     }]

@@ -383,7 +383,7 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
         );
         let body = registration();
-        let route = push_route_id_for_registration(&gateway, &body).unwrap();
+        let route = push_route_for_registration(&gateway, &body).unwrap();
         let derive = |key, account: &arkret_wire::AccountId, device: &str, route: &str, epoch| {
             derive_push_target_id(key, account, device, route, epoch).unwrap()
         };
@@ -406,16 +406,16 @@ mod tests {
             )
         );
         for changed_route in [
-            push_route_id_for_registration(&other_gateway, &body).unwrap(),
+            push_route_for_registration(&other_gateway, &body).unwrap(),
             {
                 let mut changed = body.clone();
                 changed.platform = Some("android".to_owned());
-                push_route_id_for_registration(&gateway, &changed).unwrap()
+                push_route_for_registration(&gateway, &changed).unwrap()
             },
             {
                 let mut changed = body.clone();
                 changed.app_id = Some("inkson.voip".to_owned());
-                push_route_id_for_registration(&gateway, &changed).unwrap()
+                push_route_for_registration(&gateway, &changed).unwrap()
             },
         ] {
             assert_ne!(
@@ -493,14 +493,14 @@ mod tests {
     fn route_survives_token_replacement_and_url_spelling_without_merging_channels() {
         let gateway = arkret_wire::DidCoreId::new("ak:did_core:web:push.example").unwrap();
         let body = registration();
-        let route = push_route_id_for_registration(&gateway, &body).unwrap();
+        let route = push_route_for_registration(&gateway, &body).unwrap();
         let mut changed = body.clone();
         changed.push_key = arkret_push::PushKey::new("rotated-token").unwrap();
         changed.visible_notification_opt_in = Some(true);
         changed.push_gateway_url = "https://PUSH.example:443/_arkret/edge/push/notify".to_owned();
         assert_eq!(
             route,
-            push_route_id_for_registration(&gateway, &changed).unwrap()
+            push_route_for_registration(&gateway, &changed).unwrap()
         );
         // Exact provider strings and absent fields must not collapse together.
         for (platform, app) in [
@@ -514,7 +514,7 @@ mod tests {
             changed.app_id = app.map(str::to_owned);
             assert_ne!(
                 route,
-                push_route_id_for_registration(&gateway, &changed).unwrap()
+                push_route_for_registration(&gateway, &changed).unwrap()
             );
         }
     }

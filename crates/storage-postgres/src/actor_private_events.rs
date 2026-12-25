@@ -106,7 +106,7 @@ fn bind_effect(submission: &ActorPrivateEventSubmission) -> PersistenceResult<()
         } => {
             submission.event.kind == EventKind::AgentActionReject
                 && submission.event.actor_id.as_account_id() == Some(owner)
-                && payload.request_id == *request_id
+                && payload.request_id.as_str() == request_id.as_str()
         }
         ActorPrivateEventEffect::AgentParticipationSet(payload) => {
             submission.event.kind == EventKind::AgentParticipationSet
@@ -199,7 +199,7 @@ async fn apply_private_event(
             )
             .bind::<Text, _>(&owner_key)
             .bind::<Text, _>(payload.agent_id.as_str())
-            .bind::<Text, _>(&payload.request_id)
+            .bind::<Text, _>(payload.request_id.as_str())
             .get_result::<PresentRow>(&mut *conn)
             .await
             .optional()?

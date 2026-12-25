@@ -22,8 +22,8 @@ async fn footprint(pool: &PgPool) -> Value {
 fn definition(discussion: &ordinary_realm::Discussion) -> Value {
     json!({"strand_id":discussion.strand_id,"track_name":"discussion","content":{
         "kind":"ak.content.poll","body":"Choose","poll":{"kind":"disclosed","max_selection_count":1,
-        "answers":[{"id":"a","text":{"kind":"ak.content.text","body":"A"}},
-        {"id":"b","text":{"kind":"ak.content.text","body":"B"}}]}}})
+        "answers":[{"option_key":"a","text":{"kind":"ak.content.text","body":"A"}},
+        {"option_key":"b","text":{"kind":"ak.content.text","body":"B"}}]}}})
 }
 
 fn response(

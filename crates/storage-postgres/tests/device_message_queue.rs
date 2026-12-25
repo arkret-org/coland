@@ -1052,7 +1052,7 @@ impl CommittedAgent {
             .current_agent_result(
                 &self.pcr_realm_id,
                 &arkret_wire::CurrentSelector::AgentStatus {
-                    agent_id: self.account.principal_id.clone(),
+                    agent_id: self.agent_account.principal_id.clone(),
                 },
             )
             .await
@@ -1063,7 +1063,6 @@ impl CommittedAgent {
         };
         let payload = arkret_models_collaboration::events_payloads::agent::AgentPausePayload {
             expected_commit_id: revision.commit_id,
-            expected_status: None,
             status_changed_at: arkret_canonical::Timestamp::from_millisecond(
                 arkret_canonical::Timestamp::now().as_millisecond(),
             )

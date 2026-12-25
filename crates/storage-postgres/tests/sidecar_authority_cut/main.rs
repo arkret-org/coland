@@ -2758,10 +2758,11 @@ async fn owned_consumer_blob_source(
         .unwrap();
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let reference = arkret_wire::BlobRef::from_bytes(bytes);
-    let sha256 = hex::encode(
-        &arkret_identifiers::decode_digest_token(reference.as_str(), "ak:blob:")
-            .expect("33-octet BlobRef")[1..],
-    );
+    let sha256 = reference
+        .content_digest()
+        .as_str()
+        .trim_start_matches("sha256:")
+        .to_owned();
     let (storage_key, storage_backend) = if let Some(storage) = http.object_storage.as_ref() {
         let key = storage.object_key_for_sha256(&sha256);
         storage.put(&key, bytes.to_vec().into()).await.unwrap();

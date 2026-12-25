@@ -15,27 +15,43 @@ use crate::http_signature;
 use crate::routing::federation::signature;
 use crate::state::AppState;
 
-type Failure = (StatusCode, &'static str);
-const BAD: Failure = (StatusCode::UNPROCESSABLE_ENTITY, "schema_violation");
-const AUTH: Failure = (StatusCode::UNAUTHORIZED, "http_signature_invalid");
-const DENIED: Failure = (StatusCode::FORBIDDEN, "media_permission_denied");
-const LIMIT: Failure = (StatusCode::FORBIDDEN, "blob_quota_exceeded");
-const MISMATCH: Failure = (StatusCode::UNPROCESSABLE_ENTITY, "blob_digest_mismatch");
+type Failure = (StatusCode, &'static str, Option<&'static str>);
+const BAD: Failure = (StatusCode::UNPROCESSABLE_ENTITY, "schema_violation", None);
+const AUTH: Failure = (
+    StatusCode::UNAUTHORIZED,
+    "signature_invalid",
+    Some(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID),
+);
+const DENIED: Failure = (
+    StatusCode::FORBIDDEN,
+    "capability_denied",
+    Some(arkret_wire::ReasonCode::MEDIA_PERMISSION_DENIED),
+);
+const LIMIT: Failure = (
+    StatusCode::FORBIDDEN,
+    "quota_exceeded",
+    Some(arkret_wire::ReasonCode::BLOB_QUOTA_EXCEEDED),
+);
+const MISMATCH: Failure = (
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "schema_violation",
+    Some(arkret_wire::ReasonCode::BLOB_DIGEST_MISMATCH),
+);
 const ENVELOPE: usize = 64 * 1024;
 fn persistence(e: PersistenceError) -> Failure {
     match e {
         PersistenceError::Conflict(s) if s.starts_with("duplicate_conflict:") => {
-            (StatusCode::CONFLICT, "duplicate_conflict")
+            (StatusCode::CONFLICT, "duplicate_conflict", None)
         }
         PersistenceError::Conflict(s) if s.starts_with("blob_quota_exceeded:") => LIMIT,
         PersistenceError::Conflict(s) if s.starts_with("blob_digest_mismatch:") => MISMATCH,
         PersistenceError::Conflict(s) if s.starts_with("media_permission_denied:") => DENIED,
         PersistenceError::Database(_) | PersistenceError::Internal(_) => {
-            (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
+            (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable", None)
         }
         PersistenceError::SchemaViolation(_) => BAD,
         PersistenceError::Conflict(s) if s.starts_with("stale_authority:") => DENIED,
-        _ => (StatusCode::CONFLICT, "failed_precondition"),
+        _ => (StatusCode::CONFLICT, "failed_precondition", None),
     }
 }
 fn header<'a>(req: &'a Request, name: &str) -> Result<&'a str, Failure> {
@@ -359,7 +375,17 @@ pub(in crate::routing) async fn upload(depot: &mut Depot, req: &mut Request, res
     let state = depot.get_typed::<AppState>().expect("state injected");
     match tokio::time::timeout(std::time::Duration::from_secs(120), receive(state, req)).await {
         Ok(Ok(response)) => res.render(Json(response)),
-        Ok(Err((status, code))) => render_error(res, status, code, "Capture upload rejected"),
+        Ok(Err((status, code, Some(reason_code)))) => {
+            crate::error::render_error_with_reason_code(
+                res,
+                status,
+                code,
+                "Capture upload rejected",
+                reason_code,
+                None,
+            )
+        }
+        Ok(Err((status, code, None))) => render_error(res, status, code, "Capture upload rejected"),
         Err(_) => render_error(
             res,
             StatusCode::CONFLICT,

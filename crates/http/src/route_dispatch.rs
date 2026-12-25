@@ -111,20 +111,16 @@ pub async fn api_not_found(req: &mut Request, depot: &mut Depot, res: &mut Respo
             res.headers_mut()
                 .insert(salvo::http::header::ALLOW, allow_value);
         }
-        render_error(
-            res,
-            StatusCode::METHOD_NOT_ALLOWED,
-            "method_not_allowed",
-            "method not allowed",
-        );
+        crate::error::AppError::param_missing("method not allowed")
+            .with_rejection_code(arkret_wire::ReasonCode::METHOD_NOT_ALLOWED)
+            .write(req, depot, res)
+            .await;
         return;
     }
-    render_error(
-        res,
-        StatusCode::NOT_FOUND,
-        "unrecognized_endpoint",
-        "unrecognized endpoint",
-    );
+    crate::error::AppError::not_found("unrecognized endpoint")
+        .with_rejection_code(arkret_wire::ReasonCode::UNRECOGNIZED_ENDPOINT)
+        .write(req, depot, res)
+        .await;
 }
 
 /// Path/method patterns from one live application router, never from the
@@ -288,27 +284,60 @@ pub async fn error_catcher(res: &mut Response, ctrl: &mut FlowCtrl) {
             );
         } else {
             let detail = format!("request body is not valid JSON: {serde_error}");
-            render_error(res, StatusCode::BAD_REQUEST, "json_invalid", &detail);
+            crate::error::render_error_with_reason_code(
+                res,
+                StatusCode::BAD_REQUEST,
+                crate::error::ErrorCode::INVALID_REQUEST,
+                &detail,
+                arkret_wire::ReasonCode::JSON_INVALID,
+                None,
+            );
         }
         ctrl.skip_rest();
         return;
     }
 
-    let (code, message) = match status {
-        StatusCode::NOT_FOUND => ("not_found", "not found"),
-        StatusCode::METHOD_NOT_ALLOWED => ("method_not_allowed", "method not allowed"),
-        StatusCode::UNSUPPORTED_MEDIA_TYPE => ("unsupported_media_type", "unsupported media type"),
-        StatusCode::PAYLOAD_TOO_LARGE => ("payload_too_large", "payload too large"),
-        StatusCode::TOO_MANY_REQUESTS => ("rate_limited", "rate limited"),
-        StatusCode::INTERNAL_SERVER_ERROR => ("internal_error", "internal server error"),
-        // Fallback for framework-originated client errors that carry no typed
-        // AppError. `param_invalid` is the registered generic 400; other 4xx
-        // statuses without a specific code also degrade to it rather than an
-        // unregistered `bad_request`.
-        _ if status.is_client_error() => ("param_invalid", "invalid request"),
-        _ => ("internal_error", "internal server error"),
+    let (code, reason_code, message) = match status {
+        StatusCode::NOT_FOUND => (crate::error::ErrorCode::NOT_FOUND, None, "not found"),
+        StatusCode::METHOD_NOT_ALLOWED => (
+            crate::error::ErrorCode::INVALID_REQUEST,
+            Some(arkret_wire::ReasonCode::METHOD_NOT_ALLOWED),
+            "method not allowed",
+        ),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => (
+            crate::error::ErrorCode::INVALID_REQUEST,
+            None,
+            "unsupported media type",
+        ),
+        StatusCode::PAYLOAD_TOO_LARGE => (
+            crate::error::ErrorCode::PAYLOAD_TOO_LARGE,
+            None,
+            "payload too large",
+        ),
+        StatusCode::TOO_MANY_REQUESTS => {
+            (crate::error::ErrorCode::RATE_LIMITED, None, "rate limited")
+        }
+        StatusCode::INTERNAL_SERVER_ERROR => (
+            crate::error::ErrorCode::INTERNAL_ERROR,
+            None,
+            "internal server error",
+        ),
+        _ if status.is_client_error() => (
+            crate::error::ErrorCode::INVALID_REQUEST,
+            Some(arkret_wire::ReasonCode::PARAM_INVALID),
+            "invalid request",
+        ),
+        _ => (
+            crate::error::ErrorCode::INTERNAL_ERROR,
+            None,
+            "internal server error",
+        ),
     };
-    render_error(res, status, code, message);
+    if let Some(reason_code) = reason_code {
+        crate::error::render_error_with_reason_code(res, status, code, message, reason_code, None);
+    } else {
+        render_error(res, status, code, message);
+    }
     ctrl.skip_rest();
 }
 
@@ -336,11 +365,13 @@ pub async fn wait_for_sync_token(
         || operation.and_then(|op| op.wait_for_carrier("http_json"))
             != Some(("header", "X-Arkret-Wait-For"))
     {
-        render_error(
+        crate::error::render_error_with_reason_code(
             res,
             StatusCode::BAD_REQUEST,
-            "param_invalid",
+            crate::error::ErrorCode::INVALID_REQUEST,
             "unregistered or duplicate wait-for carrier",
+            arkret_wire::ReasonCode::PARAM_INVALID,
+            None,
         );
         return;
     }

@@ -85,15 +85,15 @@ async fn health_and_describe_work_body() {
     );
     assert!(describe.get("supported_reducer_profiles").is_none());
     assert_eq!(
-        describe["limits"]["profile_status"]["conformance"],
+        describe["x_coland"]["profile_status"]["conformance"],
         "limited_reference"
     );
     assert_eq!(
-        describe["limits"]["registries"]["source"],
+        describe["x_coland"]["registries"]["source"],
         "arkret generated Rust descriptors"
     );
     assert_eq!(
-        describe["limits"]["plaintext_visible_service_capability"]["supported"],
+        describe["x_coland"]["plaintext_visible_service_capability"]["supported"],
         true
     );
     assert!(
@@ -145,11 +145,11 @@ async fn health_and_describe_work_body() {
         arkret_wire::ServiceOperationId::SELF_AUTHZ_EFFECTIVE_GRANT_READ_RESOLVE_V1
     ));
     assert_eq!(
-        describe["limits"]["authz_policy"]["self_surface_status"],
+        describe["x_coland"]["authz_policy"]["self_surface_status"],
         "standard_self_supported"
     );
     assert_eq!(
-        describe["limits"]["authz_policy"]["effective_grants"]["path"],
+        describe["x_coland"]["authz_policy"]["effective_grants"]["path"],
         "/_arkret/self/authz/effective-grants/resolve"
     );
     for bundle in describe["supported_operation_bundles"].as_array().unwrap() {
@@ -160,38 +160,38 @@ async fn health_and_describe_work_body() {
         );
     }
     assert_eq!(
-        describe["limits"]["profile_status"]["local_extension_operation_source"],
+        describe["x_coland"]["profile_status"]["local_extension_operation_source"],
         "transport_registry+mounted_router"
     );
     assert!(
-        describe["limits"]["profile_status"]["local_extension_operations"]
+        describe["x_coland"]["profile_status"]["local_extension_operations"]
             .as_array()
             .unwrap()
             .iter()
             .any(|operation| operation == "org.arkret.coland.admin.actors.get")
     );
     assert!(
-        describe["limits"]["profile_status"]["implemented_surfaces"]
+        describe["x_coland"]["profile_status"]["implemented_surfaces"]
             .as_array()
             .unwrap()
             .iter()
             .any(|surface| surface == "authz_policy")
     );
     assert!(
-        !describe["limits"]["profile_status"]["full_profiles_not_claimed"]
+        !describe["x_coland"]["profile_status"]["full_profiles_not_claimed"]
             .as_array()
             .unwrap()
             .iter()
             .any(|profile| profile == "ak.profile.index_node.v1")
     );
     assert!(
-        describe["limits"]["profile_status"]["full_profiles_not_claimed"]
+        describe["x_coland"]["profile_status"]["full_profiles_not_claimed"]
             .as_array()
             .unwrap()
             .iter()
             .any(|profile| profile == "ak.profile.directory_service.v1")
     );
-    let limitation_areas = describe["limits"]["profile_status"]["limitations"]
+    let limitation_areas = describe["x_coland"]["profile_status"]["limitations"]
         .as_array()
         .unwrap()
         .iter()
@@ -203,7 +203,7 @@ async fn health_and_describe_work_body() {
     assert!(limitation_areas.contains(&"admin.bottom.manual_repair"));
     assert!(limitation_areas.contains(&"index.query"));
     assert!(limitation_areas.contains(&"federation.outbound_push"));
-    let federation_limitation = describe["limits"]["profile_status"]["limitations"]
+    let federation_limitation = describe["x_coland"]["profile_status"]["limitations"]
         .as_array()
         .unwrap()
         .iter()
@@ -217,7 +217,7 @@ async fn health_and_describe_work_body() {
             .iter()
             .any(|gap| gap == "RFC 9421 HTTP Message Signatures header emission")
     );
-    let full_gap = describe["limits"]["profile_status"]["station_full_profile_gaps"]
+    let full_gap = describe["x_coland"]["profile_status"]["station_full_profile_gaps"]
         .as_array()
         .unwrap()
         .iter()

@@ -181,10 +181,8 @@ pub(super) fn mimi_provider_directory_value(
             .into_iter()
             .map(ToOwned::to_owned)
             .collect(),
-            extra: Default::default(),
         },
         proof: placeholder,
-        extra: Default::default(),
     };
     directory.proof.payload_digest = directory
         .payload_digest()
@@ -357,6 +355,9 @@ mod directory_endpoint_tests {
                 assert!(
                     url.path()
                         .starts_with(&format!("{prefix}/_arkret/peer/mimi/"))
+                        || url
+                            .path()
+                            .starts_with(&format!("{prefix}/_arkret/open/mimi/"))
                 );
             }
         }

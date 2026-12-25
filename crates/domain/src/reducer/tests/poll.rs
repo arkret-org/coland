@@ -56,8 +56,8 @@ fn create_poll_with_limit(state: &mut ProjectionState, hlc: &ServerHlc, max_sele
                     "kind": "disclosed",
                     "max_selection_count": max_selection_count,
                     "answers": [
-                        {"id": "yes", "text": {"kind": "ak.content.text", "body": "Yes"}},
-                        {"id": "no", "text": {"kind": "ak.content.text", "body": "No"}}
+                        {"option_key": "yes", "text": {"kind": "ak.content.text", "body": "Yes"}},
+                        {"option_key": "no", "text": {"kind": "ak.content.text", "body": "No"}}
                     ]
                 }
             }

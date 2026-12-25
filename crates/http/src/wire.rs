@@ -702,7 +702,9 @@ pub fn describe(
             resumable_upload_max_bytes: u64::try_from(crate::routing::MAX_BLOB_UPLOAD_BYTES).ok(),
             resumable_upload_min_chunk_bytes: None,
             signal_session_max_ttl_ms: Some(120_000),
-            extensions: serde_json::from_value(serde_json::json!({
+        },
+        extensions: serde_json::from_value(serde_json::json!({
+            "x_coland": {
             "storage": storage,
             "max_limit": 100,
             "registries": artifacts::registry_summary(),
@@ -845,10 +847,9 @@ pub fn describe(
                 "limitations": profile_limitations(),
                 "mimi_interop": mimi_interop_profile_status
             }
+            }
             }))
-            .expect("server limits must be a JSON object"),
-        },
-        extensions: Default::default(),
+            .expect("ServiceDescribe vendor extensions must be a JSON object"),
     }
 }
 
@@ -864,7 +865,10 @@ mod tests {
 
     fn fixture_service_resolution() -> arkret_models_identity::ResolutionCommitment {
         arkret_models_identity::ResolutionCommitment {
-            did: arkret_wire::Did::new("did:web:coland.example").unwrap(),
+            did: arkret_wire::Did::new(
+                "did:webvh:zQm123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijk:coland.example",
+            )
+            .unwrap(),
             method_history_head: "fixture-history-head".to_owned(),
             version_id: "fixture-v1".to_owned(),
         }
@@ -1146,104 +1150,104 @@ mod tests {
             json!(10 * 1024 * 1024)
         );
         assert_eq!(
-            value["limits"]["scalability_constraints"]["max_event_bytes"],
+            value["x_coland"]["scalability_constraints"]["max_event_bytes"],
             json!(arkret_wire::event_envelope::MAX_EVENT_ENVELOPE_BYTES)
         );
         assert_eq!(
-            value["limits"]["scalability_constraints"]["max_events_batch_submit"],
+            value["x_coland"]["scalability_constraints"]["max_events_batch_submit"],
             json!(arkret_wire::event_envelope::MAX_EVENT_SUBMIT_BATCH)
         );
         assert!(
-            value["limits"]["scalability_constraints"]
+            value["x_coland"]["scalability_constraints"]
                 .get("max_prev_refs")
                 .is_none()
         );
         assert_eq!(
-            value["limits"]["scalability_constraints"]["max_semantic_refs"],
+            value["x_coland"]["scalability_constraints"]["max_semantic_refs"],
             json!(arkret_wire::event_envelope::MAX_SEMANTIC_REFS)
         );
         assert_eq!(
-            value["limits"]["search"]["directory"]["returns_message_hits"],
+            value["x_coland"]["search"]["directory"]["returns_message_hits"],
             json!(false)
         );
         assert_eq!(
-            value["limits"]["search"]["client_index"]["manifest_storage"],
+            value["x_coland"]["search"]["client_index"]["manifest_storage"],
             json!("encrypted_private_account_data")
         );
         assert_eq!(
-            value["limits"]["search"]["client_index"]["shard_blob_purpose"],
+            value["x_coland"]["search"]["client_index"]["shard_blob_purpose"],
             json!("search_index_shard")
         );
         assert_eq!(
-            value["limits"]["search"]["realm_private_message_search"]["plaintext_remote_search"],
+            value["x_coland"]["search"]["realm_private_message_search"]["plaintext_remote_search"],
             json!(false)
         );
         assert_eq!(
-            value["limits"]["authz_policy"]["self_surface_status"],
+            value["x_coland"]["authz_policy"]["self_surface_status"],
             json!("standard_self_supported")
         );
         assert_eq!(
-            value["limits"]["authz_policy"]["operations"],
+            value["x_coland"]["authz_policy"]["operations"],
             json!([arkret_wire::ServiceOperationId::SELF_AUTHZ_EFFECTIVE_GRANT_READ_RESOLVE_V1])
         );
         assert_eq!(
-            value["limits"]["authz_policy"]["effective_grants"]["path"],
+            value["x_coland"]["authz_policy"]["effective_grants"]["path"],
             json!("/_arkret/self/authz/effective-grants/resolve")
         );
         assert_eq!(
-            value["limits"]["authz_policy"]["effective_grants"]["subject_scope"],
+            value["x_coland"]["authz_policy"]["effective_grants"]["subject_scope"],
             json!("authenticated_actor_or_realm_owner_for_realm_scoped_queries")
         );
         assert_eq!(
-            value["limits"]["personal_productivity"]["reminders"]["storage"],
+            value["x_coland"]["personal_productivity"]["reminders"]["storage"],
             json!("encrypted_private_account_data")
         );
         assert_eq!(
-            value["limits"]["personal_productivity"]["reminders"]["wakeup_kind"],
+            value["x_coland"]["personal_productivity"]["reminders"]["wakeup_kind"],
             json!("reminder")
         );
         assert_eq!(
-            value["limits"]["personal_productivity"]["reminders"]["target_ref_visible_in_shared_event"],
+            value["x_coland"]["personal_productivity"]["reminders"]["target_ref_visible_in_shared_event"],
             json!(false)
         );
         assert_eq!(
-            value["limits"]["personal_productivity"]["reminders"]["note_visible_in_shared_event"],
+            value["x_coland"]["personal_productivity"]["reminders"]["note_visible_in_shared_event"],
             json!(false)
         );
         assert_eq!(
-            value["limits"]["personal_productivity"]["scheduled_send"]["storage"],
+            value["x_coland"]["personal_productivity"]["scheduled_send"]["storage"],
             json!("encrypted_private_account_data")
         );
         assert_eq!(
-            value["limits"]["personal_productivity"]["scheduled_send"]["server_dispatches_message_create"],
+            value["x_coland"]["personal_productivity"]["scheduled_send"]["server_dispatches_message_create"],
             json!(false)
         );
         assert_eq!(
-            value["limits"]["personal_productivity"]["scheduled_send"]["server_action"],
+            value["x_coland"]["personal_productivity"]["scheduled_send"]["server_action"],
             json!("holder_wake_sync_only")
         );
         assert_eq!(
-            value["limits"]["personal_productivity"]["scheduled_send"]["wakeup_kind"],
+            value["x_coland"]["personal_productivity"]["scheduled_send"]["wakeup_kind"],
             json!("scheduled_send")
         );
         assert_eq!(
-            value["limits"]["personal_productivity"]["snooze"]["storage"],
+            value["x_coland"]["personal_productivity"]["snooze"]["storage"],
             json!("encrypted_private_account_data")
         );
         assert_eq!(
-            value["limits"]["personal_productivity"]["snooze"]["target_key"],
+            value["x_coland"]["personal_productivity"]["snooze"]["target_key"],
             json!("holder_derived_unlinkable")
         );
         assert_eq!(
-            value["limits"]["personal_productivity"]["snooze"]["shared_state_mutation"],
+            value["x_coland"]["personal_productivity"]["snooze"]["shared_state_mutation"],
             json!(false)
         );
         assert_eq!(
-            value["limits"]["scalability_constraints"]["max_to_device_queue_per_device"],
+            value["x_coland"]["scalability_constraints"]["max_to_device_queue_per_device"],
             json!(10_000)
         );
         assert_eq!(
-            value["limits"]["scalability_constraints"]["daily_principal_download_limit"],
+            value["x_coland"]["scalability_constraints"]["daily_principal_download_limit"],
             json!(coland_services::runtime_guards::KEY_BACKUP_DAILY_DOWNLOAD_LIMIT_DEFAULT)
         );
     }

@@ -1350,7 +1350,11 @@ mod tests {
             );
             let error = registration_epoch_signing_key_from_document(&package, &evidence, &rotated)
                 .unwrap_err();
-            assert_eq!(error.wire_code(), "param_invalid");
+            assert_eq!(error.wire_code(), "invalid_request");
+            assert_eq!(
+                error.reason_code.as_deref(),
+                Some(arkret_wire::ReasonCode::PARAM_INVALID)
+            );
             assert!(
                 error
                     .reason_detail
@@ -1377,7 +1381,11 @@ mod tests {
         .unwrap();
         let error = registration_epoch_signing_key_from_document(&package, &evidence, &document)
             .unwrap_err();
-        assert_eq!(error.wire_code(), "param_invalid");
+        assert_eq!(error.wire_code(), "invalid_request");
+        assert_eq!(
+            error.reason_code.as_deref(),
+            Some(arkret_wire::ReasonCode::PARAM_INVALID)
+        );
         assert_eq!(
             error.reason_detail.as_deref(),
             Some("applet_registration_epoch_signing_key_mismatch")

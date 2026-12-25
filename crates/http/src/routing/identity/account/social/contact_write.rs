@@ -524,28 +524,8 @@ async fn replay<T: DeserializeOwned>(
             "Contact idempotency key was used for different canonical bytes",
         ));
     }
-    // Pre-split rows may carry a route echo. Accept it only inside this
-    // already actor-, route- and request-hash-bound persistence read.
-    let mut stored = record.response_body;
-    if let Some(tag) = stored
-        .as_object_mut()
-        .and_then(|row| row.remove("operation_kind"))
-    {
-        let expected = match event_kind {
-            arkret_wire::EventKind::ContactRequested => "request",
-            arkret_wire::EventKind::ContactAccepted => "response",
-            arkret_wire::EventKind::ContactRejected => "reject",
-            arkret_wire::EventKind::ContactScopeUpdate => "scope_update",
-            arkret_wire::EventKind::ContactTombstone => "tombstone",
-            _ => return Err(AppError::internal("unexpected Contact replay route")),
-        };
-        if tag != expected {
-            return Err(AppError::internal(
-                "stored Contact result belongs to another route",
-            ));
-        }
-    }
-    serde_json::from_value(stored)
+    let _ = event_kind;
+    serde_json::from_value(record.response_body)
         .map(Some)
         .map_err(|error| AppError::internal(format!("stored Contact outcome: {error}")))
 }

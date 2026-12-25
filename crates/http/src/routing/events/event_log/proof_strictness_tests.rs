@@ -620,6 +620,7 @@ fn event_payload_validator_enforces_patch_family_schema() {
             "ak.actor_profile.realm_override",
             &json!({
                 "actor_profile_id": "ak:actor_profile:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
+                "expected_commit_id": expected_commit_id,
                 "patch": { "title": { "$op": "set", "value": "Roadmap" } }
             }),
         )

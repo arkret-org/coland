@@ -151,11 +151,8 @@ pub(crate) async fn issue(
     if current["widget_fenced"] == true || record.invalidated_at.is_some() {
         return Err(denied("widget issuance is fenced by revocation"));
     }
-    arkret_models_applet::AppletRevokeLocalEffectRef::new(record.token_ref.clone())
-        .map_err(PersistenceError::database)?;
-    if !record.token_ref.starts_with("ak:widget_token:") {
-        return Err(denied("widget token reference has the wrong kind"));
-    }
+    arkret_wire::WidgetTokenId::new(record.token_ref.clone())
+        .map_err(|_| denied("widget token reference has the wrong kind"))?;
     // Only an accepted authoring unit can supply the original approval and
     // package declaration. A caller's installation JSON is never an issuer.
     let row=sql_query("SELECT request_body AS record FROM applet_authoring_units WHERE operation='ak.self.applet.command.install' AND response_body->>'registration_event_id'=$1 ORDER BY accepted_at LIMIT 1")

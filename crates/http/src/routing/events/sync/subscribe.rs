@@ -77,7 +77,14 @@ pub(super) async fn account_subscribe(depot: &mut Depot, req: &mut Request, res:
         }) {
         Ok(body) => body,
         Err(message) => {
-            render_error(res, StatusCode::BAD_REQUEST, "param_invalid", &message);
+            crate::error::render_error_with_reason_code(
+                res,
+                StatusCode::BAD_REQUEST,
+                crate::error::ErrorCode::INVALID_REQUEST,
+                &message,
+                arkret_wire::ReasonCode::PARAM_INVALID,
+                None,
+            );
             return;
         }
     };

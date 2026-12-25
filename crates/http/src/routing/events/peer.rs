@@ -1135,7 +1135,7 @@ mod peer_event_submission_parse_tests {
     fn malformed_peer_json_retains_json_invalid() {
         for body in [b"{".as_slice(), b"not-json".as_slice()] {
             let error = parse_peer_event_submission(body, None).unwrap_err();
-            assert_eq!(error.wire_code(), "json_invalid");
+            assert_eq!(error.wire_code(), "invalid_request");
         }
     }
 }

@@ -355,7 +355,8 @@ async fn require_confirmation_source(
     }
     let request_id = payload
         .request_id
-        .as_deref()
+        .as_ref()
+        .map(arkret_wire::RequestId::as_str)
         .ok_or_else(|| invalid("missing request_id"))?;
     let controller_actor_key = event.actor_id.to_string();
 
@@ -578,9 +579,10 @@ pub(crate) async fn commit_confirmation(
         ));
     }
 
-    if let (Some(request_id), Some(req_event_id)) =
-        (payload.request_id.as_deref(), resolved_request_event_id)
-    {
+    if let (Some(request_id), Some(req_event_id)) = (
+        payload.request_id.as_ref().map(arkret_wire::RequestId::as_str),
+        resolved_request_event_id,
+    ) {
         let decision = AgentActionRequestDecision::Approved {
             request_event_id: req_event_id.clone(),
             approve_event_id: event.event_id.clone(),
@@ -642,7 +644,7 @@ pub(crate) fn validate_archived_decision(realm:&RealmId, row:&serde_json::Value)
         AgentActionRequestDecision::Approved {request_event_id,approve_event_id,commit_id,committed_at}=>{
             let ApprovalProof{attestation,descriptor}=serde_json::from_value(row["attestation"].clone()).map_err(|_|malformed())?;
             attestation.verify_descriptor(&descriptor).map_err(|_|malformed())?;
-            if row["decision_kind"]!="approved" || row["request_id"]!=descriptor.request_id ||
+            if row["decision_kind"]!="approved" || row["request_id"].as_str()!=Some(descriptor.request_id.as_str()) ||
                 row["approve_event_id"]!=approve_event_id.as_str() || row["commit_id"]!=commit_id.as_str() ||
                 row["stream_position"].as_u64().is_none() || committed_at > attestation.request_expires_at {
                 return Err(malformed());
@@ -950,7 +952,7 @@ pub(crate) async fn require_publication(
                 || payload.approved_event_id != event.event_id
                 || !payload.admits_commit_at(commit.committed_at)
                 || !payload.admits_commit_at(row.committed_at)
-                || payload.request_id.as_deref() != Some(request.request_id.as_str())
+                || payload.request_id.as_ref() != Some(&request.request_id)
                 || row.request_event_id.as_deref() != Some(source.accepted_event_id.as_str())
                 || payload.proposed_action != request.proposed_action
                 || serde_json::to_value(&payload.target).map_err(PersistenceError::database)?
@@ -1021,7 +1023,7 @@ async fn require_selected_confirmation(
         {
             continue;
         }
-        if let Some(request_id) = payload.request_id.as_deref() {
+        if let Some(request_id) = payload.request_id.as_ref() {
             let Some(ref req_event_id) = row.request_event_id else {
                 continue;
             };
@@ -1043,7 +1045,7 @@ async fn require_selected_confirmation(
             };
             if terminal.decision_kind != "approved"
                 || terminal.approve_event_id.as_deref() != Some(row.current_event_id.as_str())
-                || terminal.request_id.as_deref() != Some(request_id)
+                || terminal.request_id.as_deref() != Some(request_id.as_str())
                 || terminal.agent_id != payload.agent_id.as_str()
             {
                 continue;
@@ -1061,7 +1063,7 @@ async fn require_selected_confirmation(
                     || &att.controller_account_id != owner
                     || att.agent_id != payload.agent_id
                     || &att.target_realm_id != event_realm_id
-                    || descriptor.request_id != request_id
+                    || &descriptor.request_id != request_id
                     || descriptor.request_canonical_digest.as_str() != event_canonical_digest
                     || row.committed_at > att.request_expires_at
                     || descriptor.proposed_action != payload.proposed_action

@@ -76,7 +76,6 @@ fn fixture() -> (
             },
         },
         record: PeerDeviceKeyView {
-            endpoint_bundle_id: bundle_id.clone(),
             signer_evidence_ref: arkret_wire::SignerEvidenceRef::new(format!(
                 "ak:signer_evidence:sha256:{}",
                 "a".repeat(64)

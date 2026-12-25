@@ -9,7 +9,7 @@ use super::*;
 pub(super) async fn resolve_completion(
     state: &AppState,
     binding: &ContactCompletionBinding,
-) -> JsonResult<ContactOperationResponseBody> {
+) -> Result<ContactCommandResult, AppError> {
     materialize_contact_completions(state).await?;
     let result = state
         .consent_requests()
@@ -22,13 +22,11 @@ pub(super) async fn resolve_completion(
         .map_err(|error| AppError::internal(error.to_string()))?
         .and_then(|state| state.result);
     match result {
-        Some(ContactCompletionResult::Accepted { outcome }) => {
-            json_ok(ContactOperationResponseBody::Accepted {
-                outcome: outcome
-                    .response()
-                    .map_err(|e| AppError::internal(e.to_string()))?,
-            })
-        }
+        Some(ContactCompletionResult::Accepted { outcome }) => Ok(ContactCommandResult::Accepted {
+            outcome: outcome
+                .response()
+                .map_err(|e| AppError::internal(e.to_string()))?,
+        }),
         Some(ContactCompletionResult::Rejected { problem }) => {
             Err(AppError::from_frozen_problem(problem))
         }

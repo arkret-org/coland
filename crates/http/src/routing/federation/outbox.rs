@@ -1062,8 +1062,11 @@ fn peer_requested_retry_at(
 fn causal_dependencies_pending(body: &str) -> bool {
     serde_json::from_str::<arkret_wire::problem_details::Problem>(body).is_ok_and(|problem| {
         matches!(
-            problem.extensions.get("reason_code").and_then(serde_json::Value::as_str),
-            Some("dependency_missing" | "direct_binding_dependencies_pending")
+            problem
+                .extensions
+                .get("reason_code")
+                .and_then(serde_json::Value::as_str),
+            Some(arkret_wire::ReasonCode::DEPENDENCY_MISSING)
         )
     })
 }
@@ -1840,7 +1843,7 @@ impl FederationDispatcher {
             serde_json::from_str(response_body)
                 .map_err(|error| format!("Contact carrier outcome decode failed: {error}"))?;
         outcome
-            .validate()
+            .validate_for_request(&request)
             .map_err(|error| format!("invalid Contact carrier outcome: {error}"))?;
         crate::routing::identity::contact_federation::cache_contact_outcome_assertion_history(
             &self.state,
@@ -2811,8 +2814,18 @@ mod tests {
             serde_json::to_string(&arkret_wire::problem_details::Problem::new(code, 409, "x"))
                 .unwrap()
         };
+        for code in [
+            arkret_wire::ReasonCode::SCOPE_REF_MISMATCH,
+            arkret_wire::ReasonCode::RECORDING_STATE_TRANSITION_INVALID,
+        ] {
+            let mut body: serde_json::Value =
+                serde_json::from_str(&problem("failed_precondition")).unwrap();
+            body["reason_code"] = serde_json::json!(code);
+            assert!(!causal_dependencies_pending(&body.to_string()));
+            assert!(!is_retryable_status(409));
+        }
         assert!(causal_dependencies_pending(&problem("dependency_missing")));
-        assert!(causal_dependencies_pending(&problem(
+        assert!(!causal_dependencies_pending(&problem(
             "direct_binding_dependencies_pending"
         )));
         assert!(!causal_dependencies_pending(&problem(
@@ -2874,7 +2887,7 @@ mod tests {
                 arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody::new(
                     arkret_wire::EventAdmissionSubmission::new(event),
                     None,
-                    None,Vec::new()
+                    None,None
                 )
                 .unwrap(),
             ),

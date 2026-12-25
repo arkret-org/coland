@@ -139,7 +139,7 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
         .validate_binding(
             &producer.account_id,
             &producer.device_id,
-            std::slice::from_ref(&resolution),
+            &Some(resolution.clone()),
         )
         .unwrap();
     let request = PeerAuthorityForwardEventRequestBody {

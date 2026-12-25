@@ -494,6 +494,7 @@ fn contact_scope_strings(scopes: &[ContactScope]) -> Vec<String> {
 }
 
 async fn replay<T: DeserializeOwned>(
+    event_kind: &arkret_wire::EventKind,
     state: &AppState,
     principal: &str,
     operation_id: &str,
@@ -523,7 +524,28 @@ async fn replay<T: DeserializeOwned>(
             "Contact idempotency key was used for different canonical bytes",
         ));
     }
-    serde_json::from_value(record.response_body)
+    // Pre-split rows may carry a route echo. Accept it only inside this
+    // already actor-, route- and request-hash-bound persistence read.
+    let mut stored = record.response_body;
+    if let Some(tag) = stored
+        .as_object_mut()
+        .and_then(|row| row.remove("operation_kind"))
+    {
+        let expected = match event_kind {
+            arkret_wire::EventKind::ContactRequested => "request",
+            arkret_wire::EventKind::ContactAccepted => "response",
+            arkret_wire::EventKind::ContactRejected => "reject",
+            arkret_wire::EventKind::ContactScopeUpdate => "scope_update",
+            arkret_wire::EventKind::ContactTombstone => "tombstone",
+            _ => return Err(AppError::internal("unexpected Contact replay route")),
+        };
+        if tag != expected {
+            return Err(AppError::internal(
+                "stored Contact result belongs to another route",
+            ));
+        }
+    }
+    serde_json::from_value(stored)
         .map(Some)
         .map_err(|error| AppError::internal(format!("stored Contact outcome: {error}")))
 }
@@ -534,7 +556,7 @@ async fn persist_final(
     operation_id: &str,
     key: &str,
     request_hash: &str,
-    outcome: &ContactOperationResponseBody,
+    outcome: &ContactCommandResult,
 ) -> Result<(), AppError> {
     let created_at = now();
     let principal_id = DidCoreId::new(principal.to_owned())
@@ -1128,11 +1150,20 @@ pub(crate) async fn contact_assertion_signer(
     completion::receipt_key_at_acceptance(state, at).await
 }
 
-fn commit<'a>(
+fn route_result<R: TryFrom<ContactCommandResult, Error = arkret_wire::WireError>>(
+    value: ContactCommandResult,
+) -> JsonResult<R> {
+    json_ok(R::try_from(value).map_err(|error| AppError::internal(error.to_string()))?)
+}
+
+fn commit<'a, R>(
     state: &'a AppState,
     session: &'a SessionRecord,
     body: SignedCommand,
-) -> impl std::future::Future<Output = JsonResult<ContactOperationResponseBody>> + Send + 'a {
+) -> impl std::future::Future<Output = JsonResult<R>> + Send + 'a
+where
+    R: DeserializeOwned + TryFrom<ContactCommandResult, Error = arkret_wire::WireError> + Send + 'a,
+{
     // Keep construction of this large state machine out of its caller's poll frame.
     Box::pin(async move {
         let request_hash = arkret_canonical::canonical_sha256(&body)
@@ -1163,9 +1194,12 @@ fn commit<'a>(
                     "Contact commit key is bound to another Event",
                 ));
             }
-            return Box::pin(completion::resolve_completion(state, &response_binding)).await;
+            return route_result(
+                Box::pin(completion::resolve_completion(state, &response_binding)).await?,
+            );
         }
-        if let Some(outcome) = replay::<ContactOperationResponseBody>(
+        if let Some(outcome) = replay::<R>(
+            &body.signed_event.kind,
             state,
             &session.actor,
             "org.arkret.coland.contact.commit.v1",
@@ -1219,7 +1253,9 @@ fn commit<'a>(
         let (mut contact_projection, action, local_mirror_target) =
             match plan_contact_commit(state, &command, &body.signed_event, accepted_at).await? {
                 ContactCommitPlan::Failed(failed) => {
-                    let outcome = ContactOperationResponseBody::Failed { outcome: failed };
+                    let outcome = ContactCommandResult::Failed {
+                        reason_code: failed,
+                    };
                     persist_final(
                         state,
                         &session.actor,
@@ -1229,7 +1265,7 @@ fn commit<'a>(
                         &outcome,
                     )
                     .await?;
-                    return json_ok(outcome);
+                    return route_result(outcome);
                 }
                 ContactCommitPlan::Ready {
                     projection,
@@ -1261,7 +1297,7 @@ fn commit<'a>(
         ))
         .await
         .map_err(contact_admission_error)?;
-        Box::pin(completion::resolve_completion(state, &response_binding)).await
+        route_result(Box::pin(completion::resolve_completion(state, &response_binding)).await?)
     })
 }
 
@@ -1288,7 +1324,7 @@ fn contact_admission_error(error: coland_services::ServiceError) -> AppError {
 }
 
 enum ContactCommitPlan {
-    Failed(ContactFailedResponseBody),
+    Failed(ContactOperationRejectReason),
     Ready {
         projection: Box<coland_services::events::CommitContactProjection>,
         action: Box<coland_storage::ContactCompletionAction>,
@@ -1346,10 +1382,9 @@ fn plan_contact_commit<'a>(
                                 .iter()
                                 .any(|q| q.core.holder.contact_actor_id() == holder))
                 }) {
-                    return Ok(ContactCommitPlan::Failed(ContactFailedResponseBody {
-                        operation_kind: ContactOperationKind::Request,
-                        reason_code: ContactOperationRejectReason::ContactRoundConflict,
-                    }));
+                    return Ok(ContactCommitPlan::Failed(
+                        ContactOperationRejectReason::ContactRoundConflict,
+                    ));
                 }
                 let (
                     mut private_state,
@@ -2749,7 +2784,7 @@ pub(super) async fn request(
     session: &SessionRecord,
     body: ContactOperationRequestBody,
     idempotency_key: IdempotencyKey,
-) -> JsonResult<ContactOperationResponseBody> {
+) -> JsonResult<ContactRequestResponseBody> {
     if body.signed_event.kind != arkret_wire::EventKind::ContactRequested {
         return Err(AppError::schema_violation(
             "Contact operation differs from signed Event kind",
@@ -2772,7 +2807,7 @@ pub(super) async fn respond(
     session: &SessionRecord,
     body: ContactAcceptRequestBody,
     idempotency_key: IdempotencyKey,
-) -> JsonResult<ContactOperationResponseBody> {
+) -> JsonResult<ContactRespondResponseBody> {
     if body.signed_event.kind != arkret_wire::EventKind::ContactAccepted {
         return Err(AppError::schema_violation(
             "Contact operation differs from signed Event kind",
@@ -2795,7 +2830,7 @@ pub(super) async fn reject(
     session: &SessionRecord,
     body: ContactRejectRequestBody,
     idempotency_key: IdempotencyKey,
-) -> JsonResult<ContactOperationResponseBody> {
+) -> JsonResult<ContactRejectResponseBody> {
     if body.signed_event.kind != arkret_wire::EventKind::ContactRejected {
         return Err(AppError::schema_violation(
             "Contact operation differs from signed Event kind",
@@ -2818,7 +2853,7 @@ pub(super) async fn scope_update(
     session: &SessionRecord,
     body: ContactScopeUpdateRequestBody,
     idempotency_key: IdempotencyKey,
-) -> JsonResult<ContactOperationResponseBody> {
+) -> JsonResult<ContactScopeUpdateResponseBody> {
     if body.signed_event.kind != arkret_wire::EventKind::ContactScopeUpdate {
         return Err(AppError::schema_violation(
             "Contact operation differs from signed Event kind",
@@ -2841,7 +2876,7 @@ pub(super) async fn tombstone(
     session: &SessionRecord,
     body: ContactTombstoneRequestBody,
     idempotency_key: IdempotencyKey,
-) -> JsonResult<ContactOperationResponseBody> {
+) -> JsonResult<ContactTombstoneResponseBody> {
     if body.signed_event.kind != arkret_wire::EventKind::ContactTombstone {
         return Err(AppError::schema_violation(
             "Contact operation differs from signed Event kind",

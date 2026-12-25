@@ -297,7 +297,9 @@ pub(crate) async fn require_relation_value_scope_in_connection(
                 .as_ref()
                 .is_some_and(|scope| scope != &event.scope_ref)
         {
-            return Err(precondition(arkret_wire::ReasonCode::SCOPE_REF_MISMATCH));
+            return Err(PersistenceError::Conflict(
+                coland_storage::ConflictCode::ScopeRefMismatch.to_string(),
+            ));
         }
     }
     let relation_kind = after.relation_kind.as_str();

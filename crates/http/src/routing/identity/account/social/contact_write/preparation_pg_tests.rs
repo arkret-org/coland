@@ -108,7 +108,7 @@ async fn concurrent_signed_contact_requests_retain_one_durable_original() {
     let outcome = left.or(right).unwrap().0;
     assert!(matches!(
         outcome,
-        ContactOperationResponseBody::Accepted { .. }
+        ContactRequestResponseBody::Accepted { .. }
     ));
     let replay = submit().await.unwrap().0;
     assert_eq!(
@@ -168,7 +168,7 @@ async fn completion_failure_rolls_back_signed_command_and_prestate() {
     let replay = submit().await.unwrap().0;
     assert!(matches!(
         recovered,
-        ContactOperationResponseBody::Accepted { .. }
+        ContactRequestResponseBody::Accepted { .. }
     ));
     assert_eq!(
         arkret_canonical::canonical_json_bytes(&recovered).unwrap(),

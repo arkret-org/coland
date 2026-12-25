@@ -257,7 +257,7 @@ pub(super) async fn owned_consumer_queue_later_welcome(
     let actor = ActorId::account(agent.clone());
     // Use the exact DID URL from the already accepted runtime authorization;
     // Account principal_id is a core ID, not a DID or a method factory.
-    let method = authorization.public_key.verification_method;
+    let method = authorization.public_key.verification_method.clone();
     assert!(
         authorization.public_key.key.as_str()
             == arkret_canonical::base64url_encode(

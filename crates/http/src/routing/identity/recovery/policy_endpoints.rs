@@ -51,10 +51,7 @@ pub(super) fn typed_recovery_policy_summary(
 ) -> Result<RecoveryPolicySummary, AppError> {
     let policy: RecoveryPolicy = serde_json::from_value(record.raw_payload.clone())
         .map_err(|error| stored_recovery_type_error("policy payload", error))?;
-    policy
-        .validate_shape()
-        .map_err(|error| stored_recovery_type_error("policy methods", error))?;
-    Ok(RecoveryPolicySummary {
+    let summary = RecoveryPolicySummary {
         policy_id: PolicyId::new(record.policy_id.clone())
             .map_err(|error| stored_recovery_type_error("policy id", error))?,
         account_id: record.account_id.clone(),
@@ -73,11 +70,12 @@ pub(super) fn typed_recovery_policy_summary(
         expires_at: record.expires_at,
         issued_at: record.issued_at,
         accepted_at: Some(record.accepted_at),
-        policy: Some(
-            serde_json::from_value(record.raw_payload.clone())
-                .map_err(|error| stored_recovery_type_error("policy payload", error))?,
-        ),
-    })
+        policy,
+    };
+    summary
+        .validate_shape()
+        .map_err(|error| stored_recovery_type_error("policy summary", error))?;
+    Ok(summary)
 }
 
 pub(super) fn recovery_policy_ref_from_summary(
@@ -138,7 +136,7 @@ pub(super) async fn recovery_policy_get(
         let policy = response
             .active_policy
             .as_ref()
-            .and_then(|s| s.policy.as_ref())
+            .map(|s| &s.policy)
             .ok_or_else(|| AppError::conflict("missing accepted policy original"))?;
         let (bundle, path) = state
             .endpoint_authority()

@@ -2019,6 +2019,61 @@ mod scoped_current_tests {
     }
 
     #[tokio::test]
+    async fn non_account_reviewers_fail_create_and_replace() {
+        let database = TestDatabase::lease().await;
+        let mut conn = database.pool().get().await.unwrap();
+        sql_query("BEGIN").execute(&mut conn).await.unwrap();
+        let zero = seed(&mut conn).await;
+        let scope = arkret_wire::ScopeRef::Realm { realm_id: realm() };
+        let account = json!({"kind":"account","account_id":{"principal_id":"ak:did_core:web:admin.example","station_id":"ak:did_core:web:station.example"}});
+        let review =
+            json!({"approver_actor_ids":[account],"min_approver_count":1,"max_age_ms":1000});
+        let with_review = |previous, suffix| {
+            let mut raw = json!(policy(previous, suffix));
+            raw["value"]["rules"][0]["agent_operations"] = json!(["publish"]);
+            raw["value"]["rules"][0]["effect"] = json!("require_review");
+            raw["value"]["rules"][0]["review_requirement"] = review.clone();
+            raw["value"]["default_effect"] = json!("require_review");
+            raw["value"]["default_operations"] = json!(["join"]);
+            raw["value"]["default_review_requirement"] = review.clone();
+            raw
+        };
+        let original = serde_json::from_value(with_review(None, "1")).unwrap();
+        let head = accepted(&mut conn, &original, scope.clone(), 1, Some(&zero), 81).await;
+        for raw in [with_review(None, "2"), with_review(Some(&head), "1")] {
+            for other in [
+                json!({"kind":"service","service_id":"ak:did_core:web:service.example"}),
+                json!({"kind":"realm","realm_actor_id":{"realm_id":realm(),"bot_id":"ak:bot:AQ4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4O"}}),
+                json!({"kind":"ghost","realm_ghost_id":{"realm_id":realm(),"ghost_id":"ak:ghost:AQwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"}}),
+            ] {
+                for ids in [json!([other]), json!([account, other])] {
+                    for location in [
+                        "/value/rules/0/review_requirement",
+                        "/value/default_review_requirement",
+                    ] {
+                        let mut invalid = raw.clone();
+                        invalid.pointer_mut(location).unwrap()["approver_actor_ids"] = ids.clone();
+                        let event = fixture(EventKind::PolicySet, scope.clone(), invalid, 82);
+                        let commit = basis(&event, 2, Some(&head), 82);
+                        assert!(
+                            matches!(
+                                admit_in_connection(&mut conn, &event, &commit).await,
+                                Err(PersistenceError::SchemaViolation(_))
+                            ),
+                            "{location} {ids}"
+                        );
+                    }
+                }
+            }
+        }
+        let rows = read_scoped_agent_management_policies_in_connection(&mut conn, &realm())
+            .await
+            .unwrap();
+        assert_eq!(json!(rows), json!([original.value]));
+        sql_query("ROLLBACK").execute(&mut conn).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn seventh_management_policy_is_refused_but_a_revision_fits() {
         let database = TestDatabase::lease().await;
         let mut conn = database.pool().get().await.unwrap();

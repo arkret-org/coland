@@ -478,9 +478,9 @@ impl ContactCompletionEvidence {
     pub fn response(
         &self,
     ) -> PersistenceResult<
-        arkret_models_collaboration::contact_operations::ContactAcceptedResponseBody,
+        arkret_models_collaboration::contact_operations::ContactAcceptedProjection,
     > {
-        use arkret_models_collaboration::contact_operations::ContactAcceptedResponseBody as Answer;
+        use arkret_models_collaboration::contact_operations::ContactAcceptedProjection as Answer;
         fn digest(value: &impl serde::Serialize) -> PersistenceResult<arkret_wire::Hash> {
             arkret_wire::Hash::new(
                 arkret_canonical::canonical_sha256(value)

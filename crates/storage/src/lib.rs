@@ -262,6 +262,8 @@ pub enum ConflictCode {
     EpochUpdateRequired,
     /// A Call genesis selects a non-initial lifecycle state.
     CallStateTransitionInvalid,
+    RecordingStateTransitionInvalid,
+    ScopeRefMismatch,
     /// Two verified Event variants share one full EventId. Internal name for
     /// what the wire calls `witness_disagreement`.
     EventHashCollision,
@@ -446,7 +448,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 112] = [
+    pub const ALL: [Self; 114] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -470,6 +472,8 @@ impl ConflictCode {
         Self::EpochMismatch,
         Self::EpochUpdateRequired,
         Self::CallStateTransitionInvalid,
+        Self::RecordingStateTransitionInvalid,
+        Self::ScopeRefMismatch,
         Self::EventHashCollision,
         Self::EventIdDigestMismatch,
         Self::EventNotAccepted,
@@ -606,6 +610,10 @@ impl ConflictCode {
             Self::DuplicateConflict => "duplicate_conflict",
             Self::EpochMismatch => arkret_wire::ReasonCode::EPOCH_MISMATCH,
             Self::EpochUpdateRequired => arkret_wire::ReasonCode::EPOCH_UPDATE_REQUIRED,
+            Self::RecordingStateTransitionInvalid => {
+                arkret_wire::ReasonCode::RECORDING_STATE_TRANSITION_INVALID
+            }
+            Self::ScopeRefMismatch => arkret_wire::ReasonCode::SCOPE_REF_MISMATCH,
             Self::CallStateTransitionInvalid => {
                 arkret_wire::ReasonCode::CALL_STATE_TRANSITION_INVALID
             }

@@ -147,7 +147,8 @@ async fn verify_inbound_peer_http_signature_inner(
         return Err(signature_error_with_code(
             "missing transport signature",
             ErrorCode::Unauthenticated,
-        ));
+        )
+        .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_REQUIRED));
     }
     let closed_peer_submit = is_closed_peer_submit(req.method().as_str(), req.uri().path());
     let source_id = required_header(req, "source-service-id")?;
@@ -557,7 +558,12 @@ fn signature_error_with_code(message: impl Into<String>, code: ErrorCode) -> App
         federation_auth_detail = %detail,
         "federation request authentication failed"
     );
-    AppError::from_rejection(code, FEDERATION_AUTH_FAILURE_MESSAGE)
+    let error = AppError::from_rejection(code, FEDERATION_AUTH_FAILURE_MESSAGE);
+    if code == ErrorCode::SignatureInvalid {
+        error.with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID)
+    } else {
+        error
+    }
 }
 
 #[cfg(test)]

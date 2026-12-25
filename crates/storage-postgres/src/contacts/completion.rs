@@ -611,7 +611,7 @@ async fn persist_result(
         ContactCompletionResult::Accepted { outcome } => (
             200,
             serde_json::to_value(
-                arkret_models_collaboration::contact_operations::ContactOperationResponseBody::Accepted {
+                arkret_models_collaboration::contact_operations::ContactCommandResult::Accepted {
                     outcome: outcome.response()?,
                 },
             )

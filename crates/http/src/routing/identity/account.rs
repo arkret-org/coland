@@ -19,7 +19,7 @@ use arkret_models_collaboration::agent_operations::AgentLifecycleState;
 // import it via the `model` path to avoid binding the wrong same-named re-export.
 use arkret_models_collaboration::contact_operations::{
     ContactAcceptRequestBody, ContactAgentProjection, ContactNextPrepareInput,
-    ContactOperationRequestBody, ContactOperationResponseBody, ContactPage, ContactPeer,
+    ContactOperationRequestBody, ContactRequestResponseBody,ContactRespondResponseBody,ContactRejectResponseBody,ContactScopeUpdateResponseBody,ContactTombstoneResponseBody, ContactPage, ContactPeer,
     ContactRejectRequestBody, ContactScopeUpdateRequestBody, ContactState,
     ContactTombstoneRequestBody, ContactView, DirectConversationSummary,
     DirectConversationSummaryState,

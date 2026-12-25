@@ -30,16 +30,18 @@ mod tests {
     #[test]
     fn first_disclosure_and_updates_distinguish_immediate_issue_from_scheduling() {
         let cut = Timestamp::UNIX_EPOCH;
-        let window = jiff::SignedDuration::from_secs(60);
+        let future_skew = jiff::SignedDuration::from_secs(30);
         let tick = jiff::SignedDuration::from_millis(1);
         for update in [false, true] {
-            let start = cut + window;
+            let start = cut + future_skew;
             assert!(policy_start_allowed(start, start, cut, update));
             assert!(!policy_start_allowed(start, start, cut - tick, update));
             assert!(!policy_start_allowed(start, start - tick, cut, update));
             assert!(policy_start_allowed(start, start - tick, start, update));
         }
-        let old = cut - window - tick;
+        // PolicyRepublication accepts offsets in (-300 s, +30 s].
+        let old = cut - jiff::SignedDuration::from_secs(300);
+        assert!(policy_start_allowed(old + tick, old + tick, cut, true));
         assert!(policy_start_allowed(old, old, cut, false));
         assert!(!policy_start_allowed(old, old, cut, true));
     }
@@ -159,6 +161,33 @@ mod tests {
             sign_endpoint_input(&generation_certificate_input(cert).unwrap(), &[70; 32]).unwrap(),
         ];
         recovered.device_signature = None;
+        // Even a valid new anchor PoP and root signature cannot install a
+        // different policy. Reject before mutating the ledger or generation.
+        let mut changed = recovered.clone();
+        let bad = changed.account_generation_certificate.as_mut().unwrap();
+        bad.initial_recovery_policy.policy_revision += 1;
+        sign_generation_anchor_pop(bad, &[83; 32]).unwrap();
+        bad.authority_proof.signatures = vec![
+            sign_endpoint_input(&generation_certificate_input(bad).unwrap(), &[70; 32]).unwrap(),
+        ];
+        let before = snapshot(&mut conn, &fixture.account, third, false)
+            .await
+            .unwrap()
+            .unwrap()
+            .0;
+        assert!(
+            authorize_device(&mut conn, &signed(&changed), third, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            snapshot(&mut conn, &fixture.account, third, false)
+                .await
+                .unwrap()
+                .unwrap()
+                .0,
+            before
+        );
         let recovery = signed(&recovered);
         authorize_device(&mut conn, &recovery, third, None)
             .await
@@ -946,6 +975,24 @@ pub(crate) async fn authorize_device(
                     != u64::try_from(ledger.root.generation_entries.len()).map_err(invalid)? + 1
             {
                 return Err(invalid("generation or issuance mismatch"));
+            }
+            if let Some(prior) = ledger.root.generation_entries.last() {
+                let inherited = prior
+                    .policy_updates
+                    .last()
+                    .map_or(&prior.certificate.initial_recovery_policy, |update| {
+                        &update.policy
+                    });
+                let digest =
+                    Hash::new(arkret_canonical::canonical_sha256(inherited).map_err(invalid)?)
+                        .map_err(invalid)?;
+                if &cert.initial_recovery_policy != inherited
+                    || cert.previous_policy_digest.as_ref() != Some(&digest)
+                {
+                    return Err(invalid(
+                        "generation change cannot modify the accepted recovery policy",
+                    ));
+                }
             }
             append_service_history(
                 conn,
@@ -1818,11 +1865,7 @@ pub(crate) async fn recovery_policy_evidence(
         .as_str()
         .split_once('#')
         .ok_or_else(|| invalid("invalid policy signer"))?;
-    if signer == anchor.anchor_device_id.as_str()
-        || (anchor.device_generation > 1
-            && !signer.starts_with("ak:device:")
-            && anchor.initial_recovery_policy == policy.endpoint_projection().map_err(invalid)?)
-    {
+    if signer == anchor.anchor_device_id.as_str() {
         return Ok((ledger.root, vec![]));
     }
     // Reconstruct at acceptance, not at the current cut. Later generation

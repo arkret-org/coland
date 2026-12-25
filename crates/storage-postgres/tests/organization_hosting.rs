@@ -672,7 +672,7 @@ impl DeviceFixture {
                 original.clone(),
                 None,
                 Some(evidence),
-                vec![self.service_resolution.clone()],
+                Some(self.service_resolution.clone()),
             )
             .unwrap();
         request.endpoint_auth_bundles = vec![prepared.endpoint_bundle];

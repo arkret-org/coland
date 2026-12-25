@@ -615,24 +615,38 @@ pub(crate) fn require_active_caller(
 
 /// Each selected Account must independently hold explicit current authority.
 /// Root ownership alone cannot satisfy a management vote.
+async fn require_administrator_basis(
+    conn: &mut AsyncPgConnection,
+    scope: &ScopeRef,
+    actor: &ActorId,
+    at: Timestamp,
+) -> PersistenceResult<Value> {
+    crate::approval_admission::qualify_management_administrator(conn, scope, actor, at, false)
+        .await?
+        .ok_or_else(|| {
+            refused(
+                "capability_denied",
+                "approver is not a current administrator",
+            )
+        })
+}
+
 async fn current_administrator(
     conn: &mut AsyncPgConnection,
     request: &ManagementCandidate<'_>,
     actor: &ActorId,
     at: Timestamp,
     current: &coland_storage::ManagementReviewCurrent,
-) -> PersistenceResult<Option<Value>> {
+) -> PersistenceResult<Value> {
     let account = actor.as_account_id().ok_or_else(hidden)?;
     if !current_account_is_active(account, current)? {
-        return Ok(None);
+        return Err(refused(
+            "capability_denied",
+            "approver is not a current administrator",
+        ));
     }
     let scope = &request.effective_scope;
-    let Some(basis) =
-        crate::approval_admission::qualify_management_administrator(conn, scope, actor, at, false)
-            .await?
-    else {
-        return Ok(None);
-    };
+    let basis = require_administrator_basis(conn, scope, actor, at).await?;
     require_current_accounts(
         conn,
         scope
@@ -642,7 +656,7 @@ async fn current_administrator(
         current,
     )
     .await?;
-    Ok(Some(basis))
+    Ok(basis)
 }
 
 // Both prefetch and final qualification must select the same exact Actor
@@ -901,14 +915,7 @@ async fn qualify(
                 "management votes must use independent nonces",
             ));
         }
-        let basis = current_administrator(conn, request, &selected_actor, at, current)
-            .await?
-            .ok_or_else(|| {
-                refused(
-                    "capability_denied",
-                    "approver is not a current administrator",
-                )
-            })?;
+        let basis = current_administrator(conn, request, &selected_actor, at, current).await?;
         result.push(crate::approval_admission::QualifiedApproval{
             method:method.clone(),
             qualification_basis:json!({"management_policy_id":policy_id, "management_policy_commit":expected_commit_id,
@@ -1305,6 +1312,36 @@ mod tests {
             "agent_operations":["join","publish"],"effect":"require_review",
             "review_requirement":{"approver_actor_ids":[ActorId::account(account(admin)),ActorId::account(account("second-admin"))],"min_approver_count":min_approver_count,"max_age_ms":3600000}})
     }
+    #[tokio::test]
+    async fn management_review_lost_administrator_is_capability_denied() {
+        let database = crate::test_database::TestDatabase::lease().await;
+        let mut conn = database.pool().get().await.unwrap();
+        let event = candidate();
+        let document = policy(&event, json!([rule("join", 0, "admin", 1)]));
+        document.validate().unwrap();
+        let selected = requirements(
+            std::slice::from_ref(&document),
+            &event,
+            &account("controller"),
+            &account("agent"),
+            ManagementOperation::Join,
+            event.created_at,
+        )
+        .unwrap();
+        let actor = selected_approver(
+            &selected,
+            document.id.as_str(),
+            &account("admin").principal_id,
+        )
+        .unwrap();
+        // The account remains on the published roster after leaving the Realm.
+        assert!(
+            matches!(require_administrator_basis(&mut conn, &event.scope_ref, &actor, event.created_at).await,
+            Err(PersistenceError::Conflict(detail)) if detail.starts_with("capability_denied:"))
+        );
+        document.validate().unwrap();
+    }
+
     #[test]
     fn management_review_binds_each_policy_to_one_exact_covering_commit() {
         let first = arkret_wire::StreamCommitId::from_digest([1; 32]);

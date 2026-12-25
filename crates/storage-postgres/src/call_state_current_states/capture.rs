@@ -224,6 +224,7 @@ fn retention(
             .is_some_and(|old| next.retention_expires_at.is_none_or(|next| next < old))
         || (source.audit_lock == Some(true) && next.audit_lock != Some(true))
         || next.consent_confirmed == Some(false)
+        || (source.consent_confirmed == Some(true) && next.consent_confirmed != Some(true))
     {
         return Err(conflict(
             "Capture retention, legal hold or consent cannot be weakened",
@@ -397,7 +398,9 @@ pub(super) async fn start_in_scope(
         .bind::<Jsonb,_>(json!(commit.stream_ref)).bind::<Text,_>(payload.call_id.as_str()).bind::<Text,_>(payload.recording_id.as_str())
         .load::<Axis>(&mut *conn).await.map_err(PersistenceError::database)?;
     if !occupied.is_empty() {
-        return Err(conflict("Capture segment identifier has already been used"));
+        return Err(PersistenceError::Conflict(
+            coland_storage::ConflictCode::RecordingStateTransitionInvalid.to_string(),
+        ));
     }
     let transcript = payload.capture_kind == RecordingCaptureKind::Transcript;
     let (opening, start_key) = if transcript {
@@ -516,8 +519,12 @@ async fn result_basis(
     )
     .await?
     .ok_or_else(|| conflict("Capture result is absent"))?;
+    if state.value != json!("stopped") || result.value.get("status") != Some(&json!("pending")) {
+        return Err(PersistenceError::Conflict(
+            coland_storage::ConflictCode::RecordingStateTransitionInvalid.to_string(),
+        ));
+    }
     if event.scope_ref != commit.stream_ref.scope_ref()
-        || result.value.get("status") != Some(&json!("pending"))
         || result.current_commit_id != expected.as_str()
         || result.source_stream_ref != json!(commit.stream_ref)
         || result.current_stream_position >= commit.stream_position as i64
@@ -563,12 +570,15 @@ async fn stop(
         } else {
             "recording"
         })
-        || current.source_stream_ref != json!(commit.stream_ref)
+    {
+        return Err(PersistenceError::Conflict(
+            coland_storage::ConflictCode::RecordingStateTransitionInvalid.to_string(),
+        ));
+    }
+    if current.source_stream_ref != json!(commit.stream_ref)
         || current.current_stream_position >= commit.stream_position as i64
     {
-        return Err(conflict(
-            "Capture is already stopped or belongs to another stream",
-        ));
+        return Err(conflict("Capture belongs to another stream or revision"));
     }
     let (_, opening) = original_start(conn, call, segment, &commit.stream_ref).await?;
     if (opening.capture_kind == RecordingCaptureKind::Transcript) != transcript {

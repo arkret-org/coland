@@ -636,7 +636,7 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         replay_receipt: None,
     };
     let forward =
-        PeerAuthorityForwardEventRequestBody::new(submission, None, None, Vec::new()).unwrap();
+        PeerAuthorityForwardEventRequestBody::new(submission, None, None, None).unwrap();
     let error = super::super::authority_pcr::admit_forwarded(&f.state, &peer, &forward)
         .await
         .unwrap_err();

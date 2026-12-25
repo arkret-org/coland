@@ -942,7 +942,10 @@ async fn read_exact_control(
                     "Contact retry key names different canonical bytes"
                 ));
             }
-            serde_json::from_value(row.response_body).map_err(contact_error)
+            let outcome: PeerContactSubmitResponseBody =
+                serde_json::from_value(row.response_body).map_err(contact_error)?;
+            outcome.validate_for_request(request).map_err(contact_error)?;
+            Ok(outcome)
         })
         .transpose()
 }
@@ -953,6 +956,7 @@ fn frozen_control_record(
     outcome: &PeerContactSubmitResponseBody,
 ) -> Result<coland_storage::IdempotencyRecord, AppError> {
     let (source_actor, key) = contact_control_identity(requester, wire_key)?;
+    outcome.validate_for_request(request).map_err(contact_error)?;
     Ok(coland_storage::IdempotencyRecord {
         authenticated_actor: source_actor,
         operation_id: CONTACT_CONTROL_OPERATION.into(),
@@ -2049,7 +2053,9 @@ async fn apply_delivered_operation(
     {
         let proof = Box::pin(sign_direction_proof(state, &record.current_state, &local)).await?;
         if let PeerContactSubmitResponseBody::Event(result) = response {
-            result.current_proof = Some(proof.clone());
+            if result.operation_kind != ContactOperationKind::Reject {
+                result.current_proof = Some(proof.clone());
+            }
         }
         replace_direction_proof(&mut record.current_state, proof)?;
     }

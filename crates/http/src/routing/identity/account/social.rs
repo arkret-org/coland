@@ -67,7 +67,7 @@ pub(crate) async fn contact_request(
     depot: &mut Depot,
     req: &mut Request,
     body: JsonBody<ContactOperationRequestBody>,
-) -> JsonResult<ContactOperationResponseBody> {
+) -> JsonResult<ContactRequestResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let body = body.into_inner();
@@ -95,7 +95,7 @@ pub(crate) async fn contact_respond(
     depot: &mut Depot,
     req: &mut Request,
     body: JsonBody<ContactAcceptRequestBody>,
-) -> JsonResult<ContactOperationResponseBody> {
+) -> JsonResult<ContactRespondResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let body = body.into_inner();
@@ -123,7 +123,7 @@ pub(crate) async fn contact_reject(
     depot: &mut Depot,
     req: &mut Request,
     body: JsonBody<ContactRejectRequestBody>,
-) -> JsonResult<ContactOperationResponseBody> {
+) -> JsonResult<ContactRejectResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let body = body.into_inner();
@@ -151,7 +151,7 @@ pub(crate) async fn contact_scope_update(
     depot: &mut Depot,
     req: &mut Request,
     body: JsonBody<ContactScopeUpdateRequestBody>,
-) -> JsonResult<ContactOperationResponseBody> {
+) -> JsonResult<ContactScopeUpdateResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let body = body.into_inner();
@@ -179,7 +179,7 @@ pub(crate) async fn contact_tombstone(
     depot: &mut Depot,
     req: &mut Request,
     body: JsonBody<ContactTombstoneRequestBody>,
-) -> JsonResult<ContactOperationResponseBody> {
+) -> JsonResult<ContactTombstoneResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
     let body = body.into_inner();

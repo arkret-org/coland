@@ -184,6 +184,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn strand_stage_errors_preserve_the_owning_surface() {
+        use arkret_wire::ReasonCode;
+        use arkret_wire::event_kind_str::{STRAND_CREATE, STRAND_STAGE_SET, STRAND_UPDATE};
+        validate_pre_schema_wire_shape(STRAND_CREATE, &json!({"object":{"stage_changed_at":"x"}}))
+            .expect("nested create fields belong to Strand object validation");
+        for (kind, payload, reason) in [
+            (
+                STRAND_STAGE_SET,
+                json!({"stage_changed_at":"x"}),
+                ReasonCode::UNKNOWN_FIELD,
+            ),
+            (
+                STRAND_UPDATE,
+                json!({"stage_changed_at":"x","patch":{"stage":"x"}}),
+                ReasonCode::UNKNOWN_FIELD,
+            ),
+            (
+                STRAND_UPDATE,
+                json!({"patch":{"stage":"x"}}),
+                ReasonCode::PATCH_PATH_REDUCER_MANAGED,
+            ),
+            (
+                STRAND_UPDATE,
+                json!({"patch":{"encrypted_content":{"$op":"unset"}}}),
+                ReasonCode::PATCH_UNSET_REDACTABLE_FIELD,
+            ),
+        ] {
+            let error = validate_pre_schema_wire_shape(kind, &payload).unwrap_err();
+            assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(error.code, arkret_wire::ErrorCode::SCHEMA_VIOLATION);
+            assert_eq!(error.reason_code, Some(reason));
+        }
+    }
+
+    #[test]
     fn registry_declared_create_rejects_carried_object_id_with_stable_reason() {
         for (kind, payload) in [
             (

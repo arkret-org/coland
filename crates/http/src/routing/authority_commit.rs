@@ -308,6 +308,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 | "unauthenticated"
                 | "capability_denied"
                 | "revision_unavailable"
+                | arkret_wire::ReasonCode::EPOCH_MISMATCH
                 | "revision_stale"
                 | "unsupported_feature"
                 | "unsupported_profile_patch_path"
@@ -379,7 +380,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 return crate::error::render_error_with_reason_code(
                     res,
                     StatusCode::CONFLICT,
-                    arkret_wire::ReasonCode::CONFLICT,
+                    ErrorCode::FAILED_PRECONDITION,
                     detail,
                     arkret_wire::ReasonCode::REALM_ALREADY_EXISTS,
                     None,
@@ -462,13 +463,6 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             Some(coland_storage::ConflictCode::DuplicateConflict) => {
                 return crate::error::render_error_code(
                     arkret_wire::ErrorCode::DuplicateConflict,
-                    res,
-                    detail,
-                );
-            }
-            Some(coland_storage::ConflictCode::EpochMismatch) => {
-                return crate::error::render_error_code(
-                    arkret_wire::ErrorCode::CasConflict,
                     res,
                     detail,
                 );
@@ -596,6 +590,8 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             Some(
                 code @ (coland_storage::ConflictCode::DirectConversationFoundingUnitInvalid
                 | coland_storage::ConflictCode::DirectConversationSpaceForbidden
+                | coland_storage::ConflictCode::ScopeRefMismatch
+                | coland_storage::ConflictCode::RecordingStateTransitionInvalid
                 | coland_storage::ConflictCode::CallStateTransitionInvalid
                 | coland_storage::ConflictCode::EpochUpdateRequired
                 | coland_storage::ConflictCode::MlsActivationRequired
@@ -2247,13 +2243,13 @@ mod tests {
             (
                 ConflictCode::UnsupportedFeature,
                 crate::error::error_http_status(arkret_wire::ErrorCode::Unsupported),
-                "unsupported_feature",
-                None,
+                "unsupported",
+                Some(arkret_wire::ReasonCode::UNSUPPORTED_FEATURE),
             ),
             (
                 ConflictCode::RealmAlreadyExists,
                 StatusCode::CONFLICT,
-                "conflict",
+                "failed_precondition",
                 Some(arkret_wire::ReasonCode::REALM_ALREADY_EXISTS),
             ),
             (
@@ -2289,14 +2285,14 @@ mod tests {
             (
                 ConflictCode::RevisionStale,
                 StatusCode::CONFLICT,
-                "revision_stale",
-                None,
+                "temporarily_unavailable",
+                Some(arkret_wire::ReasonCode::REVISION_STALE),
             ),
             (
                 ConflictCode::EpochMismatch,
                 StatusCode::CONFLICT,
-                "epoch_mismatch",
-                None,
+                "cas_conflict",
+                Some(arkret_wire::ReasonCode::EPOCH_MISMATCH),
             ),
             (
                 ConflictCode::EpochUpdateRequired,
@@ -2357,6 +2353,18 @@ mod tests {
                 StatusCode::CONFLICT,
                 "failed_precondition",
                 Some("space_not_active"),
+            ),
+            (
+                ConflictCode::RecordingStateTransitionInvalid,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some("recording_state_transition_invalid"),
+            ),
+            (
+                ConflictCode::ScopeRefMismatch,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some("scope_ref_mismatch"),
             ),
             (
                 ConflictCode::RedactionPreserveNotStrictSubset,

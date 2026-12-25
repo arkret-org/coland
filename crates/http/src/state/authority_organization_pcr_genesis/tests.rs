@@ -532,7 +532,7 @@ async fn finite_service_successor_authenticates_the_actual_service_source_not_th
                 submission,
                 None,
                 None,
-                Vec::new(),
+                None,
             )
             .unwrap(),
         );

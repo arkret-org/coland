@@ -316,6 +316,9 @@ fn retention_and_legal_hold_cannot_disappear_during_result_publication() {
         consent_confirmed: Some(true),
     };
     let mut next = retention.clone();
+    next.consent_confirmed = None;
+    assert!(super::retention(&retention, &next, now).is_err());
+    next = retention.clone();
     next.audit_lock = Some(false);
     assert!(super::retention(&retention, &next, now).is_err());
     next = retention.clone();

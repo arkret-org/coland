@@ -36,7 +36,8 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
         return Err(crate::app_error!(
             Unauthenticated,
             "MIMI requires provider Signature and Signature-Input"
-        ));
+        )
+        .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_REQUIRED));
     }
     use arkret_signatures::http_signature::{
         HttpSignatureScenario, http_signature_scenario_descriptor,
@@ -244,8 +245,8 @@ impl Handler for CanonicalJsonBodyLimitMiddleware {
                 && (!req.headers().contains_key("signature")
                     || !req.headers().contains_key("signature-input"))
             {
-                let error =
-                    crate::app_error!(Unauthenticated, "peer signature pair required");
+                let error = crate::app_error!(Unauthenticated, "peer signature pair required")
+                    .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_REQUIRED);
                 error.write(req, depot, res).await;
                 ctrl.skip_rest();
                 return;
@@ -424,7 +425,7 @@ mod tests {
                 problem["type"],
                 "https://arkret.org/problems/invalid_request"
             );
-        assert_eq!(problem["reason_code"],"unsupported_content_encoding");
+            assert_eq!(problem["reason_code"], "unsupported_content_encoding");
             assert!(
                 matches!(request.body(), salvo::http::ReqBody::Once(bytes) if bytes.as_ref() == b"{}")
             );

@@ -862,24 +862,31 @@ pub(crate) async fn prepare_account_device_source_in_connection(
     .map_err(|_| {
         reject("Account Device historical producer signature differs from accepted authorization")
     })?;
-    Ok(
-        arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
-            endpoint_bundle_ref: crate::endpoint_authority::resolve_in_connection(
-                conn,
-                &producer.account_id,
-                &source.key.authorization_ref.event_id,
-                admitted_at,
-            )
-            .await?
-            .endpoint_bundle_ref,
-            event_id: event.event_id.clone(),
-            actor: event.actual_signer().clone(),
-            device_id: producer.device_id,
-            verification_method: proof.verification_method.clone(),
-            key: source.key,
-            accepted_at: source.accepted_at,
-        },
+    let entry = crate::endpoint_authority::resolve_in_connection(
+        conn,
+        &producer.account_id,
+        &source.key.authorization_ref.event_id,
+        admitted_at,
     )
+    .await?;
+    let fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
+        endpoint_bundle_ref: entry.endpoint_bundle_ref.clone(),
+        event_id: event.event_id.clone(),
+        actor: event.actual_signer().clone(),
+        device_id: producer.device_id,
+        verification_method: proof.verification_method.clone(),
+        key: source.key,
+        accepted_at: source.accepted_at,
+    };
+    arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain(
+        &fact,
+        &entry,
+        admitted_at,
+    )
+    .map_err(|e| {
+        PersistenceError::Conflict(format!("Human endpoint bundle chain is invalid: {e}"))
+    })?;
+    Ok(fact)
 }
 
 /// Reprove the source at the actual locked acceptance cut, before any Event write.
@@ -1000,6 +1007,16 @@ pub(crate) async fn retain_prepared_account_device_in_connection(
     fact: &arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
 ) -> PersistenceResult<()> {
     validate_account_device_fact_binding(event, commit, Some(fact))?;
+    let entry =
+        crate::endpoint_authority::by_id_in_connection(conn, &fact.endpoint_bundle_ref).await?;
+    arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain(
+        fact,
+        &entry,
+        commit.committed_at,
+    )
+    .map_err(|e| {
+        PersistenceError::Conflict(format!("Human endpoint bundle chain is invalid: {e}"))
+    })?;
     if crate::security_transactions::local_rekey::private_pcr_fact(event, fact) {
         // The private recovery ledger retains this original in the same unit.
         // Do not publish an ordinary collaboration signer-query projection.

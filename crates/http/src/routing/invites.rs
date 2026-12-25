@@ -1456,9 +1456,39 @@ async fn verify_invite_commit(
         coland_services::committed_receipt::ReceivedProducer::GovernanceCommittedHumanDevice
         | coland_services::committed_receipt::ReceivedProducer::HostedHumanDevice(_) => {
             let fact = &delivery.producer_signer_fact;
-            arkret_identity::account_device_signer_evidence::verify_historical_account_device_committed_event(
-                &arkret_wire::CommittedEventFullView{event:delivery.invite_event.clone(),commit:delivery.invite_commit.clone()},fact,&located.authority,&located.keys,delivery.invite_event.require_realm_id().map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?.digest_suite_code().digest_suite()
-            ).map_err(|e|AppError::from_rejection(coland_http::error::ErrorCode::SignatureInvalid,e.to_string()))
+            let entry = state
+                .persistence()
+                .endpoint_authority()
+                .endpoint_auth_bundle_by_id(&fact.endpoint_bundle_ref)
+                .await
+                .map_err(|error| {
+                    unavailable(format!(
+                        "invite producer endpoint auth bundle is unavailable: {error}"
+                    ))
+                })?;
+            let suite = delivery
+                .invite_event
+                .require_realm_id()
+                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
+                .digest_suite_code()
+                .digest_suite();
+            arkret_identity::account_device_signer_evidence::verify_historical_account_device_committed_event_with_user_chain(
+                &arkret_wire::CommittedEventFullView {
+                    event: delivery.invite_event.clone(),
+                    commit: delivery.invite_commit.clone(),
+                },
+                fact,
+                &entry,
+                &located.authority,
+                &located.keys,
+                suite,
+            )
+            .map_err(|e| {
+                AppError::from_rejection(
+                    coland_http::error::ErrorCode::SignatureInvalid,
+                    e.to_string(),
+                )
+            })
         },
         coland_services::committed_receipt::ReceivedProducer::OtherSigner
         | coland_services::committed_receipt::ReceivedProducer::GovernanceCommittedService => Err(unavailable(

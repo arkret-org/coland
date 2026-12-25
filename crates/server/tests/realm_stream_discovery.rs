@@ -378,7 +378,7 @@ async fn issuing_session_scenario() {
             ),
             account_id: human.clone(),
             device_id: Some(device_id.to_string()),
-            session_id: Some(token_hash),
+            session_chain_handle: Some(token_hash),
             scope: "same_session".into(),
             reason_code: "compromised".into(),
             revoked_at: now,

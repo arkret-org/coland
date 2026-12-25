@@ -15,7 +15,7 @@ pub fn signed_submission(
             .unwrap()
     };
     let mut grant = MlsJoinKeypackageGrant {
-        admission_id: id.to_string(),
+        admission_token: id.to_string(),
         join_event_ref: event.event_id.clone(),
         join_event_envelope_digest: digest(serde_json::json!(event)),
         realm_id: event.require_realm_id().expect("Realm fixture"),

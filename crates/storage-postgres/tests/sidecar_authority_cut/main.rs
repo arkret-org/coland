@@ -320,7 +320,7 @@ async fn try_submit_sidecar_mls(
     let mut position = ordinary_realm::private_position(request);
     position.original = Some(coland_storage::IdempotencyRecord {
         authenticated_actor: tx.event.actual_signer().clone(),
-        operation_id: arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1.into(),
+        operation: arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1.into(),
         idempotency_key: key.to_string(),
         request_hash: arkret_canonical::sha256_digest(
             arkret_canonical::canonical_json_bytes(&body).unwrap(),
@@ -413,9 +413,12 @@ async fn pending_agent_handshake_reads(
             )
             .unwrap();
             let blob = |bytes: &[u8]| {
-                arkret_wire::BlobRef::new(format!(
-                    "ak:blob:{}",
-                    arkret_canonical::sha256_digest(bytes),
+                let mut token = [0_u8; 33];
+                token[0] = 1;
+                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+                arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token(
+                    "ak:blob:",
+                    token,
                 ))
                 .unwrap()
             };
@@ -566,9 +569,12 @@ async fn pending_agent_handshake_reads(
         .await;
         fixture_future(|| async {
             let blob = |bytes: &[u8]| {
-                arkret_wire::BlobRef::new(format!(
-                    "ak:blob:{}",
-                    arkret_canonical::sha256_digest(bytes),
+                let mut token = [0_u8; 33];
+                token[0] = 1;
+                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+                arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token(
+                    "ak:blob:",
+                    token,
                 ))
                 .unwrap()
             };
@@ -1298,7 +1304,7 @@ async fn commit_agent_management_policy(
                 "schema":"ak.schema.policy.v1",
                 "id":"ak:policy:0198ff00-0000-7000-8000-000000000001",
                 "realm_id":previous.event.require_realm_id().expect("Realm fixture"), "policy_kind":"agent",
-                "rules":[{"rule_id":"publish", "kind":"agent", "effect":effect,
+                "rules":[{"rule_key":"publish", "kind":"agent", "effect":effect,
                     "agent_target":{"kind":"controller","controller_account_id":controller},
                     "agent_operations":[operation]}],
                 "default_effect":"allow", "created_by":arkret_wire::ActorId::account(controller.clone()),
@@ -2059,7 +2065,7 @@ async fn owned_consumer_http_for_endpoint_with_storage(
         session_anchor_at: arkret_canonical::Timestamp::now()-jiff::SignedDuration::from_secs(1),
         not_before: arkret_canonical::Timestamp::now()-jiff::SignedDuration::from_secs(1),
         expires_at:grant_expires_at,
-        session_id:uuid::Uuid::now_v7().to_string(),proof_kind:None,
+        session_chain_handle:uuid::Uuid::now_v7().to_string(),proof_kind:None,
         session_public_key:CanonicalSessionPublicJwk::new(serde_json::to_string(&serde_json::json!({
             "crv":"Ed25519","kty":"OKP","x":arkret_canonical::base64url_encode(key.verifying_key().to_bytes())})).unwrap()).unwrap(),
         cnf_jkt:arkret_signatures::dpop::dpop_jwk_thumbprint(&jwk).unwrap(),credential_class:SessionGrantCredentialClass::Standard,
@@ -2549,7 +2555,7 @@ async fn owned_consumer_http_read_scenario(policy_deny: bool) {
                     "policy_kind":"agent","default_effect":"allow",
                     "created_by":ActorId::account(fixture.founder.clone()),
                     "created_at":arkret_canonical::format_timestamp_canonical(at),
-                    "rules":[{"rule_id":"current_read_delivery_deny","kind":"agent","effect":"deny",
+                    "rules":[{"rule_key":"current_read_delivery_deny","kind":"agent","effect":"deny",
                         "agent_target":{"kind":"controller","controller_account_id":fixture.controller.history.account},
                         "agent_operations":["read","deliver"]}]}}),
             at,
@@ -2696,7 +2702,7 @@ async fn owned_consumer_policy_event(
                 "created_by":arkret_wire::ActorId::account(fixture.founder.clone()),
                 "created_at":previous.map(|p|p.event.payload["value"]["created_at"].clone())
                     .unwrap_or_else(||serde_json::json!(arkret_canonical::format_timestamp_canonical(at))),
-                "rules":[{"rule_id":"actual_delivery_current","kind":"agent","effect":effect,
+                "rules":[{"rule_key":"actual_delivery_current","kind":"agent","effect":effect,
                     "agent_target":{"kind":"controller","controller_account_id":fixture.controller.history.account},
                     "agent_operations":["read","deliver"]}]}}),
         at,
@@ -2752,11 +2758,10 @@ async fn owned_consumer_blob_source(
         .unwrap();
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let reference = arkret_wire::BlobRef::from_bytes(bytes);
-    let sha256 = reference
-        .as_str()
-        .strip_prefix("ak:blob:sha256:")
-        .unwrap()
-        .to_owned();
+    let sha256 = hex::encode(
+        &arkret_identifiers::decode_digest_token(reference.as_str(), "ak:blob:")
+            .expect("33-octet BlobRef")[1..],
+    );
     let (storage_key, storage_backend) = if let Some(storage) = http.object_storage.as_ref() {
         let key = storage.object_key_for_sha256(&sha256);
         storage.put(&key, bytes.to_vec().into()).await.unwrap();
@@ -3259,8 +3264,12 @@ async fn native_public_reply_unreserved_guard_uses_exact_accepted_source() {
             &fixture.original.pool, &fixture.head, Some(&fixture.head),
             EventKind::MessageRevise, fixture.source.event.scope_ref.clone(),
             arkret_wire::ActorId::account(fixture.original.founder.clone()),
-            serde_json::json!({"message_id":arkret_wire::MessageId::from_event_id(&fixture.source.event.event_id),
-                "creation_context":{"created_by":fixture.source.event.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(fixture.source.event.created_at),"strand_id":fixture.source.event.payload["strand_id"]},"content":{"kind":"ak.content.text","body":"Current accepted replacement","format":"plain"}}),
+            serde_json::json!({
+                "message_id": arkret_wire::MessageId::from_event_id(&fixture.source.event.event_id),
+                "expected_commit_id": fixture.source.commit.commit_id,
+                "creation_context":{"created_by":fixture.source.event.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(fixture.source.event.created_at),"strand_id":fixture.source.event.payload["strand_id"]},
+                "content":{"kind":"ak.content.text","body":"Current accepted replacement","format":"plain"}
+            }),
         )).await;
         fixture_commit_step(&fixture.original.pool, revised).await.unwrap();
         // The original accepted Create and issuer material are unchanged;

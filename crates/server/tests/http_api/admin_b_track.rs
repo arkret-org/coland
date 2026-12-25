@@ -141,13 +141,23 @@ async fn admin_media_statistics_and_by_actor_are_derived_from_blobs_body() {
     let state = coland_test_support::app_state(test_config());
     let token = dev_token(state.clone()).await;
     let now = arkret_canonical::Timestamp::now();
+    let ref1 = {
+        let mut token = [0x01_u8; 33];
+        token[0] = 1;
+        arkret_identifiers::encode_digest_token("ak:blob:", token)
+    };
+    let ref2 = {
+        let mut token = [0x02_u8; 33];
+        token[0] = 1;
+        arkret_identifiers::encode_digest_token("ak:blob:", token)
+    };
     state
         .test_persistence()
         .blobs()
         .put(
-            "ak:blob:test-1",
+            &ref1,
             &BlobRecord {
-                sha256: "sha256-1".to_owned(),
+                sha256: "01".repeat(32),
                 size_bytes: 128,
                 storage_backend: "memory".to_owned(),
                 storage_key: "test-1".to_owned(),
@@ -170,9 +180,9 @@ async fn admin_media_statistics_and_by_actor_are_derived_from_blobs_body() {
         .test_persistence()
         .blobs()
         .put(
-            "ak:blob:test-2",
+            &ref2,
             &BlobRecord {
-                sha256: "sha256-2".to_owned(),
+                sha256: "02".repeat(32),
                 size_bytes: 64,
                 storage_backend: "memory".to_owned(),
                 storage_key: "test-2".to_owned(),

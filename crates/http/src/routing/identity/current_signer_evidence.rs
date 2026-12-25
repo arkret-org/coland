@@ -469,7 +469,7 @@ async fn deliver_bundles(
 ) -> Result<(), AppError> {
     output.endpoint_auth_bundles = validated_dictionary(
         &mut output.resolutions,
-        &request.known_endpoint_bundle_ids,
+        &request.known_endpoint_bundle_refs,
         |id| async move {
             state
                 .endpoint_authority()
@@ -488,8 +488,8 @@ async fn validated_dictionary<
     F: std::future::Future<Output = Option<arkret_wire::EndpointAuthBundleEntry>> + Send,
 >(
     rows: &mut [SignerKeyResolution],
-    known: &[arkret_wire::EndpointAuthBundleId],
-    mut load: impl FnMut(arkret_wire::EndpointAuthBundleId) -> F + Send,
+    known: &[arkret_wire::EndpointBundleRef],
+    mut load: impl FnMut(arkret_wire::EndpointBundleRef) -> F + Send,
 ) -> Vec<arkret_wire::EndpointAuthBundleEntry> {
     use std::collections::btree_map::Entry;
     use std::collections::{BTreeMap, BTreeSet};
@@ -497,7 +497,7 @@ async fn validated_dictionary<
     let mut cache = BTreeMap::new();
     let mut deliver = BTreeSet::new();
     for row in rows {
-        let Some(id) = row.endpoint_bundle_id().cloned() else {
+        let Some(id) = row.endpoint_bundle_ref().cloned() else {
             continue;
         };
         let bundle = match cache.entry(id.clone()) {
@@ -505,7 +505,7 @@ async fn validated_dictionary<
             Entry::Vacant(slot) => load(id.clone())
                 .await
                 .filter(|entry| {
-                    entry.endpoint_bundle_id == id && entry.validate_content_address().is_ok()
+                    entry.endpoint_bundle_ref == id && entry.validate_content_address().is_ok()
                 })
                 .map(|entry| slot.insert(entry)),
         };
@@ -637,7 +637,7 @@ async fn current_device_key(
     };
     key.validate().ok()?;
     Some(SignerKeyResolution::CurrentDeviceResolved {
-        endpoint_bundle_id: projection.endpoint_bundle_id,
+        endpoint_bundle_ref: projection.endpoint_bundle_ref,
         selector: selector.clone(),
         key,
     })
@@ -843,7 +843,7 @@ async fn current_agent_key(
         .await
         .ok()?;
     let result = SignerKeyResolution::CurrentResolved {
-        endpoint_bundle_id: entry.endpoint_bundle_id.clone(),
+        endpoint_bundle_ref: entry.endpoint_bundle_ref.clone(),
         selector: selector.clone(),
         key,
     };
@@ -1020,7 +1020,7 @@ mod dictionary_tests {
         })
         .unwrap();
         let package = fixture.endpoint_auth_bundle;
-        let id = package.endpoint_bundle_id.clone();
+        let id = package.endpoint_bundle_ref.clone();
         let selector = SignerKeyQuerySelector::CurrentAdmission {
             sender: CurrentSignerKeyQuerySender::AccountDevice {
                 actor: arkret_wire::ActorId::account(fixture.account),
@@ -1029,7 +1029,7 @@ mod dictionary_tests {
             },
         };
         let ok = SignerKeyResolution::CurrentDeviceResolved {
-            endpoint_bundle_id: id.clone(),
+            endpoint_bundle_ref: id.clone(),
             selector: selector.clone(),
             key: CurrentDeviceSigningKey {
                 public_key_base64url: arkret_wire::Base64UrlString::new(

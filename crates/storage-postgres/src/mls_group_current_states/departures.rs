@@ -511,7 +511,7 @@ mod first_add_tests {
         .unwrap();
         sql_query(
             "INSERT INTO mls_join_activations
-            (realm_id,join_commit_id,target_station_id,admission_id)
+            (realm_id,join_commit_id,target_station_id,admission_token)
             VALUES ('realm','join','station','admission')",
         )
         .execute(&mut *conn)

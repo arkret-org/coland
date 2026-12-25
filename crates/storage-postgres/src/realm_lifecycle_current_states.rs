@@ -92,10 +92,48 @@ pub(crate) async fn commit_in_connection(
 ) -> PersistenceResult<()> {
     use arkret_wire::EventKind;
     let (family, value) = match event.kind {
-        EventKind::RealmTombstone => (
-            "realm_tombstone",
-            serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
-        ),
+        EventKind::RealmTombstone => {
+            use arkret_event_draft::EventPayloadExt as _;
+            let body = event
+                .as_realm_tombstone()
+                .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
+            let event_realm_id = event
+                .require_realm_id()
+                .map_err(coland_storage::PersistenceError::wire_validation)?;
+            if body.successor_realm_id == event_realm_id {
+                return Err(PersistenceError::Conflict(
+                    "failed_precondition: successor must differ from the terminating Realm"
+                        .to_owned(),
+                ));
+            }
+            let existing_tombstone = crate::realm_bootstrap_current_states::locked_configuration(
+                conn,
+                event,
+                "realm_tombstone",
+            )
+            .await?;
+            if existing_tombstone.is_some() {
+                return Err(PersistenceError::Conflict(
+                    "failed_precondition: lifecycle current cannot advance".to_owned(),
+                ));
+            }
+            let prior_lifecycle = crate::realm_bootstrap_current_states::locked_configuration(
+                conn,
+                event,
+                "realm_lifecycle",
+            )
+            .await?;
+            if prior_lifecycle.as_ref().map(|row| row.current_commit_id.as_str())
+                != body.expected_lifecycle_commit_id.as_ref().map(|id| id.as_str())
+            {
+                return Err(PersistenceError::Conflict(
+                    "cas_conflict: lifecycle revision changed".into(),
+                ));
+            }
+            let value = serde_json::to_value(body.to_current_value())
+                .map_err(PersistenceError::database)?;
+            ("realm_tombstone", value)
+        }
         EventKind::RealmLifecycleSet => {
             use arkret_event_draft::EventPayloadExt as _;
             let body = event

@@ -248,7 +248,7 @@ pub struct CursorRevocation {
     /// Bound device for `same_device` / `same_session` scope (the caller's
     /// session device); `None` for `this_cursor`.
     pub device_id: Option<String>,
-    pub session_id: Option<String>,
+    pub session_chain_handle: Option<String>,
     /// `this_cursor` | `same_device` | `same_session`.
     pub scope: String,
     /// Client-supplied revocation reason (audited).
@@ -403,7 +403,7 @@ pub struct CanonicalEventRecord {
     pub actor_id: String,
     pub realm_id: Option<String>,
     pub kind: String,
-    pub schema_id: String,
+    pub schema: String,
     pub digest_suite: arkret_canonical::DigestSuite,
     pub canonical_digest: String,
     /// Canonical bytes of the Event digest payload (the exact hash preimage),
@@ -1076,15 +1076,15 @@ pub struct RealmOrganizationStatementRecord {
     /// snake_case relationship: `owner` / `governance` / `sponsor` /
     /// `directory_certifier`.
     pub relationship: String,
-    pub statement_id: String,
+    pub statement_handle: String,
     /// `active` or `revoked`.
     pub status: String,
     pub control_scopes: Vec<String>,
     pub issued_at: arkret_canonical::Timestamp,
     pub not_before: Option<arkret_canonical::Timestamp>,
     pub expires_at: Option<arkret_canonical::Timestamp>,
-    pub supersedes_statement_id: Option<String>,
-    pub revokes_statement_id: Option<String>,
+    pub supersedes_statement_handle: Option<String>,
+    pub revokes_statement_handle: Option<String>,
     pub stream_commit_ref: Option<String>,
     pub proof_digest: Option<String>,
     pub delegation_ref: Option<String>,

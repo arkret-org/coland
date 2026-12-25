@@ -425,7 +425,7 @@ pub(super) async fn native_reply_policy_deny(
                     "default_effect":"allow",
                     "created_by":arkret_wire::ActorId::account(fixture.original.founder.clone()),
                     "created_at":arkret_canonical::format_timestamp_canonical(at),
-                    "rules":[{"rule_id":"native_reply_current_deny","kind":"agent","effect":"deny",
+                    "rules":[{"rule_key":"native_reply_current_deny","kind":"agent","effect":"deny",
                         "agent_target":{"kind":"controller","controller_account_id":fixture.original.controller.history.account},
                         "agent_operations":[operation]}]}}), at))).await;
     fixture_commit_step(&fixture.original.pool, request)

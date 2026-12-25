@@ -78,7 +78,7 @@ fn realm() -> RealmId {
 }
 
 fn policy(actions: Option<Vec<&str>>, operations: Vec<&str>, effect: &str) -> Policy {
-    let mut rule = json!({"rule_id":"restriction","kind":"agent","agent_target":{"kind":"controller","controller_account_id":account("controller")},"agent_operations":operations,"effect":effect});
+    let mut rule = json!({"rule_key":"restriction","kind":"agent","agent_target":{"kind":"controller","controller_account_id":account("controller")},"agent_operations":operations,"effect":effect});
     if let Some(actions) = actions {
         rule["actions"] = json!(actions);
     }
@@ -1046,7 +1046,7 @@ fn authorization_exact_selectors_and_every_action_preserve_priority_intersection
         .is_err()
     );
     let mut allow = restriction.rules[0].clone();
-    allow.rule_id = "whole_allow".into();
+    allow.rule_key = "whole_allow".into();
     allow.effect = PolicyEffect::Allow;
     allow.resources = None;
     allow.priority = Some(restriction.rules[0].priority.unwrap_or_default() + 1);

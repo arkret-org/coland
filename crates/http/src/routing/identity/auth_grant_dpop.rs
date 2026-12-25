@@ -2434,7 +2434,7 @@ pub(crate) mod tests {
                 session_anchor_at: crate::wire::now() - SignedDuration::from_secs(1),
                 not_before: crate::wire::now() - SignedDuration::from_secs(1),
                 expires_at: crate::wire::now() + SignedDuration::from_mins(5),
-                session_id: "fixture-session-1".to_owned(),
+                session_chain_handle: "fixture-session-1".to_owned(),
                 cnf_jkt: session_public_key.thumbprint_sha256().unwrap(),
                 session_public_key,
                 credential_class: arkret_models_identity::SessionGrantCredentialClass::Standard,

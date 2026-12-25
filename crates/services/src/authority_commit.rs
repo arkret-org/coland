@@ -1271,7 +1271,7 @@ impl AuthorityCommitApplication {
                 }
                 let fact =
                     HistoricalProducerSignerFact::AgentRuntime(AgentRuntimeHistoricalSignerFact {
-                        endpoint_bundle_id: entry.endpoint_bundle_id,
+                        endpoint_bundle_ref: entry.endpoint_bundle_ref,
                         kind: AgentRuntimeHistoricalSignerFactKind::AgentRuntime,
                         event_ref: event.event_id.clone(),
                         actor_id: endpoint.actor_id.clone(),

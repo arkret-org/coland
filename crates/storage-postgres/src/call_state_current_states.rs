@@ -1305,12 +1305,12 @@ async fn commit_state(
             .focus
             .as_ref()
             .and_then(|focus| focus.session_focus.as_ref())
-            .is_some_and(|selected| selected.as_str() == proof.focus_id);
+            .is_some_and(|selected| selected.as_str() == proof.focus_handle);
         let matches_participant = current.participants.iter().any(|(participant, joined)| {
             &participant.actor_id == actor_id
                 && &participant.endpoint == endpoint
                 && participant.participant_id.as_deref() == Some(proof.participant_id.as_str())
-                && participant.focus_id.as_deref() == Some(proof.focus_id.as_str())
+                && participant.focus_handle.as_deref() == Some(proof.focus_handle.as_str())
                 && joined.commit_id == proof.join_commit_id
         });
         if proof.event_id != event.event_id
@@ -1329,11 +1329,11 @@ async fn commit_state(
                 != coland_storage::livekit_room_name(
                     event_realm_id.as_str(),
                     payload.call_id.as_str(),
-                    &proof.focus_id,
+                    &proof.focus_handle,
                 )
             || !media.as_ref().is_some_and(|value| {
                 value.foci.iter().any(|focus| {
-                    focus.focus_id.as_str() == proof.focus_id
+                    focus.focus_handle.as_str() == proof.focus_handle
                         && focus.connect_url.as_str() == proof.connect_url
                         && focus.focus_kind
                             == arkret_models_kernel::objects::media_types::MediaBackendKind::Livekit
@@ -1371,7 +1371,7 @@ async fn commit_state(
         if next.session_focus.as_ref().is_some_and(|id| {
             media
                 .as_ref()
-                .is_none_or(|m| !m.foci.iter().any(|f| f.focus_id.as_str() == id.as_str()))
+                .is_none_or(|m| !m.foci.iter().any(|f| f.focus_handle.as_str() == id.as_str()))
         }) {
             return Err(conflict("focus_mismatch"));
         }
@@ -1409,7 +1409,7 @@ async fn commit_state(
                         .ok_or_else(|| conflict("media service current is missing"))?
                         .service_id;
                     if verified.is_none_or(|v| !v.binds(event, service, commit.committed_at))
-                        || participant.focus_id.as_deref()
+                        || participant.focus_handle.as_deref()
                             != focus.and_then(|f| f.session_focus.as_ref().map(|v| v.as_str()))
                     {
                         return Err(conflict("participant_binding_invalid"));
@@ -1442,7 +1442,7 @@ async fn commit_state(
                                 active.participant_id.as_deref() == Some(identity)
                                     && active.actor_id == participant.actor_id
                                     && active.endpoint == participant.endpoint
-                                    && active.focus_id == participant.focus_id
+                                    && active.focus_handle == participant.focus_handle
                             })
                             || closed_media_admission(
                                 conn,
@@ -1698,7 +1698,7 @@ pub(crate) async fn livekit_admission_in_connection(
     let Some(CallRosterDelta::Join { participant }) = payload.roster_delta else {
         return Ok(None);
     };
-    let Some(focus) = participant.focus_id.as_deref() else {
+    let Some(focus) = participant.focus_handle.as_deref() else {
         return Ok(None);
     };
     // Authenticate the hook against the same snapshot as the join. A token
@@ -1712,7 +1712,7 @@ pub(crate) async fn livekit_admission_in_connection(
                 .await?
                 .is_some_and(|service| {
                     service.foci.iter().any(|entry| {
-                        entry.focus_id.as_str() == focus
+                        entry.focus_handle.as_str() == focus
                             && entry.connect_url.as_str() == expected_url
                     })
                 })
@@ -1783,7 +1783,7 @@ pub(crate) async fn livekit_admission_in_connection(
         call_id: payload.call_id,
         actor_id: participant.actor_id,
         endpoint: participant.endpoint,
-        focus_id: focus.to_owned(),
+        focus_handle: focus.to_owned(),
         capability_refs: None,
         desired_media: Some(CallMediaDesiredMedia {
             audio: Some(media.audio),
@@ -1896,7 +1896,7 @@ pub(crate) async fn release_in_connection(
     .await?;
     if &media.service_id != issuer
         || !media.foci.iter().any(|f| {
-            f.focus_id.as_str() == request.focus_id
+            f.focus_handle.as_str() == request.focus_handle
                 && (livekit_join.is_none()
                     || f.focus_kind
                         == arkret_models_kernel::objects::media_types::MediaBackendKind::Livekit)
@@ -1905,7 +1905,7 @@ pub(crate) async fn release_in_connection(
             .focus
             .as_ref()
             .and_then(|f| f.session_focus.as_ref())
-            .is_some_and(|f| f.as_str() != request.focus_id)
+            .is_some_and(|f| f.as_str() != request.focus_handle)
         || cut.moderation.iter().any(|r| {
             r.actor_id == request.actor_id && r.action == CallParticipantRemovalAction::Ban
         })
@@ -1931,7 +1931,7 @@ pub(crate) async fn release_in_connection(
             p.actor_id == request.actor_id
                 && p.endpoint == request.endpoint
                 && p.participant_id.as_deref() == Some(context.participant_id.as_str())
-                && p.focus_id.as_deref() == Some(request.focus_id.as_str())
+                && p.focus_handle.as_deref() == Some(request.focus_handle.as_str())
         }) else {
             return Ok(false);
         };

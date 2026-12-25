@@ -10,7 +10,7 @@ use super::*;
 pub(super) struct Source {
     scope: ScopeRef,
     registration_epoch: arkret_wire::Hash,
-    pub(super) install_id: Option<String>,
+    pub(super) install_handle: Option<String>,
 }
 
 /// Follow only accepted, immutable ancestry to the existing source table.
@@ -30,7 +30,7 @@ pub(super) async fn source(
         #[diesel(sql_type=Text)]
         registration_event_ref: String,
         #[diesel(sql_type=Nullable<Text>)]
-        install_id: Option<String>,
+        install_handle: Option<String>,
     }
     let anchor = event
         .authorization_ref
@@ -64,7 +64,7 @@ pub(super) async fn source(
                     .map_err(PersistenceError::database)?,
             )
             .map_err(denied)?;
-        let frozen = sql_query("SELECT registration_event_ref,install_id FROM applet_grant_registration_sources WHERE realm_id=$1 AND grant_id=$2 AND applet_id=$3 AND service_id=$4")
+        let frozen = sql_query("SELECT registration_event_ref,install_handle FROM applet_grant_registration_sources WHERE realm_id=$1 AND grant_id=$2 AND applet_id=$3 AND service_id=$4")
             .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(id.as_str())
             .bind::<Text,_>(applet.as_str()).bind::<Text,_>(service.as_str())
             .get_result::<Frozen>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -117,7 +117,7 @@ pub(super) async fn source(
             let candidate = Source {
                 scope: scope.clone(),
                 registration_epoch: body.registration_epoch,
-                install_id: frozen.install_id,
+                install_handle: frozen.install_handle,
             };
             if selected.as_ref().is_some_and(|old| old != &candidate) {
                 return Err(denied(

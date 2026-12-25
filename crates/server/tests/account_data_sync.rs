@@ -738,7 +738,7 @@ async fn verified_device_summary_carries_only_authorization_provenance() {
         "{device}"
     );
     assert!(
-        device.get("signer_resolution_evidence_id").is_none(),
+        device.get("signer_resolution_evidence_ref").is_none(),
         "device_summary carries no signer evidence reference: {device}"
     );
 }

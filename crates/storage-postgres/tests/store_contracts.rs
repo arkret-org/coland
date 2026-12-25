@@ -456,7 +456,7 @@ fn backup_page_envelope(
         "backup_id":id, "actor_id":actor, "backup_version":"kb_1",
         "created_at":"2026-09-09T00:00:00.000Z", "series_id":series, "series_sequence":sequence,
         "encryption":{"recipient_kind":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-        "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
+        "contents":[{"item_kind":"recovery_key_share", "secret_key":"share"}],
         "ciphertext":"AAAA",
         // A stored page names the device that signed it and the committed
         // authorization that device held, so the page is attributable after
@@ -783,7 +783,7 @@ fn signed_event_request(
             actor_id: event.actor_id.to_string(),
             realm_id: Some(realm_id.to_string()),
             kind: kind.to_owned(),
-            schema_id: "ak.schema.event_fixture.v1".to_owned(),
+            schema: "ak.schema.event_fixture.v1".to_owned(),
             digest_suite: arkret_canonical::DigestSuite::Sha256,
             canonical_digest,
             canonical_bytes,

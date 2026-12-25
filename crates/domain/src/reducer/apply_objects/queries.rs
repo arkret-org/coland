@@ -555,12 +555,12 @@ impl ProjectionState {
             return Err("gate_check_failed");
         }
         let mut proofs: Vec<JoinGateProof> = Vec::with_capacity(raw_proofs.len());
-        let mut seen_gate_ids = std::collections::BTreeSet::new();
+        let mut seen_gate_keys = std::collections::BTreeSet::new();
         for raw in raw_proofs {
             let Ok(proof) = serde_json::from_value::<JoinGateProof>(raw.clone()) else {
                 return Err("gate_check_failed");
             };
-            if !seen_gate_ids.insert(proof.gate_id.clone()) {
+            if !seen_gate_keys.insert(proof.gate_key.clone()) {
                 return Err(arkret_wire::ErrorCode::SCHEMA_VIOLATION);
             }
             proofs.push(proof);
@@ -743,9 +743,9 @@ impl ProjectionState {
             return parent_membership_allows;
         }
         let Some(proof) = gate
-            .get("gate_id")
+            .get("gate_key")
             .and_then(Value::as_str)
-            .and_then(|gate_id| gate_proof_for_gate(proofs, gate_id))
+            .and_then(|gate_key| gate_proof_for_gate(proofs, gate_key))
         else {
             return false;
         };
@@ -876,7 +876,7 @@ impl ProjectionState {
 
 fn gate_proof_for_gate<'a>(
     proofs: &'a [JoinGateProof],
-    gate_id: &str,
+    gate_key: &str,
 ) -> Option<&'a JoinGateProof> {
-    proofs.iter().find(|proof| proof.gate_id == gate_id)
+    proofs.iter().find(|proof| proof.gate_key == gate_key)
 }

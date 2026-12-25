@@ -439,13 +439,13 @@ impl crate::jobs::MaintenancePort for PersistenceMaintenance {
     async fn idempotency_record_scoped(
         &self,
         authenticated_actor: &arkret_wire::ActorId,
-        operation_id: &str,
+        operation: &str,
         key: &str,
     ) -> crate::ServiceResult<Option<crate::jobs::IdempotencyState>> {
         Ok(self
             .0
             .idempotency_keys()
-            .get(authenticated_actor, operation_id, key)
+            .get(authenticated_actor, operation, key)
             .await?)
     }
 
@@ -613,11 +613,11 @@ impl crate::sync::WebsocketAuthPort for PersistenceWebsocketAuth {
     ) -> crate::ServiceResult<bool> {
         Ok(self.0.websocket_auth().reserve_connection(lease).await?)
     }
-    async fn release_connection(&self, connection_id: &str) -> crate::ServiceResult<()> {
+    async fn release_connection(&self, connection_nonce: &str) -> crate::ServiceResult<()> {
         Ok(self
             .0
             .websocket_auth()
-            .release_connection(connection_id)
+            .release_connection(connection_nonce)
             .await?)
     }
     async fn prepare_challenge(
@@ -629,13 +629,13 @@ impl crate::sync::WebsocketAuthPort for PersistenceWebsocketAuth {
 
     async fn challenge(
         &self,
-        connection_id: &str,
+        connection_nonce: &str,
         nonce: &str,
     ) -> crate::ServiceResult<Option<crate::sync::WebsocketChallengeState>> {
         Ok(self
             .0
             .websocket_auth()
-            .get_challenge(connection_id, nonce)
+            .get_challenge(connection_nonce, nonce)
             .await?)
     }
 
@@ -654,14 +654,14 @@ impl crate::sync::WebsocketAuthPort for PersistenceWebsocketAuth {
 
     async fn consume_challenge(
         &self,
-        connection_id: &str,
+        connection_nonce: &str,
         nonce: &str,
         replay: &crate::sync::WebsocketReplayState,
     ) -> crate::ServiceResult<bool> {
         Ok(self
             .0
             .websocket_auth()
-            .consume_challenge(connection_id, nonce, replay)
+            .consume_challenge(connection_nonce, nonce, replay)
             .await?)
     }
 

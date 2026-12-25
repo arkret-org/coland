@@ -27,7 +27,7 @@ fn organization_request(
     let core = arkret_wire::project_did_to_core_id(&did).unwrap();
     let method = arkret_wire::DidUrl::new(format!("{did}#{multibase}")).unwrap();
     let mut raw = serde_json::json!({
-        "statement_id":uuid::Uuid::now_v7().to_string(),
+        "statement_handle":uuid::Uuid::now_v7().to_string(),
         "organization_id":core,"relationship":"governance","status":status,
         "control_scopes":scopes,"issued_at":arkret_canonical::format_timestamp_canonical(at),
         "authorization":{"issuer_id":core,"issuer_role":"organization","verification_method":method,
@@ -35,9 +35,9 @@ fn organization_request(
     });
     if let Some(reference) = reference {
         raw[if status == "revoked" {
-            "revokes_statement_id"
+            "revokes_statement_handle"
         } else {
-            "supersedes_statement_id"
+            "supersedes_statement_handle"
         }] = reference.into();
     }
     let mut payload: RealmOrganizationPayload = serde_json::from_value(raw).unwrap();
@@ -175,7 +175,7 @@ async fn accepted_organization_scope_refuses_real_member_and_invite_join_with_ze
         .unwrap()
         .unwrap();
     assert_eq!(accepted.event, relationship.authority_commit.event);
-    let statement = relationship.authority_commit.event.payload["statement_id"]
+    let statement = relationship.authority_commit.event.payload["statement_handle"]
         .as_str()
         .unwrap();
     let joiner = ordinary_realm::human_profile::admit(
@@ -244,8 +244,8 @@ async fn accepted_organization_scope_refuses_real_member_and_invite_join_with_ze
         .unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(
-        list[0].statement_id.as_str(),
-        revocation.authority_commit.event.payload["statement_id"]
+        list[0].statement_handle.as_str(),
+        revocation.authority_commit.event.payload["statement_handle"]
             .as_str()
             .unwrap()
     );

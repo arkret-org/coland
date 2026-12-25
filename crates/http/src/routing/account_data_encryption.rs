@@ -41,7 +41,7 @@ const FORBIDDEN_PLAINTEXT_FIELDS: &[&str] = &[
     "content",
     "blind_tokens",
     "shard_key",
-    "transfer_id",
+    "transfer_handle",
     "blob_ref",
     "filename",
     "media_type",
@@ -332,8 +332,8 @@ mod tests {
         json!({
             "client_side_conformance": {
                 "encrypted_account_data": true,
-                "profile_id": "ak.profile.e2ee_client.v1",
-                "plaintext_schema_id": "ak.schema.personal_productivity.v1",
+                "profile": "ak.profile.e2ee_client.v1",
+                "plaintext_schema": "ak.schema.personal_productivity.v1",
                 "payload_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
             },
             "content_type": "application/vnd.arkret.account-data+json",
@@ -602,7 +602,11 @@ mod tests {
                 "realm_id": "ak:realm:AZAySZA7XRDeJ9cO4MqaDWrJD-rqPk6Cudk7CCzsDQz1",
                 "shards": [{
                     "shard_key": "term-derived-key",
-                    "blob_ref": "ak:blob:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                    "blob_ref": {
+                        let mut token = [0x11_u8; 33];
+                        token[0] = 1;
+                        arkret_identifiers::encode_digest_token("ak:blob:", token)
+                    },
                     "ciphertext_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
                 }],
                 "encrypted_payload": encrypted_envelope(key)

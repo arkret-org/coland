@@ -37,7 +37,7 @@ async fn execution_row(
     phase: AccountErasureExecutionState,
 ) -> PersistenceResult<Option<ExecutionRow>> {
     let actor = arkret_wire::ActorId::service(pending.receiver_id.clone());
-    sql_query("SELECT response_body,request_hash,created_at FROM idempotency_keys WHERE actor_key=$1 AND operation_id=$2 AND idempotency_key=$3 FOR UPDATE")
+    sql_query("SELECT response_body,request_hash,created_at FROM idempotency_keys WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3 FOR UPDATE")
         .bind::<Text, _>(actor.canonical_key().map_err(PersistenceError::database)?)
         .bind::<Text, _>(coland_storage::INTERNAL_IDEMPOTENCY_OPERATION)
         .bind::<Text, _>(pending.key(phase))
@@ -76,7 +76,7 @@ pub(super) async fn retain_reject_only_account_projection(
     };
     let intent = IdempotencyRecord {
         authenticated_actor: arkret_wire::ActorId::service(receipt.receiver_id.clone()),
-        operation_id: coland_storage::INTERNAL_IDEMPOTENCY_OPERATION.into(),
+        operation: coland_storage::INTERNAL_IDEMPOTENCY_OPERATION.into(),
         idempotency_key: pending.key(AccountErasureExecutionState::Pending),
         request_hash: pending.request_hash()?,
         response_status: 202,
@@ -280,7 +280,7 @@ pub(super) async fn complete(
         completed.package = Some(package);
         let completed_record = IdempotencyRecord {
             authenticated_actor: arkret_wire::ActorId::service(pending.receiver_id.clone()),
-            operation_id: coland_storage::INTERNAL_IDEMPOTENCY_OPERATION.into(),
+            operation: coland_storage::INTERNAL_IDEMPOTENCY_OPERATION.into(),
             idempotency_key: pending.key(AccountErasureExecutionState::Completed),
             request_hash: expected_hash,
             response_status: 200,

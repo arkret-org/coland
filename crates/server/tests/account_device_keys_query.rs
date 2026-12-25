@@ -48,7 +48,7 @@ fn accepted_device_has_retained_signed_projection() {
         let row = &response["device_keys"][0]["device_keys"][device.as_str()];
         assert!(row.is_object(), "expected current device row: {response}");
         let reference: arkret_wire::SignerEvidenceRef =
-            serde_json::from_value(row["signer_evidence_id"].clone()).unwrap();
+            serde_json::from_value(row["signer_evidence_ref"].clone()).unwrap();
         let stored = state
             .test_persistence()
             .account_device_signer_evidence()

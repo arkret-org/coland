@@ -49,15 +49,15 @@ pub fn validate_join_policy_payload(join_policy: &Value) -> Result<(), &'static 
     if gates.len() > 16 {
         return Err("join_policy_too_many_gates");
     }
-    let mut seen_gate_ids = BTreeSet::new();
+    let mut seen_gate_keys = BTreeSet::new();
     for gate in gates {
         let Some(gate) = gate.as_object() else {
             return Err("join_policy gates must be objects");
         };
-        let Some(gate_id) = gate.get("gate_id").and_then(Value::as_str) else {
-            return Err("join_policy gate requires gate_id");
+        let Some(gate_key) = gate.get("gate_key").and_then(Value::as_str) else {
+            return Err("join_policy gate requires gate_key");
         };
-        if gate_id.is_empty() || !seen_gate_ids.insert(gate_id.to_owned()) {
+        if gate_key.is_empty() || !seen_gate_keys.insert(gate_key.to_owned()) {
             return Err("join_policy_duplicate_gate_id");
         }
         let Some(kind) = gate.get("kind").and_then(Value::as_str) else {

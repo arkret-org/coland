@@ -346,12 +346,13 @@ impl DeliveryService {
                 .await
                 .map_err(|_| ObjectAccessError::Unavailable)?
                 .ok_or(ObjectAccessError::NotFound)?;
-            if reference
-                != format!(
-                    "ak:blob:sha256:{}",
-                    arkret_canonical::canonical::sha256_hex(&bytes)
-                )
-            {
+            let expected = {
+                let mut token = [0_u8; 33];
+                token[0] = 1;
+                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&bytes));
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            };
+            if reference != expected {
                 return Err(ObjectAccessError::Corrupt);
             }
             bytes

@@ -63,7 +63,12 @@ fn builtin_operation_conformance_vectors_cover_registry() {
         OperationVector {
             name: "message revise",
             kind: arkret_wire::EventKind::MessageRevise,
-            payload: json!({"creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},"message_id": "ak:message:ASVxAZxIUYM__aicHMtZdYI9scFpXAK99QLzn2_HB7oR", "content": {"kind": "ak.content.text", "body": "edited"}}),
+            payload: json!({
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
+                "creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},
+                "message_id": "ak:message:ASVxAZxIUYM__aicHMtZdYI9scFpXAK99QLzn2_HB7oR",
+                "content": {"kind": "ak.content.text", "body": "edited"}
+            }),
             valid: true,
         },
         OperationVector {
@@ -236,28 +241,52 @@ fn builtin_operation_conformance_vectors_cover_registry() {
             name: "realm profile",
             kind: arkret_wire::EventKind::RealmProfile,
             payload: json!({
-                "schema": "ak.schema.realm_profile.v1",
-                "title": "Launch 2"
+                "expected_commit_id": null,
+                "profile": {
+                    "schema": "ak.schema.realm_profile.v1",
+                    "title": "Launch 2"
+                }
             }),
             valid: true,
         },
         OperationVector {
             name: "space container archive",
             kind: arkret_wire::EventKind::SpaceArchive,
-            payload: json!({"space_id": "ak:space:Af5YDKFhOiySm76T_pF7GQrzaF8vEejTcqTWpmnqGUid"}),
+            payload: json!({
+                "space_id": "ak:space:Af5YDKFhOiySm76T_pF7GQrzaF8vEejTcqTWpmnqGUid",
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32])
+            }),
             valid: true,
+        },
+        OperationVector {
+            name: "space container archive missing expected_commit_id",
+            kind: arkret_wire::EventKind::SpaceArchive,
+            payload: json!({"space_id": "ak:space:Af5YDKFhOiySm76T_pF7GQrzaF8vEejTcqTWpmnqGUid"}),
+            valid: false,
         },
         OperationVector {
             name: "space container restore",
             kind: arkret_wire::EventKind::SpaceRestore,
-            payload: json!({"space_id": "ak:space:Af5YDKFhOiySm76T_pF7GQrzaF8vEejTcqTWpmnqGUid"}),
+            payload: json!({
+                "space_id": "ak:space:Af5YDKFhOiySm76T_pF7GQrzaF8vEejTcqTWpmnqGUid",
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([2; 32])
+            }),
             valid: true,
         },
         OperationVector {
             name: "space container tombstone",
             kind: arkret_wire::EventKind::SpaceTombstone,
-            payload: json!({"space_id": "ak:space:Af5YDKFhOiySm76T_pF7GQrzaF8vEejTcqTWpmnqGUid"}),
+            payload: json!({
+                "space_id": "ak:space:Af5YDKFhOiySm76T_pF7GQrzaF8vEejTcqTWpmnqGUid",
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([3; 32])
+            }),
             valid: true,
+        },
+        OperationVector {
+            name: "space container tombstone missing expected_commit_id",
+            kind: arkret_wire::EventKind::SpaceTombstone,
+            payload: json!({"space_id": "ak:space:Af5YDKFhOiySm76T_pF7GQrzaF8vEejTcqTWpmnqGUid"}),
+            valid: false,
         },
         OperationVector {
             name: "space container restore missing space_id",
@@ -285,25 +314,50 @@ fn builtin_operation_conformance_vectors_cover_registry() {
         OperationVector {
             name: "strand update",
             kind: arkret_wire::EventKind::StrandUpdate,
-            payload: json!({"strand_id": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp", "patch": {"metadata.title": { "$op": "set", "value": "Launch v2" }}}),
+            payload: json!({
+                "strand_id": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp",
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
+                "patch": {"metadata.title": { "$op": "set", "value": "Launch v2" }}
+            }),
             valid: true,
+        },
+        OperationVector {
+            name: "strand update non-synthesis missing expected_commit_id",
+            kind: arkret_wire::EventKind::StrandUpdate,
+            payload: json!({
+                "strand_id": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp",
+                "patch": {"metadata.title": { "$op": "set", "value": "Launch v2" }}
+            }),
+            valid: false,
         },
         OperationVector {
             name: "strand archive",
             kind: arkret_wire::EventKind::StrandArchive,
-            payload: json!({"target_ref": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp"}),
+            payload: json!({
+                "strand_id": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp",
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([3; 32])
+            }),
             valid: true,
         },
         OperationVector {
             name: "strand restore",
             kind: arkret_wire::EventKind::StrandRestore,
-            payload: json!({"target_ref": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp"}),
+            payload: json!({
+                "strand_id": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp",
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([4; 32])
+            }),
             valid: true,
         },
         OperationVector {
-            name: "strand archive missing target_ref",
+            name: "strand archive legacy target_ref rejected",
             kind: arkret_wire::EventKind::StrandArchive,
-            payload: json!({"reason": "stale_room"}),
+            payload: json!({"target_ref": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp"}),
+            valid: false,
+        },
+        OperationVector {
+            name: "strand archive missing expected_commit_id",
+            kind: arkret_wire::EventKind::StrandArchive,
+            payload: json!({"strand_id": "ak:strand:AUtQ1IrDq4bUl2tchpqyVaLFC99If4UbReAATcBFDUhp", "reason": "stale_room"}),
             valid: false,
         },
         // Strand position event vectors.

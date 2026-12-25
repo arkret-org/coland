@@ -187,7 +187,7 @@ impl TryFrom<CanonicalEventRow> for CanonicalEventRecord {
             actor_id: row.actor_id,
             realm_id: row.realm_id,
             kind: row.kind,
-            schema_id: arkret_wire::SchemaId::EVENT_V1.to_owned(),
+            schema: arkret_wire::SchemaId::EVENT_V1.to_owned(),
             digest_suite,
             canonical_digest,
             canonical_bytes: row.canonical_bytes,

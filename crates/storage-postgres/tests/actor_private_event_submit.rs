@@ -350,9 +350,9 @@ fn action_request(
     submission(event, holder(), effect)
 }
 
-fn reject(rejection_id: &str, request_id: &str, offset_ms: i64) -> ActorPrivateEventSubmission {
+fn reject(rejection_handle: &str, request_id: &str, offset_ms: i64) -> ActorPrivateEventSubmission {
     let payload = json!({
-        "rejection_id": rejection_id,
+        "rejection_handle": rejection_handle,
         "request_id": request_id,
         "agent_id": AGENT,
         "rejected_at": arkret_canonical::format_timestamp_canonical(
@@ -531,13 +531,15 @@ async fn action_request_and_rejection_are_create_once_and_the_target_state_is_te
     let store = PgActorPrivateEventStore::new(pool.clone());
 
     // A rejection of a request that does not exist writes nothing.
-    let orphan = reject("rejection-0", "request-1", 1);
+    let req_1 = "ak:request:0198ff00-0000-7000-8000-000000000001";
+    let req_2 = "ak:request:0198ff00-0000-7000-8000-000000000002";
+    let orphan = reject("rejection-0", req_1, 1);
     assert!(matches!(
         refused(store.submit(&orphan).await.unwrap()),
         ActorPrivateEventRefusal::FailedPrecondition(_)
     ));
 
-    let request = action_request("request-1", 60_000, 2);
+    let request = action_request(req_1, 60_000, 2);
     assert_eq!(
         accepted(store.submit(&request).await.unwrap()),
         ActorPrivateEventSubmitResponseBody::AgentActionRequest {
@@ -549,13 +551,13 @@ async fn action_request_and_rejection_are_create_once_and_the_target_state_is_te
         ActorPrivateEventSubmitResult::Replayed(_)
     ));
     // Another Event at the occupied request key is a duplicate.
-    let occupied = action_request("request-1", 60_000, 3);
+    let occupied = action_request(req_1, 60_000, 3);
     assert!(matches!(
         refused(store.submit(&occupied).await.unwrap()),
         ActorPrivateEventRefusal::DuplicateConflict(_)
     ));
     // An expired request is refused before any write.
-    let expired = action_request("request-2", 1, 4);
+    let expired = action_request(req_2, 1, 4);
     let mut expired = expired;
     expired.accepted_at += jiff::SignedDuration::from_secs(1);
     assert!(matches!(
@@ -565,7 +567,7 @@ async fn action_request_and_rejection_are_create_once_and_the_target_state_is_te
     assert_eq!(count(&pool, "agent_action_requests").await, 1);
     assert_eq!(count(&pool, "actor_private_events").await, 1);
 
-    let rejection = reject("rejection-1", "request-1", 5);
+    let rejection = reject("rejection-1", req_1, 5);
     assert_eq!(
         accepted(store.submit(&rejection).await.unwrap()),
         ActorPrivateEventSubmitResponseBody::AgentActionReject {
@@ -575,7 +577,7 @@ async fn action_request_and_rejection_are_create_once_and_the_target_state_is_te
     assert_eq!(
         text(
             &pool,
-            "SELECT workflow_state||':'||rejection_id AS value FROM agent_action_requests"
+            "SELECT workflow_state||':'||rejection_handle AS value FROM agent_action_requests"
         )
         .await,
         "rejected:rejection-1"
@@ -587,12 +589,12 @@ async fn action_request_and_rejection_are_create_once_and_the_target_state_is_te
     ));
     // A reused rejection id is a duplicate; a new rejection of the terminal
     // target is a failed precondition. Neither writes.
-    let reused = reject("rejection-1", "request-1", 6);
+    let reused = reject("rejection-1", req_1, 6);
     assert!(matches!(
         refused(store.submit(&reused).await.unwrap()),
         ActorPrivateEventRefusal::DuplicateConflict(_)
     ));
-    let terminal = reject("rejection-2", "request-1", 7);
+    let terminal = reject("rejection-2", req_1, 7);
     assert!(matches!(
         refused(store.submit(&terminal).await.unwrap()),
         ActorPrivateEventRefusal::FailedPrecondition(_)
@@ -634,7 +636,7 @@ async fn terminal_private_owner_refuses_both_new_effects_and_old_private_ledger_
         );
         // The signer is an active Agent Account, but the private owner is the
         // terminal controller Account. Signer activity cannot grant ownership.
-        let agent_request = action_request("terminal-controller-request", 60_000, 3);
+        let agent_request = action_request("ak:request:0198ff00-0000-7000-8000-000000000003", 60_000, 3);
         assert_ne!(
             agent_request.event.actor_id.as_account_id(),
             Some(&agent_request.owner)
@@ -672,7 +674,7 @@ async fn private_owner_gate_keeps_the_full_account_pair_and_does_not_reclassify_
     // Account pair is active. A Realm-shaped pending target is not its owner.
     accepted(
         store
-            .submit(&action_request("active-controller-request", 60_000, 1))
+            .submit(&action_request("ak:request:0198ff00-0000-7000-8000-000000000004", 60_000, 1))
             .await
             .unwrap(),
     );

@@ -632,11 +632,15 @@ pub fn stored_identity_for_inception(
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let provider_did = Did::new("did:webvh:z6mkfixture:provider.example:webvh:service".to_owned())
         .expect("fixture provider DID");
+    let mut placeholder = [0xaa_u8; 33];
+    placeholder[0] = 1;
     let mut receipt = ServiceRegistrationReceipt {
-        registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(format!(
-            "ak:service_registration_receipt:{}",
-            "a".repeat(64)
-        ))
+        registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(
+            arkret_identifiers::encode_digest_token(
+                "ak:service_registration_receipt:",
+                placeholder,
+            ),
+        )
         .expect("fixture receipt id"),
         registration_key: identity.registration_key.clone(),
         service_id: identity.service_id.clone(),

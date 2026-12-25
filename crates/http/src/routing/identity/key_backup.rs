@@ -305,7 +305,7 @@ mod tests {
             "encryption": encryption,
             "contents": [{
                 "item_kind": "recovery_key_share",
-                "secret_id": "test-secret"
+                "secret_key": "test-secret"
             }],
             "ciphertext": "AAAA",
             "signature_proof": {

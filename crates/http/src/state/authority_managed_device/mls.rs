@@ -82,7 +82,7 @@ impl MlsRequest {
 
     pub(in crate::state) fn approval_attempt(&self) -> Option<coland_storage::MlsApprovalAttempt> {
         Some(coland_storage::MlsApprovalAttempt {
-            operation_id: self.operation.to_owned(),
+            operation: self.operation.to_owned(),
             idempotency_key: self.key.clone(),
             request_hash: self.hash.clone(),
             comparison_hash: self.comparison.clone()?,
@@ -159,7 +159,7 @@ impl MlsRequest {
         let now = arkret_canonical::Timestamp::now();
         Ok(coland_services::events::IdempotentResponse {
             authenticated_actor: self.actor.clone(),
-            operation_id: self.operation.to_owned(),
+            operation: self.operation.to_owned(),
             key: self.key.clone(),
             request_hash: self.hash.clone(),
             status: 200,
@@ -180,7 +180,7 @@ impl MlsRequest {
         })?;
         Ok(coland_storage::IdempotencyRecord {
             authenticated_actor: response.authenticated_actor,
-            operation_id: response.operation_id,
+            operation: response.operation,
             idempotency_key: response.key,
             request_hash: response.request_hash,
             response_status: response.status,
@@ -228,7 +228,7 @@ impl MlsRequest {
             .jobs()
             .store_idempotency_record(coland_storage::IdempotencyRecord {
                 authenticated_actor: response.authenticated_actor,
-                operation_id: response.operation_id,
+                operation: response.operation,
                 idempotency_key: response.key,
                 request_hash: response.request_hash,
                 response_status: response.status,
@@ -311,21 +311,19 @@ mod tests {
         let (info, tree) = group
             .pending_public_group_state_bytes(&commit, &binding)
             .unwrap();
+        let blob_ref_for = |bytes: &[u8]| {
+            let mut token = [0_u8; 33];
+            token[0] = 1;
+            token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+            BlobRef::new(arkret_identifiers::encode_digest_token("ak:blob:", token)).unwrap()
+        };
         let payload = MlsCommitPayload::new(
             base.clone(),
             0,
             &commit,
             binding,
-            BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret_canonical::sha256_digest(&info)
-            ))
-            .unwrap(),
-            BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret_canonical::sha256_digest(&tree)
-            ))
-            .unwrap(),
+            blob_ref_for(&info),
+            blob_ref_for(&tree),
         )
         .unwrap();
         let serde_json::Value::Object(payload) = serde_json::to_value(payload).unwrap() else {

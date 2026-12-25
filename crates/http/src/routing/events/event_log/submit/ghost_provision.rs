@@ -70,7 +70,7 @@ pub(in crate::routing) async fn submit_applet_authoring_unit(
                     Ok(arkret_models_identity::AccountDeviceSignerEvidence {
                         endpoint_liveness_attestation:
                             arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
-                                prepared.endpoint_bundle_id.clone(),
+                                prepared.endpoint_bundle_ref.clone(),
                                 prepared.device_authorize_event_id.clone(),
                                 prepared.attested_at,
                                 prepared.expires_at,

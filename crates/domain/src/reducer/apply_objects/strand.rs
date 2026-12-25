@@ -201,8 +201,8 @@ impl ProjectionState {
 
     /// Apply `ak.strand.archive` / `ak.strand.restore`. Spec
     /// `common-fields.md §5.1` + `event-payload.schema.json`
-    /// `object_lifecycle_payload`. Unknown Strand is queued for pending replay. The target id is
-    /// carried by `target_ref` per spec.
+    /// `strand_state_transition_payload`. Unknown Strand is queued for pending replay.
+    /// The target id is carried by `strand_id` per spec.
     pub(crate) fn apply_strand_lifecycle(
         &mut self,
         operation: &Operation,
@@ -211,7 +211,7 @@ impl ProjectionState {
     ) -> ProjectionEffect {
         let Some(strand_id) = operation
             .payload
-            .get("target_ref")
+            .get("strand_id")
             .and_then(|v| v.as_str())
             .map(ToOwned::to_owned)
         else {

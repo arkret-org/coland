@@ -667,7 +667,7 @@ async fn finish_provision_in_connection(
         accepted_controller_account(conn, &principal.id, &principal.principal_control_realm_id)
             .await?;
     if primary.authenticated_actor != arkret_wire::ActorId::account(owner.clone())
-        || primary.operation_id != "ak.self.agent.command.provision"
+        || primary.operation != "ak.self.agent.command.provision"
     {
         return Err(PersistenceError::SchemaViolation(
             "Agent provision differs from its actual owner".into(),
@@ -677,7 +677,7 @@ async fn finish_provision_in_connection(
     crate::pcr_private_authority::require_active_account_owner(conn, &owner).await?;
     let identity = arkret_canonical::canonical_json_string(&(
         &primary.authenticated_actor,
-        &primary.operation_id,
+        &primary.operation,
         &primary.idempotency_key,
     ))
     .map_err(PersistenceError::database)?;
@@ -748,7 +748,7 @@ pub(crate) async fn admit_owned_agent_in_connection(
         PersistenceError::SchemaViolation("Agent provision requires a controller account".into())
     })?;
     let hash = arkret_canonical::canonical_sha256(&request).map_err(PersistenceError::database)?;
-    if outcome.operation_id != "ak.self.agent.command.provision"
+    if outcome.operation != "ak.self.agent.command.provision"
         || outcome.response_status != 200
         || hash != outcome.request_hash
         || provision.commit.event.actor_id != outcome.authenticated_actor
@@ -780,7 +780,7 @@ pub(crate) async fn admit_owned_agent_in_connection(
     crate::pcr_private_authority::require_active_account_owner(conn, controller).await?;
     let identity = arkret_canonical::canonical_json_string(&(
         &outcome.authenticated_actor,
-        &outcome.operation_id,
+        &outcome.operation,
         &outcome.idempotency_key,
     ))
     .map_err(PersistenceError::database)?;

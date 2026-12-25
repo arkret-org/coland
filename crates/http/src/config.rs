@@ -2516,8 +2516,16 @@ mod tests {
             AppConfig::from_values(values, StartupOverrides::default())
         };
         assert!(load(&values).unwrap().public_blob_refs.is_empty());
-        let first = format!("ak:blob:sha256:{}", "a".repeat(64));
-        let other = format!("ak:blob:sha256:{}", "b".repeat(64));
+        let first = {
+            let mut token = [0xaa_u8; 33];
+            token[0] = 1;
+            arkret_identifiers::encode_digest_token("ak:blob:", token)
+        };
+        let other = {
+            let mut token = [0xbb_u8; 33];
+            token[0] = 1;
+            arkret_identifiers::encode_digest_token("ak:blob:", token)
+        };
         values.insert(
             "COLAND_PUBLIC_BLOB_REFS".into(),
             serde_json::json!([first]).to_string(),
@@ -2919,7 +2927,7 @@ fn load_livekit_foci(
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Cluster {
-        focus_id: String,
+        focus_handle: String,
         api_key: String,
         api_secret: String,
         admission_token: String,
@@ -2940,7 +2948,7 @@ fn load_livekit_foci(
         let url = url::Url::parse(&entry.execution_connect_url)
             .map_err(|_| anyhow::anyhow!("invalid LiveKit endpoint"))?;
         anyhow::ensure!(
-            arkret_wire::validate_bounded_non_typed_identifier(&entry.focus_id, 64).is_ok()
+            arkret_wire::validate_bounded_non_typed_identifier(&entry.focus_handle, 64).is_ok()
                 && url.scheme() == "wss"
                 && url.username().is_empty()
                 && url.password().is_none()
@@ -2973,7 +2981,7 @@ fn load_livekit_foci(
             execution_connect_url: Some(entry.execution_connect_url),
         };
         anyhow::ensure!(
-            foci.insert(entry.focus_id, config).is_none(),
+            foci.insert(entry.focus_handle, config).is_none(),
             "duplicate LiveKit focus"
         );
     }

@@ -333,6 +333,7 @@ fn calendar_schedule_source_tracks_only_calendar_writes() {
         REALM_ID,
         serde_json::json!({
             "strand_id": STRAND_ID,
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
             "patch": {"metadata.title": {"$op": "set", "value": "Renamed"}}
         }),
     );
@@ -351,6 +352,7 @@ fn calendar_schedule_source_tracks_only_calendar_writes() {
         REALM_ID,
         serde_json::json!({
             "strand_id": STRAND_ID,
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([2; 32]),
             "patch": {"metadata.fields.calendar": {"$op": "unset"}}
         }),
     );

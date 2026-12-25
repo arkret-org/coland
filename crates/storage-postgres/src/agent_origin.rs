@@ -248,7 +248,7 @@ async fn validate_control_source(
             let attestation = &root.endpoint_liveness_attestation;
             let entry = crate::endpoint_authority::by_id_in_connection(
                 conn,
-                &attestation.endpoint_bundle_id,
+                &attestation.endpoint_bundle_ref,
             )
             .await?;
             let recovered =

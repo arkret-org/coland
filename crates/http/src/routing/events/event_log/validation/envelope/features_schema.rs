@@ -31,7 +31,7 @@ pub(crate) fn validate_event_schema_and_payload(
             | arkret_wire::event_kind_str::SPACE_RESTORE
             | arkret_wire::event_kind_str::SPACE_TOMBSTONE
     ) {
-        return validate_space_container_lifecycle_payload(payload);
+        validate_space_container_lifecycle_payload(payload)?;
     }
     let typed_kind = arkret_wire::EventKind::from(kind);
     arkret_event_draft::validate_event_payload(&typed_kind, payload).map_err(|error| {

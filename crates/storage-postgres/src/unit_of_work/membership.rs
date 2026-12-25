@@ -331,7 +331,7 @@ pub(crate) async fn check_invitation_policy(
             }
             Some("parent_membership") => {}
             Some("claim_required" | "challenge_response") => {
-                let id = gate["gate_id"].as_str().ok_or_else(gate_check_failed)?;
+                let id = gate["gate_key"].as_str().ok_or_else(gate_check_failed)?;
                 automatic.push(verified.is_some_and(|v| v.satisfied_gates.contains(id)));
             }
             _ => return Err(gate_check_failed()),

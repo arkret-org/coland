@@ -229,7 +229,7 @@ impl FederationOutboxStore for PgFederationOutboxStore {
         let mut conn = crate::pg_db(&self.pool);
         let rows = sql_query(
             "SELECT response_body->'package' AS package,created_at AS received_at \
-            FROM idempotency_keys WHERE operation_id='coland://internal/idempotency' \
+            FROM idempotency_keys WHERE operation='coland://internal/idempotency' \
             AND idempotency_key LIKE 'erasure-receipt:lookup:%' \
             AND response_body#>>'{package,issuer_id}'<>$1 \
             AND response_body#>'{package,trigger}'=$2 \

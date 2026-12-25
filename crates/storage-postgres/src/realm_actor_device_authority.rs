@@ -378,7 +378,7 @@ async fn managed_evidence(
     .await?;
     let actor_status_commit_ref = manager_commit_ref.clone();
     let ghost_binding = if let Some(ghost) = event.actor_id.as_realm_ghost_id() {
-        let row = sql_query("SELECT jsonb_build_object('creation',a.commit_json,'status',b.commit_json,'protocol',g.protocol,'instance_id',g.instance_id) AS value
+        let row = sql_query("SELECT jsonb_build_object('creation',a.commit_json,'status',b.commit_json,'protocol',g.protocol,'external_instance_id',g.external_instance_id) AS value
            FROM realm_ghost_current_states g JOIN stream_commits b ON b.commit_id=g.current_commit_id
            JOIN canonical_events e ON e.envelope->>'event_id'=$3 AND e.state='committed' AND e.kind='ak.realm.ghost.create'
            JOIN stream_commits a ON a.event_pk=e.pk AND a.realm_id=g.realm_id
@@ -390,7 +390,7 @@ async fn managed_evidence(
             ghost_create_commit_ref: exact_ref(decode(row["creation"].clone())?),
             ghost_status_commit_ref: exact_ref(decode(row["status"].clone())?),
             protocol: decode(row["protocol"].clone())?,
-            instance_id: decode(row["instance_id"].clone())?,
+            external_instance_id: decode(row["external_instance_id"].clone())?,
         })
     } else {
         None

@@ -588,8 +588,8 @@ async fn require_applet_producer_inner(
                 effective_scope.clone(),
             )
             .await?;
-            if original_source.install_id.as_deref().is_some_and(|id| {
-                install.value.get("install_id").and_then(Value::as_str) != Some(id)
+            if original_source.install_handle.as_deref().is_some_and(|id| {
+                install.value.get("install_handle").and_then(Value::as_str) != Some(id)
             }) {
                 return Err(PersistenceError::Conflict("applet_revoked: authorization source belongs to a closed or replaced installation instance".into()));
             }
@@ -864,7 +864,7 @@ async fn require_applet_producer_inner(
                 ghost_external_namespace: ghost.as_ref().map(|ghost| {
                     arkret_models_kernel::events_payloads::realm::GhostExternalNamespace {
                         protocol: ghost.external_ref.protocol.clone(),
-                        instance_id: ghost.external_ref.instance_id.clone(),
+                        external_instance_id: ghost.external_ref.external_instance_id.clone(),
                     }
                 }),
                 ..Default::default()

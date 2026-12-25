@@ -116,12 +116,12 @@ fn policy_digest(state: &ProjectionState) -> String {
 /// exactly what the private pre-ruling shape could not express.
 fn challenge_proof(
     state: &ProjectionState,
-    gate_id: &str,
+    gate_key: &str,
     member: &str,
     created_at: arkret_canonical::Timestamp,
 ) -> Value {
     json!({
-        "gate_id": gate_id,
+        "gate_key": gate_key,
         "kind": "challenge_response",
         "realm_id": REALM_A,
         "applicant_actor_id": member_actor(member),
@@ -149,7 +149,7 @@ fn principal_admission_did_method_fails_closed_without_did_evidence() {
         &hlc,
         json!({
             "gates": [{
-                "gate_id": "principal-webvh",
+                "gate_key": "principal-webvh",
                 "kind": "principal_admission",
                 "auto_resolve": true,
                 "allowed_did_methods": ["did:webvh"]
@@ -196,7 +196,7 @@ fn principal_admission_denylist_wins_over_allowlist() {
         &hlc,
         json!({
             "gates": [{
-                "gate_id": "principal-did-list",
+                "gate_key": "principal-did-list",
                 "kind": "principal_admission",
                 "auto_resolve": true,
                 "allowed_did_methods": ["did:web"],
@@ -225,7 +225,7 @@ fn principal_admission_requires_selector_on_policy_write() {
                 "policy_revision": 1,
                 "join_policy": {
                     "gates": [{
-                        "gate_id": "principal-empty",
+                        "gate_key": "principal-empty",
                         "kind": "principal_admission",
                         "auto_resolve": true
                     }],
@@ -256,7 +256,7 @@ fn join_policy_requires_explicit_combinator_on_policy_write() {
                 "policy_revision": 1,
                 "join_policy": {
                     "gates": [{
-                        "gate_id": "principal-web",
+                        "gate_key": "principal-web",
                         "kind": "principal_admission",
                         "auto_resolve": true,
                         "allowed_did_methods": ["did:web"]
@@ -292,14 +292,14 @@ fn parent_membership_gate_never_uses_projection_cache_as_authority() {
         json!({
             "gates": [
                 {
-                    "gate_id": "g-parent",
+                    "gate_key": "g-parent",
                     "kind": "parent_membership",
                     "auto_resolve": true,
                     "membership_source_realm_ids": [REALM_PARENT],
                     "require_min_membership": "join"
                 },
                 {
-                    "gate_id": "g-captcha",
+                    "gate_key": "g-captcha",
                     "kind": "challenge_response",
                     "auto_resolve": true,
                     "provider_did": CAPTCHA_PROVIDER_DID,
@@ -338,14 +338,14 @@ fn all_combinator_requires_parent_membership_and_challenge_proof() {
         json!({
             "gates": [
                 {
-                    "gate_id": "g-parent",
+                    "gate_key": "g-parent",
                     "kind": "parent_membership",
                     "auto_resolve": true,
                     "membership_source_realm_ids": [REALM_PARENT],
                     "require_min_membership": "join"
                 },
                 {
-                    "gate_id": "g-captcha",
+                    "gate_key": "g-captcha",
                     "kind": "challenge_response",
                     "auto_resolve": true,
                     "provider_did": CAPTCHA_PROVIDER_DID,
@@ -402,13 +402,13 @@ fn cooldown_gate_denies_independently_of_any_combinator() {
         json!({
             "gates": [
                 {
-                    "gate_id": "leave-cooldown",
+                    "gate_key": "leave-cooldown",
                     "kind": "cooldown",
                     "auto_resolve": true,
                     "min_interval_since_leave_ms": 3_600_000
                 },
                 {
-                    "gate_id": "g-captcha",
+                    "gate_key": "g-captcha",
                     "kind": "challenge_response",
                     "auto_resolve": true,
                     "provider_did": CAPTCHA_PROVIDER_DID,
@@ -448,7 +448,7 @@ fn manual_review_gate_is_rejected_as_non_v1_policy() {
                 "policy_revision": 1,
                 "join_policy": {
                     "gates": [{
-                        "gate_id": "review",
+                        "gate_key": "review",
                         "kind": "manual_review",
                         "auto_resolve": false
                     }],
@@ -483,7 +483,7 @@ fn restricted_join_rule_rejects_a_policy_without_an_automatic_gate() {
                 "policy_revision": 1,
                 "join_policy": {
                     "gates": [{
-                        "gate_id": "allowlist",
+                        "gate_key": "allowlist",
                         "kind": "principal_admission",
                         "allowed_principal_ids": [BOB]
                     }],
@@ -514,12 +514,12 @@ fn knock_restricted_accepts_a_policy_that_carries_an_automatic_gate() {
         json!({
             "gates": [
                 {
-                    "gate_id": "allowlist",
+                    "gate_key": "allowlist",
                     "kind": "principal_admission",
                     "allowed_principal_ids": [BOB]
                 },
                 {
-                    "gate_id": "employee",
+                    "gate_key": "employee",
                     "kind": "claim_required",
                     "required_claims": ["employee"],
                     "trusted_issuer_ids": ["ak:did_core:web:issuer.example"]
@@ -549,7 +549,7 @@ fn a_claim_gate_without_an_issuer_boundary_is_not_an_admissible_policy() {
                 "policy_revision": 1,
                 "join_policy": {
                     "gates": [{
-                        "gate_id": "employee",
+                        "gate_key": "employee",
                         "kind": "claim_required",
                         "auto_resolve": true,
                         "required_claims": ["employee"]
@@ -570,7 +570,7 @@ fn a_claim_gate_without_an_issuer_boundary_is_not_an_admissible_policy() {
     assert_eq!(
         coland_domain::reducer::validate_join_policy_payload(&json!({
             "gates": [{
-                "gate_id": "employee",
+                "gate_key": "employee",
                 "kind": "claim_required",
                 "auto_resolve": true,
                 "required_claims": ["employee"]
@@ -611,7 +611,7 @@ fn restricted_without_an_automatic_gate_never_admits_a_join() {
 fn captcha_policy() -> Value {
     json!({
         "gates": [{
-            "gate_id": "g-captcha",
+            "gate_key": "g-captcha",
             "kind": "challenge_response",
             "auto_resolve": true,
             "provider_did": CAPTCHA_PROVIDER_DID,
@@ -722,7 +722,7 @@ fn a_gate_proof_in_the_pre_ruling_private_shape_is_refused() {
     // does not parse and the Move is refused before any gate is evaluated.
     let (mut state, hlc, join) = captcha_join(|proof| {
         *proof = json!({
-            "gate_id": "g-captcha",
+            "gate_key": "g-captcha",
             "challenge_proof": {
                 "challenge_token": "chg_01HXY9PM0AB6Y7VN2C7M4WG5KQ",
                 "issued_by": CAPTCHA_PROVIDER_DID,
@@ -743,7 +743,7 @@ fn a_claim_gate_only_accepts_claims_from_a_trusted_issuer() {
     let issuer = "ak:did_core:web:issuer.example";
     let policy = json!({
         "gates": [{
-            "gate_id": "g-vc",
+            "gate_key": "g-vc",
             "kind": "claim_required",
             "auto_resolve": true,
             "required_claims": ["employee"],
@@ -754,7 +754,7 @@ fn a_claim_gate_only_accepts_claims_from_a_trusted_issuer() {
     let claim_proof = |state: &ProjectionState, issuer_id: &str, claims: Value| {
         let now = arkret_canonical::Timestamp::now();
         json!({
-            "gate_id": "g-vc",
+            "gate_key": "g-vc",
             "kind": "claim_required",
             "realm_id": REALM_A,
             "applicant_actor_id": member_actor(BOB),

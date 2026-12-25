@@ -262,13 +262,13 @@ pub(crate) async fn managed_exclusions(
         JOIN realm_actor_current_states manager ON manager.realm_id=m.realm_id AND manager.actor_id=b.actor_id
             AND manager.selector->>'kind'='realm_actor_state' AND manager.value->>'service_id'=s.service_id
         WHERE m.realm_id=b.realm_id AND m.membership='join' AND e.envelope->'scope_ref'=b.scope
-          AND e.envelope->'actor_id'=b.actor_id AND s.install_id IS NOT NULL
+          AND e.envelope->'actor_id'=b.actor_id AND s.install_handle IS NOT NULL
           AND e.kind IN ('ak.member.state','ak.invite.accept')
           AND EXISTS (
               SELECT 1 FROM applet_installations i
               WHERE i.applet_id=s.applet_id AND i.service_id=s.service_id
                 AND i.record->'effective_scope'=b.scope
-                AND (i.record->>'install_id'<>s.install_id OR i.record->>'revoked_at' IS NOT NULL
+                AND (i.record->>'install_handle'<>s.install_handle OR i.record->>'revoked_at' IS NOT NULL
                      OR i.record->>'status'='revoked')
           )
     )")

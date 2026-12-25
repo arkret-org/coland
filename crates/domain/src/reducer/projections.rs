@@ -46,7 +46,7 @@ pub struct RealmLinkState {
 /// composite subject `(organization_id, relationship)`. The reducer keeps
 /// the latest statement per `(realm_id, organization_id, relationship)`; an
 /// `active` statement marks the relationship live, a `revoked` statement
-/// marks it inactive while retaining `statement_id` for audit.
+/// marks it inactive while retaining `statement_handle` for audit.
 ///
 /// Field order mirrors the spec `realm_organization_payload` so the
 /// persistence row and query DTO stay aligned.
@@ -57,7 +57,7 @@ pub struct RealmOrganizationStatementState {
     /// snake_case relationship: `owner` / `governance` / `sponsor` /
     /// `directory_certifier`.
     pub relationship: String,
-    pub statement_id: String,
+    pub statement_handle: String,
     /// `active` (relationship live) or `revoked` (inactive, retained for
     /// audit).
     pub status: String,
@@ -67,8 +67,8 @@ pub struct RealmOrganizationStatementState {
     pub issued_at: arkret_canonical::Timestamp,
     pub not_before: Option<arkret_canonical::Timestamp>,
     pub expires_at: Option<arkret_canonical::Timestamp>,
-    pub supersedes_statement_id: Option<String>,
-    pub revokes_statement_id: Option<String>,
+    pub supersedes_statement_handle: Option<String>,
+    pub revokes_statement_handle: Option<String>,
     /// Digest of the Realm control frontier the organization evaluated.
     pub stream_commit_ref: Option<String>,
     /// Audit summary of the proof material (never the raw signature bytes).

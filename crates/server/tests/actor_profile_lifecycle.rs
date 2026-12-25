@@ -193,6 +193,9 @@ async fn create_and_update_share_one_profile_and_a_patch_is_a_delta() {
         json!({"target_ref": profile_id, "patch": {"display_name": "Legacy target"}}),
         json!({"actor_profile_id": profile_id, "target_ref": profile_id,
             "patch": {"display_name": "Ambiguous target"}}),
+        json!({"actor_profile_id": profile_id, "patch": {"display_name": "Missing CAS"}}),
+        json!({"actor_profile_id": profile_id, "expected_commit_id": null,
+            "patch": {"display_name": "Null CAS"}}),
     ] {
         let invalid = profile_event(&state, &fixture, EventKind::ActorProfileUpdate, payload);
         let (status, body) = post_profile_event(&state, &token, &invalid).await;

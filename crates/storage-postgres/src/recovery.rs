@@ -691,7 +691,7 @@ async fn validate_inline_creation_cut(
                             .authority_set_policy
                             .authorization_rules
                             .iter()
-                            .filter(|r| r.rule_id == "did_root")
+                            .filter(|r| r.rule_key == "did_root")
                             .flat_map(|r| {
                                 r.issuers
                                     .iter()

@@ -367,7 +367,10 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     }
     let digest = arkret_canonical::canonical_sha256(&intent).expect("validated blob metadata");
     let creation = Some((key_hash.as_str(), digest.as_str()));
-    let blob_ref = format!("ak:blob:sha256:{sha256}");
+    let mut blob_token = [0_u8; 33];
+    blob_token[0] = 1;
+    blob_token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&bytes));
+    let blob_ref = arkret_identifiers::encode_digest_token("ak:blob:", blob_token);
     if !validate_existing_blob_classification(
         state,
         &blob_ref,
@@ -962,9 +965,7 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                     return;
                 }
             };
-            let digest_hex = blob_ref
-                .strip_prefix("ak:blob:sha256:")
-                .unwrap_or(&blob.sha256);
+            let digest_hex = blob.sha256.as_str();
             let header_blob =
                 blob_for_download_headers(blob, session.as_ref().map(|s| s.actor.as_str()));
             let headers =
@@ -1358,7 +1359,12 @@ async fn try_recover_profile_avatar_blob(
     blob_ref: &str,
     uploaded_by: &str,
 ) -> Option<BlobRecord> {
-    let sha256 = blob_ref.strip_prefix("ak:blob:sha256:")?;
+    let token = arkret_identifiers::decode_digest_token(blob_ref, "ak:blob:")?;
+    if token[0] != 1 {
+        return None;
+    }
+    let sha256_owned = hex::encode(&token[1..]);
+    let sha256 = sha256_owned.as_str();
     if !is_valid_sha256_hex(sha256) {
         return None;
     }

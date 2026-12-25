@@ -294,7 +294,7 @@ pub(crate) async fn admit(
                 || participant.endpoint != endpoint
                 || participant.participant_id.is_some()
                 || participant.participant_binding.is_some()
-                || participant.focus_id.is_some()
+                || participant.focus_handle.is_some()
                 || joined
             {
                 return Err(conflict("private call leg differs from direct producer"));

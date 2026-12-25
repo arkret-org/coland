@@ -21,7 +21,7 @@ pub(in crate::state) async fn received(
         .map_err(wire_refusal)?;
     let entry = state
         .endpoint_authority()
-        .endpoint_auth_bundle_by_id(&evidence.endpoint_liveness_attestation.endpoint_bundle_id)
+        .endpoint_auth_bundle_by_id(&evidence.endpoint_liveness_attestation.endpoint_bundle_ref)
         .await
         .map_err(|_| {
             temporarily_unavailable("successor endpoint authority bundle is unavailable")

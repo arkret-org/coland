@@ -10,7 +10,7 @@ use arkret_signatures::endpoint_auth::{
 };
 use arkret_wire::{
     AccountGenerationCert, AccountId, DeviceId, EndpointAuthBundle, EndpointAuthBundleEntry,
-    EndpointAuthBundleId, EndpointAuthorityMethod, EndpointAuthorityProof, EndpointCapabilityCert,
+    EndpointAuthorityMethod, EndpointAuthorityProof, EndpointBundleRef, EndpointCapabilityCert,
     EndpointGenerationEntry, EndpointRecoveryPolicyCore, EndpointSubject, Event, EventId,
     RecoveryMethod, ResolutionMethodHistoryEvidence, WireError,
 };
@@ -127,7 +127,7 @@ mod tests {
         let current = resolve_in_connection(&mut conn, &fixture.account, &b.event_id, second)
             .await
             .unwrap();
-        assert_ne!(before.endpoint_bundle_id, current.endpoint_bundle_id);
+        assert_ne!(before.endpoint_bundle_ref, current.endpoint_bundle_ref);
         use arkret_signatures::endpoint_auth::{
             generation_certificate_input, sign_endpoint_input, sign_generation_anchor_pop,
         };
@@ -400,7 +400,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(restored.bundle.capability_certificates.len(), 1);
-        assert_ne!(restored.endpoint_bundle_id, current.endpoint_bundle_id);
+        assert_ne!(restored.endpoint_bundle_ref, current.endpoint_bundle_ref);
         assert!(
             authorize_device(&mut conn, &approved, later, None)
                 .await
@@ -430,7 +430,7 @@ mod tests {
         let entry = resolve_in_connection(&mut conn, account, &event.event_id, at)
             .await
             .unwrap();
-        let id = &entry.endpoint_bundle_id;
+        let id = &entry.endpoint_bundle_ref;
         assert_eq!(by_id_in_connection(&mut conn, id).await.unwrap(), entry);
         assert!(
             resolve_in_connection(&mut conn, account, &fixture.events[0].event_id, at)
@@ -664,14 +664,14 @@ pub(crate) async fn resolve_in_connection(
 }
 pub(crate) async fn by_id(
     pool: &PgPool,
-    id: &EndpointAuthBundleId,
+    id: &EndpointBundleRef,
 ) -> PersistenceResult<EndpointAuthBundleEntry> {
     let mut conn = pg_conn(pool).await?;
     by_id_in_connection(&mut conn, id).await
 }
 pub(crate) async fn by_id_in_connection(
     conn: &mut AsyncPgConnection,
-    id: &EndpointAuthBundleId,
+    id: &EndpointBundleRef,
 ) -> PersistenceResult<EndpointAuthBundleEntry> {
     let row = sql_query(
         "SELECT original FROM endpoint_authority_bundles
@@ -685,7 +685,7 @@ pub(crate) async fn by_id_in_connection(
     .map_err(PersistenceError::database)?;
     let entry: EndpointAuthBundleEntry = serde_json::from_value(row.original).map_err(invalid)?;
     entry.validate_content_address().map_err(invalid)?;
-    if &entry.endpoint_bundle_id != id {
+    if &entry.endpoint_bundle_ref != id {
         return Err(invalid("stored bundle ID differs"));
     }
     Ok(entry)
@@ -713,7 +713,7 @@ impl Ledger {
         let mut bundle = self.root.clone();
         bundle.capability_certificates = grant.path.clone();
         let entry = EndpointAuthBundleEntry {
-            endpoint_bundle_id: bundle.content_id().map_err(invalid)?,
+            endpoint_bundle_ref: bundle.content_ref().map_err(invalid)?,
             bundle,
         };
         let pins = arkret_wire::EndpointAuthPins::default();
@@ -771,7 +771,7 @@ impl Ledger {
          DO UPDATE SET original=EXCLUDED.original
          WHERE endpoint_authority_bundles.original=EXCLUDED.original",
             )
-            .bind::<Text, _>(entry.endpoint_bundle_id.as_str())
+            .bind::<Text, _>(entry.endpoint_bundle_ref.as_str())
             .bind::<Jsonb, _>(original)
             .bind::<Text, _>(event.event_id.as_str())
             .execute(conn)
@@ -1479,7 +1479,7 @@ pub(crate) async fn retain_claim_bundles(
         outcome
             .claims
             .iter()
-            .filter_map(|r| r.claim_attestation.endpoint_bundle_id.as_ref()),
+            .filter_map(|r| r.claim_attestation.endpoint_bundle_ref.as_ref()),
     )
     .map_err(invalid)?;
     for record in &outcome.claims {
@@ -1488,7 +1488,7 @@ pub(crate) async fn retain_claim_bundles(
         let entry = outcome
             .endpoint_auth_bundles
             .iter()
-            .find(|e| Some(&e.endpoint_bundle_id) == proof.endpoint_bundle_id.as_ref());
+            .find(|e| Some(&e.endpoint_bundle_ref) == proof.endpoint_bundle_ref.as_ref());
         retain_claim_endpoint(conn, proof, &bytes, entry).await?;
     }
     Ok(())
@@ -1500,8 +1500,8 @@ pub(crate) async fn retain_claim_endpoint(
     bytes: &[u8],
     entry: Option<&EndpointAuthBundleEntry>,
 ) -> Result<(), crate::PgTransactionError> {
-    let leaf = arkret_mls::endpoint_bundle_id_from_key_package_bytes(bytes).map_err(invalid)?;
-    if leaf != proof.endpoint_bundle_id || leaf.as_ref() != entry.map(|e| &e.endpoint_bundle_id) {
+    let leaf = arkret_mls::endpoint_bundle_ref_from_key_package_bytes(bytes).map_err(invalid)?;
+    if leaf != proof.endpoint_bundle_ref || leaf.as_ref() != entry.map(|e| &e.endpoint_bundle_ref) {
         return Err(invalid("claim and KeyPackage endpoint differ").into());
     }
     let Some(actor) = proof.actor_id.as_account_id() else {
@@ -1594,7 +1594,7 @@ pub(crate) async fn retain_remote_subject(
     verify_endpoint_auth_bundle(entry, account, &subject, at, &verifier).map_err(invalid)?;
     pins.advance(entry).map_err(invalid)?;
     let affected = sql_query(RETAIN_REMOTE)
-        .bind::<Text, _>(entry.endpoint_bundle_id.as_str())
+        .bind::<Text, _>(entry.endpoint_bundle_ref.as_str())
         .bind::<Text, _>(&account_key)
         .bind::<Text, _>(authorization.as_str())
         .bind::<Jsonb, _>(&original)
@@ -1623,7 +1623,7 @@ pub(crate) async fn stream_bundles(
             )
             .await?
             .ok_or_else(|| invalid("missing committed producer source"))?;
-            if let Some(id) = fact.user_bundle_id() {
+            if let Some(id) = fact.user_bundle_ref() {
                 ids.insert(id.clone());
             }
         }
@@ -1665,7 +1665,7 @@ pub(crate) async fn verify_replica_endpoint(
     at: Timestamp,
 ) -> Result<(), crate::PgTransactionError> {
     use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
-    let Some((fact, id)) = fact.and_then(|f| Some((f, f.user_bundle_id()?))) else {
+    let Some((fact, id)) = fact.and_then(|f| Some((f, f.user_bundle_ref()?))) else {
         if bundle.is_some() {
             return Err(invalid("unrelated replica endpoint evidence").into());
         }
@@ -1678,7 +1678,7 @@ pub(crate) async fn verify_replica_endpoint(
         cached = by_id_in_connection(conn, id).await?;
         &cached
     };
-    if &entry.endpoint_bundle_id != id {
+    if &entry.endpoint_bundle_ref != id {
         return Err(invalid("replica certificate ID differs").into());
     }
     let account = &entry.bundle.account_id;

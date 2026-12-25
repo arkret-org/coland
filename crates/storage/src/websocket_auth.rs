@@ -6,7 +6,7 @@ use super::{PersistenceResult, async_trait};
 /// (`zh/sync/websocket-binding.md` §3.1).
 ///
 /// The service writes this row atomically **before** it sends the `challenge`
-/// frame. `connection_id` and the socket `Origin` are bound here, not inside
+/// frame. `connection_nonce` and the socket `Origin` are bound here, not inside
 /// the proof: the profile forbids carrying them as private JWT claims, so this
 /// record is the only thing that ties a proof to the socket it arrived on.
 ///
@@ -14,7 +14,7 @@ use super::{PersistenceResult, async_trait};
 /// consistent state, so a process-local map is not an acceptable backing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WebsocketAuthChallengeRecord {
-    pub connection_id: String,
+    pub connection_nonce: String,
     pub nonce: String,
     pub canonical_origin: WebOrigin,
     pub canonical_base_url: String,
@@ -43,7 +43,7 @@ pub struct WebsocketAuthReplayRecord {
 /// Bindings are service-derived digests, never protocol credentials.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WebsocketConnectionLease {
-    pub connection_id: String,
+    pub connection_nonce: String,
     pub session_binding: String,
     pub device_binding: String,
     pub expires_at: arkret_canonical::Timestamp,
@@ -56,8 +56,8 @@ pub trait WebsocketAuthStore: Send + Sync {
         &self,
         _lease: &WebsocketConnectionLease,
     ) -> PersistenceResult<bool>;
-    async fn release_connection(&self, _connection_id: &str) -> PersistenceResult<()>;
-    /// Write a fresh challenge. Fails if `(connection_id, nonce)` already
+    async fn release_connection(&self, _connection_nonce: &str) -> PersistenceResult<()>;
+    /// Write a fresh challenge. Fails if `(connection_nonce, nonce)` already
     /// exists: a challenge is minted once and never rewritten.
     async fn prepare_challenge(
         &self,
@@ -68,7 +68,7 @@ pub trait WebsocketAuthStore: Send + Sync {
     /// window exists so replay and unknown stay distinguishable.
     async fn get_challenge(
         &self,
-        connection_id: &str,
+        connection_nonce: &str,
         nonce: &str,
     ) -> PersistenceResult<Option<WebsocketAuthChallengeRecord>>;
 
@@ -86,7 +86,7 @@ pub trait WebsocketAuthStore: Send + Sync {
     /// that path.
     async fn consume_challenge(
         &self,
-        connection_id: &str,
+        connection_nonce: &str,
         nonce: &str,
         replay: &WebsocketAuthReplayRecord,
     ) -> PersistenceResult<bool>;

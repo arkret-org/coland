@@ -104,7 +104,7 @@ pub(crate) async fn commit_contact_projection(
         }
         sql_query(
             "UPDATE contacts SET requester_id = $1, target_id = $2, \
-                contact_round_id = $3, granted_to_target_scopes = $4, \
+                contact_round_digest = $3, granted_to_target_scopes = $4, \
                 granted_to_requester_scopes = $5, status = $6, pending_incoming_admitted = $7, request_event_ref = $8, \
                 request_slot_states = $9, request_receipts = $10, request_mirror_receipts = $11, \
                 contact_round_evidence = $12, current_state = $13, \
@@ -115,7 +115,7 @@ pub(crate) async fn commit_contact_projection(
         )
         .bind::<Text, _>(record.requester_id.to_string())
         .bind::<Text, _>(record.target_id.to_string())
-        .bind::<Nullable<Text>, _>(record.contact_round_id.as_ref())
+        .bind::<Nullable<Text>, _>(record.contact_round_digest.as_ref())
         .bind::<Array<Text>, _>(&record.granted_to_target_scopes)
         .bind::<Array<Text>, _>(&record.granted_to_requester_scopes)
         .bind::<Text, _>(&record.status)
@@ -140,14 +140,14 @@ pub(crate) async fn commit_contact_projection(
     } else {
         sql_query(
             "INSERT INTO contacts \
-             (id, requester_id, target_id, contact_round_id, granted_to_target_scopes, granted_to_requester_scopes, status, pending_incoming_admitted, request_event_ref, request_slot_states, request_receipts, request_mirror_receipts, contact_round_evidence, current_state, response_event_ref, tombstone_event_ref, message, peer_id, peer_service_resolution, created_at, updated_at) \
+             (id, requester_id, target_id, contact_round_digest, granted_to_target_scopes, granted_to_requester_scopes, status, pending_incoming_admitted, request_event_ref, request_slot_states, request_receipts, request_mirror_receipts, contact_round_evidence, current_state, response_event_ref, tombstone_event_ref, message, peer_id, peer_service_resolution, created_at, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) \
              ON CONFLICT DO NOTHING",
         )
         .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::now_v7())
         .bind::<Text, _>(record.requester_id.to_string())
         .bind::<Text, _>(record.target_id.to_string())
-        .bind::<Nullable<Text>, _>(record.contact_round_id.as_ref())
+        .bind::<Nullable<Text>, _>(record.contact_round_digest.as_ref())
         .bind::<Array<Text>, _>(&record.granted_to_target_scopes)
         .bind::<Array<Text>, _>(&record.granted_to_requester_scopes)
         .bind::<Text, _>(&record.status)

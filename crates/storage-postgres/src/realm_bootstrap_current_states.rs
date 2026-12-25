@@ -98,10 +98,9 @@ pub(crate) async fn commit_ordinary_bootstrap_singleton_current_state_in_connect
             let genesis = typed_payload(event, EventPayloadExt::as_realm_create)?.object;
             vec![("realm_genesis", result_value(&genesis)?)]
         }
-        arkret_wire::EventKind::RealmProfile => vec![(
-            "realm_profile",
-            result_value(&typed_payload(event, EventPayloadExt::as_realm_profile)?)?,
-        )],
+        arkret_wire::EventKind::RealmProfile => {
+            return commit_realm_profile_current_state_in_connection(conn, event, commit).await;
+        }
         arkret_wire::EventKind::RealmSettingsUpdate => {
             return commit_settings(conn, event, commit).await;
         }
@@ -232,8 +231,16 @@ pub(crate) async fn commit_realm_profile_current_state_in_connection(
     if event.kind != arkret_wire::EventKind::RealmProfile {
         return Ok(());
     }
-    let profile = typed_payload(event, EventPayloadExt::as_realm_profile)?;
-    let value = profile.to_value().map_err(|error| {
+    let body = typed_payload(event, EventPayloadExt::as_realm_profile)?;
+    let prior = locked_configuration(conn, event, "realm_profile").await?;
+    if prior.as_ref().map(|row| row.current_commit_id.as_str())
+        != body.expected_commit_id.as_ref().map(|id| id.as_str())
+    {
+        return Err(PersistenceError::Conflict(
+            "cas_conflict: Realm profile revision changed".to_owned(),
+        ));
+    }
+    let value = body.profile.to_value().map_err(|error| {
         PersistenceError::SchemaViolation(format!("invalid Realm profile: {error}"))
     })?;
     advance_singleton(conn, event, commit, "realm_profile", &value).await
@@ -509,7 +516,7 @@ mod tests {
             ordinary_realm::settings_update(
                 &previous,
                 "policy_components",
-                serde_json::json!({"policy_revision":2,"federation_policy":"closed", "join_policy":{                "gates":[{"gate_id":"claim","kind":"claim_required","auto_resolve":true,                    "required_claims":["employee"],"trusted_issuer_ids":[ordinary_realm::station()]}],"combinator":"all"            }}),
+                serde_json::json!({"policy_revision":2,"federation_policy":"closed", "join_policy":{                "gates":[{"gate_key":"claim","kind":"claim_required","auto_resolve":true,                    "required_claims":["employee"],"trusted_issuer_ids":[ordinary_realm::station()]}],"combinator":"all"            }}),
             ),
             arkret_canonical::Timestamp::now(),
         );

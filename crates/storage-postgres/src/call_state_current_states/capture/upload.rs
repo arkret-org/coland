@@ -291,7 +291,7 @@ async fn check_replay(
         AND u.stopped_state_commit_id=$5 AND u.governor_did=$6 AND u.governance_generation=$7
         AND NOT b.redacted AND b.capture_bytes IS NOT NULL AND $9<$8
         AND octet_length(b.capture_bytes)=u.size_bytes
-        AND u.blob_ref='ak:blob:sha256:' || encode(sha256(b.capture_bytes),'hex')) AS present")
+        AND u.blob_ref='ak:blob:' || translate(replace(encode('\x01'::bytea || sha256(b.capture_bytes), 'base64'), E'\n', ''), '+/', '-_')) AS present")
         .bind::<Text,_>(coordinates(i).0.as_str()).bind::<Text,_>(i.source.as_str()).bind::<Text,_>(i.key)
         .bind::<Jsonb,_>(json!(i.artifact)).bind::<Text,_>(i.stop.as_str()).bind::<Text,_>(i.governor_did)
         .bind::<BigInt,_>(cut.generation).bind::<Timestamptz,_>(cut.deadline).bind::<Timestamptz,_>(Timestamp::now())
@@ -312,7 +312,14 @@ async fn finish(
     let (start, scope) = coordinates(i);
     let (reference, size) = i.artifact.commitment();
     let hash = sha256_hex(content);
-    if size != content.len() as u64 || reference.as_str() != format!("ak:blob:sha256:{hash}") {
+    let expected_ref = {
+        use sha2::{Digest, Sha256};
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&Sha256::digest(content));
+        arkret_identifiers::encode_digest_token("ak:blob:", token)
+    };
+    if size != content.len() as u64 || reference.as_str() != expected_ref {
         return Err(PersistenceError::Conflict(
             "blob_digest_mismatch: capture bytes".into(),
         ));
@@ -428,7 +435,7 @@ pub(super) async fn install_test_policy(conn: &mut AsyncPgConnection, i: &Captur
     sql_query("INSERT INTO realm_bootstrap_current_states(realm_id,state_family,current_commit_id,current_stream_position,value,updated_at)
         VALUES($1,'realm_settings',$2,2,$3,now()) ON CONFLICT DO NOTHING")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(i.stop.as_str())
-        .bind::<Jsonb,_>(json!({"plaintext_visible_services":[{"service_id":i.source,"service_kind":"media","purposes":["recording"],
+        .bind::<Jsonb,_>(json!({"plaintext_visible_services":[{"service_id":i.source,"service_kind":"media_service","purposes":["recording"],
             "data_classes":[arkret_wire::PlaintextDataClassKind::MediaPlaintext],"visibility":"private_plaintext"}]}))
         .execute(conn).await.unwrap();
 }
@@ -796,13 +803,13 @@ pub(crate) async fn recording_lease(
             return Err(denied().into());
         }
         let origin = CaptureOrigin::MediaService {
-            focus_id: focus.to_owned(),
+            focus_handle: focus.to_owned(),
             media_service_id: service.clone(),
         };
         require_capture_origin(conn, Some(&current), &opening, &origin).await?;
         let media = media_in_connection(conn, realm).await?.ok_or_else(denied)?;
         if !media.foci.iter().any(|f| {
-            f.focus_id.as_str() == focus
+            f.focus_handle.as_str() == focus
                 && f.focus_kind == arkret_models_kernel::objects::media_types::MediaBackendKind::Livekit
         }) {
             return Err(denied().into());

@@ -1370,13 +1370,7 @@ pub async fn hydrate_projections_from_persistence(
                     | arkret_wire::EventKind::StrandRestore
             ) && event
                 .envelope
-                .pointer(
-                    if event.kind == arkret_wire::EventKind::StrandUpdate.as_str() {
-                        "/payload/strand_id"
-                    } else {
-                        "/payload/target_ref"
-                    },
-                )
+                .pointer("/payload/strand_id")
                 .and_then(Value::as_str)
                 .is_some_and(|id| {
                     canonical_strands.contains_key(id) && !replayable_strands.contains(id)
@@ -1742,14 +1736,14 @@ pub fn hydrate_realm_profile_event(
     if event.kind != arkret_wire::EventKind::RealmProfile {
         return;
     }
-    let Ok(profile) = event.typed_payload::<arkret_wire::event_spec::RealmProfile>() else {
+    let Ok(payload) = event.typed_payload::<arkret_wire::event_spec::RealmProfile>() else {
         return;
     };
     let Some(entry) = event.realm_id().and_then(|id| realms.get_mut(&id)) else {
         return;
     };
-    entry.title = profile.title;
-    entry.description = profile.summary;
+    entry.title = payload.profile.title;
+    entry.description = payload.profile.summary;
 }
 
 /// Replay one persisted `ak.member.state` or `ak.invite.accept` event into

@@ -499,7 +499,7 @@ pub use coland_storage::ProjectionEventAppendOutcome as ProjectedEventAppendResu
 #[derive(Clone, Debug)]
 pub struct IdempotentResponse {
     pub authenticated_actor: arkret_wire::ActorId,
-    pub operation_id: String,
+    pub operation: String,
     pub key: String,
     pub request_hash: String,
     pub status: i32,
@@ -1978,7 +1978,7 @@ mod tests {
                     actor_id: "ak:did_core:web:alice.example".to_owned(),
                     realm_id: Some(realm_id.clone()),
                     kind: "ak.message.create".to_owned(),
-                    schema_id: "arkret://events/message/create/v1".to_owned(),
+                    schema: "arkret://events/message/create/v1".to_owned(),
                     digest_suite: arkret_canonical::DigestSuite::Sha256,
                     canonical_digest: "sha256:test".to_owned(),
                     canonical_bytes: vec![1],

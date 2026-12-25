@@ -155,7 +155,7 @@ async fn grant_session(slug: &str, configure: impl FnOnce(&mut AppConfig)) -> Gr
             ],
             "session_anchor_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
             "not_before": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
-            "session_id": format!("session-{}", uuid::Uuid::now_v7()),
+            "session_chain_handle": format!("session-{}", uuid::Uuid::now_v7()),
             "expires_at": arkret_canonical::format_timestamp_canonical(
                 arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
             ),

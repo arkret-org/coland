@@ -648,11 +648,16 @@ impl ProjectionState {
         // `ak.realm.profile` is the one Realm facet payload that carries the
         // human-readable title (`zh/models/realm-and-space.md`); no other kind
         // handled here declares it.
-        let title = operation
-            .payload
-            .get("title")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned);
+        let title = (kind == arkret_wire::EventKind::RealmProfile)
+            .then(|| {
+                operation
+                    .payload
+                    .get("profile")
+                    .and_then(|profile| profile.get("title"))
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned)
+            })
+            .flatten();
         // Security class, trust domain and digest suite are create-locked
         // genesis state. `realm_create_payload` is the closed `{object}`
         // envelope, and `realm-genesis.schema.json` requires both fields in
@@ -735,7 +740,44 @@ impl ProjectionState {
             .get("successor_realm_id")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
+        if kind == arkret_wire::EventKind::RealmProfile {
+            let Some(object) = operation.payload.as_object() else {
+                return ProjectionEffect::Rejected {
+                    reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
+                };
+            };
+            let valid_expected = match object.get("expected_commit_id") {
+                Some(Value::Null) => true,
+                Some(Value::String(id)) => arkret_wire::StreamCommitId::new(id.clone()).is_ok(),
+                _ => false,
+            };
+            let valid_profile = object
+                .get("profile")
+                .and_then(Value::as_object)
+                .is_some_and(|p| {
+                    p.get("schema").and_then(Value::as_str)
+                        == Some(arkret_wire::SchemaId::REALM_PROFILE_V1)
+                        && p.get("title")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| !t.is_empty())
+                });
+            if !valid_expected || !valid_profile {
+                return ProjectionEffect::Rejected {
+                    reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
+                };
+            }
+        }
         if kind == arkret_wire::EventKind::RealmTombstone {
+            match operation.payload.get("expected_lifecycle_commit_id") {
+                Some(Value::Null) => {}
+                Some(Value::String(id)) if arkret_wire::StreamCommitId::new(id.clone()).is_ok() => {
+                }
+                _ => {
+                    return ProjectionEffect::Rejected {
+                        reason: arkret_wire::ErrorCode::SCHEMA_VIOLATION.to_owned(),
+                    };
+                }
+            }
             match payload_successor_realm_id.as_deref() {
                 None => {
                     return ProjectionEffect::Rejected {
@@ -885,7 +927,12 @@ impl ProjectionState {
                 }
             }
             arkret_wire::EventKind::RealmProfile => {
-                self.set_realm_facet(&realm_id, facet::REALM_PROFILE, operation.payload.clone());
+                let profile = operation
+                    .payload
+                    .get("profile")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                self.set_realm_facet(&realm_id, facet::REALM_PROFILE, profile);
             }
             arkret_wire::EventKind::RealmLifecycleSet => {
                 let Ok(body) =

@@ -730,7 +730,7 @@ mod tests {
                     .expect("Realm fixture"),
             },
             actor,
-            serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Wrong producer"}),
+            serde_json::json!({"expected_commit_id":null,"profile":{"schema":"ak.schema.realm_profile.v1","title":"Wrong producer"}}),
             arkret_canonical::Timestamp::now(),
         )
         .unwrap();

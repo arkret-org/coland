@@ -30,10 +30,10 @@ pub fn pending_public_refs(
 ) -> Result<(arkret_wire::BlobRef, arkret_wire::BlobRef)> {
     let (info, tree) = group.pending_public_group_state_bytes(commit, binding)?;
     let reference = |bytes: &[u8]| {
-        arkret_wire::BlobRef::new(format!(
-            "ak:blob:{}",
-            arkret_canonical::sha256_digest(bytes)
-        ))
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+        arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token("ak:blob:", token))
     };
     Ok((reference(&info)?, reference(&tree)?))
 }

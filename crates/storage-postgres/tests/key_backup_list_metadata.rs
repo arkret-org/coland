@@ -98,7 +98,7 @@ async fn stored_envelopes_list_as_the_closed_backup_metadata_projection() {
     let kek = backup::derive_vault_kek(b"storage-index-regression-passphrase").unwrap();
     let items = vec![arkret_models_crypto::SecretStorageSecret {
         item_kind: arkret_models_crypto::SecretStorageItemKind::RecoveryKeyShare,
-        secret_id: "private_recovery_name".into(),
+        secret_key: "private_recovery_name".into(),
         secret_base64url: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
             [52; 32],
         ))

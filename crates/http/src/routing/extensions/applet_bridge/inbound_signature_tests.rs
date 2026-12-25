@@ -117,7 +117,7 @@ fn delivery_authentication_record_digest_binds_closed_verified_material() {
     assert_ne!(base, key_rotated.1);
 
     let record = json!({
-        "operation_id": "ak.edge.applet.transaction.command.submit.v1",
+        "operation": "ak.edge.applet.transaction.command.submit.v1",
         "direction": "applet_to_arkret_inbound",
         "source_id": "ak:did_core:web:app",
         "destination_id": "ak:did_core:web:edge",

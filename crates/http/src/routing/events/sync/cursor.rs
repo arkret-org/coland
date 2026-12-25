@@ -74,7 +74,7 @@ pub(crate) async fn committed_stream_cursor(
             handle,
             binding_subject: Some(subject),
             device_id: device,
-            session_id: Some(session.token_hash.clone()),
+            session_chain_handle: Some(session.token_hash.clone()),
             service_id: state.service_core_id(),
             filter_digest: Some(filter_digest.to_owned()),
             purpose: COMMITTED_STREAM_CURSOR_PURPOSE.to_owned(),
@@ -356,7 +356,7 @@ pub(crate) async fn sync_token_for_account_positions(
                 handle: handle.clone(),
                 binding_subject: Some(binding_subject),
                 device_id,
-                session_id: session.map(|session| session.token_hash.clone()),
+                session_chain_handle: session.map(|session| session.token_hash.clone()),
                 service_id: DidCoreId::new(state.service_id().clone())
                     .expect("AppState service_id must be a validated DID core id"),
                 filter_digest: Some(filter_digest),
@@ -397,7 +397,7 @@ pub(crate) async fn sync_token_for_events_query(
             handle: handle.clone(),
             binding_subject: Some(binding_subject),
             device_id,
-            session_id: session.map(|session| session.token_hash.clone()),
+            session_chain_handle: session.map(|session| session.token_hash.clone()),
             service_id: DidCoreId::new(state.service_id().clone())
                 .expect("AppState service_id must be a validated DID core id"),
             filter_digest: Some(filter_digest.to_owned()),
@@ -1086,7 +1086,7 @@ pub(crate) async fn cursor_authority_revoked(
         &sha256_hex(cursor.h.as_bytes()),
         account.as_ref(),
         record.device_id.as_deref(),
-        record.session_id.as_deref(),
+        record.session_chain_handle.as_deref(),
         now,
     );
     Ok(revoked)
@@ -1157,7 +1157,7 @@ pub(crate) async fn realm_list_token(
                 handle,
                 binding_subject: Some(subject),
                 device_id: device,
-                session_id: Some(session.token_hash.clone()),
+                session_chain_handle: Some(session.token_hash.clone()),
                 service_id: state.service_core_id(),
                 filter_digest: None,
                 purpose: "realm_list".to_owned(),
@@ -1266,7 +1266,7 @@ pub(crate) async fn device_messages_cursor(
             handle,
             binding_subject: Some(subject),
             device_id: device,
-            session_id: Some(session.token_hash.clone()),
+            session_chain_handle: Some(session.token_hash.clone()),
             service_id: state.service_core_id(),
             filter_digest: None,
             purpose: DEVICE_MESSAGES_CURSOR_PURPOSE.to_owned(),

@@ -239,7 +239,7 @@ async fn retain_service_source(
             "Applet installation ID is empty".into(),
         ));
     }
-    if let Some(install_id) = installation_id {
+    if let Some(install_handle) = installation_id {
         // Both the initial batch and subsequent grants hold the installation
         // serialization lock. Prior rows in the same transaction count too.
         #[derive(diesel::QueryableByName)]
@@ -251,13 +251,13 @@ async fn retain_service_source(
         let rows = sql_query(
             "SELECT g.value FROM applet_grant_registration_sources s
             JOIN capability_grant_current_states g USING(realm_id,grant_id)
-            WHERE s.realm_id=$1 AND s.applet_id=$2 AND s.service_id=$3 AND s.install_id=$4
+            WHERE s.realm_id=$1 AND s.applet_id=$2 AND s.service_id=$3 AND s.install_handle=$4
             AND g.status='active' FOR SHARE OF g",
         )
         .bind::<Text, _>(realm.as_str())
         .bind::<Text, _>(applet.as_str())
         .bind::<Text, _>(service.as_str())
-        .bind::<Text, _>(install_id)
+        .bind::<Text, _>(install_handle)
         .load::<GrantRow>(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
@@ -276,7 +276,7 @@ async fn retain_service_source(
             }
         }
     }
-    let count=sql_query("INSERT INTO applet_grant_registration_sources (realm_id,grant_id,applet_id,service_id,registration_event_ref,install_id) SELECT r.realm_id,$2,r.applet_id,r.service_id,c.commit_json->>'event_id',$6 FROM applet_registration_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.applet_id=$3 AND r.service_id=$4 AND r.value->>'registration_epoch'=$5")
+    let count=sql_query("INSERT INTO applet_grant_registration_sources (realm_id,grant_id,applet_id,service_id,registration_event_ref,install_handle) SELECT r.realm_id,$2,r.applet_id,r.service_id,c.commit_json->>'event_id',$6 FROM applet_registration_current_states r JOIN stream_commits c ON c.commit_id=r.current_commit_id WHERE r.realm_id=$1 AND r.applet_id=$3 AND r.service_id=$4 AND r.value->>'registration_epoch'=$5")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(grant.id.as_str()).bind::<Text,_>(applet.as_str()).bind::<Text,_>(service.as_str()).bind::<Text,_>(epoch.as_str()).bind::<diesel::sql_types::Nullable<Text>,_>(installation_id)
         .execute(conn).await.map_err(PersistenceError::database)?;
     if count != 1 {
@@ -354,7 +354,7 @@ async fn current_service_grant_installation(
     if !current.matches {
         return Ok(None);
     }
-    let id = installation["install_id"].as_str().ok_or_else(|| {
+    let id = installation["install_handle"].as_str().ok_or_else(|| {
         PersistenceError::SchemaViolation("Applet installation ID is absent".into())
     })?;
     Ok(Some(id.to_owned()))

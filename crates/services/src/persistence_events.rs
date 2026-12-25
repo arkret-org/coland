@@ -113,7 +113,7 @@ pub(crate) fn persistence_event_commit_request(
             .idempotency
             .map(|record| coland_storage::IdempotencyRecord {
                 authenticated_actor: record.authenticated_actor,
-                operation_id: record.operation_id,
+                operation: record.operation,
                 idempotency_key: record.key,
                 request_hash: record.request_hash,
                 response_status: record.status,

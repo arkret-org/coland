@@ -180,7 +180,7 @@ pub(crate) async fn read(
         #[diesel(sql_type=Jsonb)]
         commit_json: Value,
         #[diesel(sql_type=Nullable<Text>)]
-        install_id: Option<String>,
+        install_handle: Option<String>,
     }
     for id in &request.grant_ids {
         let event_id =
@@ -218,7 +218,7 @@ pub(crate) async fn read(
             .ok_or_else(unavailable)?;
         // The acceptance transaction freezes each parent's exact registration,
         // including parents issued after installation.
-        let rows = sql_query("SELECT r.envelope,rc.commit_json,s.install_id FROM applet_grant_registration_sources s JOIN canonical_events r ON r.envelope->>'event_id'=s.registration_event_ref JOIN stream_commits rc ON rc.event_pk=r.pk WHERE s.realm_id=$1 AND s.grant_id=$2 AND s.applet_id=$3 AND s.service_id=$4 AND r.state='committed' AND r.kind='ak.applet.registration' AND r.envelope#>>'{payload,registration_epoch}'=$5")
+        let rows = sql_query("SELECT r.envelope,rc.commit_json,s.install_handle FROM applet_grant_registration_sources s JOIN canonical_events r ON r.envelope->>'event_id'=s.registration_event_ref JOIN stream_commits rc ON rc.event_pk=r.pk WHERE s.realm_id=$1 AND s.grant_id=$2 AND s.applet_id=$3 AND s.service_id=$4 AND r.state='committed' AND r.kind='ak.applet.registration' AND r.envelope#>>'{payload,registration_epoch}'=$5")
             .bind::<Text,_>(realm.as_str()).bind::<Text,_>(id.as_str())
             .bind::<Text,_>(applet.as_str()).bind::<Text,_>(service.as_str()).bind::<Text,_>(epoch.as_str())
             .get_results::<FrozenSource>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -227,7 +227,7 @@ pub(crate) async fn read(
         };
         // Registration-only generic parents supply no installation proof.
         // They neither conflict with nor erase another parent's frozen I.
-        if let Some(id) = &row.install_id {
+        if let Some(id) = &row.install_handle {
             if source_installation
                 .as_ref()
                 .is_some_and(|previous| previous != id)
@@ -420,7 +420,7 @@ async fn current_binding(
     let install = install.value;
     // NULL preserves registration-only generic semantics. A frozen finite
     // instance never borrows the active state of its same-epoch replacement.
-    if source_installation.is_some_and(|id| install["install_id"].as_str() != Some(id)) {
+    if source_installation.is_some_and(|id| install["install_handle"].as_str() != Some(id)) {
         return Ok(AppletInstallationCurrentBinding::Inactive);
     }
     let package: arkret_models_applet::AppletPackage = decode(install["package"].clone())?;

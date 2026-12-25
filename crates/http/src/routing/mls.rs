@@ -1525,13 +1525,13 @@ async fn claim_keypackage_at_destination_with_room(
                     .endpoint_auth_bundle(account, &auth, arkret_canonical::Timestamp::now())
                     .await
                     .map_err(|_| peer_claim_failed())?;
-                if arkret_mls::endpoint_bundle_id_from_key_package_bytes(
+                if arkret_mls::endpoint_bundle_ref_from_key_package_bytes(
                     &predicted.key_package_bytes,
                 )
                 .ok()
                 .flatten()
                 .as_ref()
-                    != Some(&current.endpoint_bundle_id)
+                    != Some(&current.endpoint_bundle_ref)
                 {
                     continue;
                 }
@@ -2577,12 +2577,12 @@ async fn prepare_peer_claim_outcome(
             )
             .await
             .map_err(|_| peer_claim_failed())?;
-        if attestation.endpoint_bundle_id.as_ref() != Some(&bundle.endpoint_bundle_id) {
+        if attestation.endpoint_bundle_ref.as_ref() != Some(&bundle.endpoint_bundle_ref) {
             return Err(peer_claim_failed());
         }
         vec![bundle]
     } else {
-        if claims[0].claim_attestation.endpoint_bundle_id.is_some() {
+        if claims[0].claim_attestation.endpoint_bundle_ref.is_some() {
             return Err(peer_claim_failed());
         }
         vec![]
@@ -5274,7 +5274,7 @@ async fn keypackage_claim_record(
     let leaf = arkret_mls::author_leaf_from_key_package_bytes(&record.key_package_bytes, 0)
         .map_err(|_| peer_claim_failed())?;
     let claim_attestation = arkret_models_crypto::KeyPackageClaimAttestation {
-        endpoint_bundle_id: arkret_mls::endpoint_bundle_id_from_key_package_bytes(
+        endpoint_bundle_ref: arkret_mls::endpoint_bundle_ref_from_key_package_bytes(
             &record.key_package_bytes,
         )
         .map_err(|_| peer_claim_failed())?,

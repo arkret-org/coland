@@ -213,11 +213,11 @@ async fn source(
         return Err(denied("current source deadline elapsed"));
     }
     joined(conn, component).await?;
-    let endpoint_bundle_id = endpoint_bundle.endpoint_bundle_id.clone();
+    let endpoint_bundle_ref = endpoint_bundle.endpoint_bundle_ref.clone();
     Ok((
         PreparedEndpointLivenessAttestation {
             endpoint_bundle,
-            endpoint_bundle_id,
+            endpoint_bundle_ref,
             account_id: account.clone(),
             device_id: device,
             device_authorize_event_id: source.key.authorization_ref.event_id.clone(),
@@ -277,7 +277,7 @@ pub(super) async fn retain(
     component: &RealmOwnerTransferAcceptance,
 ) -> PersistenceResult<SignerEvidenceRef> {
     let attestation = &evidence.endpoint_liveness_attestation;
-    let entry = crate::endpoint_authority::by_id(pool, &attestation.endpoint_bundle_id).await?;
+    let entry = crate::endpoint_authority::by_id(pool, &attestation.endpoint_bundle_ref).await?;
     let recovered = attestation
         .recover_device_projection(&entry)
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
@@ -300,7 +300,7 @@ pub(super) async fn retain(
         }
         let deadline=lifecycle(conn,account,&holder.realm_id).await?;
         let (expected,exact)=source(conn,component,attestation.attested_at,deadline).await?;
-        if expected.endpoint_bundle_id != attestation.endpoint_bundle_id
+        if expected.endpoint_bundle_ref != attestation.endpoint_bundle_ref
             || expected.account_id != recovered.account_id
             || expected.device_id != recovered.device_id
             || expected.device_authorize_event_id != attestation.device_authorize_event_id

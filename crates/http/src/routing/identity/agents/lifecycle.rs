@@ -201,7 +201,7 @@ pub(super) async fn provision_agent(
     principal.controller_account_pk = Some(controller_account.account_pk);
     principal.provision_event_refs = Some(json!({
         "provision_event_id": provision_event_id,
-        "operation_id": PROVISION_OPERATION,
+        "operation": PROVISION_OPERATION,
         "idempotency_key": idempotency_key,
 
         "commit_request_hash": request_hash,
@@ -231,7 +231,7 @@ pub(super) async fn provision_agent(
 
     let first_outcome = coland_services::jobs::IdempotencyState {
         authenticated_actor: arkret_wire::ActorId::account(controller_authority.clone()),
-        operation_id: PROVISION_OPERATION.to_owned(),
+        operation: PROVISION_OPERATION.to_owned(),
         idempotency_key: idempotency_key.as_str().to_owned(),
         request_hash: request_hash.clone(),
         response_status: i32::from(StatusCode::OK.as_u16()),
@@ -590,7 +590,7 @@ pub(super) async fn get_agent(
         return json_ok(AgentGetResponseBody::RuntimeSelf(Box::new(
             AgentRuntimeSelfView {
                 current_key_authorization,
-                endpoint_bundle_id: entry.endpoint_bundle_id.clone(),
+                endpoint_bundle_ref: entry.endpoint_bundle_ref.clone(),
                 endpoint_auth_bundles: [entry],
                 projection_kind: AgentRuntimeSelfProjectionKind::RuntimeSelf,
                 agent_account_id,

@@ -71,7 +71,7 @@ fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, Ide
     };
     let record = IdempotencyRecord {
         authenticated_actor: ActorId::account(fixture.controller.history.account.clone()),
-        operation_id: "ak.self.agent.command.provision".into(),
+        operation: "ak.self.agent.command.provision".into(),
         idempotency_key: "same-original-request".into(),
         request_hash: arkret_canonical::sha256_digest(b"one-canonical-provision-request"),
         response_status: 200,

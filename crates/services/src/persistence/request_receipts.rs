@@ -46,13 +46,13 @@ impl RequestReceipts<'_> {
     pub async fn scoped_idempotency_record(
         &self,
         authenticated_actor: &arkret_wire::ActorId,
-        operation_id: &str,
+        operation: &str,
         idempotency_key: &str,
     ) -> crate::ServiceResult<Option<coland_storage::IdempotencyRecord>> {
         Ok(self
             .persistence
             .idempotency_keys()
-            .get(authenticated_actor, operation_id, idempotency_key)
+            .get(authenticated_actor, operation, idempotency_key)
             .await?)
     }
 

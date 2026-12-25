@@ -62,13 +62,13 @@ async fn command(
         .unwrap();
     let payload = ContactRequestedPayload {
         trust_domain_id: query.trust_domain.clone(),
-        initial_contact_round_id: None,
+        initial_contact_round_digest: None,
         revision: 1,
         predecessor_event_ref: None,
         peer: query.peer.clone(),
         granted_to_peer_scopes: vec![ContactScope::Presence],
         introduction_evidence_digest: contact_hash(
-            "ak.contact.introduction-evidence.v1",
+            "ak.contact.introduction_evidence.v1",
             &ContactIntroductionEvidence::SameStation,
         )
         .unwrap(),

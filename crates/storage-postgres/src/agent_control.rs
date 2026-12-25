@@ -904,10 +904,11 @@ async fn admit_agent_control_in_connection(
         }
     };
     projected.map_err(|error| {
-        rejected(
-            ConflictCode::ReducerProjectionFailed,
-            &format!("Agent control projection refused: {error}"),
-        )
+        let code = match error.conflict_code() {
+            Some(ConflictCode::CasConflict) => ConflictCode::CasConflict,
+            _ => ConflictCode::ReducerProjectionFailed,
+        };
+        rejected(code, &format!("Agent control projection refused: {error}"))
     })?;
     if let Some((payload, validated_pk)) = authorized_key_update {
         let jwk = arkret_signatures::jwk::JsonWebKey::ed25519(payload.public_key.key.clone());

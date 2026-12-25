@@ -29,13 +29,13 @@ enum ContactAction {
     Request {
         peer: ContactPeer,
         granted_to_peer_scopes: Vec<ContactScope>,
-        initial_contact_round_id: Option<Hash>,
+        initial_contact_round_digest: Option<Hash>,
         introduction_evidence: Box<ContactIntroductionEvidence>,
     },
     Response {
         request_receipt: RequestAcceptanceReceipt,
         peer: ContactPeer,
-        contact_round_id: Hash,
+        contact_round_digest: Hash,
         granted_to_peer_scopes: Vec<ContactScope>,
     },
     Reject {
@@ -44,14 +44,14 @@ enum ContactAction {
     },
     ScopeUpdate {
         peer: ContactPeer,
-        contact_round_id: Hash,
+        contact_round_digest: Hash,
         version: u64,
         predecessor_event_ref: EventId,
         granted_to_peer_scopes: Vec<ContactScope>,
     },
     Tombstone {
         peer: ContactPeer,
-        contact_round_id: Hash,
+        contact_round_digest: Hash,
         version: u64,
         predecessor_event_ref: EventId,
     },
@@ -70,7 +70,7 @@ impl ContactAction {
 }
 
 struct ContactCommand {
-    operation_id: ServiceOperationId,
+    operation: ServiceOperationId,
     holder: ContactPeer,
     branch: ContactAction,
 }
@@ -553,7 +553,7 @@ async fn replay<T: DeserializeOwned>(
 async fn persist_final(
     state: &AppState,
     principal: &str,
-    operation_id: &str,
+    operation: &str,
     key: &str,
     request_hash: &str,
     outcome: &ContactCommandResult,
@@ -568,7 +568,7 @@ async fn persist_final(
                 principal_id,
                 state.service_core_id(),
             )),
-            operation_id: operation_id.to_owned(),
+            operation: operation.to_owned(),
             idempotency_key: key.to_owned(),
             request_hash: request_hash.to_owned(),
             response_status: StatusCode::OK.as_u16().into(),
@@ -741,8 +741,8 @@ fn normal_basis(receipt: &RequestAcceptanceReceipt) -> Result<(ContactRound, Has
     contact_round
         .validate_canonical_order()
         .map_err(|error| AppError::internal(format!("Contact round order: {error}")))?;
-    let contact_round_id = contact_hash("ak.contact.round.v1", &contact_round)?;
-    Ok((contact_round, contact_round_id))
+    let contact_round_digest = contact_hash("ak.contact.round.v1", &contact_round)?;
+    Ok((contact_round, contact_round_digest))
 }
 
 fn next_request_slot_coordinates(
@@ -855,7 +855,7 @@ fn advance_contact_operation_cursor(
 
 pub(super) async fn signed_current_proof(
     state: &AppState,
-    contact_round_id: Hash,
+    contact_round_digest: Hash,
     holder: ContactPeer,
     peer: ContactPeer,
     closure: Option<ContactRoundClosure>,
@@ -920,8 +920,8 @@ pub(super) async fn signed_current_proof(
         .current_state
         .initial_identity
         .as_ref()
-        .map(|i| i.round.contact_round_id.clone())
-        .unwrap_or_else(|| contact_round_id.clone());
+        .map(|i| i.round.contact_round_digest.clone())
+        .unwrap_or_else(|| contact_round_digest.clone());
     let closure = closure
         .or_else(|| previous.and_then(|d| d.closed_round.clone()))
         .map(Box::new);
@@ -935,7 +935,7 @@ pub(super) async fn signed_current_proof(
         holder,
         peer,
         Some(initial),
-        Some(contact_round_id),
+        Some(contact_round_digest),
         state.service_core_id(),
         event.event_id.clone(),
         contact_direction_version(event)?,
@@ -985,7 +985,7 @@ fn signed_lineage(
     state: &AppState,
     holder: ContactPeer,
     peer: ContactPeer,
-    contact_round_id: Hash,
+    contact_round_digest: Hash,
     version: u64,
     predecessor_event_ref: Option<EventId>,
     event_ref: EventId,
@@ -1009,8 +1009,8 @@ fn signed_lineage(
     let accepted_at = now();
     ContactLineage::sign_with(
         state.config().trust_domain.clone(),
-        Some(contact_round_id.clone()),
-        Some(contact_round_id),
+        Some(contact_round_digest.clone()),
+        Some(contact_round_digest),
         holder,
         peer,
         version,
@@ -1028,7 +1028,7 @@ fn signed_lineage(
 }
 
 /// The exact current reader of one local issuer direction
-/// `(contact_round_id, holder, peer)`: its committed head Event on this
+/// `(contact_round_digest, holder, peer)`: its committed head Event on this
 /// Station and that head's confirmed direction version
 /// (contact-and-direct-conversation.md section 3). A request head is the
 /// founding edge at version 1. `None` when the head is not a Commit of this
@@ -1068,7 +1068,7 @@ pub(crate) async fn local_direction_current(
 
 pub(crate) async fn local_requester_current_proof(
     state: &AppState,
-    contact_round_id: &Hash,
+    contact_round_digest: &Hash,
     request_receipt: &RequestAcceptanceReceipt,
 ) -> Result<Option<ContactCurrentProof>, AppError> {
     let Some(committed) = state
@@ -1132,7 +1132,7 @@ pub(crate) async fn local_requester_current_proof(
     }
     signed_current_proof(
         state,
-        contact_round_id.clone(),
+        contact_round_digest.clone(),
         request_receipt.core.holder.clone(),
         request_receipt.core.peer.clone(),
         None,
@@ -1347,7 +1347,7 @@ fn plan_contact_commit<'a>(
         let outcome = match &command.branch {
             ContactAction::Request {
                 granted_to_peer_scopes,
-                initial_contact_round_id,
+                initial_contact_round_digest,
                 ..
             } => {
                 let same_service_target = if let Some(peer_account_id) = peer.as_account_id() {
@@ -1423,8 +1423,8 @@ fn plan_contact_commit<'a>(
                 let expected_initial = private_state
                     .initial_identity
                     .as_ref()
-                    .map(|i| i.round.contact_round_id.clone());
-                if initial_contact_round_id != &expected_initial {
+                    .map(|i| i.round.contact_round_digest.clone());
+                if initial_contact_round_digest != &expected_initial {
                     return Err(AppError::conflict(
                         "Contact request changes fixed first identity",
                     ));
@@ -1463,7 +1463,7 @@ fn plan_contact_commit<'a>(
                     record: Box::new(ContactRecord {
                         requester_id: holder.clone(),
                         target_id: peer.clone(),
-                        contact_round_id: None,
+                        contact_round_digest: None,
                         granted_to_target_scopes: contact_scope_strings(granted_to_peer_scopes),
                         granted_to_requester_scopes: Vec::new(),
                         status: "pending".to_owned(),
@@ -1502,7 +1502,7 @@ fn plan_contact_commit<'a>(
             }
             ContactAction::Response {
                 request_receipt,
-                contact_round_id,
+                contact_round_digest,
                 granted_to_peer_scopes,
                 ..
             } => {
@@ -1522,8 +1522,8 @@ fn plan_contact_commit<'a>(
                 .await?;
                 require_request_current(state, &record, &command.holder, request_receipt).await?;
                 validate_normal_response_slot(&record, &command.holder, request_receipt)?;
-                let (_, expected_contact_round_id) = normal_basis(request_receipt)?;
-                if &expected_contact_round_id != contact_round_id {
+                let (_, expected_contact_round_digest) = normal_basis(request_receipt)?;
+                if &expected_contact_round_digest != contact_round_digest {
                     return Err(AppError::conflict(
                         "Contact response contact_round does not match the accepted request receipt",
                     ));
@@ -1532,7 +1532,7 @@ fn plan_contact_commit<'a>(
                 record.status = "accepted".to_owned();
                 record.request_receipts.clear();
                 record.request_mirror_receipts.clear();
-                record.contact_round_id = Some(contact_round_id.clone());
+                record.contact_round_digest = Some(contact_round_digest.clone());
                 record.granted_to_requester_scopes = contact_scope_strings(granted_to_peer_scopes);
                 record.response_event_ref = Some(event.event_id.clone());
                 record.contact_round_evidence = None;
@@ -1590,7 +1590,7 @@ fn plan_contact_commit<'a>(
                 }
             }
             ContactAction::ScopeUpdate {
-                contact_round_id,
+                contact_round_digest,
                 version,
                 predecessor_event_ref,
                 granted_to_peer_scopes,
@@ -1604,7 +1604,7 @@ fn plan_contact_commit<'a>(
                     state,
                     &record,
                     &holder,
-                    contact_round_id,
+                    contact_round_digest,
                     *version,
                     predecessor_event_ref,
                 )
@@ -1634,7 +1634,7 @@ fn plan_contact_commit<'a>(
                 ContactCompletionAction::ScopeUpdate
             }
             ContactAction::Tombstone {
-                contact_round_id,
+                contact_round_digest,
                 version,
                 predecessor_event_ref,
                 ..
@@ -1647,7 +1647,7 @@ fn plan_contact_commit<'a>(
                     state,
                     &record,
                     &holder,
-                    contact_round_id,
+                    contact_round_digest,
                     *version,
                     predecessor_event_ref,
                 )
@@ -1715,7 +1715,7 @@ async fn prepare_contact_completion_draft(
             });
     Ok(coland_storage::ContactCompletionDraft {
         event: event.clone(),
-        operation_id: command.operation_id.clone(),
+        operation: command.operation.clone(),
         holder: command.holder.clone(),
         action,
         response_binding,
@@ -1886,7 +1886,7 @@ async fn validate_lineage_head(
     state: &AppState,
     record: &ContactRecord,
     holder: &arkret_wire::ActorId,
-    contact_round_id: &Hash,
+    contact_round_digest: &Hash,
     version: u64,
     predecessor: &EventId,
 ) -> Result<(), AppError> {
@@ -1894,7 +1894,7 @@ async fn validate_lineage_head(
     // extends the holder's own committed head by exactly one
     // (contact-and-direct-conversation.md section 3).
     let current = local_direction_current(state, record, holder).await?;
-    if record.contact_round_id.as_ref() != Some(contact_round_id)
+    if record.contact_round_digest.as_ref() != Some(contact_round_digest)
         || current
             .as_ref()
             .and_then(|(_, current)| current.checked_add(1))
@@ -1911,8 +1911,8 @@ async fn validate_lineage_head(
             .current_state
             .round_basis
             .as_ref()
-            .map(|r| &r.contact_round_id)
-            != Some(contact_round_id)
+            .map(|r| &r.contact_round_digest)
+            != Some(contact_round_digest)
     {
         return Err(AppError::conflict("Contact round not established")
             .with_rejection_code("contact_scope_stale"));
@@ -1946,7 +1946,7 @@ async fn require_widening_current(
             != state.service_id()
             && direction.current_proof.as_ref().is_none_or(|proof| {
                 proof.cache_expires_at <= now()
-                    || proof.contact_round_id.as_ref() != record.contact_round_id.as_ref()
+                    || proof.contact_round_digest.as_ref() != record.contact_round_digest.as_ref()
             })
         {
             crate::routing::identity::contact_federation::request_remote_contact_current(
@@ -2009,7 +2009,7 @@ fn fixed_initial(record: &ContactRecord) -> Result<Hash, AppError> {
         .current_state
         .initial_identity
         .as_ref()
-        .map(|i| i.round.contact_round_id.clone())
+        .map(|i| i.round.contact_round_digest.clone())
         .ok_or_else(|| {
             crate::app_error!(
                 TemporarilyUnavailable,
@@ -2227,7 +2227,7 @@ mod device_authorization_account_tests {
                 },
                 revision: 1,
                 predecessor_event_ref: None,
-                initial_contact_round_id: None,
+                initial_contact_round_digest: None,
                 request_event_ref: EventId::new(
                     "ak:event:AQ0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
                 )
@@ -2264,7 +2264,7 @@ mod device_authorization_account_tests {
             let record = ContactRecord {
                 requester_id: receipt.core.holder.contact_actor_id(),
                 target_id: receipt.core.peer.contact_actor_id(),
-                contact_round_id: None,
+                contact_round_digest: None,
                 granted_to_target_scopes: Vec::new(),
                 granted_to_requester_scopes: Vec::new(),
                 status: "pending".to_owned(),
@@ -2540,7 +2540,7 @@ mod device_authorization_account_tests {
         let mut record = ContactRecord {
             requester_id: alice.clone(),
             target_id: bob.clone(),
-            contact_round_id: None,
+            contact_round_digest: None,
             granted_to_target_scopes: vec![],
             granted_to_requester_scopes: vec![],
             status: "tombstoned".into(),
@@ -2697,7 +2697,7 @@ mod device_authorization_account_tests {
             },
             revision: 1,
             predecessor_event_ref: None,
-            initial_contact_round_id: None,
+            initial_contact_round_digest: None,
             request_event_ref: EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [9; 32]),
             producer_signer: ContactProducerSigner::direct(
                 DidUrl::new("did:web:alice.example#device").unwrap(),
@@ -2731,7 +2731,7 @@ mod device_authorization_account_tests {
         let record = |receipt: RequestAcceptanceReceipt| coland_storage::ContactRecord {
             requester_id: receipt.core.holder.contact_actor_id(),
             target_id: receipt.core.peer.contact_actor_id(),
-            contact_round_id: None,
+            contact_round_digest: None,
             granted_to_target_scopes: Vec::new(),
             granted_to_requester_scopes: Vec::new(),
             status: "pending".to_owned(),
@@ -2937,7 +2937,7 @@ async fn validate_command(
     )?;
     let initial = prior
         .and_then(|r| r.current_state.initial_identity.as_ref())
-        .map(|i| i.round.contact_round_id.clone());
+        .map(|i| i.round.contact_round_digest.clone());
     let stale = || {
         AppError::conflict("Contact prestate differs from the signed command")
             .with_rejection_code("contact_lineage_conflict")
@@ -2958,7 +2958,7 @@ async fn validate_command(
                 p.revision,
                 p.predecessor_event_ref.as_ref(),
             )?;
-            if p.initial_contact_round_id != initial {
+            if p.initial_contact_round_digest != initial {
                 return Err(stale());
             }
             let intro = match &body.introduction_evidence {
@@ -2972,7 +2972,7 @@ async fn validate_command(
                     ));
                 }
             };
-            if contact_hash("ak.contact.introduction-evidence.v1", &intro)?
+            if contact_hash("ak.contact.introduction_evidence.v1", &intro)?
                 != p.introduction_evidence_digest
             {
                 return Err(AppError::schema_violation(
@@ -2982,7 +2982,7 @@ async fn validate_command(
             ContactAction::Request {
                 peer,
                 granted_to_peer_scopes: p.granted_to_peer_scopes,
-                initial_contact_round_id: initial,
+                initial_contact_round_digest: initial,
                 introduction_evidence: Box::new(intro),
             }
         }
@@ -3001,9 +3001,10 @@ async fn validate_command(
                 &peer,
                 &p.request_event_ref,
             )?;
-            let (_, contact_round_id) = normal_basis(&request_receipt)?;
-            if p.contact_round_id != contact_round_id
-                || p.initial_contact_round_id != request_receipt.core.initial_contact_round_id
+            let (_, contact_round_digest) = normal_basis(&request_receipt)?;
+            if p.contact_round_digest != contact_round_digest
+                || p.initial_contact_round_digest
+                    != request_receipt.core.initial_contact_round_digest
                 || p.request_acceptance_receipt_digest
                     != canonical_contact_digest(&request_receipt)?
             {
@@ -3012,7 +3013,7 @@ async fn validate_command(
             ContactAction::Response {
                 peer,
                 request_receipt,
-                contact_round_id,
+                contact_round_digest,
                 granted_to_peer_scopes: p.granted_to_peer_scopes,
             }
         }
@@ -3031,7 +3032,7 @@ async fn validate_command(
                 &peer,
                 &p.request_event_ref,
             )?;
-            if p.initial_contact_round_id != request_receipt.core.initial_contact_round_id
+            if p.initial_contact_round_digest != request_receipt.core.initial_contact_round_digest
                 || p.request_acceptance_receipt_digest
                     != canonical_contact_digest(&request_receipt)?
             {
@@ -3051,12 +3052,12 @@ async fn validate_command(
                 p.revision,
                 Some(&p.predecessor_event_ref),
             )?;
-            if p.initial_contact_round_id != fixed_initial(prior.ok_or_else(stale)?)? {
+            if p.initial_contact_round_digest != fixed_initial(prior.ok_or_else(stale)?)? {
                 return Err(stale());
             }
             ContactAction::ScopeUpdate {
                 peer,
-                contact_round_id: p.contact_round_id,
+                contact_round_digest: p.contact_round_digest,
                 version,
                 predecessor_event_ref: p.predecessor_event_ref,
                 granted_to_peer_scopes: p.granted_to_peer_scopes,
@@ -3071,12 +3072,12 @@ async fn validate_command(
                 p.revision,
                 Some(&p.predecessor_event_ref),
             )?;
-            if p.initial_contact_round_id != fixed_initial(prior.ok_or_else(stale)?)? {
+            if p.initial_contact_round_digest != fixed_initial(prior.ok_or_else(stale)?)? {
                 return Err(stale());
             }
             ContactAction::Tombstone {
                 peer,
-                contact_round_id: p.contact_round_id,
+                contact_round_digest: p.contact_round_digest,
                 version,
                 predecessor_event_ref: p.predecessor_event_ref,
             }
@@ -3093,7 +3094,7 @@ async fn validate_command(
     Ok(ContactCommand {
         holder,
         branch,
-        operation_id: operation,
+        operation,
     })
 }
 fn check_confirmed(record: &ContactRecord, holder: &ContactPeer) -> Result<(), AppError> {
@@ -3153,7 +3154,7 @@ pub(super) async fn prestate(
             .current_state
             .initial_identity
             .as_ref()
-            .map(|i| i.round.contact_round_id.clone());
+            .map(|i| i.round.contact_round_digest.clone());
         if record.status == "pending"
             && record.pending_incoming_admitted
             && record.target_id == actor
@@ -3165,7 +3166,7 @@ pub(super) async fn prestate(
             response.inbound_pending_request = Some(ContactInboundPendingRequest {
                 request_event_id,
                 acceptance_receipt_digest: canonical_contact_digest(&receipt)?,
-                peer_round_id: record.contact_round_id.clone(),
+                peer_contact_round_digest: record.contact_round_digest.clone(),
             });
         }
         if let Some(slot) = record
@@ -3176,8 +3177,8 @@ pub(super) async fn prestate(
             response.own_direction_head = Some(ContactOwnDirectionHead {
                 revision: slot.version,
                 head_event_id: slot.head_event_ref.clone(),
-                first_round_id: first.clone(),
-                current_round_id: record.contact_round_id.clone(),
+                first_contact_round_digest: first.clone(),
+                current_contact_round_digest: record.contact_round_digest.clone(),
             });
             response.state = match record.status.as_str() {
                 "pending" => ContactPrestateState::WrittenPending,
@@ -3200,9 +3201,9 @@ pub(super) async fn prestate(
                         )
                     };
                     response.active_relationship = Some(ContactActiveRelationship {
-                        first_round_id: first.ok_or_else(unavailable)?,
-                        current_round_id: record
-                            .contact_round_id
+                        first_contact_round_digest: first.ok_or_else(unavailable)?,
+                        current_contact_round_digest: record
+                            .contact_round_digest
                             .clone()
                             .ok_or_else(unavailable)?,
                         granted_to_peer_scopes: scopes(outgoing)?,
@@ -3226,7 +3227,7 @@ pub(super) async fn prestate(
                     response.closed_fact = Some(ContactClosedFact {
                         closed_at_revision,
                         closed_event_id: closed.clone(),
-                        first_round_id: first,
+                        first_contact_round_digest: first,
                     });
                     ContactPrestateState::Closed
                 }

@@ -28,7 +28,7 @@ pub enum ContactRequestChoice {
 pub struct ContactRecord {
     pub requester_id: ActorId,
     pub target_id: ActorId,
-    pub contact_round_id: Option<Hash>,
+    pub contact_round_digest: Option<Hash>,
     pub granted_to_target_scopes: Vec<String>,
     pub granted_to_requester_scopes: Vec<String>,
     pub status: String,

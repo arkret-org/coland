@@ -217,12 +217,12 @@ async fn apply_private_event(
                 sql_query(
                     "INSERT INTO agent_action_requests \
                      (controller_account_key, agent_id, request_id, request, workflow_state, \
-                      accepted_event_id, accepted_at, expires_at, rejection_id, attestation) \
+                      accepted_event_id, accepted_at, expires_at, rejection_handle, attestation) \
                      VALUES ($1,$2,$3,$4,'requested',$5,$6,$7,NULL,$8)",
                 )
                 .bind::<Text, _>(&owner_key)
                 .bind::<Text, _>(payload.agent_id.as_str())
-                .bind::<Text, _>(&payload.request_id)
+                .bind::<Text, _>(payload.request_id.as_str())
                 .bind::<Jsonb, _>(serde_json::to_value(payload).map_err(internal)?)
                 .bind::<Text, _>(event.event_id.as_str())
                 .bind::<Timestamptz, _>(submission.accepted_at)
@@ -462,7 +462,7 @@ async fn reject(
         conn,
         format!(
             "agent-action-rejection:{owner_key}:{agent_id}:{}",
-            payload.rejection_id
+            payload.rejection_handle
         ),
     )
     .await?;
@@ -473,11 +473,11 @@ async fn reject(
     .await?;
     let reused = sql_query(
         "SELECT 1 AS present FROM agent_action_rejections \
-         WHERE controller_account_key=$1 AND agent_id=$2 AND rejection_id=$3",
+         WHERE controller_account_key=$1 AND agent_id=$2 AND rejection_handle=$3",
     )
     .bind::<Text, _>(owner_key)
     .bind::<Text, _>(agent_id)
-    .bind::<Text, _>(&payload.rejection_id)
+    .bind::<Text, _>(&payload.rejection_handle)
     .get_result::<PresentRow>(&mut *conn)
     .await
     .optional()?
@@ -512,26 +512,26 @@ async fn reject(
     // expiry or loss of Realm read access. It never edits the governor slot.
     sql_query(
         "INSERT INTO agent_action_rejections \
-         (controller_account_key, agent_id, rejection_id, rejection, request_id, accepted_event_id) \
+         (controller_account_key, agent_id, rejection_handle, rejection, request_id, accepted_event_id) \
          VALUES ($1,$2,$3,$4,$5,$6)",
     )
     .bind::<Text, _>(owner_key)
     .bind::<Text, _>(agent_id)
-    .bind::<Text, _>(&payload.rejection_id)
+    .bind::<Text, _>(&payload.rejection_handle)
     .bind::<Jsonb, _>(serde_json::to_value(payload).map_err(internal)?)
     .bind::<Text, _>(request_id)
     .bind::<Text, _>(submission.event.event_id.as_str())
     .execute(&mut *conn)
     .await?;
     let transitioned = sql_query(
-        "UPDATE agent_action_requests SET workflow_state='rejected', workflow_revision=workflow_revision+1, rejection_id=$4 \
+        "UPDATE agent_action_requests SET workflow_state='rejected', workflow_revision=workflow_revision+1, rejection_handle=$4 \
          WHERE controller_account_key=$1 AND agent_id=$2 AND request_id=$3 \
            AND workflow_state='requested'",
     )
     .bind::<Text, _>(owner_key)
     .bind::<Text, _>(agent_id)
     .bind::<Text, _>(request_id)
-    .bind::<Text, _>(&payload.rejection_id)
+    .bind::<Text, _>(&payload.rejection_handle)
     .execute(&mut *conn)
     .await?;
     if transitioned != 1 {

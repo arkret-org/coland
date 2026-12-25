@@ -368,7 +368,7 @@ fn validate_contact_introduction_evidence_digest(
             "contact introduction_evidence is not canonical-hashable: {error}"
         ))
     })?;
-    let mut transcript = b"ak.contact.introduction-evidence.v1\n".to_vec();
+    let mut transcript = b"ak.contact.introduction_evidence.v1\n".to_vec();
     transcript.extend(canonical);
     let actual = canonical::sha256_digest(transcript);
     if expected != actual {
@@ -379,7 +379,7 @@ fn validate_contact_introduction_evidence_digest(
     Ok(())
 }
 
-fn contact_round_id(contact_round: &ContactRound) -> Result<Hash, AppError> {
+fn contact_round_digest(contact_round: &ContactRound) -> Result<Hash, AppError> {
     contact_round.validate_canonical_order().map_err(|error| {
         super::super::events::peer::schema_violation(format!("Contact round order: {error}"))
     })?;
@@ -812,11 +812,11 @@ async fn sign_direction_proof(
         current
             .initial_identity
             .as_ref()
-            .map(|i| i.round.contact_round_id.clone()),
+            .map(|i| i.round.contact_round_digest.clone()),
         current
             .round_basis
             .as_ref()
-            .map(|r| r.contact_round_id.clone()),
+            .map(|r| r.contact_round_digest.clone()),
         state.service_core_id(),
         op.event().event_id.clone(),
         op.revision(),
@@ -839,7 +839,7 @@ fn empty_contact(holder: &ContactPeer, peer: &ContactPeer) -> ContactRecord {
     ContactRecord {
         requester_id: holder.contact_actor_id(),
         target_id: peer.contact_actor_id(),
-        contact_round_id: None,
+        contact_round_digest: None,
         granted_to_target_scopes: vec![],
         granted_to_requester_scopes: vec![],
         status: "pending".into(),
@@ -882,7 +882,7 @@ fn replace_direction_proof(
 }
 fn sync_contact_summary(record: &mut ContactRecord) {
     if let Some(basis) = &record.current_state.round_basis {
-        record.contact_round_id = Some(basis.contact_round_id.clone());
+        record.contact_round_digest = Some(basis.contact_round_digest.clone());
         if record.status != "tombstoned" {
             record.status = "accepted".into();
         }
@@ -959,7 +959,7 @@ fn frozen_control_record(
     outcome.validate_for_request(request).map_err(contact_error)?;
     Ok(coland_storage::IdempotencyRecord {
         authenticated_actor: source_actor,
-        operation_id: CONTACT_CONTROL_OPERATION.into(),
+        operation: CONTACT_CONTROL_OPERATION.into(),
         idempotency_key: key,
         request_hash: contact_control_request_digest(request)?.to_string(),
         response_status: 200,
@@ -1016,7 +1016,7 @@ async fn handle_current_refresh(
     let PeerContactSubmitRequestBody::CurrentRefresh {
         requester,
         trust_domain_id,
-        initial_contact_round_id,
+        initial_contact_round_digest,
         known_revision,
         grant_event_ids,
         contact_address,
@@ -1071,12 +1071,12 @@ async fn handle_current_refresh(
         .direction(holder)
         .ok_or_else(|| contact_error("source direction missing"))?;
     if *known_revision > original.head_operation.revision()
-        || initial_contact_round_id.as_ref().is_some_and(|known| {
+        || initial_contact_round_digest.as_ref().is_some_and(|known| {
             record
                 .current_state
                 .initial_identity
                 .as_ref()
-                .map(|i| &i.round.contact_round_id)
+                .map(|i| &i.round.contact_round_digest)
                 != Some(known)
         })
     {
@@ -1234,7 +1234,7 @@ async fn install_current_response(
     let PeerContactSubmitRequestBody::CurrentRefresh {
         requester,
         trust_domain_id,
-        initial_contact_round_id,
+        initial_contact_round_digest,
         known_revision,
         grant_event_ids,
         contact_address,
@@ -1249,9 +1249,9 @@ async fn install_current_response(
         || proof.trust_domain_id != *trust_domain_id
         || proof.cache_expires_at <= now()
         || proof.revision < *known_revision
-        || initial_contact_round_id
+        || initial_contact_round_digest
             .as_ref()
-            .is_some_and(|root| Some(root) != proof.initial_contact_round_id.as_ref())
+            .is_some_and(|root| Some(root) != proof.initial_contact_round_digest.as_ref())
         || material
             .historical_intervals
             .iter()
@@ -1272,7 +1272,7 @@ async fn install_current_response(
         .map_err(|e| AppError::internal(e.to_string()))?;
     let expected = prior.as_ref().map(|r| r.updated_at);
     let mut record = prior.unwrap_or_else(|| empty_contact(&proof.holder, requester));
-    if let Some(round) = &proof.contact_round_id
+    if let Some(round) = &proof.contact_round_digest
         && let Some(known) = state
             .contacts()
             .known_round_closure(trust_domain_id, &proof.holder, requester, round)
@@ -1363,7 +1363,7 @@ async fn install_current_response(
         }
         record.pending_incoming_admitted = true;
         record.status = "pending".into();
-        record.contact_round_id = None;
+        record.contact_round_digest = None;
         record.message = signed_event
             .payload
             .get("message")
@@ -1378,7 +1378,7 @@ async fn install_current_response(
         })
     {
         record.status = "rejected".into();
-        record.contact_round_id = None;
+        record.contact_round_digest = None;
     }
     for instance in &proof.scope_instances {
         let intervals = state
@@ -1621,10 +1621,10 @@ async fn queue_current_refresh(
     let request = PeerContactSubmitRequestBody::CurrentRefresh {
         requester: requester.clone(),
         trust_domain_id: state.config().trust_domain.clone(),
-        initial_contact_round_id: current
+        initial_contact_round_digest: current
             .initial_identity
             .as_ref()
-            .map(|i| i.round.contact_round_id.clone())
+            .map(|i| i.round.contact_round_digest.clone())
             .or_else(|| current.initial_root_floor.clone()),
         known_revision: current
             .direction(holder)
@@ -1743,13 +1743,13 @@ async fn apply_delivered_operation(
     } = &operation
     {
         let round = lineage
-            .contact_round_id
+            .contact_round_digest
             .clone()
             .ok_or_else(|| contact_error("tombstone missing exact round"))?;
         record
             .current_state
             .close_round(ContactRoundClosure {
-                contact_round_id: round.clone(),
+                contact_round_digest: round.clone(),
                 operation: ContactTombstoneEvidence {
                     kind: ContactTombstoneEvidenceKind::Tombstone,
                     signed_event: signed_event.clone(),
@@ -1757,7 +1757,7 @@ async fn apply_delivered_operation(
                 },
             })
             .map_err(contact_error)?;
-        if record.contact_round_id.as_ref() == Some(&round) {
+        if record.contact_round_digest.as_ref() == Some(&round) {
             record.status = "tombstoned".into();
             record.tombstone_event_ref = Some(signed_event.event_id.clone());
         }
@@ -1835,12 +1835,12 @@ async fn apply_delivered_operation(
         ));
     }
     if let Some(initial) = &record.current_state.initial_identity {
-        if operation.initial_contact_round_id() != Some(&initial.round.contact_round_id) {
+        if operation.initial_contact_round_digest() != Some(&initial.round.contact_round_digest) {
             return Err(contact_error(
                 "delivered Contact operation changes fixed first identity",
             ));
         }
-    } else if operation.initial_contact_round_id().is_some() {
+    } else if operation.initial_contact_round_digest().is_some() {
         Box::pin(queue_current_refresh(
             state,
             peer,
@@ -1989,7 +1989,7 @@ async fn apply_delivered_operation(
                     record.response_event_ref = Some(signed_event.event_id.clone());
                 }
                 record.status = "pending".into();
-                record.contact_round_id = None;
+                record.contact_round_digest = None;
                 record.contact_round_evidence = None;
                 record.message = signed_event
                     .payload
@@ -2021,7 +2021,7 @@ async fn apply_delivered_operation(
                     .current_state
                     .establish(
                         ContactRoundBasis {
-                            contact_round_id: response_receipt.contact_round_id.clone(),
+                            contact_round_digest: response_receipt.contact_round_digest.clone(),
                             contact_round: core,
                             request_receipts: vec![response_receipt.request_receipt.clone()],
                             normal_response_receipt: response_receipt.clone(),
@@ -2508,7 +2508,7 @@ async fn persist_verified_round_closure(
         return Err(contact_error("not original closure"));
     };
     let round = lineage
-        .contact_round_id
+        .contact_round_digest
         .clone()
         .ok_or_else(|| contact_error("tombstone round absent"))?;
     let existing = state
@@ -2525,7 +2525,7 @@ async fn persist_verified_round_closure(
     record
         .current_state
         .close_round(ContactRoundClosure {
-            contact_round_id: round.clone(),
+            contact_round_digest: round.clone(),
             operation: ContactTombstoneEvidence {
                 kind: ContactTombstoneEvidenceKind::Tombstone,
                 signed_event: signed_event.clone(),
@@ -2533,7 +2533,7 @@ async fn persist_verified_round_closure(
             },
         })
         .map_err(contact_error)?;
-    if record.contact_round_id.as_ref() == Some(&round) {
+    if record.contact_round_digest.as_ref() == Some(&round) {
         record.status = "tombstoned".into();
         record.tombstone_event_ref = Some(signed_event.event_id.clone());
     }

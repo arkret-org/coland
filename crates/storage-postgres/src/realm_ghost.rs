@@ -79,13 +79,13 @@ pub(crate) async fn commit_creation(
     };
     let written = sql_query(
         "INSERT INTO realm_ghost_current_states
-         (realm_id, ghost_id, protocol, instance_id, external_user_id, current_commit_id, value)
+         (realm_id, ghost_id, protocol, external_instance_id, external_user_id, current_commit_id, value)
          VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
     )
     .bind::<Text, _>(value.realm_ghost_id.realm_id.as_str())
     .bind::<Text, _>(value.realm_ghost_id.ghost_id.as_str())
     .bind::<Text, _>(&value.external_ref.protocol)
-    .bind::<Text, _>(&value.external_ref.instance_id)
+    .bind::<Text, _>(&value.external_ref.external_instance_id)
     .bind::<Text, _>(&value.external_ref.external_user_id)
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<Jsonb, _>(serde_json::to_value(&value).map_err(PersistenceError::database)?)
@@ -131,12 +131,12 @@ pub(crate) async fn commit_update(
     )
     .await?;
     let row = sql_query(
-        "SELECT value FROM realm_ghost_current_states
+        "SELECT current_commit_id, value FROM realm_ghost_current_states
         WHERE realm_id=$1 AND ghost_id=$2 FOR UPDATE",
     )
     .bind::<Text, _>(ghost.realm_id.as_str())
     .bind::<Text, _>(ghost.ghost_id.as_str())
-    .get_result::<JsonRow>(&mut *conn)
+    .get_result::<GhostCurrentRow>(&mut *conn)
     .await
     .optional()
     .map_err(PersistenceError::database)?
@@ -155,6 +155,12 @@ pub(crate) async fn commit_update(
         EventKind::RealmGhostProfileUpdate => {
             let profile: RealmGhostProfileUpdatePayload =
                 serde_json::from_value(json!(event.payload)).map_err(invalid)?;
+            if row.current_commit_id != profile.expected_commit_id.as_str() {
+                return Err(PersistenceError::Conflict(
+                    "cas_conflict: Ghost revision changed".into(),
+                )
+                .into());
+            }
             current.display_name = profile.display_name;
             // Explicit null clears the avatar, omission leaves it unchanged.
             if event.payload.contains_key("avatar_blob_ref") {
@@ -164,6 +170,12 @@ pub(crate) async fn commit_update(
         EventKind::RealmGhostStatusSet => {
             let update: RealmGhostStatusSetPayload =
                 serde_json::from_value(json!(event.payload)).map_err(invalid)?;
+            if row.current_commit_id != update.expected_commit_id.as_str() {
+                return Err(PersistenceError::Conflict(
+                    "cas_conflict: Ghost revision changed".into(),
+                )
+                .into());
+            }
             if event.payload.contains_key("reason")
                 && update
                     .reason
@@ -181,16 +193,25 @@ pub(crate) async fn commit_update(
     }
     current.updated_at = commit.committed_at;
     let written = sql_query("UPDATE realm_ghost_current_states SET current_commit_id=$3,value=$4
-        WHERE realm_id=$1 AND ghost_id=$2 AND protocol=$5 AND instance_id=$6 AND external_user_id=$7")
+        WHERE realm_id=$1 AND ghost_id=$2 AND protocol=$5 AND external_instance_id=$6 AND external_user_id=$7 AND current_commit_id=$8")
         .bind::<Text,_>(ghost.realm_id.as_str()).bind::<Text,_>(ghost.ghost_id.as_str())
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<Jsonb,_>(json!(current))
-        .bind::<Text,_>(&current.external_ref.protocol).bind::<Text,_>(&current.external_ref.instance_id)
+        .bind::<Text,_>(&current.external_ref.protocol).bind::<Text,_>(&current.external_ref.external_instance_id)
         .bind::<Text,_>(&current.external_ref.external_user_id)
+        .bind::<Text,_>(&row.current_commit_id)
         .execute(conn).await.map_err(PersistenceError::database)?;
     if written != 1 {
         return Err(unavailable("Ghost external mapping differs from its current row").into());
     }
     Ok(())
+}
+
+#[derive(diesel::QueryableByName)]
+struct GhostCurrentRow {
+    #[diesel(sql_type = Text)]
+    current_commit_id: String,
+    #[diesel(sql_type = Jsonb)]
+    value: Value,
 }
 
 #[derive(diesel::QueryableByName)]
@@ -218,15 +239,15 @@ pub(crate) async fn channel(
     let ghost = event.actor_id.as_realm_ghost_id().ok_or_else(denied)?;
     let binding = signed_channel(conn, event).await?;
     let row = sql_query("SELECT value FROM realm_ghost_current_states WHERE realm_id=$1 AND ghost_id=$2
-        AND protocol=$3 AND instance_id=$4 AND external_user_id=value#>>'{external_ref,external_user_id}' FOR SHARE")
+        AND protocol=$3 AND external_instance_id=$4 AND external_user_id=value#>>'{external_ref,external_user_id}' FOR SHARE")
         .bind::<Text,_>(ghost.realm_id.as_str()).bind::<Text,_>(ghost.ghost_id.as_str())
-        .bind::<Text,_>(binding.protocol.as_str()).bind::<Text,_>(binding.instance_id.as_str())
+        .bind::<Text,_>(binding.protocol.as_str()).bind::<Text,_>(binding.external_instance_id.as_str())
         .get_result::<JsonRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(denied)?;
     let current: RealmGhostStatusValue = serde_json::from_value(row.value).map_err(unavailable)?;
     if &current.realm_ghost_id != ghost
         || current.status != RealmGhostStatus::Active
         || current.external_ref.protocol != binding.protocol.as_str()
-        || current.external_ref.instance_id != binding.instance_id.as_str()
+        || current.external_ref.external_instance_id != binding.external_instance_id.as_str()
     {
         return Err(denied());
     }
@@ -281,7 +302,7 @@ pub(crate) async fn signed_channel(
             let origin = target.external_ref.as_ref().ok_or_else(denied)?;
             if (!reaction && target.author != event.actor_id)
                 || target.scope_ref != event.scope_ref
-                || ["protocol", "instance_id", "location_id"]
+                || ["protocol", "external_instance_id", "external_location_id"]
                     .iter()
                     .any(|k| origin.get(*k) != external.get(*k))
             {
@@ -293,8 +314,8 @@ pub(crate) async fn signed_channel(
     };
     let binding = arkret_models_kernel::governance::grant_constraint::GhostChannelBinding {
         protocol: field("protocol")?,
-        instance_id: field("instance_id")?,
-        location_id: field("location_id")?,
+        external_instance_id: field("external_instance_id")?,
+        external_location_id: field("external_location_id")?,
         strand_id,
     };
     binding.validate().map_err(|_| denied())?;
@@ -325,7 +346,7 @@ pub(crate) async fn resolve(
     let binding = sql_query("SELECT jsonb_build_object('registration',r.value,'sources',COALESCE((
             SELECT jsonb_object_agg(s.grant_id,
                 a.instance_event_ref=original.instance_event_ref AND
-                (s.install_id IS NULL OR s.install_id=i.record->>'install_id'))
+                (s.install_handle IS NULL OR s.install_handle=i.record->>'install_handle'))
             FROM applet_grant_registration_sources s
             JOIN applet_registration_instances original ON original.realm_id=s.realm_id
               AND original.applet_id=s.applet_id AND original.registration_event_ref=s.registration_event_ref
@@ -384,7 +405,7 @@ pub(crate) async fn resolve(
         registration_epoch: Some(registration.registration_epoch.to_string()),
         ghost_external_namespace: Some(GhostExternalNamespace {
             protocol: query.protocol.clone(),
-            instance_id: query.instance_id.clone(),
+            external_instance_id: query.external_instance_id.clone(),
         }),
         ..Default::default()
     };
@@ -433,12 +454,12 @@ pub(crate) async fn resolve(
         FROM (SELECT ce.envelope FROM canonical_events ce JOIN stream_commits c ON c.event_pk=ce.pk
               WHERE c.realm_id=$1 AND c.stream_ref=$2 AND ce.kind='ak.realm.ghost.create' AND ce.state='committed'
                 AND ce.envelope#>>'{payload,external_ref,protocol}'=$3
-                AND ce.envelope#>>'{payload,external_ref,instance_id}'=$4
+                AND ce.envelope#>>'{payload,external_ref,external_instance_id}'=$4
                 AND ce.envelope#>>'{payload,external_ref,external_user_id}'=$5) e
-        FULL JOIN (SELECT value FROM realm_ghost_current_states WHERE realm_id=$1 AND protocol=$3 AND instance_id=$4 AND external_user_id=$5) g
+        FULL JOIN (SELECT value FROM realm_ghost_current_states WHERE realm_id=$1 AND protocol=$3 AND external_instance_id=$4 AND external_user_id=$5) g
           ON true LIMIT 2")
         .bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(json!(stream))
-        .bind::<Text,_>(&query.protocol).bind::<Text,_>(&query.instance_id).bind::<Text,_>(&query.external_id)
+        .bind::<Text,_>(&query.protocol).bind::<Text,_>(&query.external_instance_id).bind::<Text,_>(&query.external_id)
         .load::<JsonRow>(&mut *conn).await.map_err(unavailable)?;
     let response = match rows.as_slice() {
         [] => AppletGhostLookupResponseBody {
@@ -453,7 +474,7 @@ pub(crate) async fn resolve(
             if row.value["origin"] != json!(current.realm_ghost_id.ghost_id.event_id())
                 || current.realm_ghost_id.realm_id != *realm
                 || current.external_ref.protocol != query.protocol
-                || current.external_ref.instance_id != query.instance_id
+                || current.external_ref.external_instance_id != query.external_instance_id
                 || current.external_ref.external_user_id != query.external_id
             {
                 return Err(unavailable("Ghost mapping evidence differs"));
@@ -563,7 +584,7 @@ pub(crate) async fn read(
     let (purpose, material) = match request {
         RealmGhostMaterialRequestBody::Current { selector, .. } => {
             let row = sql_query("SELECT jsonb_build_object('current',g.value,'commit',c.commit_json,
-                    'mapping',jsonb_build_object('protocol',g.protocol,'instance_id',g.instance_id,'external_user_id',g.external_user_id),
+                    'mapping',jsonb_build_object('protocol',g.protocol,'external_instance_id',g.external_instance_id,'external_user_id',g.external_user_id),
                     'creation',origin.commit_json) AS value
                 FROM realm_ghost_current_states g LEFT JOIN stream_commits c ON c.realm_id=g.realm_id AND c.commit_id=g.current_commit_id
                 LEFT JOIN realm_ghost_private_signer_facts f ON f.realm_id=g.realm_id AND f.event_id=$3

@@ -356,7 +356,13 @@ async fn resumable_chunked_upload_matches_canonical_blob_ref_body() {
         recovered.headers.get("arkret-blob-result"),
         patch2.headers.get("arkret-blob-result")
     );
-    assert_eq!(outcome["blob_ref"], format!("ak:blob:{expected_digest}"));
+    let expected_blob_ref = arkret_identifiers::encode_digest_token(
+        "ak:blob:",
+        arkret_identifiers::DigestAlgorithm::Sha256,
+        Sha256::digest(&payload).as_slice(),
+    )
+    .unwrap();
+    assert_eq!(outcome["blob_ref"], expected_blob_ref);
     assert_eq!(outcome["media_type"], "application/octet-stream");
     assert_eq!(outcome["size_bytes"], payload.len());
     assert_eq!(outcome.as_object().unwrap().len(), 3);

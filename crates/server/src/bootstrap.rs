@@ -2355,11 +2355,15 @@ fn sign_registration_receipt(
         .map_err(|error| {
         anyhow::anyhow!("provider assertion verification method is invalid: {error}")
     })?;
+    let mut placeholder = [0_u8; 33];
+    placeholder[0] = 1;
     let mut receipt = ServiceRegistrationReceipt {
-        registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(format!(
-            "ak:service_registration_receipt:{}",
-            "0".repeat(64)
-        ))?,
+        registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(
+            arkret_identifiers::encode_digest_token(
+                "ak:service_registration_receipt:",
+                placeholder,
+            ),
+        )?,
         registration_key: key.clone(),
         service_id,
         did,

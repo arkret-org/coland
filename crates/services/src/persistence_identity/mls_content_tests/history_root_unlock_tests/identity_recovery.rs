@@ -130,10 +130,10 @@ pub(super) async fn recover(
     let context: PublicationAuthorityContext = serde_json::from_value(json!({
         "authority_commit_id": policy_commit.commit_id, "scope_ref": policy_commit.stream_ref,
         "authority_set_policy": {
-            "schema": "ak.schema.authority_set_policy.v1", "authority_set_id": AuthoritySetId::RECOVERY_IDENTITY_REANCHOR_V1,
+            "schema": "ak.schema.authority_set_policy.v1", "authority_set": AuthoritySetId::RECOVERY_IDENTITY_REANCHOR_V1,
             "policy_kind": "principal_control", "scope_ref": policy_commit.stream_ref,
             "source_commit_id": policy_commit.commit_id,
-            "authorization_rules": [{"rule_id": "recovery_unlock", "issuer_role": "identity_recovery",
+            "authorization_rules": [{"rule_key": "recovery_unlock", "issuer_role": "identity_recovery",
                 "allowed_actions": ["ak.device.reanchor"], "issuers": [{"verification_method": factor_method}], "min_signature_count": 1}]
         }, "allowed_actions": ["ak.device.reanchor"]
     })).unwrap();

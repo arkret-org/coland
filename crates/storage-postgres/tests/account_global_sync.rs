@@ -496,7 +496,7 @@ async fn racing_stream_commit_accepts_only_one_event_and_rolls_back_the_loser() 
             actor_id: event.actor_id.to_string(),
             realm_id: Some(realm.to_string()),
             kind: event.kind.to_string(),
-            schema_id: "schemas/event-payload.schema.json#/$defs/message_payload".into(),
+            schema: "schemas/event-payload.schema.json#/$defs/message_payload".into(),
             digest_suite: arkret_canonical::DigestSuite::Sha256,
             canonical_digest: event
                 .event_digest_with_digest_suite(arkret_canonical::DigestSuite::Sha256)

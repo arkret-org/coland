@@ -54,7 +54,7 @@ pub struct AppletRecord {
     pub revoked_at: Option<arkret_canonical::Timestamp>,
     pub idempotency_key: String,
     pub install_body_digest: Hash,
-    pub install_id: String,
+    pub install_handle: String,
     pub install_response: AppletInstallResponseBody,
     pub registration_event: Event,
     pub capability_grant_events: Vec<Event>,
@@ -88,7 +88,7 @@ pub(super) struct AppletInstallationRecord {
     pub revoked_at: Option<arkret_canonical::Timestamp>,
     pub idempotency_key: String,
     pub install_body_digest: Hash,
-    pub install_id: String,
+    pub install_handle: String,
     pub install_response: AppletInstallResponseBody,
     pub registration_event: Event,
     pub capability_grant_events: Vec<Event>,
@@ -116,7 +116,7 @@ impl AppletRecord {
             revoked_at: installation.revoked_at,
             idempotency_key: installation.idempotency_key,
             install_body_digest: installation.install_body_digest,
-            install_id: installation.install_id,
+            install_handle: installation.install_handle,
             install_response: installation.install_response,
             registration_event: installation.registration_event,
             capability_grant_events: installation.capability_grant_events,
@@ -142,7 +142,7 @@ impl AppletRecord {
             revoked_at: self.revoked_at,
             idempotency_key: self.idempotency_key.clone(),
             install_body_digest: self.install_body_digest.clone(),
-            install_id: self.install_id.clone(),
+            install_handle: self.install_handle.clone(),
             install_response: self.install_response.clone(),
             registration_event: self.registration_event.clone(),
             capability_grant_events: self.capability_grant_events.clone(),
@@ -274,7 +274,7 @@ impl AppletRecord {
                     .effective_scope
                     .require_realm_id()
                     .map_err(|e| e.to_string())?
-            || self.install_id != self.install_response.install_id
+            || self.install_handle != self.install_response.install_handle
             || self.install_response.registration_epoch != self.package.registration_epoch
             || !applet_lifecycle_mirrors_match(
                 self.status.as_str(),

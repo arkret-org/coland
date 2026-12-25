@@ -41,7 +41,7 @@ async fn register_with_not_onboarded_gateway_fails_closed_without_writes_body() 
         "push_gateway_url":"https://push.example","push_key":"opaque-provider-token","platform":"desktop","app_id":"inkson"
     })).unwrap();
     let gateway = arkret_wire::DidCoreId::new("ak:did_core:web:push.example").unwrap();
-    let route = intent.push_route_id(&gateway).unwrap();
+    let route = intent.push_route(&gateway).unwrap();
     let event=fixture.history.event(arkret_wire::EventKind::DevicePushRoute,serde_json::json!({
         "account_id":fixture.history.account,"device_id":device_id,"expected_server_revision":"0",
         "push_gateway_id":gateway,"push_route":route,
@@ -100,7 +100,7 @@ async fn register_with_not_onboarded_gateway_fails_closed_without_writes_body() 
     );
 
     let intent: PushUnregisterDeviceIntent = serde_json::from_value(serde_json::json!({
-        "registration_id":"registration-never-installed"
+        "push_registration_handle":"registration-never-installed"
     }))
     .unwrap();
     let event = fixture.history.event(

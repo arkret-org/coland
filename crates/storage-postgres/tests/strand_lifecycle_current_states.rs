@@ -125,11 +125,12 @@ async fn lifecycle_for_actor(
     actor: ActorId,
     kind: EventKind,
 ) -> EventCommitRequest {
+    let expected = current(pool, strand).await.current_commit_id;
     let request = ordinary_realm::next_human_request_for_actor(
         previous,
         kind,
         actor,
-        json!({"target_ref":strand}),
+        json!({"strand_id":strand,"expected_commit_id":expected}),
         previous.commit.committed_at + jiff::SignedDuration::from_secs(1),
     );
     Box::pin(ordinary_realm::source_request(pool, request)).await
@@ -268,6 +269,7 @@ fn stage(
 fn lifecycle(
     previous: &AuthorityCommitTransaction,
     strand: &StrandId,
+    expected_commit_id: &str,
     kind: EventKind,
     seconds: i64,
 ) -> EventCommitRequest {
@@ -275,7 +277,7 @@ fn lifecycle(
         previous,
         kind,
         previous.event.actor_id.signing_principal_id().unwrap(),
-        json!({"target_ref":strand}),
+        json!({"strand_id":strand,"expected_commit_id":expected_commit_id}),
         previous.commit.committed_at + jiff::SignedDuration::from_secs(seconds),
     )
 }
@@ -493,6 +495,7 @@ async fn case_archive_restore_fsm_and_accepting_time_replay_do_not_diverge() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let discussion = Box::pin(open_discussion(&pool, "strand-lifecycle-fsm")).await;
+    let initial_commit_id = current(&pool, &discussion.strand_id).await.current_commit_id;
     assert_refused(
         &pool,
         &discussion.strand_id,
@@ -501,6 +504,7 @@ async fn case_archive_restore_fsm_and_accepting_time_replay_do_not_diverge() {
             lifecycle(
                 &discussion.head.authority_commit,
                 &discussion.strand_id,
+                &initial_commit_id,
                 EventKind::StrandRestore,
                 1,
             ),
@@ -509,9 +513,27 @@ async fn case_archive_restore_fsm_and_accepting_time_replay_do_not_diverge() {
         "strand_not_archived",
     )
     .await;
+    assert_refused(
+        &pool,
+        &discussion.strand_id,
+        Box::pin(ordinary_realm::source_request(
+            &pool,
+            lifecycle(
+                &discussion.head.authority_commit,
+                &discussion.strand_id,
+                arkret_wire::StreamCommitId::from_digest([99; 32]).as_str(),
+                EventKind::StrandArchive,
+                1,
+            ),
+        ))
+        .await,
+        "cas_conflict",
+    )
+    .await;
     let mut archive = lifecycle(
         &discussion.head.authority_commit,
         &discussion.strand_id,
+        &initial_commit_id,
         EventKind::StrandArchive,
         2,
     );
@@ -545,6 +567,7 @@ async fn case_archive_restore_fsm_and_accepting_time_replay_do_not_diverge() {
             lifecycle(
                 &archive.authority_commit,
                 &discussion.strand_id,
+                &archived.current_commit_id,
                 EventKind::StrandArchive,
                 1,
             ),
@@ -570,11 +593,29 @@ async fn case_archive_restore_fsm_and_accepting_time_replay_do_not_diverge() {
         "strand_not_active",
     )
     .await;
+    assert_refused(
+        &pool,
+        &discussion.strand_id,
+        Box::pin(ordinary_realm::source_request(
+            &pool,
+            lifecycle(
+                &archive.authority_commit,
+                &discussion.strand_id,
+                &initial_commit_id,
+                EventKind::StrandRestore,
+                1,
+            ),
+        ))
+        .await,
+        "cas_conflict",
+    )
+    .await;
     let restore = Box::pin(ordinary_realm::source_request(
         &pool,
         lifecycle(
             &archive.authority_commit,
             &discussion.strand_id,
+            &archived.current_commit_id,
             EventKind::StrandRestore,
             2,
         ),
@@ -805,9 +846,10 @@ async fn case_transition_update_fault_rolls_back_event_commit_and_current_togeth
             ))
             .await
         } else {
+            let expected = current(&pool, &discussion.strand_id).await.current_commit_id;
             Box::pin(ordinary_realm::source_request(
                 &pool,
-                lifecycle(&previous, &discussion.strand_id, kind, 1),
+                lifecycle(&previous, &discussion.strand_id, &expected, kind, 1),
             ))
             .await
         };

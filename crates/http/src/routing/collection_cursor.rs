@@ -92,9 +92,9 @@ pub(super) async fn issue(
     context: CursorBindingContext,
     position: impl Serialize,
     expires_at_ms: Option<i64>,
-    session_id: Option<String>,
+    session_chain_handle: Option<String>,
 ) -> Result<String, AppError> {
-    let (token, stored) = stage(context, position, expires_at_ms, session_id)?;
+    let (token, stored) = stage(context, position, expires_at_ms, session_chain_handle)?;
     persist(state, &token, &stored).await?;
     Ok(token)
 }
@@ -103,7 +103,7 @@ pub(super) fn stage(
     context: CursorBindingContext,
     position: impl Serialize,
     expires_at_ms: Option<i64>,
-    session_id: Option<String>,
+    session_chain_handle: Option<String>,
 ) -> Result<(String, coland_services::sync::CursorState), AppError> {
     let position =
         serde_json::to_value(position).map_err(|error| AppError::internal(error.to_string()))?;
@@ -116,7 +116,7 @@ pub(super) fn stage(
         handle: record.handle,
         binding_subject: Some(record.context.binding_subject),
         device_id: record.context.device_id,
-        session_id,
+        session_chain_handle,
         service_id: record.context.service_id,
         filter_digest: Some(record.context.filter_digest),
         purpose: "stream".to_owned(),
@@ -225,7 +225,7 @@ mod tests {
                 },
                 async |_, owner| {
                     checks += 1;
-                    assert_eq!(owner.session_id.as_deref(), Some("session"));
+                    assert_eq!(owner.session_chain_handle.as_deref(), Some("session"));
                     if revoked {
                         return Err(crate::app_error!(StreamResyncRequired, "revoked"));
                     }

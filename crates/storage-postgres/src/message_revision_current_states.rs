@@ -139,7 +139,7 @@ mod plain_text_format_tests {
                 "strand_id":"fixture","track_name":"discussion","content":content.clone()
             })));
             assert!(supported_plain_text_revision(&serde_json::json!({
-                "message_id":"fixture","content":content
+                "message_id":"fixture","expected_commit_id":"fixture","content":content
             })));
         }
         for content in [
@@ -151,7 +151,7 @@ mod plain_text_format_tests {
                 "strand_id":"fixture","track_name":"discussion","content":content.clone()
             })));
             assert!(!supported_plain_text_revision(&serde_json::json!({
-                "message_id":"fixture","content":content
+                "message_id":"fixture","expected_commit_id":"fixture","content":content
             })));
         }
         // Signed attachment refs are routing/reducer metadata in the original
@@ -204,11 +204,17 @@ fn supported_plain_text_revision(payload: &Value) -> bool {
     object.keys().all(|key| {
         matches!(
             key.as_str(),
-            "message_id" | "creation_context" | "content" | "track_name" | "reason"
+            "message_id"
+                | "expected_commit_id"
+                | "creation_context"
+                | "content"
+                | "track_name"
+                | "reason"
         )
-    }) && object
-        .get("track_name")
-        .is_none_or(|track| track == &Value::String("discussion".to_owned()))
+    }) && object.contains_key("expected_commit_id")
+        && object
+            .get("track_name")
+            .is_none_or(|track| track == &Value::String("discussion".to_owned()))
         && object.get("reason").is_none_or(Value::is_string)
         && plain_text_content(object.get("content"))
 }
@@ -830,17 +836,19 @@ async fn commit_message_revise_current_state_in_connection_inner(
     let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
     let encrypted = payload.get("encrypted_content").is_some()
         && payload.as_object().is_some_and(|object| {
-            object.keys().all(|key| {
-                matches!(
-                    key.as_str(),
-                    "message_id"
-                        | "creation_context"
-                        | "track_name"
-                        | "reason"
-                        | "encrypted_content"
-                        | "encrypted_metadata"
-                )
-            })
+            object.contains_key("expected_commit_id")
+                && object.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "message_id"
+                            | "expected_commit_id"
+                            | "creation_context"
+                            | "track_name"
+                            | "reason"
+                            | "encrypted_content"
+                            | "encrypted_metadata"
+                    )
+                })
         });
     if !encrypted && !supported_plain_text_revision(&payload) {
         return Err(conflict("Message carrier needs a dedicated authority cut"));
@@ -892,6 +900,11 @@ async fn commit_message_revise_current_state_in_connection_inner(
     }
     require_active_discussion_strand(conn, &event_realm_id, &target.strand_id, &event.scope_ref)
         .await?;
+    if target.current_commit_id != typed.expected_commit_id.as_str() {
+        return Err(PersistenceError::Conflict(
+            "cas_conflict: Message revision changed".to_owned(),
+        ));
+    }
     if encrypted {
         crate::mls_group_current_states::require_mls_send_gate_in_connection(conn, event).await?;
     } else {
@@ -939,7 +952,7 @@ mod discussion_tests {
                 "strand_id":"fixture", "track_name":name, "encrypted_content":{}
             })));
             assert!(!supported_plain_text_revision(&json!({
-                "message_id":"fixture", "track_name":name, "content":content
+                "message_id":"fixture", "expected_commit_id":"fixture", "track_name":name, "content":content
             })));
         }
     }

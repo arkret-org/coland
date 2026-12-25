@@ -262,7 +262,7 @@ fn bootstrap_unit_with_join_rule_for_station(
     let kinds = vec![
         (
             arkret_wire::EventKind::RealmProfile,
-            serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Fixture Realm"}),
+            serde_json::json!({"expected_commit_id":null,"profile":{"schema":"ak.schema.realm_profile.v1","title":"Fixture Realm"}}),
         ),
         (
             arkret_wire::EventKind::RealmSettingsUpdate,
@@ -574,7 +574,7 @@ pub fn request_for_event(
         actor_id: event.actor_id.to_string(),
         realm_id: event.realm_id().map(|id| id.to_string()),
         kind: event.kind.as_str().to_owned(),
-        schema_id: arkret_wire::SchemaId::EVENT_V1.to_owned(),
+        schema: arkret_wire::SchemaId::EVENT_V1.to_owned(),
         digest_suite: arkret_canonical::DigestSuite::Sha256,
         canonical_digest: event
             .event_digest_with_digest_suite(arkret_canonical::DigestSuite::Sha256)

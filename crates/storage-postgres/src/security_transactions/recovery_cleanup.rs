@@ -78,10 +78,12 @@ pub(super) async fn read(
         != doc.cleanup_digest
         || arkret_canonical::canonical_json_bytes(&cleanup).map_err(invalid)? != doc.canonical_bytes
         || reference.as_str()
-            != format!(
-                "ak:blob:sha256:{}",
-                arkret_canonical::sha256_hex(&doc.canonical_bytes)
-            )
+            != {
+                let mut token = [0_u8; 33];
+                token[0] = 1;
+                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&doc.canonical_bytes));
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            }
     {
         return Err(invalid("stored cleanup digest or canonical bytes differ"));
     }
@@ -101,7 +103,12 @@ pub(super) async fn publish(
         arkret_crypto::content_history::recovery_cleanup_digest(inv, &cleanup).map_err(invalid)?;
     let bytes = arkret_canonical::canonical_json_bytes(&cleanup).map_err(invalid)?;
     let sha = arkret_canonical::sha256_hex(&bytes);
-    let reference = BlobRef::new(format!("ak:blob:sha256:{sha}")).map_err(invalid)?;
+    let reference = {
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&bytes));
+        BlobRef::new(arkret_identifiers::encode_digest_token("ak:blob:", token)).map_err(invalid)?
+    };
     if let Some(existing) = read(conn, inv, &reference).await? {
         if existing != bytes {
             return Err(invalid("different retained cleanup"));

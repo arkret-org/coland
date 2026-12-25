@@ -78,7 +78,7 @@ impl MlsFixture {
         )]);
         let creator_bundle = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(
             &coland_storage_postgres::PgPersistenceStore::new(pool.clone()),
-            &fact.endpoint_bundle_id,
+            &fact.endpoint_bundle_ref,
         )
         .await
         .unwrap();
@@ -508,9 +508,13 @@ fn public_blobs(info: &[u8], tree: &[u8]) -> Vec<MlsPublicBlob> {
     [info, tree]
         .into_iter()
         .map(|bytes| {
-            let digest = arkret_canonical::sha256_digest(bytes);
+            let mut token = [0_u8; 33];
+            token[0] = 1;
+            token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
             MlsPublicBlob {
-                blob_ref: format!("ak:blob:{digest}").parse().unwrap(),
+                blob_ref: arkret_identifiers::encode_digest_token("ak:blob:", token)
+                    .parse()
+                    .unwrap(),
                 bytes: bytes.to_vec(),
             }
         })

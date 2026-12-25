@@ -60,7 +60,7 @@ async fn freeze(
         bundles.push(
             state
                 .endpoint_authority()
-                .endpoint_auth_bundle_by_id(&source.endpoint_bundle_id)
+                .endpoint_auth_bundle_by_id(&source.endpoint_bundle_ref)
                 .await?,
         );
         None
@@ -72,7 +72,7 @@ async fn freeze(
         bundles.push(
             state
                 .endpoint_authority()
-                .endpoint_auth_bundle_by_id(&origin.endpoint_bundle_id)
+                .endpoint_auth_bundle_by_id(&origin.endpoint_bundle_ref)
                 .await?,
         );
         resolutions = Some(
@@ -94,7 +94,7 @@ async fn freeze(
             .await?
             .ok_or_else(|| missing("missing founding unit producer authorization"))?;
         let auth = &source.event_authorization;
-        if source.endpoint_liveness_attestation.endpoint_bundle_id != origin.endpoint_bundle_id
+        if source.endpoint_liveness_attestation.endpoint_bundle_ref != origin.endpoint_bundle_ref
             || auth.authorization_ref != origin.key.authorization_ref
             || auth.revision != origin.key.revision_anchor
             || auth.governance_generation != origin.key.governance_generation
@@ -312,18 +312,18 @@ pub(in crate::state) async fn accept(
             .map_err(wire_refusal)?;
         let device = projected.as_ref();
         let id = device
-            .map(|d| &d.endpoint_liveness_attestation.endpoint_bundle_id)
+            .map(|d| &d.endpoint_liveness_attestation.endpoint_bundle_ref)
             .or_else(|| {
                 forward
                     .producer_agent_evidence
                     .as_ref()
-                    .map(|a| &a.endpoint_bundle_id)
+                    .map(|a| &a.endpoint_bundle_ref)
             })
             .ok_or_else(|| missing("unbound founding producer"))?;
         let entry = request
             .endpoint_auth_bundles
             .iter()
-            .find(|entry| &entry.endpoint_bundle_id == id)
+            .find(|entry| &entry.endpoint_bundle_ref == id)
             .ok_or_else(|| missing("missing founding endpoint certificate"))?;
         let (producer, _) = resolve_forwarded_producer(
             state,

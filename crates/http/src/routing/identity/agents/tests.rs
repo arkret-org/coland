@@ -543,7 +543,7 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
     }));
     let issuer_json = serde_json::to_value(&issuer_body).unwrap();
     assert_eq!(issuer_json["projection_kind"], "issuer");
-    assert!(issuer_json.get("signer_resolution_evidence_id").is_none());
+    assert!(issuer_json.get("signer_resolution_evidence_ref").is_none());
     assert!(
         issuer_json["current_signer_evidence"]
             .get("authenticated_signer_evidence")

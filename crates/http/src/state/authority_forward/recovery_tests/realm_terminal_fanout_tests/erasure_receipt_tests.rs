@@ -114,7 +114,7 @@ async fn snapshot(pool: &PgPool) -> serde_json::Value {
     }
     let mut rows = terminal_persistent_rows(pool).await;
     let mut conn = pool.get().await.unwrap();
-    let idempotency: Row = diesel::sql_query("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY actor_key,operation_id,idempotency_key),'[]'::jsonb) AS value FROM idempotency_keys r")
+    let idempotency: Row = diesel::sql_query("SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY actor_key,operation,idempotency_key),'[]'::jsonb) AS value FROM idempotency_keys r")
         .get_result(&mut *conn).await.unwrap();
     rows["idempotency_keys"] = idempotency.value;
     rows
@@ -410,6 +410,7 @@ async fn run(departure: Option<&str>) {
         &previous,
         EventKind::RealmTombstone,
         arkret_models_kernel::governance::realm_lifecycle::RealmTombstonePayload::new(
+            None,
             "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"
                 .parse()
                 .unwrap(),

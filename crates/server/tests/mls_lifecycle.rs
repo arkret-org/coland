@@ -372,7 +372,7 @@ fn bootstrap(
     for (kind, payload) in [
         (
             EventKind::RealmProfile,
-            json!({"schema":"ak.schema.realm_profile.v1","title":"MLS lifecycle"}),
+            json!({"expected_commit_id":null,"profile":{"schema":"ak.schema.realm_profile.v1","title":"MLS lifecycle"}}),
         ),
         (
             EventKind::RealmSettingsUpdate,
@@ -491,11 +491,11 @@ async fn commit_next(
 }
 
 fn blob_ref(bytes: &[u8]) -> arkret_wire::BlobRef {
-    arkret_wire::BlobRef::new(format!(
-        "ak:blob:{}",
-        arkret_canonical::sha256_digest(bytes)
-    ))
-    .expect("content-addressed Blob ref")
+    let mut token = [0_u8; 33];
+    token[0] = 1;
+    token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+    arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token("ak:blob:", token))
+        .expect("content-addressed Blob ref")
 }
 
 fn public_blob(bytes: &[u8]) -> coland_storage::MlsPublicBlob {

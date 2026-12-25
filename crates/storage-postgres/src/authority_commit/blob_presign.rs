@@ -236,7 +236,7 @@ async fn completed_erasure(
               e.envelope#>'{payload,scope,target_refs}' ? $3) \
          UNION ALL \
          SELECT response_body#>'{package}' AS value FROM idempotency_keys \
-         WHERE operation_id=$4 AND authenticated_actor=$1 \
+         WHERE operation=$4 AND authenticated_actor=$1 \
          AND idempotency_key LIKE 'erasure-receipt:lookup:%' \
          AND response_body#>>'{acceptance,status}' IN ('accepted','duplicate') \
          AND response_body#>>'{package,issuer_id}'=$2 \

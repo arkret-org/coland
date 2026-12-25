@@ -29,7 +29,7 @@ pub(crate) async fn commit_mimi_event(
     let producer = if let Some(evidence) = &request.producer_device_evidence {
         let digest = mimi_forward_body_digest(original_request)
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-        let id = &evidence.endpoint_liveness_attestation.endpoint_bundle_id;
+        let id = &evidence.endpoint_liveness_attestation.endpoint_bundle_ref;
         let entry = required_bundle(state, request, id).await?;
         let verified = super::authority_forward::verify_forwarded_producer(
             state,
@@ -60,7 +60,7 @@ pub(crate) async fn commit_mimi_event(
                 error,
             )
         })?;
-        let entry = required_bundle(state, request, &authority.endpoint_bundle_id).await?;
+        let entry = required_bundle(state, request, &authority.endpoint_bundle_ref).await?;
         let verified = verified
             .bind_endpoint_authority(entry, arkret_canonical::Timestamp::now())
             .map_err(|e| {
@@ -182,7 +182,7 @@ pub(crate) async fn commit_mimi_event(
 async fn required_bundle(
     state: &AppState,
     request: &MimiSubmitMessageRequestBody,
-    id: &arkret_wire::EndpointAuthBundleId,
+    id: &arkret_wire::EndpointBundleRef,
 ) -> ServiceResult<arkret_wire::EndpointAuthBundleEntry> {
     match request.endpoint_auth_bundles.as_slice() {
         [] => state
@@ -195,7 +195,7 @@ async fn required_bundle(
                     "MIMI user endpoint bundle is not cached",
                 )
             }),
-        [entry] if &entry.endpoint_bundle_id == id => Ok(entry.clone()),
+        [entry] if &entry.endpoint_bundle_ref == id => Ok(entry.clone()),
         _ => Err(ServiceError::SchemaViolation(
             "MIMI endpoint dictionary differs from signed reference".into(),
         )),

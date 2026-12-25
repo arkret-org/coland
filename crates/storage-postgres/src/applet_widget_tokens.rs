@@ -158,7 +158,7 @@ pub(crate) async fn issue(
     }
     // Only an accepted authoring unit can supply the original approval and
     // package declaration. A caller's installation JSON is never an issuer.
-    let row=sql_query("SELECT request_body AS record FROM applet_authoring_units WHERE operation_id='ak.self.applet.command.install' AND response_body->>'registration_event_id'=$1 ORDER BY accepted_at LIMIT 1")
+    let row=sql_query("SELECT request_body AS record FROM applet_authoring_units WHERE operation='ak.self.applet.command.install' AND response_body->>'registration_event_id'=$1 ORDER BY accepted_at LIMIT 1")
         .bind::<Text,_>(record.install.registration_event_ref.as_str()).get_result::<RecordRow>(&mut *conn)
         .await.optional().map_err(PersistenceError::database)?.ok_or_else(||denied("accepted widget approval is absent"))?;
     let request: AppletInstallRequestBody =

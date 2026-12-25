@@ -140,7 +140,7 @@ impl coland_storage::EndpointAuthorityStore for FaultInjectingStore {
     }
     async fn endpoint_auth_bundle_by_id(
         &self,
-        id: &arkret_wire::EndpointAuthBundleId,
+        id: &arkret_wire::EndpointBundleRef,
     ) -> coland_storage::PersistenceResult<arkret_wire::EndpointAuthBundleEntry> {
         self.inner.endpoint_auth_bundle_by_id(id).await
     }

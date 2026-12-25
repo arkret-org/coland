@@ -346,7 +346,7 @@ async fn contact_peer_endpoint(
     // current proofs required for a new authorization decision. A
     // responder can hold the accepted originals before current refresh.
     let bundle = record.current_state.round_basis.as_ref()?;
-    if record.contact_round_id.as_ref() != Some(&bundle.contact_round_id)
+    if record.contact_round_digest.as_ref() != Some(&bundle.contact_round_digest)
         || !bundle.request_receipts.iter().all(|receipt| {
             let holder = receipt.core.holder.contact_actor_id();
             let target = receipt.core.peer.contact_actor_id();
@@ -373,7 +373,7 @@ async fn contact_peer_endpoint(
     if response.request_receipt.core.peer.contact_actor_id() == *peer
         && response.issuer_id == account.station_id
         && record.response_event_ref.as_ref() == Some(&response.response_event_ref)
-        && response.contact_round_id == bundle.contact_round_id
+        && response.contact_round_digest == bundle.contact_round_digest
     {
         return ContactPeerEndpoint::from_verified_producer(
             account,
@@ -456,7 +456,7 @@ async fn contact_list_rows(
     records.sort_by(|left, right| {
         left.created_at
             .cmp(&right.created_at)
-            .then_with(|| left.contact_round_id.cmp(&right.contact_round_id))
+            .then_with(|| left.contact_round_digest.cmp(&right.contact_round_digest))
     });
     for record in records {
         let peer = if record.requester_id == *actor {
@@ -514,10 +514,10 @@ async fn contact_list_rows(
             None
         };
         let next_prepare_input = if row_state == ContactState::Accepted {
-            let contact_round_id = record
-                .contact_round_id
-                .as_ref()
-                .ok_or_else(|| AppError::internal("accepted Contact has no contact_round_id"))?;
+            let contact_round_digest =
+                record.contact_round_digest.as_ref().ok_or_else(|| {
+                    AppError::internal("accepted Contact has no contact_round_digest")
+                })?;
             // The holder's own direction: its committed head and that head's
             // confirmed revision (section 3 founding edge included).
             let (predecessor, current_version) =
@@ -527,7 +527,7 @@ async fn contact_list_rows(
                         AppError::internal("accepted Contact has no holder-local lineage head")
                     })?;
             Some(ContactNextPrepareInput {
-                contact_round_id: contact_round_id.clone(),
+                contact_round_digest: contact_round_digest.clone(),
                 revision: current_version.checked_add(1).ok_or_else(|| {
                     AppError::internal("accepted Contact lineage revision overflow")
                 })?,

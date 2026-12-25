@@ -270,7 +270,7 @@ pub struct AppletAuthoringUnitWrite {
     pub expected_identity: Option<Value>,
     pub expected_installation: Option<Value>,
     pub preview_subject_key: String,
-    pub operation_id: String,
+    pub operation: String,
     pub idempotency_key: String,
     pub operation_approvals: Option<crate::OperationApprovalCommit>,
 }

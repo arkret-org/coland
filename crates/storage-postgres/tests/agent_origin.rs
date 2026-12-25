@@ -567,7 +567,10 @@ async fn agent_origin_current_pause_rejects_prepared_gate_intent_without_retaini
         &f.genesis.event.require_realm_id().expect("Realm fixture"),
         &format!("{}#managed-controller", f.agent_did),
         EventKind::AgentPause,
-        serde_json::json!({"status_changed_at":arkret_canonical::format_timestamp_canonical(key.commit.committed_at)}),
+        serde_json::json!({
+            "expected_commit_id": f.genesis.commit.commit_id,
+            "status_changed_at": arkret_canonical::format_timestamp_canonical(key.commit.committed_at)
+        }),
         key.commit.committed_at,
     );
     let mut commit = station_successor(&key.commit, &paused, &f.station_did, 1);
@@ -780,7 +783,7 @@ fn complete_carrier(
         "account_authority_id":f.station, "account_subject":accepted_binding.account_subject,
         "principal_id":principal.account.principal_id, "did":principal.did,
         "did_version_id":registration.did_version_id, "control_key_digest":registration.control_key_digest,
-        "identity_creation_lease_id":accepted_binding.identity_creation_lease_id, "lease_fence":accepted_binding.lease_fence,
+        "identity_creation_lease_handle":accepted_binding.identity_creation_lease_handle, "lease_fence":accepted_binding.lease_fence,
         "operation_status":"accepted", "registration_anchor_digest":anchor_digest,
         "issued_at":arkret_canonical::format_timestamp_canonical(at)
     })).unwrap();
@@ -827,12 +830,14 @@ fn complete_carrier(
         serde_json::from_value(serde_json::to_value(jwk).unwrap()).unwrap(),
         state.authorization.accepted_commit_id.clone(),state.authorization.accepted_at).unwrap();
     AgentProducerEvidence {
-        // Resolving this non-cached fixture ID must fail at endpoint admission.
-        endpoint_bundle_id: arkret_wire::EndpointAuthBundleId::new(format!(
-            "ak:endpoint_bundle:sha256:{}",
-            "0".repeat(64)
-        ))
-        .unwrap(),
+        // Resolving this non-cached fixture ref must fail at endpoint admission.
+        endpoint_bundle_ref: {
+            let mut token = [0_u8; 33];
+            token[0] = 1;
+            arkret_identifiers::encode_digest_token("ak:endpoint_bundle:", token)
+                .parse()
+                .unwrap()
+        },
         authenticated_signer_evidence: signer,
         agent_authority_state_evidence: AgentAuthorityStateEvidence {
             schema: arkret_wire::NonEmptyString::new(

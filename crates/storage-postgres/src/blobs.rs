@@ -238,7 +238,8 @@ async fn charge_blob_upload(
     if blob.size_bytes < 0
         || blob.redacted
         || blob.legal_hold
-        || reference.as_str() != format!("ak:blob:sha256:{}", blob.sha256)
+        || !arkret_identifiers::decode_digest_token(reference.as_str(), "ak:blob:")
+            .is_some_and(|token| token[0] == 1 && hex::encode(&token[1..]) == blob.sha256)
     {
         return Err(PersistenceError::SchemaViolation(
             "Blob upload differs from verified content metadata".into(),
@@ -444,7 +445,8 @@ impl BlobStore for PgBlobStore {
         if blob.size_bytes < 0
             || blob.redacted
             || blob.legal_hold
-            || outcome.blob_ref.as_str() != format!("ak:blob:sha256:{}", blob.sha256)
+            || !arkret_identifiers::decode_digest_token(outcome.blob_ref.as_str(), "ak:blob:")
+                .is_some_and(|token| token[0] == 1 && hex::encode(&token[1..]) == blob.sha256)
             || blob.uploaded_by != resumable_quota_owner(creator)
             || outcome.size_bytes != blob.size_bytes as u64
             || outcome.media_type.as_deref() != Some(blob.media_type.as_str())
@@ -978,12 +980,19 @@ mod tests {
     use super::*;
     use crate::test_database::TestDatabase;
 
+    fn blob_ref_for_bytes(bytes: &[u8]) -> String {
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+        arkret_identifiers::encode_digest_token("ak:blob:", token)
+    }
+
     fn upload_fixture(
         bytes: &[u8],
         owner: &str,
     ) -> (arkret_wire::BlobRef, BlobRecord, BlobUploadResponseBody) {
         let digest = arkret_canonical::sha256_digest(bytes);
-        let reference = arkret_wire::BlobRef::new(format!("ak:blob:{digest}")).unwrap();
+        let reference = arkret_wire::BlobRef::new(blob_ref_for_bytes(bytes)).unwrap();
         let blob = BlobRecord {
             sha256: digest.trim_start_matches("sha256:").into(),
             size_bytes: bytes.len() as i64,
@@ -1310,7 +1319,7 @@ mod tests {
             pool: database.pool(),
         };
         let digest = arkret_canonical::sha256_digest(b"public cache fixture");
-        let blob_ref = format!("ak:blob:{digest}");
+        let blob_ref = blob_ref_for_bytes(b"public cache fixture");
         let original = BlobRecord {
             sha256: digest.trim_start_matches("sha256:").into(),
             size_bytes: 20,
@@ -1340,10 +1349,7 @@ mod tests {
         assert_eq!(retained.storage_key, original.storage_key);
         assert_eq!(retained.uploaded_by, original.uploaded_by);
         assert_eq!(retained.visibility, original.visibility);
-        let new_ref = format!(
-            "ak:blob:{}",
-            arkret_canonical::sha256_digest(b"new public cache fixture")
-        );
+        let new_ref = blob_ref_for_bytes(b"new public cache fixture");
         let (first, second) = tokio::join!(
             store.put_if_absent(&new_ref, &cached),
             store.put_if_absent(&new_ref, &cached)

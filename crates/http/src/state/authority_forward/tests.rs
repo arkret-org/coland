@@ -63,7 +63,13 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
         ScopeRef::Realm { realm_id },
         holder.account.principal_id.clone(),
         origin,
-        serde_json::json!({"name": format!("relay {seed}")}),
+        serde_json::json!({
+            "expected_commit_id": null,
+            "profile": {
+                "schema": "ak.schema.realm_profile.v1",
+                "title": format!("relay {seed}"),
+            }
+        }),
         at,
     )
     .unwrap();
@@ -101,7 +107,7 @@ pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
     let evidence = arkret_models_identity::ForwardAccountDeviceSignerEvidence {
         endpoint_liveness_attestation:
             arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
-                endpoint.endpoint_bundle_id.clone(),
+                endpoint.endpoint_bundle_ref.clone(),
                 source_event.clone(),
                 at,
                 expires_at,
@@ -307,7 +313,10 @@ fn relayed_outcome_must_cover_the_forwarded_event() {
 }
 
 fn blob_ref(bytes: &[u8]) -> String {
-    format!("ak:blob:{}", arkret_canonical::sha256_digest(bytes))
+    let mut token = [0_u8; 33];
+    token[0] = 1;
+    token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+    arkret_identifiers::encode_digest_token("ak:blob:", token)
 }
 
 #[test]

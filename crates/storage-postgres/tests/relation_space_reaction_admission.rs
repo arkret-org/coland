@@ -69,7 +69,7 @@ async fn realm_write_footprint(pool: &PgPool, realm: &arkret_wire::RealmId) -> V
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query(
         "SELECT jsonb_build_object(
-            'schemas', (SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY schema_id), '[]')
+            'schemas', (SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY schema), '[]')
                         FROM schema_definition_current_states s WHERE realm_id=$1),
             'events', (SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY to_jsonb(e)::text), '[]')
                        FROM canonical_events e WHERE realm_id=$1),
@@ -480,14 +480,22 @@ async fn space_restore_cases(basis: &SpaceLifecycleBasis) -> coland_storage::Eve
     let created = &basis.created;
     let transition = |previous: &coland_storage::AuthorityCommitTransaction,
                       kind: arkret_wire::EventKind,
+                      expected_commit_id: &arkret_wire::StreamCommitId,
                       actor: &arkret_wire::DidCoreId| {
-        next_request(previous, kind, actor, json!({"space_id": root_id}), at)
+        next_request(
+            previous,
+            kind,
+            actor,
+            json!({"space_id": root_id, "expected_commit_id": expected_commit_id}),
+            at,
+        )
     };
     let denied = Box::pin(ordinary_realm::source_request(
         &pool,
         transition(
             &root.authority_commit,
             arkret_wire::EventKind::SpaceArchive,
+            &root.authority_commit.commit.commit_id,
             &intruder(),
         ),
     ))
@@ -500,6 +508,7 @@ async fn space_restore_cases(basis: &SpaceLifecycleBasis) -> coland_storage::Eve
         transition(
             &root.authority_commit,
             arkret_wire::EventKind::SpaceRestore,
+            &root.authority_commit.commit.commit_id,
             &founder(),
         ),
     ))
@@ -511,11 +520,29 @@ async fn space_restore_cases(basis: &SpaceLifecycleBasis) -> coland_storage::Eve
         .to_string();
     assert!(error.contains("space_not_archived"), "{error}");
 
+    let stale_archive = Box::pin(ordinary_realm::source_request(
+        &pool,
+        transition(
+            &root.authority_commit,
+            arkret_wire::EventKind::SpaceArchive,
+            &arkret_wire::StreamCommitId::from_digest([99; 32]),
+            &founder(),
+        ),
+    ))
+    .await;
+    let error = uow
+        .commit_event(stale_archive)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("cas_conflict"), "{error}");
+
     let archive = Box::pin(ordinary_realm::source_request(
         &pool,
         transition(
             &root.authority_commit,
             arkret_wire::EventKind::SpaceArchive,
+            &root.authority_commit.commit.commit_id,
             &founder(),
         ),
     ))
@@ -544,7 +571,11 @@ async fn space_restore_cases(basis: &SpaceLifecycleBasis) -> coland_storage::Eve
             &archive.authority_commit,
             arkret_wire::EventKind::SpaceArchive,
             &founder(),
-            json!({"space_id": root_id, "reason": "second archive"}),
+            json!({
+                "space_id": root_id,
+                "expected_commit_id": archive.authority_commit.commit.commit_id,
+                "reason": "second archive"
+            }),
             at,
         ),
     ))
@@ -567,11 +598,30 @@ async fn space_restore_cases(basis: &SpaceLifecycleBasis) -> coland_storage::Eve
     .await;
     assert!(uow.commit_event(child_of_archived).await.is_err());
 
+    let stale_restore = Box::pin(ordinary_realm::source_request(
+        &pool,
+        transition(
+            &archive.authority_commit,
+            arkret_wire::EventKind::SpaceRestore,
+            &root.authority_commit.commit.commit_id,
+            &founder(),
+        ),
+    ))
+    .await;
+    let error = uow
+        .commit_event(stale_restore)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("cas_conflict"), "{error}");
+    assert_eq!(count(&pool, "stream_commits", &realm_id).await, before);
+
     let restore = Box::pin(ordinary_realm::source_request(
         &pool,
         transition(
             &archive.authority_commit,
             arkret_wire::EventKind::SpaceRestore,
+            &archive.authority_commit.commit.commit_id,
             &founder(),
         ),
     ))
@@ -609,19 +659,41 @@ async fn space_terminal_cases(
     let root_id = basis.root_id.clone();
     let space_query = "SELECT value FROM space_current_states WHERE space_id=$1";
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
+    let space_revision = |space: &arkret_wire::SpaceId| {
+        let pool = pool.clone();
+        let space = space.clone();
+        async move {
+            #[derive(diesel::QueryableByName)]
+            struct Row {
+                #[diesel(sql_type = Text)]
+                current_commit_id: String,
+            }
+            let mut conn = pool.get().await.unwrap();
+            diesel::sql_query(
+                "SELECT current_commit_id FROM space_current_states WHERE space_id=$1",
+            )
+            .bind::<Text, _>(space.as_str())
+            .get_result::<Row>(&mut conn)
+            .await
+            .unwrap()
+            .current_commit_id
+        }
+    };
     let terminal = |previous: &coland_storage::AuthorityCommitTransaction,
-                    space: &arkret_wire::SpaceId| {
+                    space: &arkret_wire::SpaceId,
+                    expected_commit_id: &str| {
         next_request(
             previous,
             arkret_wire::EventKind::SpaceTombstone,
             &founder(),
-            json!({"space_id":space}),
+            json!({"space_id":space,"expected_commit_id":expected_commit_id}),
             at,
         )
     };
+    let root_commit_id = space_revision(&root_id).await;
     let blocked = Box::pin(ordinary_realm::source_request(
         &pool,
-        terminal(&child.authority_commit, &root_id),
+        terminal(&child.authority_commit, &root_id, &root_commit_id),
     ))
     .await;
     let baseline = count(&pool, "stream_commits", &realm_id).await;
@@ -631,15 +703,16 @@ async fn space_terminal_cases(
     assert_eq!(count(&pool, "stream_commits", &realm_id).await, baseline);
     assert_eq!(value(&pool, space_query, root_id.as_str()).await, retained);
     let child_id = arkret_wire::SpaceId::from_event_id(&child.authority_commit.event.event_id);
+    let child_commit_id = space_revision(&child_id).await;
     let child_terminal = Box::pin(ordinary_realm::source_request(
         &pool,
-        terminal(&child.authority_commit, &child_id),
+        terminal(&child.authority_commit, &child_id, &child_commit_id),
     ))
     .await;
     uow.commit_event(child_terminal.clone()).await.unwrap();
     let root_terminal = Box::pin(ordinary_realm::source_request(
         &pool,
-        terminal(&child_terminal.authority_commit, &root_id),
+        terminal(&child_terminal.authority_commit, &root_id, &root_commit_id),
     ))
     .await;
     assert!(
@@ -666,7 +739,10 @@ async fn space_terminal_cases(
             &root_terminal.authority_commit,
             arkret_wire::EventKind::SpaceRestore,
             &founder(),
-            json!({"space_id": root_id}),
+            json!({
+                "space_id": root_id,
+                "expected_commit_id": root_terminal.authority_commit.commit.commit_id
+            }),
             at + jiff::SignedDuration::from_secs(1),
         ),
     ))
@@ -994,7 +1070,7 @@ async fn space_update_preserves_scope_and_leaves_the_accepted_cut_intact_on_reje
     for (actor, payload, reason) in [
         (
             intruder(),
-            json!({"space_id":id,"patch":{"title":{"$op":"set","value":"Unauthorized"}}}),
+            json!({"space_id":id,"expected_commit_id":update.authority_commit.commit.commit_id,"patch":{"title":{"$op":"set","value":"Unauthorized"}}}),
             "capability_denied",
         ),
         (
@@ -1093,7 +1169,7 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
         coland_storage::PersistenceError::SchemaViolation(_)
     ));
     assert_eq!(realm_write_footprint(&pool, &realm).await, before);
-    let query = "SELECT value FROM schema_definition_current_states WHERE schema_id=$1";
+    let query = "SELECT value FROM schema_definition_current_states WHERE schema=$1";
     assert_eq!(
         value(&pool, query, "ak.schema.local_test.v1").await,
         document
@@ -1119,8 +1195,8 @@ async fn schema_subjects_are_immutable_and_policy_revisions_are_contiguous() {
         .unwrap()
         .unwrap();
     assert!(snapshot.current_state_entries.iter().any(|entry| matches!(entry,
-        arkret_wire::CurrentState::Value { selector: arkret_wire::CurrentSelector::SchemaDefinition { schema_id },value,.. }
-            if schema_id=="ak.schema.local_test.v1" && value==&document)));
+        arkret_wire::CurrentState::Value { selector: arkret_wire::CurrentSelector::SchemaDefinition { schema },value,.. }
+            if schema=="ak.schema.local_test.v1" && value==&document)));
     let policy = Box::pin(ordinary_realm::source_request(&pool, next_request(
         &define.authority_commit,
         arkret_wire::EventKind::RealmSettingsUpdate,

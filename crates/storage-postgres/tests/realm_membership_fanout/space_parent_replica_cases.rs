@@ -533,7 +533,7 @@ async fn snapshot_forwarded_request(
     request.self_producer_guard = None;
     arkret_wire::validate_endpoint_auth_dictionary(
         &forward.endpoint_auth_bundles,
-        [&fact.endpoint_bundle_id],
+        [&fact.endpoint_bundle_ref],
     )
     .unwrap();
     let mut retained = coland_storage::ForwardedProducerDeviceEvidence::new(

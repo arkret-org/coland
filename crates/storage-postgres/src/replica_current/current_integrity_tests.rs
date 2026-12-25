@@ -12,7 +12,7 @@ async fn footprint(conn: &mut AsyncPgConnection, realm: &arkret_wire::RealmId) -
     }
     diesel::sql_query(
         "SELECT jsonb_build_object( \
-         'definitions',(SELECT jsonb_agg(to_jsonb(s) ORDER BY schema_id) FROM schema_definition_current_states s WHERE realm_id=$1), \
+         'definitions',(SELECT jsonb_agg(to_jsonb(s) ORDER BY schema) FROM schema_definition_current_states s WHERE realm_id=$1), \
          'evidence',(SELECT jsonb_agg(to_jsonb(r) ORDER BY selector::text) FROM replica_authorization_rows r WHERE realm_id=$1), \
          'current',(SELECT jsonb_agg(to_jsonb(r) ORDER BY state_family) FROM realm_bootstrap_current_states r WHERE realm_id=$1), \
          'heads',(SELECT jsonb_agg(to_jsonb(r) ORDER BY source_stream_ref::text) FROM replica_authorization_cuts r WHERE realm_id=$1)) AS value",
@@ -59,7 +59,7 @@ async fn schema_definition_replica_rejects_invalid_or_rewritten_documents() {
         };
         let row = CurrentState::Value {
             selector: CurrentSelector::SchemaDefinition {
-                schema_id: "ak.schema.local_test.v1".into(),
+                schema: "ak.schema.local_test.v1".into(),
             },
             revision: CurrentRevision {
                 commit_id: head.commit_id.clone(),

@@ -110,7 +110,7 @@ fn request_result(
         .unwrap();
     ContactCompletionResult::Accepted {
         outcome: Box::new(ContactCompletionEvidence::Request {
-            operation_id: intent.plan.operation_id.clone(),
+            operation: intent.plan.operation.clone(),
             request_acceptance_receipt: receipt,
         }),
     }
@@ -193,7 +193,7 @@ fn fixture(remote: bool) -> Fixture {
     .unwrap();
     let mut intent = ContactCompletionDraft {
         event: event.clone(),
-        operation_id: arkret_wire::ServiceOperationId::SelfContactCommandRequestV1,
+        operation: arkret_wire::ServiceOperationId::SelfContactCommandRequestV1,
         holder: holder.clone(),
         action: ContactCompletionAction::Request {
             version: 1,
@@ -266,7 +266,7 @@ fn pending_row(intent: &ContactCompletionIntent) -> coland_storage::ContactRecor
     coland_storage::ContactRecord {
         requester_id: intent.plan.event.actor_id.clone(),
         target_id: peer.contact_actor_id(),
-        contact_round_id: None,
+        contact_round_digest: None,
         granted_to_target_scopes: vec!["direct_message".to_owned()],
         granted_to_requester_scopes: Vec::new(),
         status: "pending".to_owned(),
@@ -422,7 +422,7 @@ async fn assert_terminal_once(pool: &PgPool, first: &Fixture) {
         count(
             pool,
             "SELECT count(*) AS count FROM idempotency_keys \
-             WHERE operation_id='org.arkret.coland.contact.commit.v1'"
+             WHERE operation='org.arkret.coland.contact.commit.v1'"
         )
         .await,
         1
@@ -535,9 +535,9 @@ async fn different_completion_after_terminal_still_conflicts() {
         // A result that is not a valid terminal for this plan.
         let mut invalid_result = fixture.clone();
         if let ContactCompletionResult::Accepted { outcome } = &mut invalid_result.result
-            && let ContactCompletionEvidence::Request { operation_id, .. } = outcome.as_mut()
+            && let ContactCompletionEvidence::Request { operation, .. } = outcome.as_mut()
         {
-            *operation_id = arkret_wire::ServiceOperationId::SelfContactCommandRejectV1;
+            *operation = arkret_wire::ServiceOperationId::SelfContactCommandRejectV1;
         }
         // A different staged plan for the same Event, alone and with its own signing.
         let mut replanned = fixture.clone();

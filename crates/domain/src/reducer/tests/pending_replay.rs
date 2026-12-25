@@ -48,7 +48,10 @@ fn space_lifecycle_pending_replays_after_create() {
     let archive = make_operation(
         arkret_wire::EventKind::SpaceArchive,
         REALM,
-        serde_json::json!({ "space_id": SPACE }),
+        serde_json::json!({
+            "space_id": SPACE,
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32])
+        }),
     );
 
     let effect = state.apply(&archive, &hlc);
@@ -76,6 +79,7 @@ fn strand_update_pending_replays_after_create() {
         REALM,
         serde_json::json!({
             "strand_id": STRAND,
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
             "patch": { "metadata.title": "Backfilled title" }
         }),
     );
@@ -173,6 +177,7 @@ fn message_revision_pending_replays_after_original_event() {
         arkret_wire::EventKind::MessageRevise,
         REALM,
         serde_json::json!({
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
             "creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},"message_id": MESSAGE,
             "content": { "kind": "ak.content.text", "body": "revised" }
         }),

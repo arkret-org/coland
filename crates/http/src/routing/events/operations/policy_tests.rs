@@ -860,7 +860,7 @@ async fn reply_agent_projected_deactivation_blocks_writes_even_with_active_recor
 
 /// One issuer-signed accountability grant: `issuer`'s founding device signs
 /// the Event, and `proof_seed` signs the inner compact detached JWS over the
-/// registered `ak.accountability-grant-v1` binding transcript.
+/// registered `ak.accountability_grant.payload.v1` binding transcript.
 #[allow(clippy::too_many_arguments)]
 fn signed_accountability_grant(
     issuer: &coland_test_support::pcr_genesis::PcrGenesisFixture,
@@ -1090,6 +1090,7 @@ async fn profile_accountable_principal_committed_revoke_wins() {
         json!({
             "sender": AGENT_CORE_ID,
             "actor_profile_id": "ak:actor_profile:AQsHmGu_9sPOyJ4aG8VlWQBp8wGGhdC-BjfAaXqrIbk-",
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([0x11; 32]),
             "patch": {"accountable_principal_ids": [issuer_id]}
         }),
     );
@@ -1291,7 +1292,7 @@ fn agent_action_approve_payload(
     approved_event_id: &arkret_wire::EventId,
 ) -> serde_json::Value {
     json!({
-        "approval_id": "approval-01904100-0000-7000-8000-0000000007aa",
+        "approval_handle": "approval-01904100-0000-7000-8000-0000000007aa",
         "request_id": request_id,
         "agent_id": agent_id,
         "proposed_action": arkret_wire::EventKind::MessageCreate.as_str(),

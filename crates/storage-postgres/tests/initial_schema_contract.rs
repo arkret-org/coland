@@ -22,7 +22,7 @@ fn push_registration_outcomes_are_keyed_by_source_and_registration() {
         .split_once(");")
         .unwrap()
         .0;
-    assert!(table.contains("PRIMARY KEY (source_station_id, registration_id)"));
+    assert!(table.contains("PRIMARY KEY (source_station_id, push_registration_handle)"));
     assert!(table.contains("push_target_id text NOT NULL"));
     assert!(table.contains("client_input_digest text NOT NULL"));
     assert!(INITIAL_DOWN.contains("DROP TABLE IF EXISTS push_registration_outcomes;"));
@@ -178,7 +178,7 @@ fn canonical_event_surfaces_use_the_committed_terminal_state() {
         "OLD.realm_pk",
         "OLD.scope_ref",
         "OLD.kind",
-        "OLD.schema_id",
+        "OLD.schema",
         "OLD.canonical_bytes",
         "OLD.envelope",
         "OLD.received_at",

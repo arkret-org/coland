@@ -71,15 +71,21 @@ async fn profile_replacement_unset_replay_and_denial_share_the_pg_cut() {
     let realm = discussion.realm_id();
     let mut head = discussion.head.authority_commit;
     let founder = head.event.actor_id.signing_principal_id().unwrap().clone();
-    for payload in [
+    let initial_commit = current(&pool, &realm).await.current_commit_id;
+    let mut expected_commit_id = initial_commit.clone();
+    for profile in [
         json!({"schema":"ak.schema.realm_profile.v1","title":"Updated","summary":"Summary"}),
         json!({"schema":"ak.schema.realm_profile.v1","title":"Cleared"}),
     ] {
+        let payload = json!({
+            "expected_commit_id": expected_commit_id,
+            "profile": profile,
+        });
         let request = next_request(
             &head,
             arkret_wire::EventKind::RealmProfile,
             &founder,
-            payload.clone(),
+            payload,
             head.commit.committed_at,
         );
         let request = Box::pin(ordinary_realm::source_request(&pool, request)).await;
@@ -90,7 +96,7 @@ async fn profile_replacement_unset_replay_and_denial_share_the_pg_cut() {
                 .event_inserted
         );
         let row = current(&pool, &realm).await;
-        assert_eq!(row.value, payload);
+        assert_eq!(row.value, profile);
         assert_eq!(
             row.current_commit_id,
             request.authority_commit.commit.commit_id.as_str()
@@ -108,10 +114,28 @@ async fn profile_replacement_unset_replay_and_denial_share_the_pg_cut() {
         );
         assert_eq!(current(&pool, &realm).await, row);
         assert_eq!(commits(&pool, &realm).await, count);
+        expected_commit_id = row.current_commit_id;
         head = request.authority_commit;
     }
     let before = current(&pool, &realm).await;
     let count = commits(&pool, &realm).await;
+    let stale = next_request(
+        &head,
+        arkret_wire::EventKind::RealmProfile,
+        &founder,
+        json!({
+            "expected_commit_id": initial_commit,
+            "profile": {"schema":"ak.schema.realm_profile.v1","title":"Stale"}
+        }),
+        head.commit.committed_at,
+    );
+    let stale = Box::pin(ordinary_realm::source_request(&pool, stale)).await;
+    assert_eq!(
+        uow.commit_event(stale).await.unwrap_err().conflict_code(),
+        Some(coland_storage::ConflictCode::CasConflict)
+    );
+    assert_eq!(current(&pool, &realm).await, before);
+    assert_eq!(commits(&pool, &realm).await, count);
     let outsider = Box::pin(ordinary_realm::human_profile::admit(
         &pool,
         &ordinary_realm::station(),
@@ -122,7 +146,10 @@ async fn profile_replacement_unset_replay_and_denial_share_the_pg_cut() {
         &head,
         arkret_wire::EventKind::RealmProfile,
         &outsider.principal_id,
-        json!({"schema":"ak.schema.realm_profile.v1","title":"Denied"}),
+        json!({
+            "expected_commit_id": before.current_commit_id,
+            "profile": {"schema":"ak.schema.realm_profile.v1","title":"Denied"}
+        }),
         head.commit.committed_at,
     );
     let denied = Box::pin(ordinary_realm::source_request(&pool, denied)).await;

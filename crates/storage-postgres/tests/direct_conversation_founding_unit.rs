@@ -102,7 +102,7 @@ struct Pair {
     peer_method: DidUrl,
     peer_signing_seed: [u8; 32],
     peer_guard: Option<coland_storage::DeviceRevocationGateSelector>,
-    contact_round_id: Hash,
+    contact_round_digest: Hash,
 }
 
 impl Pair {
@@ -228,7 +228,7 @@ fn normal_round(
             peer: responder_peer.clone(),
             revision: 1,
             predecessor_event_ref: None,
-            initial_contact_round_id: None,
+            initial_contact_round_digest: None,
             request_event_ref: request_event_ref.clone(),
             producer_signer: producer_signer(requester),
             accepted_at: at,
@@ -247,7 +247,7 @@ fn normal_round(
         request_event_ref: request_event_ref.clone(),
         request_acceptance_receipt_digest: request_receipt.computed_receipt_digest().unwrap(),
     };
-    let contact_round_id = contact_round.compute_id().unwrap();
+    let contact_round_digest = contact_round.compute_id().unwrap();
     let original = |account: &AccountId,
                     peer: &ContactPeer,
                     kind: EventKind,
@@ -294,14 +294,14 @@ fn normal_round(
         &requester_peer,
         EventKind::ContactAccepted,
         response_event_ref,
-        serde_json::json!({"contact_round_id":contact_round_id,"request_event_id":request_event_ref,"request_acceptance_receipt_digest":request_receipt.computed_receipt_digest().unwrap()}),
+        serde_json::json!({"contact_round_digest":contact_round_digest,"request_event_id":request_event_ref,"request_acceptance_receipt_digest":request_receipt.computed_receipt_digest().unwrap()}),
     );
     let normal = NormalResponseAcceptanceReceipt::sign_with(
         domain.clone(),
         None,
         1,
         None,
-        contact_round_id.clone(),
+        contact_round_digest.clone(),
         request_receipt.clone(),
         response_event_ref.clone(),
         producer_signer(responder),
@@ -321,7 +321,7 @@ fn normal_round(
         },
     ];
     let basis = ContactRoundBasis {
-        contact_round_id: contact_round_id.clone(),
+        contact_round_digest: contact_round_digest.clone(),
         contact_round: contact_round.clone(),
         request_receipts: vec![request_receipt.clone()],
         normal_response_receipt: normal.clone(),
@@ -333,8 +333,8 @@ fn normal_round(
                 account_id: account.clone(),
             },
             peer,
-            Some(contact_round_id.clone()),
-            Some(contact_round_id.clone()),
+            Some(contact_round_digest.clone()),
+            Some(contact_round_digest.clone()),
             account.station_id.clone(),
             head.clone(),
             1,
@@ -350,7 +350,7 @@ fn normal_round(
         .unwrap()
     };
     let evidence = ContactRoundEvidenceBundle {
-        contact_round_id: contact_round_id.clone(),
+        contact_round_digest: contact_round_digest.clone(),
         contact_round,
         request_receipts: vec![request_receipt],
         normal_response_receipt: normal,
@@ -392,7 +392,7 @@ async fn accept_contact(
         &response_event_ref,
         at,
     );
-    let contact_round_id = evidence.contact_round_id.clone();
+    let contact_round_digest = evidence.contact_round_digest.clone();
     let mut current =
         arkret_models_collaboration::contact_operations::ContactPrivateState::default();
     for op in &evidence.current_operations {
@@ -412,7 +412,7 @@ async fn accept_contact(
         .put(&coland_storage::ContactRecord {
             requester_id: ActorId::account(requester.clone()),
             target_id: ActorId::account(responder.clone()),
-            contact_round_id: Some(contact_round_id.clone()),
+            contact_round_digest: Some(contact_round_digest.clone()),
             granted_to_target_scopes: vec!["direct_message".to_owned()],
             granted_to_requester_scopes: vec!["direct_message".to_owned()],
             status: status.to_owned(),
@@ -447,7 +447,7 @@ async fn accept_contact(
         })
         .await
         .unwrap();
-    contact_round_id
+    contact_round_digest
 }
 
 async fn pair(pool: &PgPool) -> Pair {
@@ -512,7 +512,7 @@ async fn pair_with_station(pool: &PgPool, station_did: arkret_wire::Did) -> Pair
         peer_pcr.history.device_verification_method.clone(),
         peer_pcr.history.founding_device_signing_seed,
     );
-    let contact_round_id = accept_contact(pool, &peer, &founder, "accepted").await;
+    let contact_round_digest = accept_contact(pool, &peer, &founder, "accepted").await;
     Pair {
         pool: pool.clone(),
         station_did: pcr.history.station_did.clone(),
@@ -526,7 +526,7 @@ async fn pair_with_station(pool: &PgPool, station_did: arkret_wire::Did) -> Pair
         peer_method: peer_pcr.history.device_verification_method.clone(),
         peer_signing_seed: peer_pcr.history.founding_device_signing_seed,
         peer_guard: Some(peer_selector),
-        contact_round_id,
+        contact_round_digest,
     }
 }
 
@@ -593,7 +593,7 @@ impl UnitShape {
             join_rule: "closed",
             discoverability: "invite_only",
             authority_ref: arkret_wire::SemanticRef::new(
-                pair.contact_round_id.to_string(),
+                pair.contact_round_digest.to_string(),
                 "direct_conversation_contact_round",
             ),
         }
@@ -1551,7 +1551,7 @@ async fn cross_station_founding_commits_one_exact_peer_delivery_atomically() {
     ))
     .unwrap();
     pair.peer = AccountId::new(pair.peer.principal_id.clone(), remote_station.clone());
-    pair.contact_round_id = accept_contact(&pool, &pair.peer, &pair.founder, "accepted").await;
+    pair.contact_round_digest = accept_contact(&pool, &pair.peer, &pair.founder, "accepted").await;
     let at = now();
     let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
     let commits = match pair
@@ -1607,7 +1607,7 @@ async fn peer_founding_missing_contact_dependency_writes_nothing() {
     ))
     .unwrap();
     pair.peer = AccountId::new(pair.peer.principal_id.clone(), peer_station.clone());
-    pair.contact_round_id =
+    pair.contact_round_digest =
         accept_contact(&source_pool, &pair.peer, &pair.founder, "accepted").await;
     let at = now();
     let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
@@ -2549,7 +2549,7 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         peer_method: DidUrl::new(format!("{agent_did}#runtime-1")).unwrap(),
         peer_signing_seed: [0x61; 32],
         peer_guard: None,
-        contact_round_id: fixture_hash('a'),
+        contact_round_digest: fixture_hash('a'),
     };
     let shape = UnitShape {
         author: ActorId::account(controller.clone()),
@@ -3228,6 +3228,7 @@ async fn profile_admission_table_refuses_in_registered_precedence_with_zero_writ
     for (kind, payload) in [(
         EventKind::RealmTombstone,
         serde_json::json!({
+            "expected_lifecycle_commit_id": null,
             "successor_realm_id": "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW",
             "reason":"terminal"
         }),
@@ -3727,7 +3728,7 @@ async fn assert_direct_replica_governance_fixed(
                     .producer_signer_fact
                     .as_ref()
                     .unwrap()
-                    .user_bundle_id()
+                    .user_bundle_ref()
                     .unwrap(),
             )
             .await
@@ -3747,7 +3748,7 @@ async fn assert_direct_replica_governance_fixed(
     };
     let receipt = coland_storage::IdempotencyRecord {
         authenticated_actor: ActorId::service(pair.station.clone()),
-        operation_id: arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1.into(),
+        operation: arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1.into(),
         idempotency_key: format!("direct-change-refused:{}", transaction.event.event_id),
         request_hash: fixture_hash('d').to_string(),
         response_status: 200,
@@ -5259,6 +5260,7 @@ async fn exercise_flat_topics(
         })
         .await;
         let second = arkret_wire::SpaceId::from_event_id(&create.authority_commit.event.event_id);
+        let second_commit_id = create.authority_commit.commit.commit_id.clone();
         commit_participant_request(pool, create.clone())
             .await
             .unwrap();
@@ -5292,10 +5294,10 @@ async fn exercise_flat_topics(
             .await
             .unwrap();
         head = create.authority_commit;
-        (head, first, second, chat_id, space)
+        (head, first, second, second_commit_id, chat_id, space)
     })
     .await;
-    let mut head = boxed_source(|| async {
+    let (mut head, second_commit_id) = boxed_source(|| async {
     let initial = current(pool, &chat_id).await;
     assert!(initial.get("topic").is_none());
     let stale = head.commit.commit_id.clone();
@@ -5362,11 +5364,14 @@ async fn exercise_flat_topics(
         ),
         (
             EventKind::StrandArchive,
-            serde_json::json!({"target_ref":main}),
+            serde_json::json!({
+                "strand_id": main,
+                "expected_commit_id": pair.founding_commits[1].commit_id
+            }),
         ),
         (
             EventKind::SpaceTombstone,
-            serde_json::json!({"space_id":second}),
+            serde_json::json!({"space_id":second,"expected_commit_id":second_commit_id}),
         ),
     ];
     for (kind, payload) in invalid {
@@ -5387,16 +5392,20 @@ async fn exercise_flat_topics(
         assert_eq!(dc_footprint(pool, &realm).await, before);
         assert_eq!(structure(pool, &realm).await, state);
     }
-    head
+    (head, second_commit_id)
     }).await;
     boxed_source(|| async {
+        let chat_commit_id = head.commit.commit_id.clone();
         let archive = boxed_source(|| {
             sourced_cited(
                 pair,
                 &head,
                 EventKind::StrandArchive,
                 peer.clone(),
-                serde_json::json!({"target_ref":chat_id}),
+                serde_json::json!({
+                    "strand_id": chat_id,
+                    "expected_commit_id": chat_commit_id
+                }),
                 Cites::Participant(binding),
             )
         })
@@ -5411,7 +5420,7 @@ async fn exercise_flat_topics(
                 &head,
                 EventKind::SpaceTombstone,
                 founder.clone(),
-                serde_json::json!({"space_id":second}),
+                serde_json::json!({"space_id":second,"expected_commit_id":second_commit_id}),
                 Cites::Participant(binding),
             )
         })
@@ -5420,13 +5429,17 @@ async fn exercise_flat_topics(
             refusal_code(commit_participant_request(pool, delete).await),
             ConflictCode::SpaceHasLiveDependents
         );
+        let archived_chat_commit_id = head.commit.commit_id.clone();
         let restore = boxed_source(|| {
             sourced_cited(
                 pair,
                 &head,
                 EventKind::StrandRestore,
                 founder.clone(),
-                serde_json::json!({"target_ref":chat_id}),
+                serde_json::json!({
+                    "strand_id": chat_id,
+                    "expected_commit_id": archived_chat_commit_id
+                }),
                 Cites::Participant(binding),
             )
         })
@@ -5442,7 +5455,10 @@ async fn exercise_flat_topics(
                 &head,
                 EventKind::SpaceArchive,
                 peer.clone(),
-                serde_json::json!({"space_id":second}),
+                serde_json::json!({
+                    "space_id": second,
+                    "expected_commit_id": second_commit_id
+                }),
                 Cites::Participant(binding),
             )
         })
@@ -5450,6 +5466,7 @@ async fn exercise_flat_topics(
         commit_participant_request(pool, archive.clone())
             .await
             .unwrap();
+        let archived_second_commit_id = archive.authority_commit.commit.commit_id.clone();
         head = archive.authority_commit;
         assert_eq!(current(pool, &chat_id).await["state"], "active");
         let unset = StrandPatchPayload::for_topic(chat_id.clone(), None, strand_revision).unwrap();
@@ -5475,7 +5492,10 @@ async fn exercise_flat_topics(
                 &head,
                 EventKind::SpaceTombstone,
                 founder.clone(),
-                serde_json::json!({"space_id":second}),
+                serde_json::json!({
+                    "space_id": second,
+                    "expected_commit_id": archived_second_commit_id
+                }),
                 Cites::Participant(binding),
             )
         })
@@ -5846,7 +5866,7 @@ async fn claim_peer_package(
     .unwrap();
     let record = KeyPackageClaimRecord {
         claim_attestation: signed_claim::issue(
-            arkret_mls::endpoint_bundle_id_from_key_package_bytes(
+            arkret_mls::endpoint_bundle_ref_from_key_package_bytes(
                 &arkret_canonical::base64url_decode(&package.keypackage).unwrap(),
             )
             .unwrap(),

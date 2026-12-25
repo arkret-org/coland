@@ -2407,11 +2407,11 @@ async fn open_forwarded_join(
                     require_forward_source(state, session, event, located).await?;
                     let bundle = fact
                         .as_ref()
-                        .and_then(|f| f.user_bundle_id())
+                        .and_then(|f| f.user_bundle_ref())
                         .and_then(|id| {
                             page.endpoint_auth_bundles
                                 .iter()
-                                .find(|entry| &entry.endpoint_bundle_id == id)
+                                .find(|entry| &entry.endpoint_bundle_ref == id)
                         })
                         .cloned();
                     original = Some((full.clone(), fact, bundle));
@@ -2948,12 +2948,12 @@ async fn prepare_scanned(
                 commit: commit.clone(),
                 producer_signer_fact: fact.cloned(),
                 endpoint_auth_bundle: fact
-                    .and_then(|f| f.user_bundle_id())
+                    .and_then(|f| f.user_bundle_ref())
                     .and_then(|id| {
                         evidence
                             .bundles
                             .iter()
-                            .find(|entry| &entry.endpoint_bundle_id == id)
+                            .find(|entry| &entry.endpoint_bundle_ref == id)
                     })
                     .cloned(),
                 genesis_event_ref: None,

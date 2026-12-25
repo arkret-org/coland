@@ -330,7 +330,7 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
             founding_authorize_payload_digest: authorize_digest,
             initial_session_request_digest: initial_session.canonical_request_digest().unwrap(),
             genesis_unit_kinds: PCR_GENESIS_UNIT_KINDS,
-            identity_creation_lease_id: "fixture-lease".to_owned(),
+            identity_creation_lease_handle: "fixture-lease".to_owned(),
             lease_fence: 1,
             dpop_jkt: initial_session
                 .session_public_key
@@ -361,7 +361,7 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
             .unwrap(),
         registration_request_digest,
         account_subject: proof.account_subject.clone(),
-        identity_creation_lease_id: proof.identity_creation_lease_id.clone(),
+        identity_creation_lease_handle: proof.identity_creation_lease_handle.clone(),
         lease_fence: proof.lease_fence,
         initial_session,
         principal_registration_anchor: fixture.registration_anchor,
@@ -2880,6 +2880,7 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
     // actor_profile_id that is not the accepted create-derived id.
     let foreign = update(serde_json::json!({
         "actor_profile_id": arkret_wire::ActorProfileId::from_event_id(&second.event_id),
+        "expected_commit_id": create_commit.commit_id,
         "patch": {"display_name": "Mallory"}
     }));
     assert_eq!(
@@ -2893,7 +2894,11 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
         serde_json::json!({"resolution.did": "did:web:mallory.example"}),
         serde_json::json!({"created_at": "2026-01-01T00:00:00.000Z"}),
     ] {
-        let forbidden = update(serde_json::json!({"actor_profile_id": profile_id, "patch": patch}));
+        let forbidden = update(serde_json::json!({
+            "actor_profile_id": profile_id,
+            "expected_commit_id": create_commit.commit_id,
+            "patch": patch
+        }));
         assert_eq!(
             refusal(&forbidden).await,
             Some(ConflictCode::SchemaViolation),
@@ -2904,11 +2909,11 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
     let stale = update(serde_json::json!({
         "actor_profile_id": profile_id,
         "patch": {"display_name": "Alice C."},
-    "expected_commit_id":arkret_wire::StreamCommitId::from_digest([0;32])
+        "expected_commit_id": arkret_wire::StreamCommitId::from_digest([0; 32])
     }));
     assert_eq!(
         refusal(&stale).await,
-        Some(ConflictCode::FailedPrecondition)
+        Some(ConflictCode::CasConflict)
     );
 
     // A guarded delta commits with its derived update members.
@@ -3169,6 +3174,7 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
         EventKind::ActorProfileUpdate,
         serde_json::json!({
             "actor_profile_id": created.profile.id,
+            "expected_commit_id": create_commit.commit_id,
             "patch": {"display_name": "Renamed service"}
         }),
     );
@@ -3193,6 +3199,7 @@ async fn profile_accountability_requires_active_grant_at_commit_cut() {
         EventKind::ActorProfileUpdate,
         serde_json::json!({
             "actor_profile_id": created.profile.id,
+            "expected_commit_id": create_commit.commit_id,
             "patch": {"accountable_principal_ids": {"$op": "unset"}}
         }),
     );
@@ -3744,6 +3751,7 @@ async fn agent_profile_accountability_follows_the_provision_projection() {
         EventKind::ActorProfileUpdate,
         serde_json::json!({
             "actor_profile_id": created.profile.id,
+            "expected_commit_id": create_commit.commit_id,
             "patch": {"display_name": "Renamed agent"}
         }),
     );
@@ -4819,9 +4827,12 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     );
 
     // The lifecycle follows the registered FSM from its accepted status.
-    let status = |kind: EventKind, previous: Option<&str>| {
+    let status = |kind: EventKind,
+                  expected_commit_id: &arkret_wire::StreamCommitId,
+                  previous: Option<&str>| {
         control(&controller, &method, seed, kind, {
             let mut value = serde_json::json!({
+                "expected_commit_id": expected_commit_id,
                 "status_changed_at": arkret_canonical::format_timestamp_canonical(t0)
             });
             if let Some(previous) = previous {
@@ -4830,15 +4841,40 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             value
         })
     };
-    let paused_commit =
-        committed(admit(&status(EventKind::AgentPause, None), &revoked_commit, None).await);
+    let paused_commit = committed(
+        admit(
+            &status(EventKind::AgentPause, &genesis_commit.commit_id, None),
+            &revoked_commit,
+            None,
+        )
+        .await,
+    );
     assert_eq!(
         agent_control_footprint(&pool, &agent_pcr).await.status,
         "paused"
     );
     assert_eq!(
         admit(
-            &status(EventKind::AgentDeactivate, Some("active")),
+            &status(
+                EventKind::AgentDeactivate,
+                &genesis_commit.commit_id,
+                Some("paused"),
+            ),
+            &paused_commit,
+            None,
+        )
+        .await
+        .unwrap_err()
+        .conflict_code(),
+        Some(ConflictCode::CasConflict)
+    );
+    assert_eq!(
+        admit(
+            &status(
+                EventKind::AgentDeactivate,
+                &paused_commit.commit_id,
+                Some("active"),
+            ),
             &paused_commit,
             None,
         )
@@ -4849,7 +4885,11 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     );
     let deactivated_commit = committed(
         admit(
-            &status(EventKind::AgentDeactivate, Some("paused")),
+            &status(
+                EventKind::AgentDeactivate,
+                &paused_commit.commit_id,
+                Some("paused"),
+            ),
             &paused_commit,
             None,
         )

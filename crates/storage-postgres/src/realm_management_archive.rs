@@ -558,7 +558,7 @@ async fn validate_mls_retry_source(
             != realm
         || &actor != event.actual_signer()
         || row["actor_key"] != json!(actor.canonical_key().map_err(invalid)?)
-        || row["operation_id"]
+        || row["operation"]
             != json!(arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1)
         || row["response_status"] != json!(200)
         || !row["request_hash"].as_str().is_some_and(|value| {
@@ -710,10 +710,10 @@ impl PgAuthorityCommitStore {
                         validate_mls_retry_source(conn, &manifest.realm_id, &row).await?;
                         // A hosting mirror is not the authoritative source row. Only
                         // the exact same complete result may acquire its imported source.
-                        sql_query("DELETE FROM idempotency_keys WHERE source_event_pk IS NULL AND actor_key=$1 AND authenticated_actor=$2 AND operation_id=$3 AND idempotency_key=$4 AND request_hash=$5 AND response_status=$6 AND response_body=$7")
+                        sql_query("DELETE FROM idempotency_keys WHERE source_event_pk IS NULL AND actor_key=$1 AND authenticated_actor=$2 AND operation=$3 AND idempotency_key=$4 AND request_hash=$5 AND response_status=$6 AND response_body=$7")
                             .bind::<Text,_>(row["actor_key"].as_str().ok_or_else(|| invalid("MLS retry actor key missing"))?)
                             .bind::<Jsonb,_>(&row["authenticated_actor"])
-                            .bind::<Text,_>(row["operation_id"].as_str().ok_or_else(|| invalid("MLS retry operation missing"))?)
+                            .bind::<Text,_>(row["operation"].as_str().ok_or_else(|| invalid("MLS retry operation missing"))?)
                             .bind::<Text,_>(row["idempotency_key"].as_str().ok_or_else(|| invalid("MLS retry key missing"))?)
                             .bind::<Text,_>(row["request_hash"].as_str().ok_or_else(|| invalid("MLS retry hash missing"))?)
                             .bind::<diesel::sql_types::Integer,_>(200_i32)

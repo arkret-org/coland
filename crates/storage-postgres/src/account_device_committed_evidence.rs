@@ -56,7 +56,7 @@ pub(crate) async fn prepare_core(
         return Err(rejected("source authorization addresses another Device"));
     }
     let endpoint_bundle =
-        crate::endpoint_authority::by_id_in_connection(conn, &fact.endpoint_bundle_id).await?;
+        crate::endpoint_authority::by_id_in_connection(conn, &fact.endpoint_bundle_ref).await?;
     let min_chain_cert_expires_at = endpoint_bundle
         .bundle
         .capability_certificates
@@ -81,7 +81,7 @@ pub(crate) async fn prepare_core(
     }
     Ok(PreparedEndpointLivenessAttestation {
         endpoint_bundle,
-        endpoint_bundle_id: fact.endpoint_bundle_id.clone(),
+        endpoint_bundle_ref: fact.endpoint_bundle_ref.clone(),
         account_id: producer.account_id,
         device_id: producer.device_id,
         device_authorize_event_id: fact.key.authorization_ref.event_id.clone(),
@@ -125,7 +125,7 @@ pub(crate) fn validate(
     if attestation
         .owner_transfer_acceptance_intent_digest
         .is_some()
-        || attestation.endpoint_bundle_id != fact.endpoint_bundle_id
+        || attestation.endpoint_bundle_ref != fact.endpoint_bundle_ref
         || attestation.device_authorize_event_id != fact.key.authorization_ref.event_id
         || !arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation
             .accepts_lifetime(attestation.attested_at, attestation.expires_at)
@@ -145,7 +145,7 @@ pub(crate) async fn retain(
 ) -> PersistenceResult<()> {
     let attestation = &evidence.endpoint_liveness_attestation;
     let entry =
-        crate::endpoint_authority::by_id_in_connection(conn, &attestation.endpoint_bundle_id)
+        crate::endpoint_authority::by_id_in_connection(conn, &attestation.endpoint_bundle_ref)
             .await?;
     let recovered = attestation
         .recover_device_projection(&entry)

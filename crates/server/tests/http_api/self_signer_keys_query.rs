@@ -122,7 +122,7 @@ fn request(
     queries: Vec<SignerKeyQuerySelector>,
 ) -> Value {
     serde_json::to_value(SignerKeysQueryRequestBody {
-        known_endpoint_bundle_ids: Vec::new(),
+        known_endpoint_bundle_refs: Vec::new(),
         request_id: RequestId::new(REQUEST_ID).unwrap(),
         stream_ref: arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),

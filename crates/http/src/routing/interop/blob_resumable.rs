@@ -1354,7 +1354,19 @@ async fn complete_resumable_upload(
     // the same bytes would produce (spec §2.1 content-addressing
     // invariant).
     let media_type = "application/octet-stream".to_owned();
-    let blob_ref = format!("ak:blob:sha256:{sha256}");
+    let Ok(digest_bytes) = hex::decode(&sha256) else {
+        render_error(
+            res,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "invalid staged sha256 digest",
+        );
+        return false;
+    };
+    let mut blob_token = [0_u8; 33];
+    blob_token[0] = 1;
+    blob_token[1..].copy_from_slice(&digest_bytes);
+    let blob_ref = arkret_identifiers::encode_digest_token("ak:blob:", blob_token);
     if !validate_existing_blob_classification(state, &blob_ref, scope_ref.as_ref(), encryption, res)
         .await
     {

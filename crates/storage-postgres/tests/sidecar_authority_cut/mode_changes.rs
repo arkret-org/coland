@@ -823,10 +823,16 @@ pub(super) async fn sidecar_post_tree_rejects_superseded_and_paused_endpoints(
         let public_blobs = [group_info, tree]
             .into_iter()
             .map(|bytes| {
-                let digest = arkret_canonical::sha256_digest(&bytes);
+                let mut token = [0_u8; 33];
+                token[0] = 1;
+                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&bytes));
                 coland_storage::MlsPublicBlob {
-                    blob_ref: arkret_wire::BlobRef::new(format!("ak:blob:{digest}")).unwrap(),
-                    bytes: bytes.to_vec(),
+                    blob_ref: arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token(
+                        "ak:blob:",
+                        token,
+                    ))
+                    .unwrap(),
+                    bytes: bytes,
                 }
             })
             .collect();
@@ -919,7 +925,10 @@ pub(super) async fn sidecar_post_tree_rejects_superseded_and_paused_endpoints(
                 .expect("Realm fixture"),
         },
         ActorId::account(agent.clone()),
-        serde_json::json!({"status_changed_at":arkret_canonical::format_timestamp_canonical(now)}),
+        serde_json::json!({
+            "expected_commit_id": agent_genesis.commit.commit_id,
+            "status_changed_at": arkret_canonical::format_timestamp_canonical(now)
+        }),
         now,
     );
     pause.executed_by = key_event.executed_by.clone();

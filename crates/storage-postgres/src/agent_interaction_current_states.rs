@@ -677,8 +677,16 @@ async fn owned_provenance(
                 serde_json::from_value(json!(status_event.payload)).map_err(invalid)?;
             "active"
         }
-        EventKind::AgentPause => "paused",
-        EventKind::AgentDeactivate => "deactivated",
+        EventKind::AgentPause => {
+            let _: arkret_models_collaboration::events_payloads::agent::AgentPausePayload =
+                serde_json::from_value(json!(status_event.payload)).map_err(invalid)?;
+            "paused"
+        }
+        EventKind::AgentDeactivate => {
+            let _: arkret_models_collaboration::events_payloads::agent::AgentDeactivatePayload =
+                serde_json::from_value(json!(status_event.payload)).map_err(invalid)?;
+            "deactivated"
+        }
         _ => return Err(denied("owned status has an unregistered source writer")),
     };
     if status.value != json!(expected_status) {

@@ -202,7 +202,7 @@ pub(crate) async fn admit_mapping(
         "source_format": mapping.source_format,
         "target_format": target_format,
         "original_envelope_digest": mapping.request_hash,
-        "mapped_operation_id": event.event_id.as_str().trim_start_matches("ak:event:"),
+        "mapped_operation": event.event_id.as_str().trim_start_matches("ak:event:"),
         "mapped_event_id": event.event_id
     });
     let bytes =

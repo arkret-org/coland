@@ -1629,7 +1629,7 @@ mod typed_replay_tests {
         let policy = |id: &str, effect: &str| {
             serde_json::from_value::<arkret_models_kernel::governance::operation_wire::Policy>(json!({
             "id":id, "schema":"ak.schema.policy.v1", "realm_id":realm_id(),
-            "policy_kind":"access", "rules":[{"rule_id":"typing","kind":"action","effect":effect,"actions":[arkret_wire::CapabilityActionId::TYPING_BROADCAST]}],
+            "policy_kind":"access", "rules":[{"rule_key":"typing","kind":"action","effect":effect,"actions":[arkret_wire::CapabilityActionId::TYPING_BROADCAST]}],
             "default_effect":"allow", "created_by":actor, "created_at":"2026-10-01T00:00:00.000Z"
         })).unwrap()
         };
@@ -1728,10 +1728,11 @@ mod held_mls_current_tests {
             epoch: 1,
             current_key_access_revision: 0,
             covered_key_access_revision: 0,
-            public_tree_ref: arkret_wire::BlobRef::new(format!(
-                "ak:blob:sha256:{}",
-                "94".repeat(32)
-            ))
+            public_tree_ref: arkret_wire::BlobRef::new({
+                let mut token = [0x94_u8; 33];
+                token[0] = 1;
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            })
             .unwrap(),
         };
         let at = arkret_canonical::Timestamp::now();

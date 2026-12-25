@@ -333,7 +333,7 @@ async fn admit_in_connection(
     finalize: &AppletUnitFinalizer,
 ) -> PersistenceResult<AppletAuthoringUnitOutcome> {
     let operation = arkret_wire::ServiceOperationId::SelfAppletCommandInstallV1;
-    if input.operation_id
+    if input.operation
         != operation
             .as_str()
             .strip_suffix(".v1")
@@ -361,8 +361,8 @@ async fn admit_in_connection(
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    let previous=sql_query("SELECT canonical_request_hash,committed_event_refs,response_body FROM applet_authoring_units WHERE actor_key=$1 AND operation_id=$2 AND idempotency_key=$3 FOR UPDATE")
-        .bind::<Text,_>(&actor_key).bind::<Text,_>(&input.operation_id).bind::<Text,_>(&input.idempotency_key).get_result::<CompletionRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let previous=sql_query("SELECT canonical_request_hash,committed_event_refs,response_body FROM applet_authoring_units WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3 FOR UPDATE")
+        .bind::<Text,_>(&actor_key).bind::<Text,_>(&input.operation).bind::<Text,_>(&input.idempotency_key).get_result::<CompletionRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(row) = previous {
         if row.canonical_request_hash != input.canonical_request_hash.as_str() {
             return Err(rejected(
@@ -580,14 +580,14 @@ async fn admit_in_connection(
         != serde_json::to_value(effective_scope(input)?).map_err(rejected)?
         || finalization.applet_record.identity.target_station_id != *target_station(input)?
         || finalization.applet_record.record["install_response"] != finalization.response_body
-        || finalization.applet_record.record["install_id"].as_str()
+        || finalization.applet_record.record["install_handle"].as_str()
             != Some(installation_id.as_str())
-        || finalization.response_body["install_id"].as_str() != Some(installation_id.as_str())
+        || finalization.response_body["install_handle"].as_str() != Some(installation_id.as_str())
         || finalization.applet_record.applet_id != input.package.applet_id
         || finalization.applet_record.expected_record != input.expected_installation
         || finalization.applet_record.identity.expected_record != input.expected_identity
         || finalization.idempotency_record.authenticated_actor != input.admin_actor_id
-        || finalization.idempotency_record.operation_id != input.operation_id
+        || finalization.idempotency_record.operation != input.operation
         || finalization.idempotency_record.idempotency_key != input.idempotency_key
         || finalization.idempotency_record.request_hash != input.canonical_request_hash.as_str()
         || finalization.idempotency_record.response_body != finalization.response_body
@@ -598,8 +598,8 @@ async fn admit_in_connection(
     crate::idempotency::record_idempotency_in_connection(conn, &finalization.idempotency_record)
         .await?;
     let context_json = Value::Null;
-    sql_query("INSERT INTO applet_authoring_units(actor_key,operation_id,idempotency_key,canonical_request_hash,request_digest,committed_event_refs,response_body,request_body,authoring_context,accepted_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-        .bind::<Text,_>(&actor_key).bind::<Text,_>(&input.operation_id).bind::<Text,_>(&input.idempotency_key).bind::<Text,_>(input.canonical_request_hash.as_str()).bind::<Text,_>(input.request_digest.as_str()).bind::<Jsonb,_>(serde_json::to_value(&refs).map_err(rejected)?).bind::<Jsonb,_>(&finalization.response_body).bind::<Jsonb,_>(serde_json::to_value(&input.request).map_err(rejected)?).bind::<Jsonb,_>(context_json).bind::<Timestamptz,_>(input.accepted_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+    sql_query("INSERT INTO applet_authoring_units(actor_key,operation,idempotency_key,canonical_request_hash,request_digest,committed_event_refs,response_body,request_body,authoring_context,accepted_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+        .bind::<Text,_>(&actor_key).bind::<Text,_>(&input.operation).bind::<Text,_>(&input.idempotency_key).bind::<Text,_>(input.canonical_request_hash.as_str()).bind::<Text,_>(input.request_digest.as_str()).bind::<Jsonb,_>(serde_json::to_value(&refs).map_err(rejected)?).bind::<Jsonb,_>(&finalization.response_body).bind::<Jsonb,_>(serde_json::to_value(&input.request).map_err(rejected)?).bind::<Jsonb,_>(context_json).bind::<Timestamptz,_>(input.accepted_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
     Ok(AppletAuthoringUnitOutcome {
         committed_event_refs: refs,
         response_body: finalization.response_body,
@@ -666,7 +666,7 @@ async fn choose_installation_id(
                 == crate::applet_current_states::registration_security_value(&next)
         })
     {
-        return old["install_id"]
+        return old["install_handle"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned)

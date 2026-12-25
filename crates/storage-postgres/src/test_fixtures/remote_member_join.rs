@@ -52,7 +52,7 @@ pub async fn prepare_remote_member_join(
 
     let key = ed25519_dalek::SigningKey::from_bytes(&[19; 32]);
     let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
-        source.endpoint_bundle_id.clone(),
+        source.endpoint_bundle_ref.clone(),
         source.device_authorize_event_id.clone(),
         source.attested_at,
         source.expires_at,

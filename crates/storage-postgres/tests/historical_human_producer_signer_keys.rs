@@ -1316,7 +1316,10 @@ async fn later_pcr_revision_is_retryable_without_rewriting_or_authorizing_the_or
         fixture.unit.transactions.last().unwrap(),
         arkret_wire::EventKind::RealmProfile,
         arkret_wire::ActorId::account(history.account.clone()),
-        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Original cut probe"}),
+        serde_json::json!({
+            "expected_commit_id": fixture.unit.transactions[1].commit.commit_id,
+            "profile": {"schema":"ak.schema.realm_profile.v1","title":"Original cut probe"}
+        }),
         stale_at,
     );
     let original = probe.authority_commit.event;

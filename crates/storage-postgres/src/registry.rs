@@ -477,7 +477,7 @@ impl coland_storage::EndpointAuthorityStore for PgPersistenceStore {
     }
     async fn endpoint_auth_bundle_by_id(
         &self,
-        id: &arkret_wire::EndpointAuthBundleId,
+        id: &arkret_wire::EndpointBundleRef,
     ) -> coland_storage::PersistenceResult<arkret_wire::EndpointAuthBundleEntry> {
         crate::endpoint_authority::by_id(&self.authority_commits.pool, id).await
     }

@@ -654,7 +654,7 @@ pub(crate) async fn media_admission(
             .focus
             .as_ref()
             .and_then(|f| f.session_focus.as_ref())
-            .is_some_and(|f| Some(body.focus_id.as_str()) != Some(f.as_str()))
+            .is_some_and(|f| Some(body.focus_handle.as_str()) != Some(f.as_str()))
             || current.moderation.iter().any(|r| {
                 r.actor_id == body.actor_id && r.action==arkret_models_collaboration::events_payloads::call::CallParticipantRemovalAction::Ban
             })
@@ -678,7 +678,7 @@ pub(crate) async fn media_admission(
             || !descriptor
                 .foci
                 .iter()
-                .any(|f| Some(body.focus_id.as_str()) == Some(f.focus_id.as_str()))
+                .any(|f| Some(body.focus_handle.as_str()) == Some(f.focus_handle.as_str()))
         {
             return Err(AppError::capability_denied(
                 "media audience or focus is not current",
@@ -1040,7 +1040,7 @@ pub(crate) async fn check_answer_at_origin(
         subject_actor_id: participant.actor_id,
         subject_endpoint: participant.endpoint,
         nonce: nonce(),
-        focus_id: None,
+        focus_handle: None,
         desired_media: None,
     };
     let decision = fresh_admission(state, &request)
@@ -1228,7 +1228,7 @@ pub(crate) async fn delivery_for_device(
             device_id: device.clone(),
         },
         nonce: nonce(),
-        focus_id: None,
+        focus_handle: None,
         desired_media: None,
     };
     let outcome = fresh_admission(state, &admission).await?;

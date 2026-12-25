@@ -104,7 +104,7 @@ pub(super) async fn export(
             conn,
             &successor_device_evidence
                 .endpoint_liveness_attestation
-                .endpoint_bundle_id,
+                .endpoint_bundle_ref,
         )
         .await?;
         let entry = AcceptedSuccessor {
@@ -180,7 +180,7 @@ pub(super) async fn import(
         let recovered = verify_original(realm, &entry, &row.value)?;
         if crate::endpoint_authority::by_id_in_connection(
             conn,
-            &entry.endpoint_auth_bundle.endpoint_bundle_id,
+            &entry.endpoint_auth_bundle.endpoint_bundle_ref,
         )
         .await
         .is_err()

@@ -185,7 +185,7 @@ pub(crate) async fn prepare_verified_livekit_stop(
         .await?;
     if !configured.is_some_and(|value| {
         value.foci.iter().any(|entry| {
-            entry.focus_id.as_str() == focus.as_str()
+            entry.focus_handle.as_str() == focus.as_str()
                 && entry.focus_kind == MediaBackendKind::Livekit
                 && entry.connect_url.as_str() == connect
         })
@@ -195,7 +195,7 @@ pub(crate) async fn prepare_verified_livekit_stop(
     let Some((participant, joined)) = cut.participants.iter().find(|(participant, _)| {
         participant.actor_id == actor_id
             && participant.endpoint == endpoint
-            && participant.focus_id.as_deref() == Some(focus.as_str())
+            && participant.focus_handle.as_deref() == Some(focus.as_str())
     }) else {
         return Err(ServiceError::Conflict(
             "capability_denied: LiveKit control target is not admitted".to_owned(),
@@ -266,7 +266,7 @@ pub(crate) async fn prepare_verified_livekit_stop(
     Ok(Some(coland_storage::VerifiedLiveKitStop {
         event_id: event.event_id.clone(),
         realm_id: event_realm_id.clone(),
-        focus_id: focus.to_string(),
+        focus_handle: focus.to_string(),
         connect_url: connect.clone(),
         room,
         participant_id: identity.clone(),
@@ -304,7 +304,7 @@ pub fn spawn_livekit_control_worker(state: AppState) -> tokio::task::JoinHandle<
                 if state.is_draining() {
                     return;
                 }
-                let Some(settings) = state.config().livekit_for(&intent.focus_id) else {
+                let Some(settings) = state.config().livekit_for(&intent.focus_handle) else {
                     continue;
                 };
                 let (Some(connect), Some(secret)) =
@@ -738,7 +738,7 @@ impl TryFrom<MediaBackendKind> for MediaProviderKind {
 #[derive(Clone, Debug)]
 struct MediaProviderConfig {
     provider: MediaProviderKind,
-    focus_id: String,
+    focus_handle: String,
     token_endpoint: String,
     connect_url: String,
 }
@@ -750,8 +750,10 @@ pub(crate) struct MediaServiceEpoch {
 }
 
 impl MediaServiceEpoch {
-    fn focus(&self, focus_id: &str) -> Option<&MediaProviderConfig> {
-        self.foci.iter().find(|focus| focus.focus_id == focus_id)
+    fn focus(&self, focus_handle: &str) -> Option<&MediaProviderConfig> {
+        self.foci
+            .iter()
+            .find(|focus| focus.focus_handle == focus_handle)
     }
 }
 
@@ -912,13 +914,14 @@ async fn handle_rtc_token_with_original(
     // realm media_service epoch (oldest-membership-wins reduces to "any epoch
     // focus" once the ephemeral foci_preferred[] session is gone; the durable
     // committed focus remains the binding decision).
-    let session_focus = session_focus_for_call(&call_cells, &media_epoch, body.focus_id.as_str())?;
-    if body.focus_id != session_focus {
+    let session_focus =
+        session_focus_for_call(&call_cells, &media_epoch, body.focus_handle.as_str())?;
+    if body.focus_handle != session_focus {
         return Err(crate::app_error!(
             FailedPrecondition,
             format!(
-                "focus_id `{}` does not match committed session_focus `{}`",
-                body.focus_id, session_focus
+                "focus_handle `{}` does not match committed session_focus `{}`",
+                body.focus_handle, session_focus
             ),
         )
         .with_reason_code(arkret_wire::ReasonCode::FOCUS_MISMATCH));
@@ -940,7 +943,7 @@ async fn handle_rtc_token_with_original(
     if !token_endpoint_is_local(&focus.token_endpoint, state) {
         return Err(token_issuer_unauthorised(format!(
             "focus `{}` declares token_endpoint `{}`, which is not this service",
-            focus.focus_id, focus.token_endpoint
+            focus.focus_handle, focus.token_endpoint
         )));
     }
     // MEDIA-1 — token TTL comes from deployment configuration, defaults to
@@ -1018,7 +1021,7 @@ async fn handle_rtc_token_with_original(
     };
     let signing_ctx = MediaTokenSigningContext {
         station_signing_key: &signing_key,
-        livekit: state.config().livekit_for(&focus.focus_id),
+        livekit: state.config().livekit_for(&focus.focus_handle),
     };
     let issued_token =
         media_token_issuer_for(focus.provider).issue(&issue_request, &signing_ctx)?;
@@ -1029,7 +1032,7 @@ async fn handle_rtc_token_with_original(
         ))
     })?;
     let mut outcome = CallMediaTokenExchangeResponseBody {
-        focus_id: body.focus_id.clone(),
+        focus_handle: body.focus_handle.clone(),
         backend_kind: focus.provider.backend_kind(),
         connect_url: issued_token.connect_url,
         backend_token: issued_token.backend_token,
@@ -1234,7 +1237,7 @@ async fn validate_token_join_context(
                     p.actor_id == body.actor_id
                         && p.endpoint == body.endpoint
                         && p.participant_id.as_deref() == Some(context.participant_id.as_str())
-                        && p.focus_id.as_deref() == Some(body.focus_id.as_str())
+                        && p.focus_handle.as_deref() == Some(body.focus_handle.as_str())
                 })
                 .ok_or_else(|| {
                     invalid(
@@ -1296,7 +1299,7 @@ async fn validate_token_join_context(
                 call_id: &body.call_id,
                 endpoint: &body.endpoint,
                 expires_at: binding.expires_at,
-                focus_id: &body.focus_id,
+                focus_handle: &body.focus_handle,
                 participant_id: &context.participant_id,
                 scope_ref: &body.scope_ref,
                 issuer_kid: binding.issuer_kid.as_str(),
@@ -1548,7 +1551,7 @@ fn media_service_epoch_from_descriptor(
         let provider = MediaProviderKind::try_from(focus.focus_kind)?;
         foci.push(MediaProviderConfig {
             provider,
-            focus_id: focus.focus_id.into_string(),
+            focus_handle: focus.focus_handle.into_string(),
             token_endpoint: focus.token_endpoint,
             connect_url: focus.connect_url,
         });
@@ -1610,14 +1613,14 @@ fn issue_arkret_native_backend_token(
     request: &MediaTokenIssueRequestBody<'_>,
     signing_key: &ed25519_dalek::SigningKey,
 ) -> Result<IssuedMediaToken, AppError> {
-    arkret_wire::validate_bounded_non_typed_identifier(&request.focus.focus_id, 64)
+    arkret_wire::validate_bounded_non_typed_identifier(&request.focus.focus_handle, 64)
         .map_err(focus_unavailable_error)?;
     let (audio, video, screen) = token_media_permissions(request);
     let payload = ArkretNativeMediaTokenPayload {
         call_id: CallId::new(request.call_id.to_owned()).map_err(|error| {
             AppError::internal(format!("validated media call_id became invalid: {error}"))
         })?,
-        focus_id: request.focus.focus_id.clone(),
+        focus_handle: request.focus.focus_handle.clone(),
         participant_id: request.participant_id.to_owned(),
         issued_at: request.issued_at,
         expires_at: request.expires_at,
@@ -1668,7 +1671,7 @@ fn issue_livekit_backend_token(
     request: &MediaTokenIssueRequestBody<'_>,
     livekit: &crate::config::LiveKitConfig,
 ) -> Result<IssuedMediaToken, AppError> {
-    arkret_wire::validate_bounded_non_typed_identifier(&request.focus.focus_id, 64)
+    arkret_wire::validate_bounded_non_typed_identifier(&request.focus.focus_handle, 64)
         .map_err(focus_unavailable_error)?;
     let api_key = livekit.api_key.as_deref().filter(|key| !key.is_empty());
     let api_secret = livekit
@@ -1697,7 +1700,7 @@ fn issue_livekit_backend_token(
     let room = coland_storage::livekit_room_name(
         request.realm_id,
         request.call_id,
-        &request.focus.focus_id,
+        &request.focus.focus_handle,
     );
     // LiveKit JWT registered claims (`iat`/`nbf`/`exp`) are NumericDate —
     // seconds since the Unix epoch — not RFC3339 strings.
@@ -1833,7 +1836,7 @@ async fn arkret_rtc_token(
         if !descriptor
             .foci
             .iter()
-            .any(|focus| focus.focus_id.as_str() == body.focus_id)
+            .any(|focus| focus.focus_handle.as_str() == body.focus_handle)
         {
             return Err(token_issuer_unauthorised(
                 "requested focus is not assigned to this issuer",
@@ -1979,7 +1982,7 @@ pub(crate) async fn peer_rtc_token(
     let received = arkret_canonical::Timestamp::now();
     let receipt = coland_storage::IdempotencyRecord {
         authenticated_actor: arkret_wire::ActorId::service(peer.source_service_id),
-        operation_id: operation.to_owned(),
+        operation: operation.to_owned(),
         idempotency_key: relay.nonce,
         request_hash: arkret_canonical::sha256_digest(
             &arkret_canonical::canonical_json_bytes(&original)
@@ -2036,7 +2039,7 @@ mod tests {
         drop(lease);
         let focus = MediaProviderConfig {
             provider: MediaProviderKind::LiveKit,
-            focus_id: "livekit_test".to_owned(),
+            focus_handle: "livekit_test".to_owned(),
             token_endpoint: "https://station.example/_arkret/self/calls/media-tokens/issue"
                 .to_owned(),
             connect_url: format!("ws://127.0.0.1:{port}"),
@@ -2154,7 +2157,7 @@ mod tests {
     fn token_media_permissions_gate_screen_share() {
         let focus = MediaProviderConfig {
             provider: MediaProviderKind::ArkretNative,
-            focus_id: "arkret_native_test".to_owned(),
+            focus_handle: "arkret_native_test".to_owned(),
             token_endpoint: "https://media.example/_arkret/self/calls/media-tokens/issue"
                 .to_owned(),
             connect_url: "https://media.example".to_owned(),
@@ -2205,7 +2208,7 @@ mod tests {
         json!({
             "service_id": "ak:did_core:web:media.example",
             "foci": [{
-                "focus_id": "fra-1",
+                "focus_handle": "fra-1",
                 "focus_kind": "livekit",
                 "token_endpoint": "https://media.example/_arkret/self/calls/media-tokens/issue",
                 "connect_url": "wss://media.example"
@@ -2214,14 +2217,14 @@ mod tests {
     }
 
     #[test]
-    fn media_epoch_accepts_spec_focus_id_without_private_prefix() {
+    fn media_epoch_accepts_spec_focus_handle_without_private_prefix() {
         let descriptor: RealmMediaServiceValue =
             serde_json::from_value(projected_media_service()).unwrap();
         descriptor.validate().unwrap();
         let epoch = media_service_epoch_from_descriptor(descriptor)
-            .expect("spec focus ids are not required to use a private prefix");
+            .expect("spec focus handles are not required to use a private prefix");
 
-        assert_eq!(epoch.foci[0].focus_id, "fra-1");
+        assert_eq!(epoch.foci[0].focus_handle, "fra-1");
     }
 
     #[test]
@@ -2231,9 +2234,9 @@ mod tests {
             service_id: "ak:did_core:web:media.example".to_owned(),
             foci: ["default", requested]
                 .into_iter()
-                .map(|focus_id| MediaProviderConfig {
+                .map(|focus_handle| MediaProviderConfig {
                     provider: MediaProviderKind::ArkretNative,
-                    focus_id: focus_id.to_owned(),
+                    focus_handle: focus_handle.to_owned(),
                     token_endpoint: "https://media.example/_arkret/self/calls/media-tokens/issue"
                         .to_owned(),
                     connect_url: "https://media.example".to_owned(),
@@ -2258,7 +2261,7 @@ mod tests {
         for length in [64, 65] {
             let focus = MediaProviderConfig {
                 provider: MediaProviderKind::ArkretNative,
-                focus_id: "界".repeat(length),
+                focus_handle: "界".repeat(length),
                 token_endpoint: "https://media.example/_arkret/self/calls/media-tokens/issue"
                     .to_owned(),
                 connect_url: "https://media.example".to_owned(),

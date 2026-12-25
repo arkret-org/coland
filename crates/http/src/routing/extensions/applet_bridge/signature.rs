@@ -619,7 +619,7 @@ pub(super) fn applet_delivery_authentication_record_digest(
     signature_input: &SignatureInput,
 ) -> Result<(serde_json::Value, String), AppError> {
     let record = serde_json::json!({
-        "operation_id": arkret_wire::ServiceOperationId::EDGE_APPLET_TRANSACTION_COMMAND_SUBMIT_V1,
+        "operation": arkret_wire::ServiceOperationId::EDGE_APPLET_TRANSACTION_COMMAND_SUBMIT_V1,
         "direction": "applet_to_arkret_inbound",
         "source_id": source_id,
         "destination_id": destination_id,

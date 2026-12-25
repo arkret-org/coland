@@ -392,7 +392,7 @@ fn alternative_actions_never_recombine_an_inactive_axis_from_a_candidate_union()
 fn one_source_budget_is_not_duplicated_or_anded_across_authorization_alternatives() {
     let mut quota = GrantConstraint::new(GrantConstraintKind::Quota, GrantConstraintEffect::Allow);
     quota.constraint_subkind = Some(GrantConstraintSubkind::Rate);
-    quota.constraint_id = Some("shared-budget".into());
+    quota.constraint_key = Some("shared-budget".into());
     quota.max_operation_count = Some(1);
     quota.period_ms = Some(60_000);
     quota.constraint_scope = Some(GrantConstraintScope::PerActor);
@@ -467,7 +467,7 @@ fn positive_path_order_and_controller_alternatives_match_the_original_sdk() {
         let mut constraint =
             GrantConstraint::new(GrantConstraintKind::Quota, GrantConstraintEffect::Allow);
         constraint.constraint_subkind = Some(GrantConstraintSubkind::Rate);
-        constraint.constraint_id = Some(name.into());
+        constraint.constraint_key = Some(name.into());
         constraint.max_operation_count = Some(1);
         constraint.period_ms = Some(60_000);
         constraint.constraint_scope = Some(GrantConstraintScope::PerActor);
@@ -712,7 +712,7 @@ fn native_source_layer_does_not_pretend_to_discharge_real_management_policy() {
     let mut agent = auth(actor("agent"), source, vec![agent_grant.id]);
     let policy=serde_json::from_value(serde_json::json!({
         "id":"ak:policy:0198ff00-0000-7000-8000-000000000001","schema":"ak.schema.policy.v1",
-        "realm_id":realm(),"policy_kind":"agent","rules":[{"rule_id":"no_execute","kind":"agent","effect":"deny",
+        "realm_id":realm(),"policy_kind":"agent","rules":[{"rule_key":"no_execute","kind":"agent","effect":"deny",
         "priority":1,"agent_target":{"kind":"all"},"agent_operations":["execute"]}],
         "default_effect":"allow","created_by":actor("controller"),"created_at":arkret_canonical::format_timestamp_canonical(at(0))
     })).unwrap();

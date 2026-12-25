@@ -118,7 +118,10 @@ mod tests {
     }
 
     fn blob(seed: u8) -> arkret_wire::BlobRef {
-        arkret_wire::BlobRef::new(format!("ak:blob:sha256:{}", hex::encode([seed; 32]))).unwrap()
+        let mut token = [seed; 33];
+        token[0] = 1;
+        arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token("ak:blob:", token))
+            .unwrap()
     }
 
     /// Install the scope's accepted `mls_group` current directly.

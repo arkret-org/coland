@@ -1047,7 +1047,23 @@ impl CommittedAgent {
     }
 
     async fn pause(&self) {
+        let arkret_wire::CurrentState::Value { revision, .. } = self
+            .authority
+            .current_agent_result(
+                &self.pcr_realm_id,
+                &arkret_wire::CurrentSelector::AgentStatus {
+                    agent_id: self.account.principal_id.clone(),
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("accepted agent_status value")
+        };
         let payload = arkret_models_collaboration::events_payloads::agent::AgentPausePayload {
+            expected_commit_id: revision.commit_id,
+            expected_status: None,
             status_changed_at: arkret_canonical::Timestamp::from_millisecond(
                 arkret_canonical::Timestamp::now().as_millisecond(),
             )

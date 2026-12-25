@@ -162,12 +162,13 @@ pub(crate) async fn accept(
             .as_account_id()
             .is_none_or(|account| account.station_id != tx.expected_authority.service_id)
         || checkpoint.inventory_blob_ref.as_str()
-            != format!(
-                "ak:blob:sha256:{}",
-                arkret_canonical::sha256_hex(
-                    arkret_canonical::canonical_json_bytes(&inventory).map_err(invalid)?
-                )
-            )
+            != {
+                let bytes = arkret_canonical::canonical_json_bytes(&inventory).map_err(invalid)?;
+                let mut token = [0_u8; 33];
+                token[0] = 1;
+                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&bytes));
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            }
     {
         return Err(invalid("does not bind the prepared personal stream"));
     }

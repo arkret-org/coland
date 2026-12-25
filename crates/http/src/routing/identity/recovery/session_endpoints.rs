@@ -843,7 +843,7 @@ async fn verify_inline_recovery(
         .authorization_rules
         .iter()
         .any(|rule| {
-            rule.rule_id == recovery_kind_label(proof.kind)
+            rule.rule_key == recovery_kind_label(proof.kind)
                 && rule
                     .issuers
                     .iter()
@@ -1481,7 +1481,7 @@ async fn verify_device_quorum_recovery_proof(
         .authority_set_policy
         .authorization_rules
         .iter()
-        .find(|rule| rule.rule_id == "device_quorum")
+        .find(|rule| rule.rule_key == "device_quorum")
         .ok_or_else(|| recovery_proof_authority_error("frozen quorum authority missing"))?;
     if proof.min_device_count != *min_device_count || rule.min_signature_count != *min_device_count
     {

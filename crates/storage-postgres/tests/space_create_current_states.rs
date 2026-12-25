@@ -168,11 +168,12 @@ async fn space_lifecycle_narrow_allow_and_space_deny_override_realm_allow_at_the
         uow.commit_event(create.clone()).await.unwrap();
         head = create.authority_commit;
         if denied {
+            let expected_commit_id = create.authority_commit.commit.commit_id.clone();
             let archive = ordinary_realm::next_human_request_for_actor(
                 &head,
                 arkret_wire::EventKind::SpaceArchive,
                 owner.clone(),
-                json!({"space_id":id}),
+                json!({"space_id":id,"expected_commit_id":expected_commit_id}),
                 at,
             );
             let archive = ordinary_realm::source_request(&pool, archive).await;
@@ -225,11 +226,15 @@ async fn space_lifecycle_narrow_allow_and_space_deny_override_realm_allow_at_the
             (arkret_wire::EventKind::SpaceRestore, "active"),
             (arkret_wire::EventKind::SpaceTombstone, "tombstoned"),
         ] {
+            let expected = current(&pool, "space_current_states", &id)
+                .await
+                .current_commit_id;
+            let body = json!({"space_id":id,"expected_commit_id":expected});
             let request = ordinary_realm::next_human_request_for_actor(
                 &head,
                 kind.clone(),
                 member.clone(),
-                json!({"space_id":id}),
+                body,
                 at,
             );
             let request = ordinary_realm::source_request(&pool, request).await;

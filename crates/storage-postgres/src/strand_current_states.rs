@@ -119,11 +119,10 @@ pub(crate) async fn locked_active_strand_scope(
         arkret_wire::EventKind::StrandCreate => current.event_id == creation.event_id,
         arkret_wire::EventKind::StrandUpdate
         | arkret_wire::EventKind::StrandTracksUpdate
-        | arkret_wire::EventKind::StrandStageSet => {
+        | arkret_wire::EventKind::StrandStageSet
+        | arkret_wire::EventKind::StrandArchive
+        | arkret_wire::EventKind::StrandRestore => {
             current_target["strand_id"].as_str() == Some(strand.as_str())
-        }
-        arkret_wire::EventKind::StrandArchive | arkret_wire::EventKind::StrandRestore => {
-            current_target["target_ref"].as_str() == Some(strand.as_str())
         }
         _ => false,
     };
@@ -389,16 +388,26 @@ pub(crate) async fn commit_strand_transition_in_connection(
         ));
     }
     let payload = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
-    let (target, stage) = if event.kind == EventKind::StrandStageSet {
+    let (target, expected_commit_id, stage) = if event.kind == EventKind::StrandStageSet {
         let body: arkret_models_collaboration::events_payloads::strand::StrandStageSetPayload =
             serde_json::from_value(payload).map_err(PersistenceError::database)?;
-        (body.strand_id.clone(), Some(body))
-    } else {
-        let body: arkret_models_kernel::governance::realm_lifecycle::ObjectLifecyclePayload =
-            serde_json::from_value(payload).map_err(PersistenceError::database)?;
-        let target = arkret_wire::StrandId::new(body.target_ref.as_str())
+        (
+            body.strand_id.clone(),
+            body.expected_commit_id.clone(),
+            Some(body),
+        )
+    } else if event.kind == EventKind::StrandArchive {
+        use arkret_event_draft::EventTypedPayload;
+        let body = event
+            .as_strand_archive()
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        (target, None)
+        (body.strand_id, body.expected_commit_id, None)
+    } else {
+        use arkret_event_draft::EventTypedPayload;
+        let body = event
+            .as_strand_restore()
+            .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        (body.strand_id, body.expected_commit_id, None)
     };
     if authorize {
         crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
@@ -499,6 +508,11 @@ pub(crate) async fn commit_strand_transition_in_connection(
                 "Strand lifecycle source state differs",
             ));
         }
+        if row.current_commit_id != expected_commit_id.as_str() {
+            return Err(PersistenceError::Conflict(
+                "cas_conflict: Strand revision changed".into(),
+            ));
+        }
         post["state"] = Value::String(next.to_owned());
         post["state_changed_at"] = lifecycle_time.clone();
         post["updated_by"] =
@@ -566,7 +580,25 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
             serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
         )
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let (row, current, position) = lock_active_patch_target(conn, event, commit, &payload).await?;
+    let touches_non_synthesis = payload.patch.iter().any(|(path, _)| {
+        !matches!(
+            path.as_str(),
+            "tracks.synthesis.content" | "tracks.synthesis.encrypted_content"
+        )
+    });
+    if touches_non_synthesis && payload.expected_commit_id.is_none() {
+        return Err(PersistenceError::SchemaViolation(
+            "Strand update touching non-synthesis paths requires expected_commit_id".to_owned(),
+        ));
+    }
+    let (row, current, position) = lock_active_patch_target(
+        conn,
+        event,
+        commit,
+        &payload.strand_id,
+        payload.expected_commit_id.as_ref(),
+    )
+    .await?;
     payload
         .validate_chat_rank_update(
             &row.value,
@@ -727,17 +759,18 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
     next.validate_content_surfaces()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     validate_calendar_profile(&next)?;
-    store_patched_strand(conn, event, commit, &payload, &row, position, &post).await
+    store_patched_strand(conn, event, commit, &payload.strand_id, &row, position, &post).await
 }
 
 /// Lock the Strand a patch targets at the accepting cut and require it to be
 /// the Active, same-Realm, same-scope object the signed payload names, with
-/// the optional `expected_commit_id` over its exact current value.
+/// the `expected_commit_id` precondition over its exact current value.
 async fn lock_active_patch_target(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
-    payload: &arkret_models_collaboration::events_payloads::strand::StrandPatchPayload,
+    strand_id: &arkret_wire::StrandId,
+    expected_commit_id: Option<&arkret_wire::StreamCommitId>,
 ) -> PersistenceResult<(
     StrandCurrentRow,
     arkret_models_collaboration::objects::strand::Strand,
@@ -750,7 +783,7 @@ async fn lock_active_patch_target(
         "SELECT realm_id,current_commit_id,current_stream_position,value \
          FROM strand_current_states WHERE strand_id=$1 FOR UPDATE",
     )
-    .bind::<Text, _>(payload.strand_id.as_str())
+    .bind::<Text, _>(strand_id.as_str())
     .get_result::<StrandCurrentRow>(&mut *conn)
     .await
     .optional()
@@ -769,7 +802,7 @@ async fn lock_active_patch_target(
         serde_json::from_value(row.value.clone()).map_err(|error| {
             PersistenceError::Internal(format!("stored Strand current value is invalid: {error}"))
         })?;
-    if current.id.as_ref() != Some(&payload.strand_id) || current.realm_id != event_realm_id {
+    if current.id.as_ref() != Some(strand_id) || current.realm_id != event_realm_id {
         return Err(reject("Strand patch target identity or Realm differs"));
     }
     match current.state {
@@ -793,11 +826,7 @@ async fn lock_active_patch_target(
     if event.scope_ref != expected_scope {
         return Err(reject("Strand patch Event scope differs from target scope"));
     }
-    if payload
-        .expected_commit_id
-        .as_ref()
-        .is_some_and(|expected| expected.as_str() != row.current_commit_id)
-    {
+    if expected_commit_id.is_some_and(|expected| expected.as_str() != row.current_commit_id) {
         return Err(PersistenceError::Conflict(
             "cas_conflict: target revision changed".into(),
         ));
@@ -810,7 +839,7 @@ async fn store_patched_strand(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
-    payload: &arkret_models_collaboration::events_payloads::strand::StrandPatchPayload,
+    strand_id: &arkret_wire::StrandId,
     row: &StrandCurrentRow,
     position: i64,
     post: &Value,
@@ -821,7 +850,7 @@ async fn store_patched_strand(
             &event
                 .require_realm_id()
                 .map_err(PersistenceError::wire_validation)?,
-            payload.strand_id.as_str(),
+            strand_id.as_str(),
             post,
             position,
         )
@@ -837,7 +866,7 @@ async fn store_patched_strand(
             .map_err(coland_storage::PersistenceError::wire_validation)?
             .as_str(),
     )
-    .bind::<Text, _>(payload.strand_id.as_str())
+    .bind::<Text, _>(strand_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<BigInt, _>(position)
     .bind::<Jsonb, _>(post)
@@ -849,7 +878,7 @@ async fn store_patched_strand(
     if updated != 1 {
         return Err(reject("Strand current changed before patch"));
     }
-    refresh_calendar_source_in_connection(conn, event, commit, payload.strand_id.as_str()).await?;
+    refresh_calendar_source_in_connection(conn, event, commit, strand_id.as_str()).await?;
     Ok(())
 }
 
@@ -1008,12 +1037,22 @@ pub(crate) async fn commit_strand_tracks_update_current_state_in_connection(
             "Strand tracks update requires the Realm commit stream",
         ));
     }
-    let payload: arkret_models_collaboration::events_payloads::strand::StrandPatchPayload =
+    let payload: arkret_models_collaboration::events_payloads::strand::StrandTracksUpdatePayload =
         serde_json::from_value(
             serde_json::to_value(&event.payload).map_err(PersistenceError::database)?,
         )
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    let (row, current, position) = lock_active_patch_target(conn, event, commit, &payload).await?;
+    payload
+        .validate()
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+    let (row, current, position) = lock_active_patch_target(
+        conn,
+        event,
+        commit,
+        &payload.strand_id,
+        Some(&payload.expected_commit_id),
+    )
+    .await?;
     let mut post = payload
         .patch
         .apply_for_typed_target(&row.value, payload.strand_id.as_str())
@@ -1086,7 +1125,7 @@ pub(crate) async fn commit_strand_tracks_update_current_state_in_connection(
             ))
         }
     })?;
-    store_patched_strand(conn, event, commit, &payload, &row, position, &post).await
+    store_patched_strand(conn, event, commit, &payload.strand_id, &row, position, &post).await
 }
 
 fn validate_calendar_profile(
@@ -1158,12 +1197,7 @@ mod signed_scope_tests {
         let before=diesel::sql_query("SELECT realm_id,current_commit_id,current_stream_position,value FROM strand_current_states WHERE strand_id=$1")
             .bind::<Text,_>(discussion.strand_id.as_str()).get_result::<StrandCurrentRow>(&mut *conn).await.unwrap();
         drop(conn);
-        let digest = arkret_wire::CurrentSelector::Strand {
-            strand_id: discussion.strand_id.clone(),
-        }
-        .state_digest(&head.event.require_realm_id().unwrap(), &before.value)
-        .unwrap();
-        let body = json!({"strand_id":discussion.strand_id,"patch":{"chat_rank":{"$op":"set","value":"M"}},"expected_commit_id":digest});
+        let body = json!({"strand_id":discussion.strand_id,"patch":{"chat_rank":{"$op":"set","value":"M"}},"expected_commit_id":before.current_commit_id});
         let request = Box::pin(signed_scope_test_realm::source_request(
             &pool,
             signed_scope_test_realm::next_request(
@@ -1229,13 +1263,22 @@ mod signed_scope_tests {
                 json!({"tracks.discussion.enabled":{"$op":"set","value":true}}),
             ),
         ] {
+            let mut conn = pool.get().await.unwrap();
+            let current_row = diesel::sql_query(
+                "SELECT realm_id,current_commit_id,current_stream_position,value FROM strand_current_states WHERE strand_id=$1",
+            )
+            .bind::<Text, _>(discussion.strand_id.as_str())
+            .get_result::<StrandCurrentRow>(&mut *conn)
+            .await
+            .unwrap();
+            drop(conn);
             let request = Box::pin(signed_scope_test_realm::source_request(
                 &pool,
                 signed_scope_test_realm::next_request(
                     &head,
                     kind,
                     actor.signing_principal_id().unwrap(),
-                    json!({"strand_id":discussion.strand_id,"patch":patch}),
+                    json!({"strand_id":discussion.strand_id,"expected_commit_id":current_row.current_commit_id,"patch":patch}),
                     head.commit.committed_at,
                 ),
             ))

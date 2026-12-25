@@ -144,7 +144,7 @@ pub(super) async fn page(
                     handle: record.handle,
                     binding_subject: Some(record.context.binding_subject),
                     device_id: record.context.device_id,
-                    session_id: None,
+                    session_chain_handle: None,
                     service_id: record.context.service_id,
                     filter_digest: Some(record.context.filter_digest),
                     purpose: "stream".into(),

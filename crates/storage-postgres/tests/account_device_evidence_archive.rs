@@ -71,7 +71,7 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
             founding_authorize_payload_digest: authorize_digest,
             initial_session_request_digest: initial_session.canonical_request_digest().unwrap(),
             genesis_unit_kinds: PCR_GENESIS_UNIT_KINDS,
-            identity_creation_lease_id: "fixture-lease".into(),
+            identity_creation_lease_handle: "fixture-lease".into(),
             lease_fence: 1,
             dpop_jkt: initial_session
                 .session_public_key
@@ -100,7 +100,7 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
             .unwrap(),
         registration_request_digest,
         account_subject: proof.account_subject.clone(),
-        identity_creation_lease_id: proof.identity_creation_lease_id.clone(),
+        identity_creation_lease_handle: proof.identity_creation_lease_handle.clone(),
         lease_fence: proof.lease_fence,
         initial_session,
         principal_registration_anchor: fixture.registration_anchor.clone(),
@@ -207,7 +207,7 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
         .map(|c| c.expires_at)
         .min();
     let attestation = sign_endpoint_liveness_attestation(
-        founding_endpoint.endpoint_bundle_id.clone(),
+        founding_endpoint.endpoint_bundle_ref.clone(),
         source.event_id.clone(),
         attested_at,
         attested_at + SignedDuration::from_secs(30),
@@ -417,13 +417,13 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
             SigningKey::from_bytes(&[44; 32]).verifying_key().to_bytes(),
         ))
         .unwrap();
-    wrong_bundle.endpoint_bundle_id = wrong_bundle.bundle.content_id().unwrap();
+    wrong_bundle.endpoint_bundle_ref = wrong_bundle.bundle.content_ref().unwrap();
     {
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query(
             "INSERT INTO endpoint_authority_bundles(bundle_id, original, source_event_id) VALUES($1, $2, $3)",
         )
-        .bind::<Text, _>(wrong_bundle.endpoint_bundle_id.as_str())
+        .bind::<Text, _>(wrong_bundle.endpoint_bundle_ref.as_str())
         .bind::<diesel::sql_types::Jsonb, _>(serde_json::to_value(&wrong_bundle).unwrap())
         .bind::<Text, _>(source.event_id.as_str())
         .execute(&mut conn)
@@ -431,7 +431,7 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
         .unwrap();
     }
     let wrong_key_attestation = sign_endpoint_liveness_attestation(
-        wrong_bundle.endpoint_bundle_id,
+        wrong_bundle.endpoint_bundle_ref,
         source.event_id.clone(),
         attested_at,
         attested_at + SignedDuration::from_secs(30),

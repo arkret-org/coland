@@ -1208,7 +1208,7 @@ async fn with_origin_bundle(pool: &PgPool, mut source: CommittedReplica) -> Comm
     if let Some(id) = source
         .producer_signer_fact
         .as_ref()
-        .and_then(|fact| fact.user_bundle_id())
+        .and_then(|fact| fact.user_bundle_ref())
     {
         let store = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
         let bundle = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(&store, id)
@@ -1267,6 +1267,18 @@ async fn anchor_at_join(
         .unwrap();
 }
 
+fn unit_profile_row(unit: &OrdinaryRealmBootstrapCommitUnit) -> arkret_wire::CurrentState {
+    let tx = &unit.transactions[1];
+    arkret_wire::CurrentState::Value {
+        selector: arkret_wire::CurrentSelector::RealmProfile,
+        revision: arkret_wire::CurrentRevision {
+            commit_id: tx.commit.commit_id.clone(),
+            stream_position: tx.commit.stream_position,
+        },
+        value: tx.event.payload["profile"].clone(),
+    }
+}
+
 /// The member-state row a bootstrap snapshot carries for `member`'s join.
 fn joined_row(
     join: &EventCommitRequest,
@@ -1316,10 +1328,15 @@ async fn held_genesis_replica_freezes_only_its_exact_scope_provenance() {
         .require_realm_id()
         .expect("Realm fixture");
     let at = join.authority_commit.event.created_at;
+    let blob_ref_seed = |seed: u8| {
+        let mut token = [seed; 33];
+        token[0] = 1;
+        arkret_identifiers::encode_digest_token("ak:blob:", token)
+    };
     let payload = serde_json::json!({
         "cipher_suite":"MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
-        "group_info_ref":format!("ak:blob:sha256:{}", "3".repeat(64)),
-        "ratchet_tree_ref":format!("ak:blob:sha256:{}", "4".repeat(64)),
+        "group_info_ref":blob_ref_seed(0x33),
+        "ratchet_tree_ref":blob_ref_seed(0x44),
         "creator_leaf_authority":{
             "leaf_signature_key_base64url":arkret_canonical::base64url_encode([7_u8;32]),
             "endpoint":{"kind":"device","device_id":format!("ak:device:{}",uuid::Uuid::now_v7())},
@@ -1427,8 +1444,7 @@ async fn held_genesis_replica_freezes_only_its_exact_scope_provenance() {
     );
     let conflicting_at = at + jiff::SignedDuration::from_millis(1);
     let mut conflicting_payload = payload;
-    conflicting_payload["group_info_ref"] =
-        serde_json::json!(format!("ak:blob:sha256:{}", "5".repeat(64)));
+    conflicting_payload["group_info_ref"] = serde_json::json!(blob_ref_seed(0x55));
     let conflicting = sourced(next_request(
         &genesis.authority_commit,
         arkret_wire::EventKind::MlsGenesis,
@@ -1521,7 +1537,10 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
         last,
         arkret_wire::EventKind::RealmProfile,
         &founder(),
-        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Renamed"}),
+        serde_json::json!({
+            "expected_commit_id": unit.transactions[1].commit.commit_id,
+            "profile": {"schema":"ak.schema.realm_profile.v1","title":"Renamed"}
+        }),
         last.commit.committed_at,
     ));
     let error = store
@@ -1564,7 +1583,10 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
         &join.authority_commit,
         arkret_wire::EventKind::RealmProfile,
         &founder(),
-        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Replicated"}),
+        serde_json::json!({
+            "expected_commit_id": unit.transactions[1].commit.commit_id,
+            "profile": {"schema":"ak.schema.realm_profile.v1","title":"Replicated"}
+        }),
         last.commit.committed_at,
     ));
     // The join left the stream pending its bootstrap anchor: nothing after it
@@ -1583,13 +1605,22 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
             .unwrap_err(),
         ConflictCode::DependencyMissing,
     );
-    anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &alice)]).await;
+    anchor_at_join(
+        &store,
+        &unit,
+        &join,
+        vec![joined_row(&join, &alice), unit_profile_row(&unit)],
+    )
+    .await;
     // A Commit after an unheld one is a missing dependency.
     let after_next = sourced(next_request(
         &next.authority_commit,
         arkret_wire::EventKind::RealmProfile,
         &founder(),
-        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Too early"}),
+        serde_json::json!({
+            "expected_commit_id": next.authority_commit.commit.commit_id,
+            "profile": {"schema":"ak.schema.realm_profile.v1","title":"Too early"}
+        }),
         last.commit.committed_at,
     ));
     let error = store
@@ -1660,7 +1691,10 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
         &leave.authority_commit,
         arkret_wire::EventKind::RealmProfile,
         &founder(),
-        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Unowed"}),
+        serde_json::json!({
+            "expected_commit_id": after_next.authority_commit.commit.commit_id,
+            "profile": {"schema":"ak.schema.realm_profile.v1","title":"Unowed"}
+        }),
         last.commit.committed_at,
     ));
     let error = store
@@ -1691,7 +1725,10 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
         &rejoin.authority_commit,
         arkret_wire::EventKind::RealmProfile,
         &founder(),
-        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"After the rejoin"}),
+        serde_json::json!({
+            "expected_commit_id": later.authority_commit.commit.commit_id,
+            "profile": {"schema":"ak.schema.realm_profile.v1","title":"After the rejoin"}
+        }),
         last.commit.committed_at,
     ));
     assert_code(
@@ -1701,7 +1738,23 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
             .unwrap_err(),
         ConflictCode::DependencyMissing,
     );
-    anchor_at_join(&store, &unit, &rejoin, vec![joined_row(&rejoin, &alice)]).await;
+    anchor_at_join(
+        &store,
+        &unit,
+        &rejoin,
+        vec![
+            joined_row(&rejoin, &alice),
+            arkret_wire::CurrentState::Value {
+                selector: arkret_wire::CurrentSelector::RealmProfile,
+                revision: arkret_wire::CurrentRevision {
+                    commit_id: later.authority_commit.commit.commit_id.clone(),
+                    stream_position: later.authority_commit.commit.stream_position,
+                },
+                value: serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Unowed"}),
+            },
+        ],
+    )
+    .await;
     assert_eq!(
         store
             .install_committed_replica(&replica(&unit, &after_rejoin, false))
@@ -1751,12 +1804,21 @@ async fn replica_fork_at_join_freezes_the_held_stream() {
         .install_committed_replica(&replica(&unit, &join, true))
         .await
         .unwrap();
-    anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &alice)]).await;
+    anchor_at_join(
+        &store,
+        &unit,
+        &join,
+        vec![joined_row(&join, &alice), unit_profile_row(&unit)],
+    )
+    .await;
     let next = sourced(next_request(
         &join.authority_commit,
         arkret_wire::EventKind::RealmProfile,
         &founder(),
-        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Replicated"}),
+        serde_json::json!({
+            "expected_commit_id": unit.transactions[1].commit.commit_id,
+            "profile": {"schema":"ak.schema.realm_profile.v1","title":"Replicated"}
+        }),
         last.commit.committed_at,
     ));
     // A different Commit at the held position is a fork, not a successor.
@@ -1764,7 +1826,10 @@ async fn replica_fork_at_join_freezes_the_held_stream() {
         last,
         arkret_wire::EventKind::RealmProfile,
         &founder(),
-        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Competing commit"}),
+        serde_json::json!({
+            "expected_commit_id": unit.transactions[1].commit.commit_id,
+            "profile": {"schema":"ak.schema.realm_profile.v1","title":"Competing commit"}
+        }),
         last.commit.committed_at,
     ));
     assert_eq!(
@@ -2157,17 +2222,22 @@ async fn committed_replication_rejects_broken_predecessor_and_no_local_member() 
     let alice = remote_member("replica-negative-alice");
     let join = membership_request(last, alice.clone(), &alice, "join");
     let at = last.commit.committed_at;
-    let profile = |previous: &AuthorityCommitTransaction, name: &str| {
+    let profile = |previous: &AuthorityCommitTransaction,
+                   expected_commit_id: &arkret_wire::StreamCommitId,
+                   name: &str| {
         sourced(next_request(
             previous,
             arkret_wire::EventKind::RealmProfile,
             &founder(),
-            serde_json::json!({ "schema":"ak.schema.realm_profile.v1", "title": name }),
+            serde_json::json!({
+                "expected_commit_id": expected_commit_id,
+                "profile": { "schema":"ak.schema.realm_profile.v1", "title": name }
+            }),
             at,
         ))
     };
     // Nothing is held yet: only the hosted member's own join opens the stream.
-    let first = profile(last, "Before join");
+    let first = profile(last, &unit.transactions[1].commit.commit_id, "Before join");
     assert_code(
         &store
             .install_committed_replica(
@@ -2181,9 +2251,23 @@ async fn committed_replication_rejects_broken_predecessor_and_no_local_member() 
         .install_committed_replica(&replica(&unit, &join, true))
         .await
         .unwrap();
-    anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &alice)]).await;
-    let next = profile(&join.authority_commit, "Next");
-    let after = profile(&next.authority_commit, "After");
+    anchor_at_join(
+        &store,
+        &unit,
+        &join,
+        vec![joined_row(&join, &alice), unit_profile_row(&unit)],
+    )
+    .await;
+    let next = profile(
+        &join.authority_commit,
+        &unit.transactions[1].commit.commit_id,
+        "Next",
+    );
+    let after = profile(
+        &next.authority_commit,
+        &next.authority_commit.commit.commit_id,
+        "After",
+    );
     assert_code(
         &store
             .install_committed_replica(&replica(&unit, &after, false))
@@ -2218,7 +2302,11 @@ async fn committed_replication_rejects_broken_predecessor_and_no_local_member() 
         .install_committed_replica(&replica(&unit, &leave, false))
         .await
         .unwrap();
-    let unowed = profile(&leave.authority_commit, "Unowed");
+    let unowed = profile(
+        &leave.authority_commit,
+        &next.authority_commit.commit.commit_id,
+        "Unowed",
+    );
     assert_code(
         &store
             .install_committed_replica(&replica(&unit, &unowed, false))
@@ -5357,22 +5445,21 @@ fn mls_commit_payload(
             .unwrap(),
         ratchet_tree: None,
     };
+    let blob_ref = {
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(commit_bytes));
+        arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token("ak:blob:", token))
+            .unwrap()
+    };
     serde_json::to_value(
         arkret_models_crypto::MlsCommitPayload::new(
             base.clone(),
             0,
             &envelope,
             binding,
-            arkret_wire::BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret_canonical::sha256_digest(commit_bytes)
-            ))
-            .unwrap(),
-            arkret_wire::BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret_canonical::sha256_digest(commit_bytes)
-            ))
-            .unwrap(),
+            blob_ref.clone(),
+            blob_ref,
         )
         .unwrap(),
     )
@@ -5774,7 +5861,7 @@ async fn private_confirmation_and_policy_ref_sources_are_never_owed_to_ordinary_
         ),
         (
             arkret_wire::EventKind::PolicyAction,
-            serde_json::json!({"action_id":"shared-realm-action"}),
+            serde_json::json!({"policy_action_name":"shared-realm-action"}),
             true,
         ),
         (

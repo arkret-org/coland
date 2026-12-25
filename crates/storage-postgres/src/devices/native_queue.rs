@@ -162,7 +162,7 @@ async fn continuation(
             )
         })?;
     let operation = arkret_wire::ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1;
-    if stored.session_id.is_some() || stored.positions.is_some() || stored.purpose != operation {
+    if stored.session_chain_handle.is_some() || stored.positions.is_some() || stored.purpose != operation {
         return Err(cursor_error(
             "cursor_integrity_invalid",
             "native queue cursor has another authority kind",
@@ -539,7 +539,7 @@ pub(super) async fn read(
                 handle: cursor.h.clone(),
                 binding_subject: Some(subject(authority)?),
                 device_id: Some(authority.device_id.to_string()),
-                session_id: None,
+                session_chain_handle: None,
                 service_id: authority.governance_service_id.clone(),
                 filter_digest: None,
                 purpose: arkret_wire::ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1

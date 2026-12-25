@@ -214,7 +214,7 @@ pub(super) async fn admit_private_commit(
         let response = retry.accepted_response(commit)?;
         Ok(coland_storage::IdempotencyRecord {
             authenticated_actor: response.authenticated_actor,
-            operation_id: response.operation_id,
+            operation: response.operation,
             idempotency_key: response.key,
             request_hash: response.request_hash,
             response_status: response.status,
@@ -713,11 +713,15 @@ async fn verify_genesis_material(
 /// suite, or the forward is `digest_mismatch`.
 #[cfg(test)]
 fn carried_blob_addresses(blob_ref: &arkret_wire::BlobRef, bytes: &[u8]) -> ServiceResult<()> {
-    let digest = blob_ref
-        .as_str()
-        .strip_prefix("ak:blob:")
+    let token = arkret_identifiers::decode_digest_token(blob_ref.as_str(), "ak:blob:")
         .ok_or_else(|| schema("MLS public Blob ref is not an ak:blob ref"))?;
-    arkret_canonical::verify_digest(bytes, digest).map_err(|_| {
+    let suite = match token[0] {
+        1 => "sha256",
+        2 => "blake3",
+        _ => return Err(schema("MLS public Blob ref suite is invalid")),
+    };
+    let digest = format!("{suite}:{}", hex::encode(&token[1..]));
+    arkret_canonical::verify_digest(bytes, &digest).map_err(|_| {
         ServiceError::protocol(
             arkret_wire::ErrorCode::SchemaViolation,
             format!("MLS public material does not address {blob_ref}"),
@@ -1203,11 +1207,11 @@ async fn verify_welcomes(
         } else {
             (None, None)
         };
-        let claim_bundle = match (forward, proof.endpoint_bundle_id.as_ref()) {
+        let claim_bundle = match (forward, proof.endpoint_bundle_ref.as_ref()) {
             (Some((_, _, entries)), Some(id)) if owner != local => Some(
                 entries
                     .iter()
-                    .find(|e| &e.endpoint_bundle_id == id)
+                    .find(|e| &e.endpoint_bundle_ref == id)
                     .ok_or_else(|| failed_precondition("missing forwarded claim endpoint"))?
                     .clone(),
             ),
@@ -1614,10 +1618,12 @@ mod tests {
                     epoch: 0,
                     current_key_access_revision: 0,
                     covered_key_access_revision: 0,
-                    public_tree_ref: arkret_wire::BlobRef::new(format!(
-                        "ak:blob:{}",
-                        arkret_canonical::sha256_digest(&tree)
-                    ))
+                    public_tree_ref: arkret_wire::BlobRef::new({
+                        let mut token = [0_u8; 33];
+                        token[0] = 1;
+                        token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&tree));
+                        arkret_identifiers::encode_digest_token("ak:blob:", token)
+                    })
                     .unwrap(),
                 },
                 current_commit_id: arkret_wire::StreamCommitId::from_digest([0x72; 32]),
@@ -1670,21 +1676,20 @@ mod tests {
         let (info, tree) = group
             .pending_public_group_state_bytes(&added.commit, binding)
             .unwrap();
+        let blob_ref_for = |bytes: &[u8]| {
+            let mut token = [0_u8; 33];
+            token[0] = 1;
+            token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+            arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token("ak:blob:", token))
+                .unwrap()
+        };
         let payload = MlsCommitPayload::new(
             base.clone(),
             binding.key_access_revision(),
             &added.commit,
             binding.clone(),
-            arkret_wire::BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret_canonical::sha256_digest(&info)
-            ))
-            .unwrap(),
-            arkret_wire::BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret_canonical::sha256_digest(&tree)
-            ))
-            .unwrap(),
+            blob_ref_for(&info),
+            blob_ref_for(&tree),
         )
         .unwrap();
         (payload, MlsGroupStateMaterial::from_bytes(&info, &tree))

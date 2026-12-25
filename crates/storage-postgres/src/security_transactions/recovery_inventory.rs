@@ -61,10 +61,12 @@ impl Document {
                 .map_err(invalid)?
                 .as_str()
                 != self.inventory_digest
-            || format!(
-                "ak:blob:sha256:{}",
-                arkret_canonical::sha256_hex(&self.canonical_bytes)
-            ) != reference.as_str()
+            || {
+                let mut token = [0_u8; 33];
+                token[0] = 1;
+                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&self.canonical_bytes));
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            } != reference.as_str()
         {
             return Err(invalid(
                 "stored private bytes differ from the prepared episode",
@@ -187,7 +189,13 @@ pub(super) fn verified_leaves(
     reference: &BlobRef,
 ) -> PersistenceResult<Vec<arkret_mls::MlsPublicEndpointLeaf>> {
     let bytes = tracker.ratchet_tree_bytes().map_err(invalid)?;
-    if reference.as_str() != format!("ak:blob:sha256:{}", arkret_canonical::sha256_hex(bytes)) {
+    let expected = {
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&bytes));
+        arkret_identifiers::encode_digest_token("ak:blob:", token)
+    };
+    if reference.as_str() != expected {
         return Err(invalid("RFC tree differs from accepted publication"));
     }
     tracker.leaves().map_err(invalid)
@@ -413,7 +421,12 @@ async fn prepare(
         arkret_crypto::content_history::recovery_inventory_digest(&inventory).map_err(invalid)?;
     let bytes = arkret_canonical::canonical_json_bytes(&inventory).map_err(invalid)?;
     let sha = arkret_canonical::sha256_hex(&bytes);
-    let reference = format!("ak:blob:sha256:{sha}");
+    let reference = {
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&bytes));
+        arkret_identifiers::encode_digest_token("ak:blob:", token)
+    };
     let inserted=sql_query("INSERT INTO blobs(id,sha256,media_type,uploaded_by,size_bytes,storage_backend,storage_key,visibility) VALUES($1,$2,'application/json',$3,$4,'recovery_inventory',$5,'device_bound') ON CONFLICT DO NOTHING")
         .bind::<Text,_>(&reference).bind::<Text,_>(&sha).bind::<Text,_>(inventory.replacement.actor_id.to_string()).bind::<BigInt,_>(i64::try_from(bytes.len()).map_err(invalid)?)
         .bind::<Text,_>(authorization.as_str()).execute(&mut *conn).await.map_err(PersistenceError::database)?;

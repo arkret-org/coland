@@ -136,11 +136,12 @@ fn strand_lifecycle_round_trip() {
     ));
     assert_eq!(state.strands[strand_id].state, ObjectLifecycleState::Active);
 
+    let dummy_commit = arkret_wire::StreamCommitId::from_digest([1; 32]);
     let archive_effect = state.apply(
         &make_operation(
             arkret_wire::EventKind::StrandArchive,
             realm_id,
-            serde_json::json!({ "target_ref": strand_id, "sender": "ak:did_core:web:alice.example" }),
+            serde_json::json!({ "strand_id": strand_id, "expected_commit_id": dummy_commit }),
         ),
         &hlc,
     );
@@ -160,7 +161,7 @@ fn strand_lifecycle_round_trip() {
         &make_operation(
             arkret_wire::EventKind::StrandRestore,
             realm_id,
-            serde_json::json!({ "target_ref": strand_id, "sender": "ak:did_core:web:alice.example" }),
+            serde_json::json!({ "strand_id": strand_id, "expected_commit_id": dummy_commit }),
         ),
         &hlc,
     );
@@ -235,6 +236,7 @@ fn strand_description_and_synthesis_are_projected_and_updated_independently() {
         realm_id,
         serde_json::json!({
             "strand_id": strand_id,
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
             "patch": {
                 "content": {"$op": "set", "value": content("Description v2")},
                 "metadata.summary": {"$op": "unset"}
@@ -266,6 +268,7 @@ fn strand_description_and_synthesis_are_projected_and_updated_independently() {
         realm_id,
         serde_json::json!({
             "strand_id": strand_id,
+            "expected_synthesis_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
             "patch": {
                 "tracks.synthesis.content": {
                     "$op": "set",
@@ -723,10 +726,10 @@ fn strand_tracks_update_touches_active_strand_only() {
             realm_id,
             serde_json::json!({
                 "strand_id": strand_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
                 "patch": {
                     "tracks.synthesis.profile": {"$op": "set", "value": "synthesis"}
                 },
-                "sender": "ak:did_core:web:alice.example",
             }),
         ),
         &hlc,
@@ -775,6 +778,7 @@ fn strand_tracks_update_projects_discussion_enabled_state() {
         realm_id,
         serde_json::json!({
             "strand_id": strand_id,
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
             // `strand-and-message.md` §4.6/§4.8 — closing the current primary
             // track MUST hand primary to another active track in the SAME
             // patch, so this disables `discussion` while promoting `synthesis`.
@@ -784,7 +788,6 @@ fn strand_tracks_update_projects_discussion_enabled_state() {
                 "tracks.synthesis.enabled": {"$op": "set", "value": true},
                 "tracks.synthesis.primary": {"$op": "set", "value": true}
             },
-            "sender": "ak:did_core:web:alice.example",
         }),
     );
     assert_eq!(state.check_strand_tracks_transition(&tracks_op), Ok(()));
@@ -839,6 +842,7 @@ fn strand_tracks_update_cannot_change_synthesis_content() {
         realm_id,
         serde_json::json!({
             "strand_id": strand_id,
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
             "patch": {
                 "tracks.synthesis.content": {
                     "$op": "set",
@@ -895,7 +899,10 @@ fn strand_tracks_preflight_rejects_when_strand_archived() {
         &make_operation(
             arkret_wire::EventKind::StrandArchive,
             realm_id,
-            serde_json::json!({ "target_ref": strand_id }),
+            serde_json::json!({
+                "strand_id": strand_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32])
+            }),
         ),
         &hlc,
     );
@@ -909,6 +916,7 @@ fn strand_tracks_preflight_rejects_when_strand_archived() {
         realm_id,
         serde_json::json!({
             "strand_id": strand_id,
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([2; 32]),
             "patch": {"tracks.synthesis.profile": {"$op": "set", "value": "synthesis"}}
         }),
     );
@@ -934,6 +942,7 @@ fn strand_tracks_preflight_tolerates_unknown_strand() {
         "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
         serde_json::json!({
             "strand_id": "ak:strand:nope-not-here",
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
             "patch": {"tracks.synthesis.profile": {"$op": "set", "value": "synthesis"}}
         }),
     );

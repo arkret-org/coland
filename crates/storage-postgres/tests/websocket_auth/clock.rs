@@ -27,14 +27,14 @@ async fn challenge_crossing_shorter_deadline_while_row_locked_rolls_back_both_wr
     owner.prepare_challenge(&c).await.unwrap();
     holder.batch_execute("BEGIN").await.unwrap();
     diesel::sql_query(
-        "SELECT nonce FROM websocket_auth_challenges WHERE connection_id=$1 FOR UPDATE",
+        "SELECT nonce FROM websocket_auth_challenges WHERE connection_nonce=$1 FOR UPDATE",
     )
-    .bind::<Text, _>(&c.connection_id)
+    .bind::<Text, _>(&c.connection_nonce)
     .execute(&mut *holder)
     .await
     .unwrap();
     let (accepted, ()) = tokio::join!(
-        competing.consume_challenge(&c.connection_id, &c.nonce, &r),
+        competing.consume_challenge(&c.connection_nonce, &c.nonce, &r),
         async {
             observe_wait(&pool, &mut holder).await;
             assert!(r.challenge_started.elapsed() < ttl);
@@ -45,7 +45,7 @@ async fn challenge_crossing_shorter_deadline_while_row_locked_rolls_back_both_wr
     assert!(!accepted.unwrap());
     assert!(
         !owner
-            .get_challenge(&c.connection_id, &c.nonce)
+            .get_challenge(&c.connection_nonce, &c.nonce)
             .await
             .unwrap()
             .unwrap()
@@ -62,7 +62,7 @@ async fn challenge_crossing_shorter_deadline_while_row_locked_rolls_back_both_wr
     owner.prepare_challenge(&fresh).await.unwrap();
     assert!(
         owner
-            .consume_challenge(&fresh.connection_id, &fresh.nonce, &replay(&r.jti))
+            .consume_challenge(&fresh.connection_nonce, &fresh.nonce, &replay(&r.jti))
             .await
             .unwrap()
     );
@@ -132,7 +132,7 @@ async fn new_owner_cannot_reuse_a_proof_from_a_stopped_process() {
         owner.prepare_challenge(&old).await.unwrap();
         assert!(
             owner
-                .consume_challenge(&old.connection_id, &old.nonce, &used)
+                .consume_challenge(&old.connection_nonce, &old.nonce, &used)
                 .await
                 .unwrap()
         );
@@ -154,19 +154,19 @@ async fn new_owner_cannot_reuse_a_proof_from_a_stopped_process() {
     let r = replay(&used.jti);
     assert!(
         !owner
-            .consume_challenge(&fresh.connection_id, "old-nonce", &replay("wrong-slot"))
+            .consume_challenge(&fresh.connection_nonce, "old-nonce", &replay("wrong-slot"))
             .await
             .unwrap()
     );
     assert!(
         !owner
-            .consume_challenge(&fresh.connection_id, &fresh.nonce, &r)
+            .consume_challenge(&fresh.connection_nonce, &fresh.nonce, &r)
             .await
             .unwrap()
     );
     assert!(
         owner
-            .consume_challenge(&fresh.connection_id, &fresh.nonce, &replay("new-proof"))
+            .consume_challenge(&fresh.connection_nonce, &fresh.nonce, &replay("new-proof"))
             .await
             .unwrap()
     );

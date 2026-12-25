@@ -216,7 +216,7 @@ fn accepted_device_outcome(
     };
     let retryable = || AuthoritySubmitResponseBody::Rejected {
         status: AuthorityRejectionStatus::RetryableUnavailable,
-        reason_code: "authority_transaction_unavailable".to_owned(),
+        reason_code: "service_unavailable".to_owned(),
     };
     match admission {
         Ok(AuthorityEventAdmissionOutcome::Committed(commit)) => {
@@ -231,7 +231,9 @@ fn accepted_device_outcome(
                 commit,
             }
         }
-        Ok(AuthorityEventAdmissionOutcome::NotCurrentAuthority) => rejected("authority_mismatch"),
+        Ok(AuthorityEventAdmissionOutcome::NotCurrentAuthority) => {
+            rejected("governance_binding_mismatch")
+        }
         Err(error) => match error.kind() {
             ServiceErrorKind::SchemaViolation => rejected(ConflictCode::SchemaViolation.as_str()),
             ServiceErrorKind::Conflict => match error.conflict_code() {
@@ -307,7 +309,7 @@ mod tests {
             accepted_device_outcome(Ok(AuthorityEventAdmissionOutcome::NotCurrentAuthority)),
             AuthoritySubmitResponseBody::Rejected {
                 status: AuthorityRejectionStatus::Rejected,
-                reason_code: "authority_mismatch".to_owned(),
+                reason_code: "governance_binding_mismatch".to_owned(),
             }
         );
     }
@@ -321,7 +323,7 @@ mod tests {
         assert!(!source.contains("oapi::endpoint"));
         assert!(!source.contains("Arkret-Operation"));
         assert!(source.contains(".admit_accepted_device_authorization("));
-        assert!(source.contains("authority_transaction_unavailable"));
+        assert!(source.contains("service_unavailable"));
         assert!(!source.contains(".admit_event("));
     }
 

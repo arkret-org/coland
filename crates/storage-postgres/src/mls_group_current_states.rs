@@ -1035,8 +1035,8 @@ async fn freeze_add_claims(
                 .map_err(PersistenceError::wire_validation)?,
         };
         let stored_bundle;
-        let entry = match (&claim.endpoint_bundle_id, bundle) {
-            (Some(id), Some(entry)) if id == &entry.endpoint_bundle_id => {
+        let entry = match (&claim.endpoint_bundle_ref, bundle) {
+            (Some(id), Some(entry)) if id == &entry.endpoint_bundle_ref => {
                 std::slice::from_ref(entry)
             }
             (Some(id), None) => {
@@ -2557,10 +2557,11 @@ mod tests {
                 epoch: 4,
                 current_key_access_revision: 2,
                 covered_key_access_revision: 2,
-                public_tree_ref: arkret_wire::BlobRef::new(format!(
-                    "ak:blob:sha256:{}",
-                    "4".repeat(64)
-                ))
+                public_tree_ref: arkret_wire::BlobRef::new({
+                    let mut token = [0x44_u8; 33];
+                    token[0] = 1;
+                    arkret_identifiers::encode_digest_token("ak:blob:", token)
+                })
                 .unwrap(),
             },
             current_commit_id: arkret_wire::StreamCommitId::from_digest([0x05; 32]),

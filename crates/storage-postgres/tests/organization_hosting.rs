@@ -655,7 +655,7 @@ impl DeviceFixture {
         let evidence = arkret_models_identity::ForwardAccountDeviceSignerEvidence {
             endpoint_liveness_attestation:
                 arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
-                    prepared.endpoint_bundle_id,
+                    prepared.endpoint_bundle_ref,
                     prepared.device_authorize_event_id,
                     prepared.attested_at,
                     prepared.expires_at,

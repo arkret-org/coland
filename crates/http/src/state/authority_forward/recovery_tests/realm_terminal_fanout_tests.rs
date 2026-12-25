@@ -276,7 +276,7 @@ async fn replication_body(
             endpoint_auth_bundles: match tx
                 .producer_signer_fact
                 .as_ref()
-                .and_then(|fact| fact.user_bundle_id())
+                .and_then(|fact| fact.user_bundle_ref())
             {
                 Some(id) => vec![
                     source
@@ -486,6 +486,7 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
         &join.authority_commit,
         EventKind::RealmTombstone,
         arkret_models_kernel::governance::realm_lifecycle::RealmTombstonePayload::new(
+            None,
             "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"
                 .parse()
                 .unwrap(),
@@ -703,7 +704,7 @@ async fn joined_holder_terminal_real_fanout_signed_http_and_atomic_fence() {
         &source.state,
         &terminal.authority_commit,
         EventKind::RealmProfile,
-        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"must not revive"}),
+        serde_json::json!({"expected_commit_id":null,"profile":{"schema":"ak.schema.realm_profile.v1","title":"must not revive"}}),
     );
     let source_before = terminal_persistent_rows(&source.pool).await;
     let error = Box::pin(uow.commit_event(fresh.clone())).await.unwrap_err();

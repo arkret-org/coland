@@ -185,15 +185,15 @@ async fn owned_consumer_ws_send(
 ) {
     let opened = match &frame {
         arkret_models_collaboration::sync_frames::websocket::WebSocketClientFrame::Open {
-            channel_id,
-            operation_id,
+            channel_key,
+            operation,
             ..
         } => {
             assert!(
-                !ws.channels.contains_key(channel_id),
+                !ws.channels.contains_key(channel_key),
                 "actual socket channel cannot be rebound"
             );
-            Some((channel_id.clone(), *operation_id))
+            Some((channel_key.clone(), *operation))
         }
         _ => None,
     };
@@ -209,10 +209,10 @@ async fn owned_consumer_ws_send(
     .await
     .expect("actual socket write must finish within the scenario deadline")
     .unwrap();
-    if let Some((channel_id, operation_id)) = opened {
+    if let Some((channel_key, operation)) = opened {
         assert!(
             ws.channels
-                .insert(channel_id, (operation_id, false))
+                .insert(channel_key, (operation, false))
                 .is_none()
         );
     }
@@ -228,8 +228,8 @@ async fn owned_consumer_ws_read(
             match socket.next().await.expect("actual socket remains open").unwrap() {
                 tokio_tungstenite::tungstenite::Message::Text(text) => {
                     let frame = arkret_models_collaboration::sync_frames::websocket::WebSocketFrameIngress::new(262_144, None)
-                        .decode_server_frame_for_channels(text.as_bytes(), |channel_id| {
-                            ws.channels.get(channel_id).and_then(|(operation, opened)| opened.then_some(*operation))
+                        .decode_server_frame_for_channels(text.as_bytes(), |channel_key| {
+                            ws.channels.get(channel_key).and_then(|(operation, opened)| opened.then_some(*operation))
                         })
                         .unwrap_or_else(|error| panic!("original socket typed channel schema close_code={:?}", error.close_code));
                     frame.validate().unwrap();
@@ -244,10 +244,10 @@ async fn owned_consumer_ws_read(
     }).await.expect("actual socket read must finish within the scenario deadline");
     use arkret_models_collaboration::sync_frames::websocket::WebSocketServerFrame;
     match &frame {
-        WebSocketServerFrame::Opened { channel_id } => {
+        WebSocketServerFrame::Opened { channel_key } => {
             let (_, opened) = ws
                 .channels
-                .get_mut(channel_id)
+                .get_mut(channel_key)
                 .expect("Opened must acknowledge the actual requested channel");
             assert!(
                 !*opened,
@@ -255,24 +255,24 @@ async fn owned_consumer_ws_read(
             );
             *opened = true;
         }
-        WebSocketServerFrame::Data { channel_id, .. }
-        | WebSocketServerFrame::ChannelControl { channel_id, .. } => {
+        WebSocketServerFrame::Data { channel_key, .. }
+        | WebSocketServerFrame::ChannelControl { channel_key, .. } => {
             assert!(
                 ws.channels
-                    .get(channel_id)
+                    .get(channel_key)
                     .is_some_and(|(_, opened)| *opened),
                 "physical payload requires an actual Opened channel"
             );
         }
-        WebSocketServerFrame::Closed { channel_id, .. } => {
+        WebSocketServerFrame::Closed { channel_key, .. } => {
             assert!(
-                ws.channels.remove(channel_id).is_some(),
+                ws.channels.remove(channel_key).is_some(),
                 "Closed must bind an actual requested channel"
             );
         }
-        WebSocketServerFrame::ChannelError { channel_id, .. } => {
+        WebSocketServerFrame::ChannelError { channel_key, .. } => {
             assert!(
-                ws.channels.contains_key(channel_id),
+                ws.channels.contains_key(channel_key),
                 "ChannelError must bind an actual requested channel"
             );
         }
@@ -331,8 +331,8 @@ async fn owned_consumer_ws_non_ping(
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
         loop {
             let frame = owned_consumer_ws_read(ws).await;
-            if let WebSocketServerFrame::Ping { ping_id, .. } = frame {
-                owned_consumer_ws_send(ws, WebSocketClientFrame::Pong { ping_id }).await;
+            if let WebSocketServerFrame::Ping { ping_nonce, .. } = frame {
+                owned_consumer_ws_send(ws, WebSocketClientFrame::Pong { ping_nonce }).await;
             } else {
                 return frame;
             }
@@ -349,7 +349,7 @@ pub(super) async fn owned_consumer_websocket_scenario(policy_deny: bool) {
     let http = Box::pin(owned_consumer_http_fixture(&fixture)).await;
     let mut ws = Box::pin(owned_consumer_ws_connect(&http)).await;
     let WebSocketServerFrame::Challenge {
-        connection_id,
+        connection_nonce,
         nonce,
         ..
     } = owned_consumer_ws_non_ping(&mut ws).await
@@ -371,7 +371,7 @@ pub(super) async fn owned_consumer_websocket_scenario(policy_deny: bool) {
     owned_consumer_ws_send(
         &mut ws,
         WebSocketClientFrame::Authenticate {
-            connection_id: connection_id.clone(),
+            connection_nonce: connection_nonce.clone(),
             session_grant: http.token.clone(),
             dpop_proof: proof.compact_jws,
         },
@@ -384,8 +384,8 @@ pub(super) async fn owned_consumer_websocket_scenario(policy_deny: bool) {
     owned_consumer_ws_send(
         &mut ws,
         WebSocketClientFrame::Open {
-            channel_id: channel.clone(),
-            operation_id: arkret_wire::WebSocketOperationId::CommittedEventStreamSubscribe,
+            channel_key: channel.clone(),
+            operation: arkret_wire::WebSocketOperationId::CommittedEventStreamSubscribe,
             parameters: WebSocketOpenParameters::Events(WebSocketEventsOpenParameters {
                 stream_refs: Some(vec![fixture.head.commit.stream_ref.clone()]),
                 ..Default::default()
@@ -394,13 +394,13 @@ pub(super) async fn owned_consumer_websocket_scenario(policy_deny: bool) {
     )
     .await;
     assert!(
-        matches!(owned_consumer_ws_non_ping(&mut ws).await,WebSocketServerFrame::Opened{channel_id,..}if channel_id==channel)
+        matches!(owned_consumer_ws_non_ping(&mut ws).await,WebSocketServerFrame::Opened{channel_key,..}if channel_key==channel)
     );
     let checkpoint = owned_consumer_ws_non_ping(&mut ws).await;
     owned_consumer_ws_diagnostic("events_checkpoint", &checkpoint);
     assert!(
-        matches!(checkpoint,WebSocketServerFrame::ChannelControl{channel_id,payload:WebSocketChannelControlPayload::Events(frame),..}
-        if channel_id==channel && frame.kind==Kind::Checkpoint && frame.cursor.is_some())
+        matches!(checkpoint,WebSocketServerFrame::ChannelControl{channel_key,payload:WebSocketChannelControlPayload::Events(frame),..}
+        if channel_key==channel && frame.kind==Kind::Checkpoint && frame.cursor.is_some())
     );
     let allow = Box::pin(owned_consumer_policy_event(
         &fixture,
@@ -420,22 +420,22 @@ pub(super) async fn owned_consumer_websocket_scenario(policy_deny: bool) {
         );
         match owned_consumer_ws_non_ping(&mut ws).await {
             WebSocketServerFrame::ChannelControl {
-                channel_id,
+                channel_key,
                 payload: WebSocketChannelControlPayload::Heartbeat(_),
                 ..
-            } => assert!(channel_id == channel),
+            } => assert!(channel_key == channel),
             WebSocketServerFrame::ChannelControl {
-                channel_id,
+                channel_key,
                 payload: WebSocketChannelControlPayload::Events(frame),
                 ..
             } if frame.kind == Kind::Heartbeat => {
-                assert!(channel_id == channel && frame.cursor.is_none() && frame.payload.is_none());
+                assert!(channel_key == channel && frame.cursor.is_none() && frame.payload.is_none());
             }
             WebSocketServerFrame::Data {
-                channel_id,
+                channel_key,
                 payload: WebSocketDataPayload::Events(frame),
             } => {
-                assert!(channel_id == channel && frame.kind == Kind::CommittedEvent);
+                assert!(channel_key == channel && frame.kind == Kind::CommittedEvent);
                 let arkret_wire::CommittedEventView::Full(full) = frame.committed_event().unwrap()
                 else {
                     panic!("full Event required");
@@ -459,9 +459,9 @@ pub(super) async fn owned_consumer_websocket_scenario(policy_deny: bool) {
         owned_consumer_ws_diagnostic(stage, &checkpoint);
         assert!(
             matches!(checkpoint, WebSocketServerFrame::ChannelControl {
-                channel_id,
+                channel_key,
                 payload: WebSocketChannelControlPayload::Events(frame), ..
-            } if channel_id == channel && frame.kind == Kind::Checkpoint
+            } if channel_key == channel && frame.kind == Kind::Checkpoint
                 && frame.payload.is_none()
                 && frame.cursor.as_ref().is_some_and(|cursor| !cursor.is_empty())),
             "expected a payload-free checkpoint at {stage}"
@@ -500,32 +500,32 @@ pub(super) async fn owned_consumer_websocket_scenario(policy_deny: bool) {
         );
         match owned_consumer_ws_non_ping(&mut ws).await {
             WebSocketServerFrame::ChannelControl {
-                channel_id,
+                channel_key,
                 payload: WebSocketChannelControlPayload::Heartbeat(_),
                 ..
-            } => assert!(channel_id == channel),
+            } => assert!(channel_key == channel),
             WebSocketServerFrame::ChannelControl {
-                channel_id,
+                channel_key,
                 payload: WebSocketChannelControlPayload::Events(frame),
                 ..
             } if frame.kind == Kind::Heartbeat => {
-                assert!(channel_id == channel && frame.cursor.is_none() && frame.payload.is_none());
+                assert!(channel_key == channel && frame.cursor.is_none() && frame.payload.is_none());
             }
             WebSocketServerFrame::ChannelControl {
-                channel_id,
+                channel_key,
                 payload: WebSocketChannelControlPayload::Events(frame),
                 ..
             } => {
                 assert!(
-                    channel_id == channel
+                    channel_key == channel
                         && matches!(frame.kind, Kind::Unauthorized | Kind::ResyncRequired)
                 );
                 assert!(frame.payload.is_none() && frame.cursor.is_none());
                 terminal = true;
             }
-            WebSocketServerFrame::Closed { channel_id, reason } => {
+            WebSocketServerFrame::Closed { channel_key, reason } => {
                 assert!(
-                    channel_id == channel && terminal && reason == WebSocketClosedReason::Completed
+                    channel_key == channel && terminal && reason == WebSocketClosedReason::Completed
                 );
                 break;
             }

@@ -454,10 +454,14 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
     sql_query("INSERT INTO realm_media_service_current_states(realm_id,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,19,$4,$5)")
         .bind::<Text,_>(start.require_realm_id().unwrap().as_str()).bind::<Jsonb,_>(json!(commit.stream_ref))
         .bind::<Text,_>(grant_commit.commit_id.as_str())
-        .bind::<Jsonb,_>(json!({"service_id":"ak:did_core:web:media.example","recording_supported":true,"foci":[{"focus_id":"fra-1","focus_kind":"livekit","token_endpoint":"https://media.example/token","connect_url":"wss://media.example/connect"}]}))
+        .bind::<Jsonb,_>(json!({"service_id":"ak:did_core:web:media.example","recording_supported":true,"foci":[{"focus_handle":"fra-1","focus_kind":"livekit","token_endpoint":"https://media.example/token","connect_url":"wss://media.example/connect"}]}))
         .bind::<Timestamptz,_>(grant_commit.committed_at).execute(&mut *conn).await.unwrap();
+    let sha256 = hex::encode(
+        &arkret_identifiers::decode_digest_token(artifact.blob_ref.as_str(), "ak:blob:")
+            .expect("33-octet BlobRef")[1..],
+    );
     let record = coland_storage::BlobRecord {
-        sha256: artifact.blob_ref.as_str().strip_prefix("ak:blob:sha256:").unwrap().to_owned(),
+        sha256,
         size_bytes: artifact.size_bytes as i64, storage_backend: "test-private".into(), storage_key: "ciphertext".into(),
         media_type: "application/octet-stream".into(), filename: None, scope_ref: Some(start.scope_ref.clone()),
         encryption: Some(arkret_models_collaboration::objects::blob::BlobStorageEncryption { scheme: arkret_models_collaboration::objects::blob::BlobStorageEncryptionScheme::StreamV1 }),
@@ -497,17 +501,9 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
             .contains("Missing authorized capture upload")
     );
     let cut = current(&payload, &commit);
-    validate_recording_artifact(
-        &mut conn,
-        &commit,
-        &start,
-        &opening,
-        Some(&cut),
-        artifact,
-        &json!({"status":"pending"}),
-    )
-    .await
-    .unwrap();
+    validate_recording_artifact(&mut conn, &commit, &start, &opening, Some(&cut), artifact)
+        .await
+        .unwrap();
     for mutation in [
         "wrong_call",
         "wrong_start",
@@ -519,7 +515,7 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
         match mutation {
             "wrong_call" => changed.call_id = CallId::from_event_id(&row(&fixture, 1).0.event_id),
             "wrong_start" => changed.recording_start_event_id = row(&fixture, 1).0.event_id,
-            "wrong_label" => changed.encryption.exporter_label = "ak.rtc-transcript-key-v1".into(),
+            "wrong_label" => changed.encryption.exporter_label = "ak.rtc.transcript_key.v1".into(),
             "wrong_size" => changed.size_bytes += 1,
             _ => {
                 changed.encryption.nonce_prefix =
@@ -528,17 +524,9 @@ async fn recording_public_metadata_checks_real_blob_and_never_substitutes_for_se
             }
         }
         assert!(
-            validate_recording_artifact(
-                &mut conn,
-                &commit,
-                &start,
-                &opening,
-                Some(&cut),
-                &changed,
-                &json!({"status":"pending"})
-            )
-            .await
-            .is_err(),
+            validate_recording_artifact(&mut conn, &commit, &start, &opening, Some(&cut), &changed)
+                .await
+                .is_err(),
             "{mutation}"
         );
     }
@@ -635,5 +623,142 @@ async fn private_capture_commit_binds_original_stop_and_entire_artifact() {
             .unwrap_err();
             assert!(error.to_string().contains("media_permission_denied"));
         }
+    }
+}
+
+#[tokio::test]
+async fn ready_result_is_terminal_and_rejects_resigned_or_retention_mutations_without_writes() {
+    let database = crate::test_database::TestDatabase::lease().await;
+    let pool = database.pool();
+    let mut conn = pool.get().await.unwrap();
+    let fixture = fixture();
+    seed_sources(&mut conn, &fixture).await;
+    seed_checkpoint(&mut conn, &fixture, 2).await;
+
+    let (ready_event, ready_commit) = row(&fixture, 2);
+    let base_payload: CallStatePayload = serde_json::from_value(json!(ready_event.payload)).unwrap();
+    let base_transition = base_payload.recording_transition.as_ref().unwrap().clone();
+    let result_key = selector(
+        RecordingCaptureKind::Recording,
+        true,
+        &base_payload.call_id,
+        &base_transition.recording_id,
+    );
+    let before = axis(&mut conn, &ready_commit.stream_ref, &result_key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.value["status"], json!("ready"));
+    assert_eq!(before.current_commit_id, ready_commit.commit_id.as_str());
+
+    for invalid_from in ["ready", "failed"] {
+        let mut raw_payload = json!(base_payload);
+        raw_payload["recording_transition"]["from"] = json!(invalid_from);
+        assert!(
+            arkret_event_draft::validate_event_payload(&arkret_wire::EventKind::CallState, &raw_payload)
+                .is_err(),
+            "from={invalid_from} must be rejected at schema validation"
+        );
+    }
+
+    let next_commit = StreamCommit {
+        commit_id: arkret_wire::StreamCommitId::from_digest([77; 32]),
+        stream_position: ready_commit.stream_position + 1,
+        previous_commit_ref: Some(ready_commit.commit_id.clone()),
+        committed_at: ready_commit.committed_at + jiff::SignedDuration::from_secs(1),
+        ..ready_commit.clone()
+    };
+    for variant in [
+        "identical_artifact",
+        "extend_retention_expires_at",
+        "enable_audit_locked",
+        "disable_audit_locked",
+        "replace_blob_ref",
+        "clear_consent_confirmed",
+        "ready_to_failed",
+    ] {
+        let mut transition = base_transition.clone();
+        transition.expected_commit_id = Some(ready_commit.commit_id.clone());
+        if variant == "ready_to_failed" {
+            transition.to = CallRecordingState::Failed;
+            transition.capture_metadata = Some(serde_json::from_value(json!({
+                "failure_code": "capture_upload_failed"
+            })).unwrap());
+        } else {
+            let artifact = transition
+                .capture_metadata
+                .as_mut()
+                .unwrap()
+                .artifact
+                .as_mut()
+                .unwrap();
+            match variant {
+                "identical_artifact" => {}
+                "extend_retention_expires_at" => {
+                    artifact.retention.retention_expires_at =
+                        Some(next_commit.committed_at + jiff::SignedDuration::from_hours(48));
+                }
+                "enable_audit_locked" => {
+                    artifact.retention.audit_lock = Some(true);
+                }
+                "disable_audit_locked" => {
+                    artifact.retention.audit_lock = Some(false);
+                }
+                "replace_blob_ref" => {
+                    let mut token = [0_u8; 33];
+                    token[0] = 1;
+                    token[1..].copy_from_slice(&[0x5a; 32]);
+                    artifact.blob_ref = BlobRef::new(arkret_identifiers::encode_digest_token(
+                        "ak:blob:",
+                        token,
+                    ))
+                    .unwrap();
+                }
+                "clear_consent_confirmed" => {
+                    artifact.retention.consent_confirmed = None;
+                }
+                _ => unreachable!(),
+            }
+        }
+        let mut resigned = ready_event.clone();
+        resigned.event_id = EventId::from_token_bytes({
+            let mut t = [0_u8; 33];
+            t[0] = 1;
+            t[1..].copy_from_slice(&[88; 32]);
+            t
+        })
+        .unwrap();
+        let mut next_payload = base_payload.clone();
+        next_payload.recording_transition = Some(transition.clone());
+        resigned.payload = serde_json::from_value(json!(next_payload)).unwrap();
+        let mut commit = next_commit.clone();
+        commit.event_ref = resigned.event_id.clone();
+
+        let err = transition_recording(
+            &mut conn,
+            &resigned,
+            &commit,
+            &next_payload,
+            &transition,
+            Some(&current(&next_payload, &commit)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.conflict_code(),
+            Some(coland_storage::ConflictCode::RecordingStateTransitionInvalid),
+            "{variant}: {err}"
+        );
+        let after = axis(&mut conn, &ready_commit.stream_ref, &result_key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.value, before.value, "{variant}");
+        assert_eq!(after.current_commit_id, before.current_commit_id, "{variant}");
+        assert_eq!(
+            after.current_stream_position,
+            before.current_stream_position,
+            "{variant}"
+        );
     }
 }

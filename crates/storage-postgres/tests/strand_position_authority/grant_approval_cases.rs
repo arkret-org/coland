@@ -222,7 +222,7 @@ async fn message_create_approval_transaction(pool: PgPool, setup: Box<GrantSetup
     head = requirement.authority_commit;
     let config = Box::pin(ordinary_realm::source_request(&pool, next_request(
         &head, arkret_wire::EventKind::PolicyAction, &founder(),
-        json!({"action_id":"message_review","value":{"action":"ak.message.create","approval_required":true,"min_approver_count":2,"policy_scope":realm}}), at,
+        json!({"policy_action_name":"message_review","value":{"action":"ak.message.create","approval_required":true,"min_approver_count":2,"policy_scope":realm}}), at,
     ))).await;
     uow.commit_event(config.clone()).await.unwrap();
     head = config.authority_commit;
@@ -259,7 +259,7 @@ async fn message_create_approval_transaction(pool: PgPool, setup: Box<GrantSetup
             "{failure:?}"
         );
         assert!(!failure.to_string().contains("policy_id"));
-        assert!(!failure.to_string().contains("action_id"));
+        assert!(!failure.to_string().contains("policy_action_name"));
         assert_eq!(message_write_counts(&pool, &realm).await, before);
     }
     let mut invalid = proof(&command, &[81, 82], false);
@@ -434,7 +434,7 @@ async fn prepare_grant_setup(pool: &PgPool) -> GrantSetup {
                 arkret_wire::EventKind::PolicyAction,
                 &founder(),
                 json!({
-            "action_id":id,"value":{"action":"ak.strand.move","approval_required":required,
+            "policy_action_name":id,"value":{"action":"ak.strand.move","approval_required":required,
                 "min_approver_count":quorum,"policy_scope":scope}}),
                 at,
             ),
@@ -515,7 +515,7 @@ async fn grant_approval_roster_transaction(pool: PgPool, setup: Box<GrantSetup>)
             0
         );
         assert!(!failure.to_string().contains("policy_id"));
-        assert!(!failure.to_string().contains("action_id"));
+        assert!(!failure.to_string().contains("policy_action_name"));
     }
     // These signatures are inside the timeout but precede respectively issued_at
     // and the temporal not_before. Neither failure consumes their nonces.
@@ -666,16 +666,21 @@ async fn message_redact_approval_consumes_both_layers_and_exact_retry() {
 
 fn ordinary_command_payload(
     original: &arkret_wire::Event,
+    original_commit_id: &arkret_wire::StreamCommitId,
     kind: arkret_wire::EventKind,
     message: &arkret_wire::MessageId,
-    realm: &arkret_wire::RealmId,
     strand: &arkret_wire::StrandId,
     basis: &coland_storage::AuthorityCommitTransaction,
 ) -> Value {
     match kind {
         arkret_wire::EventKind::ReactionAdd => json!({"target_ref":message,"key":"+1"}),
         arkret_wire::EventKind::MessageRevise => {
-            json!({"creation_context":{"created_by":original.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(original.created_at),"strand_id":original.payload["strand_id"]},"message_id":message,"content":{"kind":"ak.content.text","body":"approved edit","format":"plain"}})
+            json!({
+                "creation_context":{"created_by":original.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(original.created_at),"strand_id":original.payload["strand_id"]},
+                "message_id":message,
+                "expected_commit_id":original_commit_id,
+                "content":{"kind":"ak.content.text","body":"approved edit","format":"plain"}
+            })
         }
         arkret_wire::EventKind::MessageRedact => json!({"message_id":message}),
         arkret_wire::EventKind::RealmSettingsUpdate => {
@@ -726,6 +731,7 @@ async fn ordinary_writer_approval_transaction(
     let message_id =
         arkret_wire::MessageId::from_event_id(&message.authority_commit.event.event_id);
     let original = message.authority_commit.event.clone();
+    let original_commit_id = message.authority_commit.commit.commit_id.clone();
     let mut head = message.authority_commit;
     let realm = head.event.require_realm_id().expect("Realm fixture");
     let actor = head.event.actor_id.clone();
@@ -771,7 +777,7 @@ async fn ordinary_writer_approval_transaction(
     head = requirement.authority_commit;
     let config = Box::pin(ordinary_realm::source_request(&pool, next_request(
         &head, arkret_wire::EventKind::PolicyAction, &founder(),
-        json!({"action_id":"ordinary_event_review","value":{"action":action.as_str(),"approval_required":!alternative,"min_approver_count":2,"policy_scope":if scoped { json!(setup.opened.strand_id) } else { json!(realm) }}}), at,
+        json!({"policy_action_name":"ordinary_event_review","value":{"action":action.as_str(),"approval_required":!alternative,"min_approver_count":2,"policy_scope":if scoped { json!(setup.opened.strand_id) } else { json!(realm) }}}), at,
     ))).await;
     uow.commit_event(config.clone()).await.unwrap();
     head = config.authority_commit;
@@ -784,9 +790,9 @@ async fn ordinary_writer_approval_transaction(
             &founder(),
             ordinary_command_payload(
                 &original,
+                &original_commit_id,
                 kind.clone(),
                 &message_id,
-                &realm,
                 &setup.opened.strand_id,
                 &setup.opened.head.authority_commit,
             ),

@@ -100,18 +100,25 @@ async fn disabled_discussion_refuses_message_without_a_commit() {
     ))
     .await;
     Box::pin(uow.commit_event(add.clone())).await.unwrap();
+    let strand_commit = current(&pool, &discussion.strand_id)
+        .await
+        .current_commit_id;
     let disable = Box::pin(ordinary_realm::source_request(
         &pool,
         next_request(
             &add.authority_commit,
             arkret_wire::EventKind::StrandTracksUpdate,
             author,
-            json!({"strand_id":discussion.strand_id,"patch":{
-                "tracks.discussion.enabled":{"$op":"set","value":false},
-                "tracks.discussion.primary":{"$op":"set","value":false},
-                "tracks.synthesis.enabled":{"$op":"set","value":true},
-                "tracks.synthesis.primary":{"$op":"set","value":true}
-            }}),
+            json!({
+                "strand_id": discussion.strand_id,
+                "expected_commit_id": strand_commit,
+                "patch": {
+                    "tracks.discussion.enabled":{"$op":"set","value":false},
+                    "tracks.discussion.primary":{"$op":"set","value":false},
+                    "tracks.synthesis.enabled":{"$op":"set","value":true},
+                    "tracks.synthesis.primary":{"$op":"set","value":true}
+                }
+            }),
             at,
         ),
     ))
@@ -139,7 +146,10 @@ async fn disabled_discussion_refuses_message_without_a_commit() {
         (
             arkret_wire::EventKind::MessageRevise,
             json!({
-                "creation_context":{"created_by":first.authority_commit.event.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(first.authority_commit.event.created_at),"strand_id":first.authority_commit.event.payload["strand_id"]},"message_id":message_id,"content":{"kind":"ak.content.text","body":"edit","format":"plain"}
+                "creation_context":{"created_by":first.authority_commit.event.actor_id,"created_at":arkret_canonical::format_timestamp_canonical(first.authority_commit.event.created_at),"strand_id":first.authority_commit.event.payload["strand_id"]},
+                "message_id":message_id,
+                "expected_commit_id":first.authority_commit.commit.commit_id,
+                "content":{"kind":"ak.content.text","body":"edit","format":"plain"}
             }),
         ),
         (
@@ -255,10 +265,14 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
                 .signing_principal_id()
                 .unwrap()
                 .clone(),
-            json!({"strand_id": discussion.strand_id, "patch": {
-                "tracks.synthesis.enabled": {"$op":"set", "value":true},
-                "tracks.synthesis.primary": {"$op":"set", "value":false}
-            }}),
+            json!({
+                "strand_id": discussion.strand_id,
+                "expected_commit_id": before.current_commit_id,
+                "patch": {
+                    "tracks.synthesis.enabled": {"$op":"set", "value":true},
+                    "tracks.synthesis.primary": {"$op":"set", "value":false}
+                }
+            }),
             at,
         ),
     ))
@@ -289,9 +303,13 @@ async fn synthesis_content_update_preserves_track_controls_and_refuses_inactive_
                 .signing_principal_id()
                 .unwrap()
                 .clone(),
-            json!({"strand_id": discussion.strand_id, "patch": {
-                "tracks.synthesis.enabled": {"$op":"set", "value":false}
-            }}),
+            json!({
+                "strand_id": discussion.strand_id,
+                "expected_commit_id": accepted.current_commit_id,
+                "patch": {
+                    "tracks.synthesis.enabled": {"$op":"set", "value":false}
+                }
+            }),
             at,
         ),
     ))
@@ -341,15 +359,22 @@ async fn synthesis_slot_cas_survives_metadata_writes_and_clearing_without_aba() 
         .unwrap()
         .clone();
     let at = discussion.head.authority_commit.commit.committed_at;
+    let initial_strand_commit = current(&pool, &discussion.strand_id)
+        .await
+        .current_commit_id;
     let enable = Box::pin(ordinary_realm::source_request(
         &pool,
         next_request(
             &discussion.head.authority_commit,
             arkret_wire::EventKind::StrandTracksUpdate,
             &actor,
-            json!({"strand_id":discussion.strand_id,"patch":{
-                "tracks.synthesis.enabled":true,"tracks.synthesis.primary":false
-            }}),
+            json!({
+                "strand_id": discussion.strand_id,
+                "expected_commit_id": initial_strand_commit,
+                "patch": {
+                    "tracks.synthesis.enabled":true,"tracks.synthesis.primary":false
+                }
+            }),
             at + jiff::SignedDuration::from_secs(1),
         ),
     ))
@@ -393,11 +418,16 @@ async fn synthesis_slot_cas_survives_metadata_writes_and_clearing_without_aba() 
     );
     let metadata = Box::pin(ordinary_realm::source_request(
         &pool,
-        make(
+        next_request(
             &first.authority_commit,
-            json!({"metadata.title":"metadata only"}),
-            None,
-            3,
+            arkret_wire::EventKind::StrandUpdate,
+            &actor,
+            json!({
+                "strand_id": discussion.strand_id,
+                "expected_commit_id": first.authority_commit.commit.commit_id,
+                "patch": {"metadata.title":"metadata only"},
+            }),
+            at + jiff::SignedDuration::from_secs(3),
         ),
     ))
     .await;
@@ -551,7 +581,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
         .find(|row| row.strand_id == discussion.strand_id)
         .unwrap();
     assert_eq!(listed.title.as_deref(), Some("Accepted title"));
-    assert!(listed.is_default_strand);
+    assert_eq!(listed.strand_id, discussion.strand_id);
     let outsider = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
         arkret_wire::DidCoreId::new("ak:did_core:web:read-outsider.example").unwrap(),
         ordinary_realm::station(),
@@ -673,6 +703,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
             .clone(),
         json!({
             "strand_id": arkret_wire::StrandId::from_event_id(&accepted.authority_commit.event.event_id),
+            "expected_commit_id": after.current_commit_id,
             "patch": {"metadata.title": {"$op":"set", "value":"Unknown title"}},
         }),
         at,
@@ -693,6 +724,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                     .clone(),
                 json!({
                     "strand_id": discussion.strand_id,
+                    "expected_commit_id": after.current_commit_id,
                     "patch": {"stage": {"$op":"set", "value":"done"}},
                 }),
                 at,
@@ -715,6 +747,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
                 &outsider.principal_id,
                 json!({
                     "strand_id": discussion.strand_id,
+                    "expected_commit_id": after.current_commit_id,
                     "patch": {"metadata.title": {"$op":"set", "value":"Unauthorized title"}},
                 }),
                 at,
@@ -812,6 +845,9 @@ async fn strand_update_calendar_profile_requires_ref_and_subtree_together() {
         "all_day": true,
         "status": "confirmed"
     });
+    let initial_strand_commit = current(&pool, &discussion.strand_id)
+        .await
+        .current_commit_id;
     let accepted = Box::pin(ordinary_realm::source_request(
         &pool,
         next_request(
@@ -820,6 +856,7 @@ async fn strand_update_calendar_profile_requires_ref_and_subtree_together() {
             &author,
             json!({
                 "strand_id": discussion.strand_id,
+                "expected_commit_id": initial_strand_commit,
                 "patch": {
                     "schema_refs": {"$op":"set", "value":["ak.schema.calendar_event.v1"]},
                     "metadata.fields.calendar": {"$op":"set", "value":schedule},
@@ -863,7 +900,11 @@ async fn strand_update_calendar_profile_requires_ref_and_subtree_together() {
         &accepted.authority_commit,
         arkret_wire::EventKind::StrandUpdate,
         &author,
-        json!({"strand_id":discussion.strand_id,"patch":{"metadata.title":{"$op":"set","value":"Renamed calendar"}}}),
+        json!({
+            "strand_id": discussion.strand_id,
+            "expected_commit_id": accepted.authority_commit.commit.commit_id,
+            "patch": {"metadata.title":{"$op":"set","value":"Renamed calendar"}}
+        }),
         at,
     ))).await;
     uow.commit_event(title.clone()).await.unwrap();
@@ -877,7 +918,11 @@ async fn strand_update_calendar_profile_requires_ref_and_subtree_together() {
         &title.authority_commit,
         arkret_wire::EventKind::StrandUpdate,
         &author,
-        json!({"strand_id":discussion.strand_id,"patch":{"metadata.fields.calendar":{"$op":"set","value":schedule}}}),
+        json!({
+            "strand_id": discussion.strand_id,
+            "expected_commit_id": title.authority_commit.commit.commit_id,
+            "patch": {"metadata.fields.calendar":{"$op":"set","value":schedule}}
+        }),
         at,
     ))).await;
     uow.commit_event(same_schedule.clone()).await.unwrap();
@@ -899,6 +944,7 @@ async fn strand_update_calendar_profile_requires_ref_and_subtree_together() {
             &author,
             json!({
                 "strand_id": discussion.strand_id,
+                "expected_commit_id": accepted.authority_commit.commit.commit_id,
                 "patch": {"schema_refs": {"$op":"unset"}},
             }),
             at,

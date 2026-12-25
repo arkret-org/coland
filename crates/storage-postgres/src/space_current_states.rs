@@ -286,18 +286,18 @@ pub(crate) async fn commit_space_transition_in_connection(
         ));
     }
     let payload_value = serde_json::to_value(&event.payload).map_err(PersistenceError::database)?;
-    let space_id = if event.kind == EventKind::SpaceTombstone {
-        serde_json::from_value::<
+    let (space_id, expected_commit_id) = if event.kind == EventKind::SpaceTombstone {
+        let body = serde_json::from_value::<
             arkret_models_collaboration::object_lifecycle::SpaceObjectTombstonePayload,
         >(payload_value)
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
-        .space_id
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        (body.space_id, body.expected_commit_id)
     } else {
-        serde_json::from_value::<
+        let body = serde_json::from_value::<
             arkret_models_collaboration::object_lifecycle::SpaceStateTransitionPayload,
         >(payload_value)
-        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?
-        .space_id
+        .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        (body.space_id, body.expected_commit_id)
     };
     if authorize {
         crate::realm_authorization_cut::authorize_capability_gated_event_with_approvals(
@@ -353,6 +353,11 @@ pub(crate) async fn commit_space_transition_in_connection(
             ));
         }
     };
+    if row.current_commit_id != expected_commit_id.as_str() {
+        return Err(PersistenceError::Conflict(
+            "cas_conflict: Space revision changed".into(),
+        ));
+    }
     let lifecycle_time = Value::String(arkret_canonical::format_timestamp_canonical(
         event.created_at.max(commit.committed_at),
     ));
@@ -445,11 +450,7 @@ pub(crate) async fn commit_space_update_in_connection(
             "Space update target is not active",
         ));
     }
-    if payload
-        .expected_commit_id
-        .as_ref()
-        .is_some_and(|expected| expected.as_str() != row.current_commit_id)
-    {
+    if payload.expected_commit_id.as_str() != row.current_commit_id {
         return Err(PersistenceError::Conflict(
             "cas_conflict: target revision changed".into(),
         ));

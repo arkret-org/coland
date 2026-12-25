@@ -8,7 +8,7 @@ use crate::{PersistenceError, PersistenceResult};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedEndpointLivenessAttestation {
     pub endpoint_bundle: arkret_wire::EndpointAuthBundleEntry,
-    pub endpoint_bundle_id: arkret_wire::EndpointAuthBundleId,
+    pub endpoint_bundle_ref: arkret_wire::EndpointBundleRef,
     pub account_id: AccountId,
     pub device_id: DeviceId,
     pub device_authorize_event_id: arkret_wire::EventId,
@@ -22,7 +22,7 @@ pub struct PreparedEndpointLivenessAttestation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedAccountDeviceForwardSource {
     pub endpoint_bundle: arkret_wire::EndpointAuthBundleEntry,
-    pub endpoint_bundle_id: arkret_wire::EndpointAuthBundleId,
+    pub endpoint_bundle_ref: arkret_wire::EndpointBundleRef,
     pub account_id: AccountId,
     pub device_id: DeviceId,
     pub device_authorize_event_id: arkret_wire::EventId,
@@ -78,9 +78,12 @@ pub fn forwarded_producer_device_evidence_ref(
         producer_service_resolution: producer_service_resolution.clone(),
     })
     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-    SignerEvidenceRef::new(format!(
-        "ak:signer_evidence:sha256:{}",
-        arkret_canonical::canonical::sha256_hex(bytes),
+    let mut token = [0_u8; 33];
+    token[0] = 1;
+    token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&bytes));
+    SignerEvidenceRef::new(arkret_identifiers::encode_digest_token(
+        "ak:signer_evidence:",
+        token,
     ))
     .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))
 }

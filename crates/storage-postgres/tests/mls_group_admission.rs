@@ -2400,7 +2400,7 @@ fn signed_claim_batch(
                 claim_request.leaf_allocation = Some(Box::new(grant.clone()));
             }
             let mut proof = signed_claim::issue(
-                arkret_mls::endpoint_bundle_id_from_key_package_bytes(
+                arkret_mls::endpoint_bundle_ref_from_key_package_bytes(
                     &arkret_canonical::base64url_decode(&keypackage.keypackage).unwrap(),
                 )
                 .unwrap(),
@@ -3277,7 +3277,7 @@ fn mls_complete_retry_record(
     let at = request.authority_commit.commit.committed_at;
     coland_storage::IdempotencyRecord {
         authenticated_actor: request.authority_commit.event.actual_signer().clone(),
-        operation_id: arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1.into(),
+        operation: arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1.into(),
         idempotency_key: key.to_string(),
         request_hash: arkret_canonical::sha256_digest(&bytes),
         response_status: 200,
@@ -3347,7 +3347,7 @@ async fn assert_original_mls_retry(pool: &PgPool, original: &coland_storage::Ide
     let stored = coland_storage_postgres::PgIdempotencyStore { pool: pool.clone() }
         .get(
             &original.authenticated_actor,
-            &original.operation_id,
+            &original.operation,
             &original.idempotency_key,
         )
         .await
@@ -3476,7 +3476,7 @@ async fn ordinary_mls_complete_retry_returns_original_committed_outcome_without_
         coland_storage_postgres::PgIdempotencyStore { pool: pool.clone() }
             .get(
                 &alias.authenticated_actor,
-                &alias.operation_id,
+                &alias.operation,
                 &alias.idempotency_key
             )
             .await
@@ -3558,9 +3558,9 @@ async fn ordinary_mls_conflicting_complete_key_rolls_back_every_effect_after_led
     // resolve that writer before its complete-unit conflict can be classified.
     let mut holder = pool.get().await.unwrap();
     holder.batch_execute("BEGIN").await.unwrap();
-    let pid = diesel::sql_query("UPDATE idempotency_keys SET request_hash=request_hash WHERE actor_key=$1 AND operation_id=$2 AND idempotency_key=$3 RETURNING pg_backend_pid() AS pid")
+    let pid = diesel::sql_query("UPDATE idempotency_keys SET request_hash=request_hash WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3 RETURNING pg_backend_pid() AS pid")
         .bind::<Text,_>(original.authenticated_actor.canonical_key().unwrap())
-        .bind::<Text,_>(&original.operation_id).bind::<Text,_>(&original.idempotency_key)
+        .bind::<Text,_>(&original.operation).bind::<Text,_>(&original.idempotency_key)
         .get_result::<Pid>(&mut *holder).await.unwrap().pid;
     let attempted = candidate.clone();
     let writer_pool = pool.clone();
@@ -3744,7 +3744,7 @@ async fn ordinary_mls_complete_retry_preserves_original_rejected_outcome_without
         coland_storage_postgres::PgIdempotencyStore { pool: pool.clone() }
             .get(
                 &alias.authenticated_actor,
-                &alias.operation_id,
+                &alias.operation,
                 &alias.idempotency_key
             )
             .await
@@ -3773,9 +3773,9 @@ async fn mls_result_source_pk(
         pk: Option<i64>,
     }
     let mut conn = pool.get().await.unwrap();
-    let rows = diesel::sql_query("SELECT source_event_pk AS pk FROM idempotency_keys WHERE actor_key=$1 AND operation_id=$2 AND idempotency_key=$3")
+    let rows = diesel::sql_query("SELECT source_event_pk AS pk FROM idempotency_keys WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3")
         .bind::<Text,_>(record.authenticated_actor.canonical_key().unwrap())
-        .bind::<Text,_>(&record.operation_id).bind::<Text,_>(&record.idempotency_key)
+        .bind::<Text,_>(&record.operation).bind::<Text,_>(&record.idempotency_key)
         .get_results::<Source>(&mut *conn).await.unwrap();
     assert!(rows.len() <= 1);
     rows.as_slice().first().and_then(|row| row.pk)
@@ -3866,7 +3866,7 @@ async fn mls_source_results_survive_generic_cache_gc_and_follow_actual_source_de
     assert!(
         keys.get(
             &cache.authenticated_actor,
-            &cache.operation_id,
+            &cache.operation,
             &cache.idempotency_key
         )
         .await
@@ -3913,7 +3913,7 @@ async fn mls_source_results_survive_generic_cache_gc_and_follow_actual_source_de
     assert!(
         keys.get(
             &rejected_record.authenticated_actor,
-            &rejected_record.operation_id,
+            &rejected_record.operation,
             &rejected_record.idempotency_key
         )
         .await
@@ -4205,9 +4205,9 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
     );
     assert_eq!(mls_complete_retry_footprint(&target_pool).await, before);
     let mut conn = target_pool.get().await.unwrap();
-    diesel::sql_query("DELETE FROM idempotency_keys WHERE actor_key=$1 AND operation_id=$2 AND idempotency_key=$3")
+    diesel::sql_query("DELETE FROM idempotency_keys WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3")
         .bind::<Text,_>(original.authenticated_actor.canonical_key().unwrap())
-        .bind::<Text,_>(&original.operation_id).bind::<Text,_>(&original.idempotency_key)
+        .bind::<Text,_>(&original.operation).bind::<Text,_>(&original.idempotency_key)
         .execute(&mut *conn).await.unwrap();
     drop(conn);
     let mut mirror = original.clone();
@@ -4246,7 +4246,7 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
         target_keys
             .get(
                 &unrelated_cache.authenticated_actor,
-                &unrelated_cache.operation_id,
+                &unrelated_cache.operation,
                 &unrelated_cache.idempotency_key
             )
             .await
@@ -4257,7 +4257,7 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
         target_keys
             .get(
                 &other_record.authenticated_actor,
-                &other_record.operation_id,
+                &other_record.operation,
                 &other_record.idempotency_key
             )
             .await

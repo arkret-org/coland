@@ -233,7 +233,7 @@ pub(crate) async fn require_native_publication(
         return Err(denied("publication differs from the original signed entry"));
     }
     if !body.endpoint_auth_bundles.is_empty()
-        || arkret_mls::endpoint_bundle_id_from_key_package_bytes(&record.key_package_bytes)
+        || arkret_mls::endpoint_bundle_ref_from_key_package_bytes(&record.key_package_bytes)
             .map_err(denied)?
             .is_some()
     {

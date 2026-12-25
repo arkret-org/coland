@@ -2869,7 +2869,13 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:queued-producer.example").unwrap(),
             0,
             arkret_identifiers::Hlc::new("019041000000-0000-aabbccdd").unwrap(),
-            serde_json::json!({"name": "queued"}),
+            serde_json::json!({
+                "expected_commit_id": null,
+                "profile": {
+                    "schema": "ak.schema.realm_profile.v1",
+                    "title": "queued",
+                }
+            }),
             arkret_canonical::Timestamp::now(),
         )
         .unwrap();

@@ -174,7 +174,7 @@ impl OrganizationRegistrationService {
         let created_at = canonical_time(now);
         let nonce_bytes = uuid::Uuid::now_v7();
         let nonce = arkret_canonical::base64url_encode(nonce_bytes.as_bytes());
-        let challenge_digest = arkret_canonical::canonical_sha256(&json!({
+        let challenge_bytes = arkret_canonical::canonical_json_bytes(&json!({
             "organization_id": &request.organization_id,
             "organization_did": &request.organization_did,
             "local_admin_subject_id": &request.local_admin_subject_id,
@@ -183,13 +183,10 @@ impl OrganizationRegistrationService {
             "created_at": created_at,
         }))
         .map_err(|error| internal(error.to_string()))?;
+        let challenge_token =
+            arkret_canonical::base64url_encode(arkret_canonical::sha256_bytes(&challenge_bytes));
         let challenge = OrganizationRegistrationChallenge {
-            challenge_id: format!(
-                "ak:organization_registration_challenge:{}",
-                challenge_digest
-                    .strip_prefix("sha256:")
-                    .unwrap_or(&challenge_digest)
-            ),
+            challenge_id: format!("ak:organization_registration_challenge:{challenge_token}"),
             organization_id: request.organization_id,
             organization_did: request.organization_did,
             purpose: ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1.to_owned(),
@@ -1203,8 +1200,13 @@ fn sign_outcome(
     created: bool,
 ) -> Result<OrganizationRegistrationResponseBody, OrganizationRegistrationError> {
     let issued_at = canonical_time(now);
+    let mut placeholder = [0_u8; 33];
+    placeholder[0] = 1;
     let mut receipt = OrganizationRegistrationReceipt {
-        registration_receipt_id: "ak:organization_registration_receipt:placeholder".to_owned(),
+        registration_receipt_id: arkret_identifiers::encode_digest_token(
+            "ak:organization_registration_receipt:",
+            placeholder,
+        ),
         organization_id: organization_id.clone(),
         organization_did: organization_did.clone(),
         registration_generation,

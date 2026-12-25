@@ -158,7 +158,7 @@ fn envelope(id: &str, actor: &ActorId, series: &str, backup_kind: &str) -> serde
         "backup_id":id, "actor_id":actor,  "backup_version":"kb_1",
         "created_at":"2026-09-09T00:00:00.000Z", "series_id":series, "series_sequence":0,
         "encryption":{"recipient_kind":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-        "contents":[{"item_kind":"recovery_key_share", "secret_id":"share"}],
+        "contents":[{"item_kind":"recovery_key_share", "secret_key":"share"}],
         "ciphertext":"AAAA",
         "signature_proof":{
             "device_id":"ak:device:01904100-0000-7000-8000-000000000001",

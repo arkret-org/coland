@@ -187,7 +187,7 @@ impl Station {
         arkret_signatures::endpoint_auth::countersign_endpoint_capability(&mut leaf, &ANCHOR_SEED)
             .unwrap();
         entry.bundle.capability_certificates = vec![leaf];
-        entry.endpoint_bundle_id = entry.bundle.content_id().unwrap();
+        entry.endpoint_bundle_ref = entry.bundle.content_ref().unwrap();
         entry
     }
 }
@@ -258,7 +258,7 @@ fn sign_raw(
     key: &SigningKey,
 ) -> EndpointLivenessAttestation {
     let mut attestation = EndpointLivenessAttestation {
-        endpoint_bundle_id: core.bundle.endpoint_bundle_id.clone(),
+        endpoint_bundle_ref: core.bundle.endpoint_bundle_ref.clone(),
         device_authorize_event_id: core.device_authorize_event_id.clone(),
         attested_at: core.attested_at,
         expires_at: core.expires_at,
@@ -312,10 +312,12 @@ fn producer_event(
         },
         account.principal_id,
         account.station_id,
-        arkret_models_kernel::events_payloads::realm::RealmProfile::new(name)
-            .unwrap()
-            .to_value()
-            .unwrap(),
+        arkret_models_kernel::events_payloads::realm::RealmProfilePayload::new(
+            None,
+            arkret_models_kernel::events_payloads::realm::RealmProfile::new(name).unwrap(),
+        )
+        .to_value()
+        .unwrap(),
         created_at,
     )
     .unwrap();
@@ -851,7 +853,12 @@ fn forwarding_station_signs_fresh_retained_evidence_the_governance_station_verif
                 },
                 account.principal_id.clone(),
                 account.station_id.clone(),
-                arkret_models_kernel::events_payloads::realm::RealmProfile::new(name).unwrap().to_value().unwrap(),
+                arkret_models_kernel::events_payloads::realm::RealmProfilePayload::new(
+                    None,
+                    arkret_models_kernel::events_payloads::realm::RealmProfile::new(name).unwrap(),
+                )
+                .to_value()
+                .unwrap(),
                 now() - SignedDuration::from_secs(1),
             )
             .unwrap();
@@ -958,10 +965,13 @@ fn forwarding_device_refusal_precedes_the_local_queue_write() {
             ScopeRef::Realm { realm_id },
             fixture.history.account.principal_id.clone(),
             fixture.history.account.station_id.clone(),
-            arkret_models_kernel::events_payloads::realm::RealmProfile::new(
-                "unknown device forward",
+            arkret_models_kernel::events_payloads::realm::RealmProfilePayload::new(
+                None,
+                arkret_models_kernel::events_payloads::realm::RealmProfile::new(
+                    "unknown device forward",
+                )
+                .unwrap(),
             )
-            .unwrap()
             .to_value()
             .unwrap(),
             now() - SignedDuration::from_secs(1),
@@ -1002,6 +1012,12 @@ fn genesis_event(
     tree: &[u8],
 ) -> Event {
     let account = station.account();
+    let blob_ref_for = |bytes: &[u8]| {
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+        arkret_identifiers::encode_digest_token("ak:blob:", token)
+    };
     let event = arkret_wire::test_support::raw_event_at(
         EventKind::MlsGenesis.as_str(),
         ScopeRef::Realm {
@@ -1011,8 +1027,8 @@ fn genesis_event(
         account.station_id,
         serde_json::json!({
             "cipher_suite": "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
-            "group_info_ref": format!("ak:blob:{}", arkret_canonical::sha256_digest(group_info)),
-            "ratchet_tree_ref": format!("ak:blob:{}", arkret_canonical::sha256_digest(tree)),
+            "group_info_ref": blob_ref_for(group_info),
+            "ratchet_tree_ref": blob_ref_for(tree),
             // Complete signed endpoint shape for negative Blob vectors; this
             // does not claim a successful PCR/MLS source admission.
             "creator_leaf_authority": arkret_models_kernel::events_payloads::mls::MlsGenesisCreatorLeafAuthority {
@@ -1119,7 +1135,12 @@ fn forwarded_mls_public_material_is_checked_before_any_write() {
             tree.as_slice(),
             b"another ratchet tree",
         ] {
-            let blob_ref = format!("ak:blob:{}", arkret_canonical::sha256_digest(bytes));
+            let blob_ref = {
+                let mut token = [0_u8; 33];
+                token[0] = 1;
+                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            };
             assert!(
                 state
                     .test_persistence()
@@ -1367,10 +1388,15 @@ async fn setup_agent_origin_with_gate() -> (
                 .expect("Realm fixture"),
         },
         arkret_wire::ActorId::account(fixture.agent.clone()),
-        arkret_models_kernel::events_payloads::realm::RealmProfile::new("connected Agent producer")
-            .unwrap()
-            .to_value()
+        arkret_models_kernel::events_payloads::realm::RealmProfilePayload::new(
+            None,
+            arkret_models_kernel::events_payloads::realm::RealmProfile::new(
+                "connected Agent producer",
+            )
             .unwrap(),
+        )
+        .to_value()
+        .unwrap(),
         at,
     )
     .unwrap();
@@ -1509,7 +1535,7 @@ fn governance_admit_authority_forward_verifies_producer_agent_evidence_before_re
 
         let agent_bundle = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(
             &*origin.test_persistence(),
-            &evidence.endpoint_bundle_id,
+            &evidence.endpoint_bundle_ref,
         )
         .await
         .unwrap();

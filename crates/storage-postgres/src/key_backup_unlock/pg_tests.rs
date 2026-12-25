@@ -126,7 +126,7 @@ impl Fixture {
                 root_ref: None,
 
                 item_kind: crypto::SecretStorageItemKind::RecoveryKeyShare,
-                secret_id: Some("share".into()),
+                secret_key: Some("share".into()),
                 capture_segment: None,
             }],
             ciphertext: wire::Base64UrlString::new(arkret_canonical::base64url_encode([0u8; 24]))
@@ -222,7 +222,7 @@ impl Fixture {
             // instead of an offline source descriptor and its digest.
             source_commit_id: basis_commit_id.clone(),
             authorization_rules: vec![crypto::AuthoritySetAuthorizationRule {
-                rule_id: "identity_recovery".to_owned(),
+                rule_key: "identity_recovery".to_owned(),
                 issuer_role: crypto::AuthoritySetIssuerRole::IdentityRecovery,
                 allowed_actions: vec![crypto::RECOVERY_PUBLICATION_ALLOWED_ACTION.to_owned()],
                 issuers: vec![crypto::AuthoritySetAuthorizationIssuer {

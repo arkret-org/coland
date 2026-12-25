@@ -22,7 +22,7 @@ fn policy_payload() -> Value {
             "id": POLICY,
             "policy_kind": "access",
             "rules": [{
-                "rule_id": "allow_members",
+                "rule_key": "allow_members",
                 "kind": "action",
                 "effect": "allow",
                 "actions": ["ak.message.create"]
@@ -40,7 +40,7 @@ fn policy_payload() -> Value {
     })
 }
 
-fn policy_action_payload(policy_id: Option<&str>, action_id: Option<&str>) -> Value {
+fn policy_action_payload(policy_id: Option<&str>, policy_action_name: Option<&str>) -> Value {
     let mut payload = serde_json::json!({
         "value": {
             "action": "ak.message.create",
@@ -52,8 +52,8 @@ fn policy_action_payload(policy_id: Option<&str>, action_id: Option<&str>) -> Va
     if let Some(policy_id) = policy_id {
         payload["policy_id"] = Value::String(policy_id.to_owned());
     }
-    if let Some(action_id) = action_id {
-        payload["action_id"] = Value::String(action_id.to_owned());
+    if let Some(policy_action_name) = policy_action_name {
+        payload["policy_action_name"] = Value::String(policy_action_name.to_owned());
     }
     payload
 }

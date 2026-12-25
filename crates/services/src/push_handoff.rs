@@ -87,14 +87,14 @@ where
 pub fn active_push_registration_client_input_digest(
     account_id: &AccountId,
     body: &PushRegisterDeviceRequestBody,
-    push_route_id: &str,
+    push_route: &str,
     origin: &WebOrigin,
     destination_gateway_id: &DidCoreId,
 ) -> ServiceResult<Hash> {
     let input = serde_json::json!({
         "account_id": account_id,
         "request": body,
-        "push_route_id": push_route_id,
+        "push_route": push_route,
         "destination_gateway_id": destination_gateway_id,
         "gateway_origin": origin,
         "push_key": body.push_key,
@@ -151,7 +151,7 @@ pub fn plan_active_push_registration(
                 Ok(ActivePushRegistrationPlan::ReturnVerified(existing))
             } else {
                 Ok(ActivePushRegistrationPlan::Create {
-                    predecessor: Some(existing.registration_id),
+                    predecessor: Some(existing.push_registration_handle),
                 })
             }
         }
@@ -203,7 +203,7 @@ mod tests {
         let source = DidCoreId::new("ak:did_core:web:station.example").unwrap();
         let destination = DidCoreId::new("ak:did_core:web:push.example").unwrap();
         let request: PushRegistrationHandoffRequestBody = serde_json::from_value(json!({
-            "registration_id": "registration_0123456789abcdef",
+            "push_registration_handle": "registration_0123456789abcdef",
             "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "state": "active",
             "push_key": "provider-secret",
@@ -225,7 +225,7 @@ mod tests {
                     source.clone(),
                 ),
                 device_id: DeviceId::new("ak:device:01904100-0000-7000-8000-000000000001").unwrap(),
-                push_route_id: "inkson".to_owned(),
+                push_route: "inkson".to_owned(),
                 destination_gateway_id: destination,
             },
             device_authorization(&source, &device_id),
@@ -246,7 +246,7 @@ mod tests {
         let active = record(PushRegistrationHandoffIntentStatus::AwaitingReceipt);
         let request = active.request().unwrap();
         let revoked = PushRegistrationHandoffRequestBody::Revoked {
-            registration_id: active.registration_id.clone(),
+            push_registration_handle: active.push_registration_handle.clone(),
             push_target_id: request.push_target_id().clone(),
         };
         let mut record = PushRegistrationHandoffIntentRecord::prepare(
@@ -308,7 +308,7 @@ mod tests {
             ActivePushRegistrationPlan::ReturnVerified(_)
         ));
         let changed = Hash::new(format!("sha256:{}", "3".repeat(64))).unwrap();
-        let predecessor = verified.registration_id.clone();
+        let predecessor = verified.push_registration_handle.clone();
         assert_eq!(
             plan_active_push_registration(Some(verified), &changed, &target).unwrap(),
             ActivePushRegistrationPlan::Create {
@@ -381,7 +381,7 @@ mod tests {
                 async move {
                     observed.lock().unwrap().push((
                         intent.destination_gateway_id,
-                        intent.registration_id,
+                        intent.push_registration_handle,
                         intent.request_digest,
                         intent.canonical_request,
                     ));
@@ -457,7 +457,8 @@ mod tests {
                                     after.as_ref().is_none_or(|after| {
                                         record.updated_at > after.updated_at
                                             || (record.updated_at == after.updated_at
-                                                && record.registration_id > after.registration_id)
+                                                && record.push_registration_handle
+                                                    > after.push_registration_handle)
                                     })
                                 })
                                 .take(limit)
@@ -498,7 +499,8 @@ mod tests {
                                     after.as_ref().is_none_or(|after| {
                                         record.updated_at > after.updated_at
                                             || (record.updated_at == after.updated_at
-                                                && record.registration_id > after.registration_id)
+                                                && record.push_registration_handle
+                                                    > after.push_registration_handle)
                                     })
                                 })
                                 .take(limit)

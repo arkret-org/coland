@@ -449,7 +449,7 @@ pub async fn prepare(
             .into_iter()
             .map(|epoch| ContentRootBackupEntry {
                 item_kind: ContentRootItemKind::ContentEpochRoot,
-                secret_id: format!("epoch_root_{}", epoch.context.epoch),
+                secret_key: format!("epoch_root_{}", epoch.context.epoch),
                 root_context: epoch.context.clone(),
                 root_ref: content_root_ref(&epoch.root, &epoch.context).unwrap(),
                 root_base64url: epoch.root.clone(),

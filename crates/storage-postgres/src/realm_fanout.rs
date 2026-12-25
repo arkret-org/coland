@@ -666,13 +666,13 @@ async fn activate_join(
     }
     retain_winning_grant(conn, commit, &target.station_id, grant).await?;
     let inserted = sql_query(
-        "INSERT INTO mls_join_activations (realm_id,join_commit_id,target_station_id,admission_id)
+        "INSERT INTO mls_join_activations (realm_id,join_commit_id,target_station_id,admission_token)
         VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
     )
     .bind::<Text, _>(r.realm_id.as_str())
     .bind::<Text, _>(commit.commit_id.as_str())
     .bind::<Text, _>(target.station_id.as_str())
-    .bind::<Text, _>(&r.admission_id)
+    .bind::<Text, _>(&r.admission_token)
     .execute(&mut *conn)
     .await?;
     if inserted != 1 {

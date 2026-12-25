@@ -99,7 +99,7 @@ pub trait WebsocketAuthPort: Send + Sync {
     async fn prepare_challenge(&self, record: &WebsocketChallengeState) -> ServiceResult<()>;
     async fn challenge(
         &self,
-        connection_id: &str,
+        connection_nonce: &str,
         nonce: &str,
     ) -> ServiceResult<Option<WebsocketChallengeState>>;
     async fn replay_ledger_contains(
@@ -110,7 +110,7 @@ pub trait WebsocketAuthPort: Send + Sync {
     ) -> ServiceResult<bool>;
     async fn consume_challenge(
         &self,
-        connection_id: &str,
+        connection_nonce: &str,
         nonce: &str,
         replay: &WebsocketReplayState,
     ) -> ServiceResult<bool>;
@@ -227,7 +227,7 @@ impl SyncService {
         cursor_digest: &str,
         account_id: Option<&arkret_wire::AccountId>,
         device_id: Option<&str>,
-        session_id: Option<&str>,
+        session_chain_handle: Option<&str>,
         now: Timestamp,
     ) -> bool {
         revocations
@@ -244,8 +244,8 @@ impl SyncService {
                 "same_session" => account_id.is_some_and(|account| {
                     &entry.account_id == account
                         && entry.device_id.as_deref() == device_id
-                        && session_id.is_some()
-                        && entry.session_id.as_deref() == session_id
+                        && session_chain_handle.is_some()
+                        && entry.session_chain_handle.as_deref() == session_chain_handle
                 }),
                 _ => false,
             })
@@ -462,7 +462,7 @@ mod tests {
             handle: "cursor-handle".to_owned(),
             binding_subject: None,
             device_id: None,
-            session_id: None,
+            session_chain_handle: None,
             service_id: arkret_identifiers::DidCoreId::new(
                 "ak:did_core:web:service.example".to_owned(),
             )

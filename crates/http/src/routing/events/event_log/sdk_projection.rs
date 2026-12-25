@@ -536,7 +536,7 @@ mod refs_limit_tests {
             actor_id: "ak:did_core:web:alice.example".to_owned(),
             realm_id: None,
             kind: kind.to_owned(),
-            schema_id: "ak.schema.test.v1".to_owned(),
+            schema: "ak.schema.test.v1".to_owned(),
             digest_suite: arkret_canonical::DigestSuite::Sha256,
             canonical_digest:
                 "sha256:0000000000000000000000000000000000000000000000000000000000000000".to_owned(),
@@ -581,7 +581,7 @@ mod refs_limit_tests {
         let mut contact = coland_domain::identity::ContactRecord {
             requester_id: bob,
             target_id: alice,
-            contact_round_id: None,
+            contact_round_digest: None,
             granted_to_target_scopes: vec!["direct_message".into()],
             granted_to_requester_scopes: vec!["direct_message".into()],
             status: "accepted".into(),

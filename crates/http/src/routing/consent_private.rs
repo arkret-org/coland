@@ -125,7 +125,7 @@ pub(in crate::routing) async fn request(
             store
                 .record_idempotency(&IdempotencyRecord {
                     authenticated_actor: ledger_actor.clone(),
-                    operation_id: operation.to_owned(),
+                    operation: operation.to_owned(),
                     idempotency_key: idempotency_key.clone(),
                     request_hash: request_hash.clone(),
                     response_status: 202,

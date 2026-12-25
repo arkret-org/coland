@@ -37,7 +37,7 @@ pub enum PushRegistrationHandoffIntentStatus {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PushRegistrationHandoffRetryCursor {
     pub updated_at: Timestamp,
-    pub registration_id: PushRegistrationId,
+    pub push_registration_handle: PushRegistrationId,
 }
 
 /// Process-local continuation for the stable active-registration expiry order.
@@ -51,7 +51,7 @@ pub struct PushRegistrationHandoffExpiryCursor {
     /// keep the scan from returning to a conflicting or newly expired prefix.
     pub created_through: Timestamp,
     pub created_at: Timestamp,
-    pub registration_id: String,
+    pub push_registration_handle: String,
 }
 
 /// Outcome of one bounded expiry sweep page.
@@ -83,7 +83,7 @@ impl PushRegistrationHandoffRetryCursor {
     pub fn after(record: &PushRegistrationHandoffIntentRecord) -> Self {
         Self {
             updated_at: record.updated_at,
-            registration_id: record.registration_id.clone(),
+            push_registration_handle: record.push_registration_handle.clone(),
         }
     }
 }
@@ -107,7 +107,7 @@ impl PushRegistrationHandoffIntentStatus {
 pub struct PushRegistrationHandoffRouteLocator {
     pub account_id: AccountId,
     pub device_id: DeviceId,
-    pub push_route_id: String,
+    pub push_route: String,
     pub destination_gateway_id: DidCoreId,
 }
 
@@ -121,7 +121,7 @@ impl PushRegistrationHandoffRouteLocator {
                 "push handoff local account does not belong to the source Station".to_owned(),
             ));
         }
-        if self.push_route_id.trim().is_empty() {
+        if self.push_route.trim().is_empty() {
             return Err(PersistenceError::SchemaViolation(
                 "push handoff local route id must not be empty".to_owned(),
             ));
@@ -149,7 +149,7 @@ pub struct PushRegistrationHandoffIntentRecord {
     /// synchronous retry can recover only its own durable tombstones.
     pub client_input_digest: Hash,
     pub destination_gateway_id: DidCoreId,
-    pub registration_id: PushRegistrationId,
+    pub push_registration_handle: PushRegistrationId,
     pub desired_state: PushRegistrationHandoffState,
     pub request_digest: Hash,
     pub canonical_request: Vec<u8>,
@@ -193,7 +193,7 @@ impl PushRegistrationHandoffIntentRecord {
             local_route,
             device_authorization,
             client_input_digest,
-            registration_id: request.registration_id().clone(),
+            push_registration_handle: request.push_registration_handle().clone(),
             desired_state: request.state(),
             request_digest,
             canonical_request,
@@ -215,7 +215,7 @@ impl PushRegistrationHandoffIntentRecord {
         if self.status != PushRegistrationHandoffIntentStatus::AwaitingReceipt
             || self.desired_state != PushRegistrationHandoffState::Revoked
             || active.state() != PushRegistrationHandoffState::Active
-            || active.registration_id() != &self.registration_id
+            || active.push_registration_handle() != &self.push_registration_handle
             || active.push_target_id() != revoke.push_target_id()
         {
             return Err(PersistenceError::Conflict(
@@ -257,7 +257,7 @@ impl PushRegistrationHandoffIntentRecord {
             .map_err(PersistenceError::database)?;
         if canonical != self.canonical_request
             || digest != self.request_digest
-            || request.registration_id() != &self.registration_id
+            || request.push_registration_handle() != &self.push_registration_handle
             || request.state() != self.desired_state
         {
             return Err(PersistenceError::Internal(
@@ -319,7 +319,7 @@ impl PushRegistrationHandoffIntentRecord {
         self.validate()?;
         if registration.account_id != self.local_route.account_id
             || registration.device_id != self.local_route.device_id
-            || registration.push_route_id != self.local_route.push_route_id
+            || registration.push_route != self.local_route.push_route
             || authorization.principal_id != registration.account_id.principal_id
             || authorization.station_id != registration.account_id.station_id
             || authorization.device_id != registration.device_id.as_str()
@@ -332,7 +332,7 @@ impl PushRegistrationHandoffIntentRecord {
         }
         let request = self.request()?;
         let PushRegistrationHandoffRequestBody::Active {
-            registration_id,
+            push_registration_handle,
             push_target_id,
             push_key,
             platform,
@@ -346,7 +346,7 @@ impl PushRegistrationHandoffIntentRecord {
                 "revoked push handoff cannot install a local active route".to_owned(),
             ));
         };
-        if registration.registration_id.as_str() != registration_id.as_str()
+        if registration.push_registration_handle.as_str() != push_registration_handle.as_str()
             || registration.push_target_id != push_target_id
             || registration.push_key != push_key
             || registration.platform != platform
@@ -368,7 +368,7 @@ impl PushRegistrationHandoffIntentRecord {
             && self.device_authorization == candidate.device_authorization
             && self.client_input_digest == candidate.client_input_digest
             && self.destination_gateway_id == candidate.destination_gateway_id
-            && self.registration_id == candidate.registration_id
+            && self.push_registration_handle == candidate.push_registration_handle
             && self.desired_state == candidate.desired_state
             && self.request_digest == candidate.request_digest
             && self.canonical_request == candidate.canonical_request
@@ -412,7 +412,7 @@ pub fn apply_push_registration_desired_intent(
         && stored.local_route == candidate.local_route
         && stored.device_authorization == candidate.device_authorization
         && stored.destination_gateway_id == candidate.destination_gateway_id
-        && stored.registration_id == candidate.registration_id
+        && stored.push_registration_handle == candidate.push_registration_handle
         && stored_request.push_target_id() == candidate_request.push_target_id()
     {
         let mut revoked = candidate.clone();
@@ -559,7 +559,7 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
     async fn get_intent(
         &self,
         source_station_id: &DidCoreId,
-        registration_id: &PushRegistrationId,
+        push_registration_handle: &PushRegistrationId,
     ) -> PersistenceResult<Option<PushRegistrationHandoffIntentRecord>>;
 
     /// Return the outstanding intent for this exact Station-local route, or
@@ -574,7 +574,7 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
     async fn commit_verified_receipt(
         &self,
         source_station_id: &DidCoreId,
-        registration_id: &PushRegistrationId,
+        push_registration_handle: &PushRegistrationId,
         expected_request_digest: &Hash,
         receipt: &PushRegistrationInstallationReceipt,
         now: Timestamp,
@@ -663,7 +663,7 @@ pub trait PushRegistrationHandoffStore: Send + Sync {
         &self,
         source_station_id: &DidCoreId,
         local_route: &PushRegistrationHandoffRouteLocator,
-        registration_id: &PushRegistrationId,
+        push_registration_handle: &PushRegistrationId,
         expected_request_digest: &Hash,
         receipt: &PushRegistrationInstallationReceipt,
         authorization: &crate::DeviceRevocationGateSelector,
@@ -682,7 +682,7 @@ mod tests {
 
     fn active_request() -> PushRegistrationHandoffRequestBody {
         serde_json::from_value(json!({
-            "registration_id": "registration_0123456789abcdef",
+            "push_registration_handle": "registration_0123456789abcdef",
             "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "state": "active",
             "push_key": "provider-secret",
@@ -711,7 +711,7 @@ mod tests {
                 source.clone(),
             ),
             device_id: device_id.clone(),
-            push_route_id: "com.example.app".to_owned(),
+            push_route: "com.example.app".to_owned(),
             destination_gateway_id: destination.clone(),
         }
     }
@@ -754,7 +754,7 @@ mod tests {
         stored_at: Timestamp,
     ) -> PushRegistrationInstallationReceipt {
         let mut receipt = PushRegistrationInstallationReceipt {
-            registration_id: request.registration_id().clone(),
+            push_registration_handle: request.push_registration_handle().clone(),
             push_target_id: request.push_target_id().clone(),
             state: request.state(),
             request_digest: request.request_digest().unwrap(),
@@ -820,7 +820,7 @@ mod tests {
         );
 
         let revoked: PushRegistrationHandoffRequestBody = serde_json::from_value(json!({
-            "registration_id": "registration_0123456789abcdef",
+            "push_registration_handle": "registration_0123456789abcdef",
             "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "state": "revoked"
         }))
@@ -937,7 +937,7 @@ mod tests {
         )
         .unwrap();
         let revoked: PushRegistrationHandoffRequestBody = serde_json::from_value(json!({
-            "registration_id": active.registration_id(),
+            "push_registration_handle": active.push_registration_handle(),
             "push_target_id": active.push_target_id(),
             "state": "revoked"
         }))
@@ -991,7 +991,7 @@ mod tests {
 
         let wrong_device_revoke: PushRegistrationHandoffRequestBody =
             serde_json::from_value(json!({
-                "registration_id": active.registration_id(),
+                "push_registration_handle": active.push_registration_handle(),
                 "push_target_id": active.push_target_id(),
                 "state": "revoked"
             }))

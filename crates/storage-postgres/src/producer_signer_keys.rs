@@ -247,7 +247,7 @@ pub(crate) async fn retain_in_connection(
     )
     .await?;
     let outcome = SignerKeyResolution::HistoricalResolved {
-        endpoint_bundle_id: entry.endpoint_bundle_id,
+        endpoint_bundle_ref: entry.endpoint_bundle_ref,
         selector,
         key: ResolvedSignerKey {
             public_key_base64url: arkret_wire::Base64UrlString::new(
@@ -457,7 +457,7 @@ fn human_fact_outcome(
     commit: &arkret_wire::StreamCommit,
 ) -> SignerKeyResolution {
     SignerKeyResolution::HistoricalResolved {
-        endpoint_bundle_id: fact.endpoint_bundle_id.clone(),
+        endpoint_bundle_ref: fact.endpoint_bundle_ref.clone(),
         selector: SignerKeyQuerySelector::HistoricalEvent {
             sender: HistoricalSignerKeyQuerySender::AccountDevice {
                 actor: fact.actor.clone(),
@@ -864,14 +864,14 @@ pub(crate) async fn prepare_account_device_source_in_connection(
     })?;
     Ok(
         arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
-            endpoint_bundle_id: crate::endpoint_authority::resolve_in_connection(
+            endpoint_bundle_ref: crate::endpoint_authority::resolve_in_connection(
                 conn,
                 &producer.account_id,
                 &source.key.authorization_ref.event_id,
                 admitted_at,
             )
             .await?
-            .endpoint_bundle_id,
+            .endpoint_bundle_ref,
             event_id: event.event_id.clone(),
             actor: event.actual_signer().clone(),
             device_id: producer.device_id,

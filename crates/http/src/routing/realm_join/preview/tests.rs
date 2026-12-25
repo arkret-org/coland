@@ -158,7 +158,7 @@ async fn commit_projected_invite(
             actor_id: event.actor_id.to_string(),
             realm_id: Some(realm_id.clone()),
             kind: kind.clone(),
-            schema_id: arkret_wire::SchemaId::EVENT_V1.to_owned(),
+            schema: arkret_wire::SchemaId::EVENT_V1.to_owned(),
             digest_suite: arkret_canonical::DigestSuite::Sha256,
             canonical_digest: event
                 .event_digest_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
@@ -262,7 +262,7 @@ impl GovernedRealm {
         for (kind, payload) in [
             (
                 EventKind::RealmProfile,
-                serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Preview Realm"}),
+                serde_json::json!({"expected_commit_id":null,"profile":{"schema":"ak.schema.realm_profile.v1","title":"Preview Realm"}}),
             ),
             (
                 EventKind::RealmSettingsUpdate,

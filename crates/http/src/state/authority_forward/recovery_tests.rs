@@ -2240,7 +2240,10 @@ async fn opening_join_recovery(all_history: bool) {
         &governor,
         &join.authority_commit,
         EventKind::RealmProfile,
-        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Authorized held-prefix gap"}),
+        serde_json::json!({
+            "expected_commit_id": governor.unit.transactions[1].commit.commit_id,
+            "profile": {"schema":"ak.schema.realm_profile.v1","title":"Authorized held-prefix gap"}
+        }),
         gap_at,
     );
     let mut gap =

@@ -46,7 +46,7 @@ pub(super) async fn issue_current(
     .await
     .map_err(|_| missing())?;
     let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
-        prepared.endpoint_bundle_id,
+        prepared.endpoint_bundle_ref,
         prepared.device_authorize_event_id,
         prepared.attested_at,
         prepared.expires_at,
@@ -213,7 +213,7 @@ pub(crate) async fn successor_evidence(
     let bundle_entry = outcome
         .endpoint_auth_bundles
         .iter()
-        .find(|entry| entry.endpoint_bundle_id == row.endpoint_liveness_attestation.endpoint_bundle_id)
+        .find(|entry| entry.endpoint_bundle_ref == row.endpoint_liveness_attestation.endpoint_bundle_ref)
         .ok_or_else(missing)?;
     if !super::attested_row_is_current(row, bundle_entry, generation) {
         return Err(missing());

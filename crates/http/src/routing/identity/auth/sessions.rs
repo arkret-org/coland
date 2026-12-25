@@ -1401,11 +1401,14 @@ mod tests {
 
     #[test]
     fn private_blob_access_rechecks_the_presenting_session() {
+        let blob_ref = {
+            let mut token = [0_u8; 33];
+            token[0] = 1;
+            arkret_identifiers::encode_digest_token("ak:blob:", token)
+        };
+        let path = format!("/_arkret/self/blobs/{blob_ref}");
         for method in [Method::GET, Method::HEAD] {
-            assert!(method_path_requires_fresh_introspection(
-                &method,
-                "/_arkret/self/blobs/ak:blob:sha256:example"
-            ));
+            assert!(method_path_requires_fresh_introspection(&method, &path));
         }
     }
 

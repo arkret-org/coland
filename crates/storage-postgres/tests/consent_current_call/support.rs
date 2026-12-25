@@ -126,7 +126,7 @@ pub fn call_request(
             device_id: f.history.founding_device_id.clone(),
         },
         nonce: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
-        focus_id: None,
+        focus_handle: None,
         desired_media: None,
     }
 }

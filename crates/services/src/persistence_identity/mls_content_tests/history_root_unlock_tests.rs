@@ -436,7 +436,12 @@ pub(super) async fn exercise(
         guard.finish().await.unwrap();
         assert_eq!(
             reference.as_str(),
-            format!("ak:blob:sha256:{}", arkret_canonical::sha256_hex(&bytes))
+            {
+                let mut token = [0_u8; 33];
+                token[0] = 1;
+                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&bytes));
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            }
         );
         let inventory: ContentRecoveryInventory = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(

@@ -531,7 +531,7 @@ impl DeviceHistoryFixture {
             capability_certificates: vec![],
         };
         EndpointAuthBundleEntry {
-            endpoint_bundle_id: bundle.content_id().unwrap(),
+            endpoint_bundle_ref: bundle.content_ref().unwrap(),
             bundle,
         }
     }

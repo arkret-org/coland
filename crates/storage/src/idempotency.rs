@@ -3,7 +3,7 @@ pub const INTERNAL_IDEMPOTENCY_OPERATION: &str = "coland://internal/idempotency"
 use super::{PersistenceResult, Value, async_trait};
 /// A persisted generic `Idempotency-Key` mapping (api-conventions.md §6).
 ///
-/// One row per `(authenticated_actor, operation_id, idempotency_key)`: the first request under a
+/// One row per `(authenticated_actor, operation, idempotency_key)`: the first request under a
 /// key records its canonical request hash plus the full first response (status +
 /// body). A replay carrying the same key MUST return this cached first response
 /// when its canonical request body hashes to `request_hash`, and MUST be
@@ -14,7 +14,7 @@ use super::{PersistenceResult, Value, async_trait};
 #[derive(Clone, Debug, PartialEq)]
 pub struct IdempotencyRecord {
     pub authenticated_actor: arkret_wire::ActorId,
-    pub operation_id: String,
+    pub operation: String,
     pub idempotency_key: String,
     pub request_hash: String,
     pub response_status: i32,
@@ -23,7 +23,7 @@ pub struct IdempotencyRecord {
     pub expires_at: arkret_canonical::Timestamp,
 }
 
-/// Durable `(authenticated actor, operation id, key) -> first response` table.
+/// Durable `(authenticated actor, operation, key) -> first response` table.
 #[async_trait]
 pub trait IdempotencyStore: Send + Sync {
     /// Read the cached record for a key, if any (used to decide Fresh / Replay /
@@ -31,7 +31,7 @@ pub trait IdempotencyStore: Send + Sync {
     async fn get(
         &self,
         authenticated_actor: &arkret_wire::ActorId,
-        operation_id: &str,
+        operation: &str,
         idempotency_key: &str,
     ) -> PersistenceResult<Option<IdempotencyRecord>>;
     /// Persist the FIRST response under a key. `ON CONFLICT DO NOTHING`: a

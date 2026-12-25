@@ -38,6 +38,17 @@ fn unsigned_event(
     station: DidCoreId,
     name: &str,
 ) -> Event {
+    let payload = if kind == EventKind::RealmProfile {
+        serde_json::json!({
+            "expected_commit_id": null,
+            "profile": {
+                "schema": "ak.schema.realm_profile.v1",
+                "title": name,
+            }
+        })
+    } else {
+        serde_json::json!({ "name": name })
+    };
     arkret_wire::test_support::raw_event_at(
         kind.as_str(),
         ScopeRef::Realm {
@@ -45,7 +56,7 @@ fn unsigned_event(
         },
         principal,
         station,
-        serde_json::json!({ "name": name }),
+        payload,
         arkret_canonical::Timestamp::now() - SignedDuration::from_secs(1),
     )
     .unwrap()

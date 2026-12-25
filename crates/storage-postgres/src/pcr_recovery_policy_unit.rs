@@ -141,7 +141,7 @@ async fn used_approval(
     )
     .bind::<Text, _>(APPROVAL_CONTEXT)
     .bind::<Text, _>(core.session_grant_ref.issuer_id.as_str())
-    .bind::<Text, _>(core.approval_id.to_string())
+    .bind::<Text, _>(core.approval_nonce.to_string())
     .get_result::<UsedApproval>(conn)
     .await
     .optional()?)
@@ -166,7 +166,7 @@ async fn consume_approval(
         ON CONFLICT (approval_context,approver_did,nonce) DO NOTHING")
         .bind::<Text, _>(APPROVAL_CONTEXT)
         .bind::<Text, _>(core.session_grant_ref.issuer_id.as_str())
-        .bind::<Text, _>(core.approval_id.to_string())
+        .bind::<Text, _>(core.approval_nonce.to_string())
         .bind::<Text, _>(core.target.event_id.as_str())
         .bind::<Text, _>(core.target.event_digest.as_str())
         .bind::<Text, _>(core.target.realm_id.as_str())

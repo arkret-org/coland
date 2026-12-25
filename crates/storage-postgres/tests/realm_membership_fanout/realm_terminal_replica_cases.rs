@@ -63,6 +63,7 @@ async fn terminal_replication_respects_last_member_departure_after_restart() {
             arkret_wire::EventKind::RealmTombstone,
             &founder(),
             RealmTombstonePayload::new(
+                None,
                 "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"
                     .parse()
                     .unwrap(),
@@ -372,7 +373,7 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
     let successor = "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"
         .parse()
         .unwrap();
-    let terminal_payload = RealmTombstonePayload::new(successor, "migrated")
+    let terminal_payload = RealmTombstonePayload::new(None, successor, "migrated")
         .to_value()
         .unwrap();
     let mut missing_successor = terminal_payload.clone();
@@ -383,7 +384,7 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
     for (payload, expected_refusal) in [
         (missing_successor, "missing field `successor_realm_id`"),
         (
-            RealmTombstonePayload::new(realm.clone(), "self")
+            RealmTombstonePayload::new(None, realm.clone(), "self")
                 .to_value()
                 .unwrap(),
             "successor must differ from the terminating Realm",
@@ -446,7 +447,10 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
     for (kind, payload) in [
         (
             arkret_wire::EventKind::RealmProfile,
-            serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"forbidden"}),
+            serde_json::json!({
+                "expected_commit_id": unit.transactions[1].commit.commit_id,
+                "profile": {"schema":"ak.schema.realm_profile.v1","title":"forbidden"}
+            }),
         ),
         (
             arkret_wire::EventKind::RealmLifecycleSet,
@@ -455,6 +459,7 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
         (
             arkret_wire::EventKind::RealmTombstone,
             RealmTombstonePayload::new(
+                None,
                 "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb"
                     .parse()
                     .unwrap(),

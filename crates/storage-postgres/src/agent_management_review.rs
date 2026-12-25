@@ -1308,7 +1308,7 @@ mod tests {
         .unwrap()
     }
     fn rule(id: &str, priority: i64, admin: &str, min_approver_count: u64) -> Value {
-        json!({"rule_id":id,"priority":priority,"kind":"agent","agent_target":{"kind":"all"},
+        json!({"rule_key":id,"priority":priority,"kind":"agent","agent_target":{"kind":"all"},
             "agent_operations":["join","publish"],"effect":"require_review",
             "review_requirement":{"approver_actor_ids":[ActorId::account(account(admin)),ActorId::account(account("second-admin"))],"min_approver_count":min_approver_count,"max_age_ms":3600000}})
     }

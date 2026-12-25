@@ -271,7 +271,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
         &member,
         &departing.authority_commit,
         EventKind::RealmProfile,
-        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"departed writer"}),
+        serde_json::json!({"expected_commit_id":null,"profile":{"schema":"ak.schema.realm_profile.v1","title":"departed writer"}}),
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
     );
     if let Some(other) = &other {
@@ -287,7 +287,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
             other,
             &departing.authority_commit,
             EventKind::RealmProfile,
-            serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"live writer candidate"}),
+            serde_json::json!({"expected_commit_id":null,"profile":{"schema":"ak.schema.realm_profile.v1","title":"live writer candidate"}}),
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         );
         // This positive only asserts the origin live gate; governing capability
@@ -333,6 +333,7 @@ async fn departure(membership: &str, another_member_remains: bool) {
         &departing.authority_commit,
         EventKind::RealmTombstone,
         arkret_models_kernel::governance::realm_lifecycle::RealmTombstonePayload::new(
+            None,
             "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"
                 .parse()
                 .unwrap(),

@@ -732,7 +732,7 @@ pub fn describe(
                     arkret_wire::ServiceOperationId::SELF_AUTHZ_EFFECTIVE_GRANT_READ_RESOLVE_V1
                 ],
                 "effective_grants": {
-                    "operation_id": arkret_wire::ServiceOperationId::SELF_AUTHZ_EFFECTIVE_GRANT_READ_RESOLVE_V1,
+                    "operation": arkret_wire::ServiceOperationId::SELF_AUTHZ_EFFECTIVE_GRANT_READ_RESOLVE_V1,
                     "method": "GET",
                     "path": "/_arkret/self/authz/effective-grants/resolve",
                     "query": ["realm_id", "subject_actor_id", "evaluation_at"],

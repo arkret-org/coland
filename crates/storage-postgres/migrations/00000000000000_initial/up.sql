@@ -176,7 +176,7 @@ BEGIN
     RETURN EXISTS (
         SELECT 1 FROM public.account_status_replica_records r
         JOIN public.idempotency_keys i
-          ON i.operation_id = 'coland://internal/idempotency'
+          ON i.operation = 'coland://internal/idempotency'
          AND i.idempotency_key = r.record_id || ':account_private_store:intent'
          AND i.response_body->'account_id' = target_account
          AND i.response_body->>'account_authority_id' = r.account_authority_id
@@ -246,7 +246,7 @@ CREATE TABLE public.device_push_routes (
 
 -- ak.private.agent.action_request.v1 (actor-private-effects.md section 3.2):
 -- one controller-private pending request per (controller AccountId, agent_id,
--- request_id). `draft_id` inside `request` is only a link. `rejected` is
+-- request_id). `draft_handle` inside `request` is only a link. `rejected` is
 -- terminal and never returns to `requested`.
 CREATE TABLE public.agent_action_requests (
     controller_account_key text NOT NULL,
@@ -257,7 +257,7 @@ CREATE TABLE public.agent_action_requests (
     accepted_event_id text NOT NULL,
     accepted_at timestamp with time zone NOT NULL DEFAULT clock_timestamp(),
     expires_at timestamp with time zone NOT NULL,
-    rejection_id text,
+    rejection_handle text,
     attestation jsonb NOT NULL,
     workflow_revision BIGINT NOT NULL DEFAULT 1 CHECK (workflow_revision > 0),
     terminal_decision jsonb,
@@ -265,7 +265,7 @@ CREATE TABLE public.agent_action_requests (
     CONSTRAINT agent_action_requests_event_key UNIQUE (accepted_event_id),
     CONSTRAINT agent_action_requests_state_check CHECK (workflow_state IN ('requested', 'approved', 'rejected', 'closed_expired')),
     CONSTRAINT agent_action_requests_rejection_check CHECK (
-        (workflow_state = 'rejected') = (rejection_id IS NOT NULL)
+        (workflow_state = 'rejected') = (rejection_handle IS NOT NULL)
     ),
     CONSTRAINT agent_action_requests_attestation_check CHECK (
         jsonb_typeof(attestation) = 'object'
@@ -285,21 +285,21 @@ CREATE INDEX agent_action_requests_controller_page_idx
     ON public.agent_action_requests (controller_account_key, accepted_at, accepted_event_id);
 
 -- ak.private.agent.rejection.v1: one controller rejection per (controller
--- AccountId, agent_id, rejection_id), written in the transaction that turns
+-- AccountId, agent_id, rejection_handle), written in the transaction that turns
 -- its one target request `rejected`.
 CREATE TABLE public.agent_action_rejections (
     controller_account_key text NOT NULL,
     agent_id text NOT NULL,
-    rejection_id text NOT NULL,
+    rejection_handle text NOT NULL,
     rejection jsonb NOT NULL,
     request_id text NOT NULL,
     accepted_event_id text NOT NULL,
-    CONSTRAINT agent_action_rejections_pk PRIMARY KEY (controller_account_key, agent_id, rejection_id),
+    CONSTRAINT agent_action_rejections_pk PRIMARY KEY (controller_account_key, agent_id, rejection_handle),
     CONSTRAINT agent_action_rejections_event_key UNIQUE (accepted_event_id),
     CONSTRAINT agent_action_rejections_target_key UNIQUE (controller_account_key, agent_id, request_id),
     CONSTRAINT agent_action_rejections_rejection_check CHECK (
-        rejection->>'rejection_id' = rejection_id AND rejection->>'agent_id' = agent_id
-        AND rejection->>'request_id' = request_id AND NOT rejection ? 'draft_id'
+        rejection->>'rejection_handle' = rejection_handle AND rejection->>'agent_id' = agent_id
+        AND rejection->>'request_id' = request_id AND NOT rejection ? 'draft_handle'
     )
 );
 
@@ -810,7 +810,7 @@ CREATE INDEX applet_authoring_previews_expiry_idx
 -- Internal exact-request completion of the fixed local Applet authoring unit.
 CREATE TABLE public.applet_authoring_units (
     actor_key text NOT NULL,
-    operation_id text NOT NULL,
+    operation text NOT NULL,
     idempotency_key text NOT NULL,
     canonical_request_hash text NOT NULL,
     request_digest text NOT NULL,
@@ -819,7 +819,7 @@ CREATE TABLE public.applet_authoring_units (
     request_body jsonb NOT NULL,
     authoring_context jsonb NOT NULL,
     accepted_at timestamp with time zone NOT NULL,
-    PRIMARY KEY (actor_key, operation_id, idempotency_key)
+    PRIMARY KEY (actor_key, operation, idempotency_key)
 );
 
 -- Host-local widget credentials are independent of runtime authoring and sessions.
@@ -1110,7 +1110,7 @@ CREATE TABLE public.canonical_events (
     realm_pk bigint REFERENCES public.canonical_realms(pk) ON DELETE RESTRICT,
     scope_ref jsonb NOT NULL,
     kind text NOT NULL,
-    schema_id text DEFAULT 'ak.schema.event.v1' NOT NULL,
+    schema text DEFAULT 'ak.schema.event.v1' NOT NULL,
     canonical_bytes bytea NOT NULL,
     envelope jsonb NOT NULL,
     successor_device_evidence_json jsonb,
@@ -1165,7 +1165,7 @@ BEGIN
         OLD.realm_pk,
         OLD.scope_ref,
         OLD.kind,
-        OLD.schema_id,
+        OLD.schema,
         OLD.canonical_bytes,
         OLD.envelope,
         OLD.received_at
@@ -1178,7 +1178,7 @@ BEGIN
         NEW.realm_pk,
         NEW.scope_ref,
         NEW.kind,
-        NEW.schema_id,
+        NEW.schema,
         NEW.canonical_bytes,
         NEW.envelope,
         NEW.received_at
@@ -1212,12 +1212,12 @@ CREATE TABLE public.mls_approval_shortfalls (
     realm_id text NOT NULL,
     event_id text NOT NULL,
     actor_key text NOT NULL,
-    operation_id text NOT NULL,
+    operation text NOT NULL,
     idempotency_key text NOT NULL,
     request_hash text NOT NULL,
     comparison_hash text NOT NULL,
     problem jsonb NOT NULL,
-    PRIMARY KEY (actor_key, operation_id, idempotency_key)
+    PRIMARY KEY (actor_key, operation, idempotency_key)
 );
 CREATE INDEX mls_approval_shortfalls_event ON public.mls_approval_shortfalls (realm_id, event_id);
 
@@ -1740,7 +1740,7 @@ CREATE TABLE public.contacts (
     id uuid PRIMARY KEY,
     requester_id text NOT NULL,
     target_id text NOT NULL,
-    contact_round_id text,
+    contact_round_digest text,
     granted_to_target_scopes text[] DEFAULT '{}'::text[] NOT NULL,
     granted_to_requester_scopes text[] DEFAULT '{}'::text[] NOT NULL,
     status text NOT NULL,
@@ -1812,9 +1812,9 @@ CREATE TABLE public.contact_round_closures (
     trust_domain_id text NOT NULL,
     holder jsonb NOT NULL,
     peer jsonb NOT NULL,
-    contact_round_id text NOT NULL,
+    contact_round_digest text NOT NULL,
     material jsonb NOT NULL,
-    PRIMARY KEY (trust_domain_id, holder, peer, contact_round_id)
+    PRIMARY KEY (trust_domain_id, holder, peer, contact_round_digest)
 );
 CREATE TABLE public.contact_scope_intervals (
     trust_domain_id text NOT NULL,
@@ -1822,13 +1822,13 @@ CREATE TABLE public.contact_scope_intervals (
     peer jsonb NOT NULL,
     grant_event_ref text NOT NULL,
     contact_scope text NOT NULL,
-    contact_round_id text NOT NULL,
+    contact_round_digest text NOT NULL,
     interval_json jsonb NOT NULL,
     closed_by jsonb,
     PRIMARY KEY (trust_domain_id, holder, peer, grant_event_ref, contact_scope)
 );
 CREATE INDEX contact_scope_intervals_open_idx ON public.contact_scope_intervals
-    (trust_domain_id, holder, peer, contact_round_id) WHERE closed_by IS NULL;
+    (trust_domain_id, holder, peer, contact_round_digest) WHERE closed_by IS NULL;
 CREATE FUNCTION public.contact_operation_holder(op jsonb) RETURNS jsonb
 LANGUAGE sql IMMUTABLE STRICT AS $$ SELECT CASE op->>'kind'
     WHEN 'request' THEN op#>'{request_receipt,core,holder}'
@@ -1872,7 +1872,7 @@ BEGIN
         IF op->>'kind'<>'scope_update' THEN RAISE EXCEPTION 'Contact observation must be original scope update'; END IF;
         holder_value:=contact_operation_holder(op); peer_value:=contact_operation_peer(op);
         domain_value:=op#>>'{lineage,trust_domain_id}';
-        IF op#>>'{lineage,contact_round_id}'=OLD.current_state#>>'{round_basis,contact_round_id}' THEN
+        IF op#>>'{lineage,contact_round_digest}'=OLD.current_state#>>'{round_basis,contact_round_digest}' THEN
             SELECT value INTO previous_direction FROM jsonb_array_elements(COALESCE(OLD.current_state->'directions','[]'::jsonb)) WHERE contact_operation_holder(value->'head_operation')=holder_value LIMIT 1;
             FOR previous_instance IN SELECT value FROM jsonb_array_elements(COALESCE(previous_direction->'scope_instances','[]'::jsonb)) LOOP
                 SELECT value INTO grant_op FROM jsonb_array_elements(previous_direction->'scope_grants') WHERE value#>>'{signed_event,event_id}'=previous_instance->>'grant_event_id' LIMIT 1;
@@ -1888,9 +1888,9 @@ BEGIN
     IF closure IS NOT NULL AND closure<>'null'::jsonb THEN
         domain_value:=closure#>>'{operation,lineage,trust_domain_id}';
         holder_value:=contact_operation_holder(closure->'operation');peer_value:=contact_operation_peer(closure->'operation');
-        IF EXISTS(SELECT 1 FROM contact_round_closures WHERE trust_domain_id=domain_value AND holder=holder_value AND peer=peer_value AND contact_round_id=closure->>'contact_round_id' AND material<>closure) THEN RAISE EXCEPTION 'Contact conflicting original closure'; END IF;
-        INSERT INTO contact_round_closures VALUES(domain_value,holder_value,peer_value,closure->>'contact_round_id',closure) ON CONFLICT DO NOTHING;
-        UPDATE contact_scope_intervals SET closed_by=closure->'operation' WHERE trust_domain_id=domain_value AND ((holder=holder_value AND peer=peer_value) OR (holder=peer_value AND peer=holder_value)) AND contact_round_id=closure->>'contact_round_id' AND closed_by IS NULL;
+        IF EXISTS(SELECT 1 FROM contact_round_closures WHERE trust_domain_id=domain_value AND holder=holder_value AND peer=peer_value AND contact_round_digest=closure->>'contact_round_digest' AND material<>closure) THEN RAISE EXCEPTION 'Contact conflicting original closure'; END IF;
+        INSERT INTO contact_round_closures VALUES(domain_value,holder_value,peer_value,closure->>'contact_round_digest',closure) ON CONFLICT DO NOTHING;
+        UPDATE contact_scope_intervals SET closed_by=closure->'operation' WHERE trust_domain_id=domain_value AND ((holder=holder_value AND peer=peer_value) OR (holder=peer_value AND peer=holder_value)) AND contact_round_digest=closure->>'contact_round_digest' AND closed_by IS NULL;
     END IF;
     basis:=NEW.current_state->'round_basis';
     FOR direction IN SELECT value FROM jsonb_array_elements(COALESCE(NEW.current_state->'directions','[]'::jsonb)) LOOP
@@ -1907,14 +1907,14 @@ BEGIN
         END IF;
         closure:=direction->'closed_round';
         IF closure IS NOT NULL AND closure<>'null'::jsonb THEN
-            INSERT INTO contact_round_closures VALUES(domain_value,contact_operation_holder(closure->'operation'),contact_operation_peer(closure->'operation'),closure->>'contact_round_id',closure) ON CONFLICT DO NOTHING;
-            UPDATE contact_scope_intervals SET closed_by=closure->'operation' WHERE trust_domain_id=domain_value AND ((holder=holder_value AND peer=peer_value) OR (holder=peer_value AND peer=holder_value)) AND contact_round_id=closure->>'contact_round_id' AND closed_by IS NULL;
+            INSERT INTO contact_round_closures VALUES(domain_value,contact_operation_holder(closure->'operation'),contact_operation_peer(closure->'operation'),closure->>'contact_round_digest',closure) ON CONFLICT DO NOTHING;
+            UPDATE contact_scope_intervals SET closed_by=closure->'operation' WHERE trust_domain_id=domain_value AND ((holder=holder_value AND peer=peer_value) OR (holder=peer_value AND peer=holder_value)) AND contact_round_digest=closure->>'contact_round_digest' AND closed_by IS NULL;
         END IF;
         IF basis IS NOT NULL AND basis<>'null'::jsonb THEN
             FOR instance IN SELECT value FROM jsonb_array_elements(direction->'scope_instances') LOOP
                 SELECT value INTO grant_op FROM jsonb_array_elements(direction->'scope_grants') WHERE value#>>'{signed_event,event_id}'=instance->>'grant_event_id' LIMIT 1;
                 IF grant_op IS NULL THEN RAISE EXCEPTION 'Contact scope origin missing'; END IF;
-                INSERT INTO contact_scope_intervals VALUES(domain_value,holder_value,peer_value,instance->>'grant_event_id',instance->>'contact_scope',basis->>'contact_round_id',jsonb_build_object('contact_scope',instance->'contact_scope','grant',grant_op,'round',basis,'round_events',NEW.current_state->'round_events'),NULL) ON CONFLICT DO NOTHING;
+                INSERT INTO contact_scope_intervals VALUES(domain_value,holder_value,peer_value,instance->>'grant_event_id',instance->>'contact_scope',basis->>'contact_round_digest',jsonb_build_object('contact_scope',instance->'contact_scope','grant',grant_op,'round',basis,'round_events',NEW.current_state->'round_events'),NULL) ON CONFLICT DO NOTHING;
             END LOOP;
         END IF;
         IF previous_direction IS NOT NULL AND op->>'kind' IN ('scope_update','tombstone') AND previous_direction->'head_operation' IS DISTINCT FROM op THEN
@@ -2874,13 +2874,13 @@ CREATE TABLE public.mls_join_activations (
     realm_id text NOT NULL,
     join_commit_id text NOT NULL,
     target_station_id text NOT NULL,
-    admission_id text NOT NULL,
+    admission_token text NOT NULL,
     claim_attestation jsonb,
     claim_issuer_resolution jsonb,
     winning_add jsonb,
     CHECK (winning_add IS NULL OR claim_attestation IS NOT NULL),
     CHECK ((claim_attestation IS NULL) = (claim_issuer_resolution IS NULL)),
-    PRIMARY KEY (target_station_id, admission_id),
+    PRIMARY KEY (target_station_id, admission_token),
     UNIQUE (realm_id, join_commit_id),
     FOREIGN KEY (realm_id, join_commit_id) REFERENCES public.mls_join_winning_grants
 );
@@ -3058,14 +3058,14 @@ CREATE TABLE public.realm_organizations (
     realm_id text NOT NULL,
     organization_id text NOT NULL,
     relationship text NOT NULL,
-    statement_id text NOT NULL,
+    statement_handle text NOT NULL,
     status text NOT NULL,
     control_scopes jsonb DEFAULT '[]'::jsonb NOT NULL,
     issued_at timestamp with time zone NOT NULL,
     not_before timestamp with time zone,
     expires_at timestamp with time zone,
-    supersedes_statement_id text,
-    revokes_statement_id text,
+    supersedes_statement_handle text,
+    revokes_statement_handle text,
     stream_commit_ref text,
     proof_digest text,
     delegation_ref text,
@@ -3226,36 +3226,36 @@ CREATE TABLE public.push_devices (
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
-CREATE UNIQUE INDEX push_devices_account_device_route_idx ON public.push_devices ((payload->'account_id'), device_id, (payload->>'push_route_id'));
+CREATE UNIQUE INDEX push_devices_account_device_route_idx ON public.push_devices ((payload->'account_id'), device_id, (payload->>'push_route'));
 CREATE INDEX push_devices_source_target_idx ON public.push_devices ((payload->'account_id'->>'station_id'), (payload->>'push_target_id'), device_id);
 
 -- Minimal high-water for superseded installations. No route, target, provider
 -- material or successor lookup is retained here.
 CREATE TABLE public.push_superseded_installations (
     source_station_id text NOT NULL,
-    registration_id text NOT NULL,
+    push_registration_handle text NOT NULL,
     client_input_digest text NOT NULL,
     receipt_digest text NOT NULL,
-    PRIMARY KEY (source_station_id, registration_id)
+    PRIMARY KEY (source_station_id, push_registration_handle)
 );
 
 -- Preserve the first response to each accepted registration across retries.
 CREATE TABLE public.push_registration_outcomes (
     source_station_id text NOT NULL,
-    registration_id text NOT NULL,
+    push_registration_handle text NOT NULL,
     push_target_id text NOT NULL,
     expires_at timestamp with time zone,
     client_input_digest text NOT NULL,
-    PRIMARY KEY (source_station_id, registration_id)
+    PRIMARY KEY (source_station_id, push_registration_handle)
 );
 
 CREATE TABLE public.push_registration_handoff_intents (
     source_station_id text NOT NULL,
     local_account_id jsonb NOT NULL,
     local_device_id text NOT NULL,
-    local_push_route_id text NOT NULL CHECK (btrim(local_push_route_id) <> ''),
+    local_push_route text NOT NULL CHECK (btrim(local_push_route) <> ''),
     device_authorization jsonb NOT NULL,
-    registration_id text NOT NULL,
+    push_registration_handle text NOT NULL,
     destination_gateway_id text NOT NULL,
     desired_state text NOT NULL CHECK (desired_state IN ('active', 'revoked')),
     request_digest text NOT NULL,
@@ -3270,7 +3270,7 @@ CREATE TABLE public.push_registration_handoff_intents (
     retry_exponent smallint NOT NULL DEFAULT 0 CHECK (retry_exponent BETWEEN 0 AND 6),
     CHECK (pending_active_request IS NULL OR
         (desired_state = 'revoked' AND status = 'awaiting_receipt')),
-    PRIMARY KEY (source_station_id, registration_id),
+    PRIMARY KEY (source_station_id, push_registration_handle),
     CHECK (updated_at >= created_at),
     CHECK (
         (status = 'awaiting_receipt' AND receipt IS NULL)
@@ -3304,16 +3304,16 @@ CREATE INDEX push_hard_logout_journal_pending_idx
     WHERE auth_side_confirmed = TRUE AND completed_at IS NULL;
 
 CREATE INDEX push_registration_handoff_active_sweep_idx
-    ON public.push_registration_handoff_intents (source_station_id, created_at, registration_id)
+    ON public.push_registration_handoff_intents (source_station_id, created_at, push_registration_handle)
     WHERE desired_state = 'active';
 
 CREATE INDEX push_registration_handoff_retry_idx
-    ON public.push_registration_handoff_intents (source_station_id, updated_at, registration_id)
+    ON public.push_registration_handoff_intents (source_station_id, updated_at, push_registration_handle)
     WHERE status = 'awaiting_receipt';
 
 CREATE UNIQUE INDEX push_registration_handoff_awaiting_local_route_idx
     ON public.push_registration_handoff_intents
-       (source_station_id, local_account_id, local_device_id, local_push_route_id, destination_gateway_id)
+       (source_station_id, local_account_id, local_device_id, local_push_route, destination_gateway_id)
     WHERE status = 'awaiting_receipt' AND desired_state = 'active';
 
 CREATE TABLE public.recovery_policies (
@@ -3374,7 +3374,7 @@ CREATE TABLE public.recovery_sessions (
     CONSTRAINT recovery_sessions_policy_version_check CHECK ((policy_version >= 1)),
     CONSTRAINT recovery_sessions_identity_model_check CHECK ((identity_model = 'pcr_policy'::text)),
     CONSTRAINT recovery_sessions_create_intent_digest_check CHECK ((create_intent_digest ~ '^sha256:[0-9a-f]{64}$')),
-    CONSTRAINT recovery_sessions_grant_cnf_jkt_check CHECK ((session_grant_cnf_jkt ~ '^[A-Za-z0-9_-]{43}$')),
+    CONSTRAINT recovery_sessions_grant_cnf_jkt_check CHECK ((session_grant_cnf_jkt ~ '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$')),
     CONSTRAINT recovery_sessions_generation_shape_check CHECK ((current_device_generation > 0)),
     CONSTRAINT recovery_sessions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'verified'::text, 'completed'::text, 'rejected'::text, 'expired'::text]))),
     CONSTRAINT recovery_sessions_trust_domain_check CHECK ((trust_domain ~ '^ak:trust_domain:[a-z0-9][-a-z0-9._:]{0,127}$')),
@@ -3777,7 +3777,7 @@ CREATE TABLE public.sync_cursor_handles (
     id text PRIMARY KEY,
     binding_subject text,
     device_id text,
-    session_id text,
+    session_chain_handle text,
     service_id text NOT NULL CHECK (service_id LIKE 'ak:did_core:%'),
     filter_digest text,
     purpose text NOT NULL,
@@ -3803,7 +3803,7 @@ CREATE TABLE public.sync_cursor_revocations (
         AND jsonb_typeof(account_id->'station_id') = 'string'
     ),
     device_id text,
-    session_id text,
+    session_chain_handle text,
     scope text NOT NULL,
     reason_code text NOT NULL,
     revoked_at timestamp with time zone NOT NULL,
@@ -3816,7 +3816,7 @@ CREATE UNIQUE INDEX sync_cursor_revocations_instance_scope_idx ON public.sync_cu
 CREATE INDEX sync_cursor_revocations_expiry_idx ON public.sync_cursor_revocations USING btree (expires_at);
 
 CREATE TABLE public.websocket_auth_challenges (
-    connection_id text NOT NULL,
+    connection_nonce text NOT NULL,
     nonce text NOT NULL,
     canonical_origin text NOT NULL,
     canonical_base_url text NOT NULL,
@@ -3824,7 +3824,7 @@ CREATE TABLE public.websocket_auth_challenges (
     expires_at timestamp with time zone NOT NULL,
     consumed boolean NOT NULL DEFAULT false,
     retain_until timestamp with time zone NOT NULL,
-    CONSTRAINT websocket_auth_challenges_pkey PRIMARY KEY (connection_id, nonce)
+    CONSTRAINT websocket_auth_challenges_pkey PRIMARY KEY (connection_nonce, nonce)
 );
 
 CREATE INDEX websocket_auth_challenges_retain_until_idx ON public.websocket_auth_challenges (retain_until);
@@ -3852,11 +3852,11 @@ CREATE TABLE public.realm_actor_operation_outcomes (
 );
 
 CREATE TABLE public.websocket_connection_leases (
-    connection_id text PRIMARY KEY,
+    connection_nonce text PRIMARY KEY,
     session_binding text NOT NULL,
     device_binding text NOT NULL,
     expires_at timestamptz NOT NULL,
-    CHECK (octet_length(connection_id) BETWEEN 1 AND 64),
+    CHECK (octet_length(connection_nonce) BETWEEN 1 AND 64),
     CHECK (octet_length(session_binding) = 43 AND octet_length(device_binding) = 43)
 );
 CREATE INDEX websocket_connection_leases_device_idx ON public.websocket_connection_leases (device_binding, expires_at);
@@ -3866,7 +3866,7 @@ CREATE INDEX websocket_connection_leases_expiry_idx ON public.websocket_connecti
 CREATE TABLE public.idempotency_keys (
     actor_key text NOT NULL,
     authenticated_actor jsonb NOT NULL,
-    operation_id text NOT NULL,
+    operation text NOT NULL,
     idempotency_key text NOT NULL,
     source_event_pk bigint REFERENCES public.canonical_events(pk) ON DELETE CASCADE,
     request_hash text NOT NULL,
@@ -3874,12 +3874,12 @@ CREATE TABLE public.idempotency_keys (
     response_body jsonb NOT NULL,
     expires_at timestamp with time zone NOT NULL,
     created_at timestamp with time zone NOT NULL,
-    CONSTRAINT idempotency_keys_pkey PRIMARY KEY (actor_key, operation_id, idempotency_key)
+    CONSTRAINT idempotency_keys_pkey PRIMARY KEY (actor_key, operation, idempotency_key)
 );
 
 CREATE INDEX idempotency_keys_erasure_blob_lookup_idx
     ON public.idempotency_keys (((response_body#>>'{package,receipt,issuer_id}')))
-    WHERE operation_id='coland://internal/idempotency' AND idempotency_key LIKE 'erasure-receipt:lookup:%';
+    WHERE operation='coland://internal/idempotency' AND idempotency_key LIKE 'erasure-receipt:lookup:%';
 
 -- A source-owned canonical result is not a private Account cache. Generic
 -- late mirrors cannot recreate private responses after the Account closes.
@@ -4229,7 +4229,7 @@ CREATE TABLE public.applet_registration_instances (
 );
 
 -- The registration accepted with each Service parent is immutable provenance.
--- Governance originals remain on the Realm stream; install_id freezes the
+-- Governance originals remain on the Realm stream; install_handle freezes the
 -- existing installation instance without mirroring its derived effect scope.
 -- NULL retains registration-only generic provenance; finite terminal consumers
 -- must reject it rather than infer a current installation.
@@ -4239,7 +4239,7 @@ CREATE TABLE public.applet_grant_registration_sources (
     applet_id text NOT NULL,
     service_id text NOT NULL,
     registration_event_ref text NOT NULL,
-    install_id text,
+    install_handle text,
     PRIMARY KEY (realm_id, grant_id),
     FOREIGN KEY (realm_id, applet_id, registration_event_ref)
         REFERENCES public.applet_registration_instances (realm_id, applet_id, registration_event_ref)
@@ -4684,7 +4684,7 @@ CREATE TABLE event_approval_private_audit (
  event_digest TEXT,
  realm_id TEXT NOT NULL,
  accepted_commit_id TEXT,
- operation_id TEXT,
+ operation TEXT,
  operation_target_digest TEXT,
  operation_outcome JSONB,
  evidence JSONB NOT NULL,
@@ -4692,9 +4692,9 @@ CREATE TABLE event_approval_private_audit (
  accepted_at TIMESTAMPTZ NOT NULL,
  PRIMARY KEY(approval_context,approver_did,nonce),
  CHECK((event_id IS NOT NULL AND event_digest IS NOT NULL AND accepted_commit_id IS NOT NULL
-        AND operation_id IS NULL AND operation_target_digest IS NULL AND operation_outcome IS NULL)
+        AND operation IS NULL AND operation_target_digest IS NULL AND operation_outcome IS NULL)
        OR (event_id IS NULL AND event_digest IS NULL AND accepted_commit_id IS NULL
-        AND operation_id IS NOT NULL AND operation_target_digest IS NOT NULL AND operation_outcome IS NOT NULL
+        AND operation IS NOT NULL AND operation_target_digest IS NOT NULL AND operation_outcome IS NOT NULL
         AND jsonb_typeof(operation_outcome)='object')),
  CHECK(jsonb_typeof(evidence)='object'),
  CHECK(jsonb_typeof(accepted_basis)='object')
@@ -5821,14 +5821,14 @@ CREATE INDEX endpoint_authority_history_cut ON endpoint_authority_history
     (principal_id,station_id,accepted_at DESC,revision DESC);
 
 CREATE TABLE endpoint_authority_bundles (
-    bundle_id text PRIMARY KEY,
+    endpoint_bundle_ref text PRIMARY KEY,
     original jsonb NOT NULL CHECK (jsonb_typeof(original)='object'),
     source_event_id text NOT NULL REFERENCES endpoint_authority_history(source_event_id)
 );
 
 CREATE TABLE endpoint_remote_bundles (
     revision bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    bundle_id text UNIQUE NOT NULL,
+    endpoint_bundle_ref text UNIQUE NOT NULL,
     account_key text NOT NULL,
     authorization_ref text NOT NULL,
     original jsonb NOT NULL CHECK (jsonb_typeof(original)='object'),
@@ -6060,7 +6060,7 @@ CREATE TABLE key_backup_unlock_attempt_windows (
 -- separately checked against the accepted PCR authorization Event/Commit at
 -- insertion; client and peer keys/query only receive the content address.
 CREATE TABLE account_device_signer_evidence (
- evidence_ref TEXT PRIMARY KEY CHECK(evidence_ref ~ '^ak:signer_evidence:sha256:[0-9a-f]{64}$'),
+ evidence_ref TEXT PRIMARY KEY CHECK(evidence_ref ~ '^ak:signer_evidence:[A-Za-z0-9_-]{44}$'),
  principal_id TEXT NOT NULL,
  station_id TEXT NOT NULL,
  device_id TEXT NOT NULL,
@@ -6102,7 +6102,7 @@ CREATE TABLE applet_managed_creation_service_sources (
 -- audit only, never read back as device authority.
 CREATE TABLE forwarded_producer_device_evidence (
  commit_id TEXT PRIMARY KEY REFERENCES stream_commits(commit_id),
- evidence_ref TEXT NOT NULL CHECK(evidence_ref ~ '^ak:signer_evidence:sha256:[0-9a-f]{64}$'),
+ evidence_ref TEXT NOT NULL CHECK(evidence_ref ~ '^ak:signer_evidence:[A-Za-z0-9_-]{44}$'),
  principal_id TEXT NOT NULL,
  station_id TEXT NOT NULL,
  device_id TEXT NOT NULL,
@@ -6113,7 +6113,7 @@ CREATE TABLE forwarded_producer_device_evidence (
 -- Complete verified Agent producer closure, retained with its accepting Commit.
 CREATE TABLE forwarded_producer_agent_evidence (
  commit_id TEXT PRIMARY KEY REFERENCES stream_commits(commit_id),
- evidence_ref TEXT NOT NULL CHECK(evidence_ref ~ '^ak:signer_evidence:sha256:[0-9a-f]{64}$'),
+ evidence_ref TEXT NOT NULL CHECK(evidence_ref ~ '^ak:signer_evidence:[A-Za-z0-9_-]{44}$'),
  principal_id TEXT NOT NULL,
  station_id TEXT NOT NULL,
  evidence_json JSONB NOT NULL CHECK(jsonb_typeof(evidence_json)='object')
@@ -6123,7 +6123,7 @@ CREATE TABLE forwarded_producer_agent_evidence (
 -- Actor, distinct from the detached approval_signature private namespace.
 CREATE TABLE agent_action_approval_current_states (
  realm_id TEXT NOT NULL,
- approval_id TEXT NOT NULL,
+ approval_handle TEXT NOT NULL,
  controller_actor_key TEXT NOT NULL,
  approval_nonce TEXT NOT NULL,
  approved_event_id TEXT NOT NULL,
@@ -6132,12 +6132,12 @@ CREATE TABLE agent_action_approval_current_states (
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position > 0),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
- PRIMARY KEY(realm_id,approval_id),
+ PRIMARY KEY(realm_id,approval_handle),
  UNIQUE(controller_actor_key,approval_nonce),
  request_event_id TEXT,
  UNIQUE(controller_actor_key,realm_id,request_event_id),
  CHECK (request_event_id IS NULL OR (value ? 'request_id')),
- CHECK(value->>'approval_id'=approval_id),
+ CHECK(value->>'approval_handle'=approval_handle),
  CHECK(value->>'approved_event_id'=approved_event_id),
  CHECK(value->>'approval_nonce'=approval_nonce)
 );
@@ -6186,13 +6186,13 @@ CREATE TABLE pin_current_states (
 -- The first accepted JSON Schema document permanently occupies its subject.
 CREATE TABLE schema_definition_current_states (
  realm_id TEXT NOT NULL,
- schema_id TEXT NOT NULL,
+ schema TEXT NOT NULL,
  current_commit_id TEXT NOT NULL,
  current_stream_position BIGINT NOT NULL CHECK(current_stream_position > 0),
  value JSONB NOT NULL,
  updated_at TIMESTAMPTZ NOT NULL,
- PRIMARY KEY(realm_id,schema_id),
- CHECK(value->>'$id'=schema_id)
+ PRIMARY KEY(realm_id,schema),
+ CHECK(value->>'$id'=schema)
 );
 
 -- Public-only local replay cache for a foreign Direct Realm. It cannot admit MLS.
@@ -6282,12 +6282,12 @@ CREATE TABLE realm_ghost_current_states (
     realm_id TEXT NOT NULL,
     ghost_id TEXT COLLATE "C" NOT NULL,
     protocol TEXT COLLATE "C" NOT NULL,
-    instance_id TEXT COLLATE "C" NOT NULL,
+    external_instance_id TEXT COLLATE "C" NOT NULL,
     external_user_id TEXT COLLATE "C" NOT NULL,
     current_commit_id TEXT NOT NULL REFERENCES stream_commits(commit_id),
     value JSONB NOT NULL CHECK (jsonb_typeof(value) = 'object'),
     PRIMARY KEY (realm_id, ghost_id),
-    UNIQUE (realm_id, protocol, instance_id, external_user_id)
+    UNIQUE (realm_id, protocol, external_instance_id, external_user_id)
 );
 
 -- Keep the accepted Service proof private and independent of the current row.

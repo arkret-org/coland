@@ -80,7 +80,7 @@ pub struct AppletEventProducerGuard {
 pub struct VerifiedLiveKitStop {
     pub event_id: arkret_wire::EventId,
     pub realm_id: arkret_wire::RealmId,
-    pub focus_id: String,
+    pub focus_handle: String,
     pub connect_url: String,
     pub room: String,
     pub participant_id: String,
@@ -333,7 +333,7 @@ pub struct EventCommitOutcome {
 /// omits approvals and the attempt key. Both hashes bind any static peer source.
 #[derive(Clone, Debug)]
 pub struct MlsApprovalAttempt {
-    pub operation_id: String,
+    pub operation: String,
     pub idempotency_key: String,
     pub request_hash: String,
     pub comparison_hash: String,

@@ -492,8 +492,8 @@ async fn prepare_or_replicate_one(
         endpoint_auth_bundle: item
             .producer_signer_fact
             .as_ref()
-            .and_then(|fact| fact.user_bundle_id())
-            .and_then(|id| bundles.iter().find(|entry| &entry.endpoint_bundle_id == id))
+            .and_then(|fact| fact.user_bundle_ref())
+            .and_then(|id| bundles.iter().find(|entry| &entry.endpoint_bundle_ref == id))
             .cloned(),
         join_grant: item.join_grant.clone(),
         local_service_id: state.service_core_id(),
@@ -622,7 +622,7 @@ pub(super) async fn receive(
         request
             .replications
             .iter()
-            .filter_map(|r| r.producer_signer_fact.as_ref()?.user_bundle_id()),
+            .filter_map(|r| r.producer_signer_fact.as_ref()?.user_bundle_ref()),
     )
     .map_err(|e| ServiceError::SchemaViolation(e.to_string()))?;
     validate_replication_batch_coordinates(&request.replications)?;

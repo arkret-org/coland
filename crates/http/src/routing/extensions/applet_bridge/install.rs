@@ -330,7 +330,7 @@ pub(super) async fn register_package_install(
         expected_identity: expected_identity.clone(),
         expected_installation: expected_installation.clone(),
         preview_subject_key: String::new(),
-        operation_id: "ak.self.applet.command.install".to_owned(),
+        operation: "ak.self.applet.command.install".to_owned(),
         idempotency_key: idempotency_key.clone(),
         operation_approvals: None,
     };
@@ -338,14 +338,14 @@ pub(super) async fn register_package_install(
     let admin_actor = owner_actor.clone();
     let station_id = state.service_id().to_owned();
     let finalizer: coland_storage::AppletUnitFinalizer =
-        std::sync::Arc::new(move |references, install_id| {
+        std::sync::Arc::new(move |references, install_handle| {
             let registration_event_ref = crate::routing::events::event_log::applet_committed_ref(
                 references,
                 &registration_event,
             )?
             .event_id;
             let response = AppletInstallResponseBody {
-                install_id: install_id.to_owned(),
+                install_handle: install_handle.to_owned(),
                 applet_id: package.applet_id.clone(),
                 service_id: package.service_id.clone(),
                 registration_event_ref,
@@ -380,7 +380,7 @@ pub(super) async fn register_package_install(
                         "validated install body digest is invalid: {error}"
                     ))
                 })?,
-                install_id: response.install_id.clone(),
+                install_handle: response.install_handle.clone(),
                 install_response: response.clone(),
                 registration_event: registration_event.clone(),
                 capability_grant_events: capability_grant_events.clone(),
@@ -417,7 +417,7 @@ pub(super) async fn register_package_install(
                 },
                 idempotency_record: coland_storage::IdempotencyRecord {
                     authenticated_actor: admin_actor.clone(),
-                    operation_id: "ak.self.applet.command.install".to_owned(),
+                    operation: "ak.self.applet.command.install".to_owned(),
                     idempotency_key: idempotency_key.clone(),
                     request_hash: body_digest.clone(),
                     response_status: 201,

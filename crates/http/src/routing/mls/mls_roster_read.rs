@@ -38,7 +38,7 @@ fn validate_cursor(cursor: Option<&str>) -> Result<(), AppError> {
 
 struct RosterCursor {
     context: CursorBindingContext,
-    session_id: Option<String>,
+    session_chain_handle: Option<String>,
     expires_at_ms: Option<i64>,
 }
 
@@ -47,7 +47,7 @@ impl RosterCursor {
         state: &AppState,
         binding_subject: &impl serde::Serialize,
         device_id: Option<String>,
-        session_id: Option<String>,
+        session_chain_handle: Option<String>,
         selection: serde_json::Value,
         token: Option<&str>,
     ) -> Result<(Self, Option<String>), AppError> {
@@ -66,7 +66,7 @@ impl RosterCursor {
         Ok((
             Self {
                 context,
-                session_id,
+                session_chain_handle,
                 expires_at_ms,
             },
             inner,
@@ -81,7 +81,7 @@ impl RosterCursor {
                     self.context,
                     inner,
                     self.expires_at_ms,
-                    self.session_id,
+                    self.session_chain_handle,
                 )
                 .await?,
             );
@@ -365,7 +365,7 @@ pub(super) async fn resolve_self_mls_roster_authority(
     member_request
         .validate()
         .map_err(|_| crate::app_error!(SchemaViolation, "invalid MLS member roster selector",))?;
-    let (guard, device_id, session_id, authorization) = if let Ok(device) = depot.get_typed::<
+    let (guard, device_id, session_chain_handle, authorization) = if let Ok(device) = depot.get_typed::<
         crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice,
     >() {
         if device.operation != arkret_wire::ServiceOperationId::SelfMlsRosterAuthorityReadResolveV1
@@ -402,7 +402,7 @@ pub(super) async fn resolve_self_mls_roster_authority(
                 state,
                 account,
                 device_id,
-                session_id,
+                session_chain_handle,
                 selection,
                 token.as_deref(),
             )
@@ -413,7 +413,7 @@ pub(super) async fn resolve_self_mls_roster_authority(
                 state,
                 &member_request.caller_actor_id,
                 device_id,
-                session_id,
+                session_chain_handle,
                 selection,
                 token.as_deref(),
             )

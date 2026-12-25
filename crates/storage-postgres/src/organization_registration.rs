@@ -584,7 +584,10 @@ mod tests {
             .expect("valid fixture timestamp");
         let organization_id = DidCoreId::new("ak:did_core:webvh:zDifferentOrganization").unwrap();
         let challenge = OrganizationRegistrationChallenge {
-            challenge_id: format!("ak:organization_registration_challenge:{}", "a".repeat(64)),
+            challenge_id: format!(
+                "ak:organization_registration_challenge:{}",
+                arkret_canonical::base64url_encode([0x61; 32])
+            ),
             organization_id: organization_id.clone(),
             organization_did: Did::new("did:webvh:zActualOrganization:organization.example")
                 .unwrap(),

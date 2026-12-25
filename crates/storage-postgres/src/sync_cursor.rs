@@ -85,7 +85,7 @@ struct SyncCursorRow {
     #[diesel(sql_type = Nullable<Text>)]
     device_id: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
-    session_id: Option<String>,
+    session_chain_handle: Option<String>,
     #[diesel(sql_type = Text)]
     service_id: arkret_identifiers::DidCoreId,
     #[diesel(sql_type = Nullable<Text>)]
@@ -107,7 +107,7 @@ impl From<SyncCursorRow> for SyncCursorRecord {
             handle: row.handle,
             binding_subject: row.binding_subject,
             device_id: row.device_id,
-            session_id: row.session_id,
+            session_chain_handle: row.session_chain_handle,
             service_id: row.service_id,
             filter_digest: row.filter_digest,
             purpose: row.purpose,
@@ -398,14 +398,14 @@ impl SyncCursorStore for PgSyncCursorStore {
             .map_err(PersistenceError::database)?;
         sql_query(
             "INSERT INTO sync_cursor_revocations \
-             (id, cursor_digest, account_id, device_id, session_id, scope, reason_code, revoked_at, expires_at) \
+             (id, cursor_digest, account_id, device_id, session_chain_handle, scope, reason_code, revoked_at, expires_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (cursor_digest, account_id, scope) DO NOTHING",
         )
         .bind::<sql_types::Uuid, _>(uuid::Uuid::now_v7())
         .bind::<Text, _>(&record.cursor_digest)
         .bind::<Jsonb, _>(serde_json::to_value(&record.account_id).map_err(PersistenceError::database)?)
         .bind::<Nullable<Text>, _>(&record.device_id)
-        .bind::<Nullable<Text>, _>(&record.session_id)
+        .bind::<Nullable<Text>, _>(&record.session_chain_handle)
         .bind::<Text, _>(&record.scope)
         .bind::<Text, _>(&record.reason_code)
         .bind::<Timestamptz, _>(record.revoked_at)
@@ -422,7 +422,7 @@ impl SyncCursorStore for PgSyncCursorStore {
     ) -> PersistenceResult<Vec<CursorRevocation>> {
         let mut conn = crate::pg_db(&self.pool);
         let rows = sql_query(
-            "SELECT cursor_digest, account_id, device_id, session_id, scope, reason_code, revoked_at, expires_at \
+            "SELECT cursor_digest, account_id, device_id, session_chain_handle, scope, reason_code, revoked_at, expires_at \
              FROM sync_cursor_revocations WHERE expires_at > $1 \
              ORDER BY revoked_at ASC",
         )
@@ -455,7 +455,7 @@ pub(crate) async fn validate_issuance_inputs(
             )
             .into());
         }
-        let current: SyncCursorRecord=sql_query("SELECT id AS handle,binding_subject,device_id,session_id,service_id,filter_digest,purpose,positions,target,issued_at_ms,expires_at_ms FROM sync_cursor_handles WHERE id=$1")
+        let current: SyncCursorRecord=sql_query("SELECT id AS handle,binding_subject,device_id,session_chain_handle,service_id,filter_digest,purpose,positions,target,issued_at_ms,expires_at_ms FROM sync_cursor_handles WHERE id=$1")
             .bind::<Text,_>(&input.handle).get_result::<SyncCursorRow>(&mut *conn).await.optional()?.map(SyncCursorRecord::from)
             .ok_or_else(||PersistenceError::Conflict("cursor_integrity_invalid: input issuance is absent".to_owned()))?;
         if input != &current {
@@ -470,7 +470,7 @@ pub(crate) async fn validate_issuance_inputs(
         let Ok(account) = serde_json::from_str::<arkret_wire::AccountId>(subject) else {
             continue;
         };
-        let entries=sql_query("SELECT cursor_digest,account_id,device_id,session_id,scope,reason_code,revoked_at,expires_at FROM sync_cursor_revocations WHERE account_id=$1 AND expires_at>$2")
+        let entries=sql_query("SELECT cursor_digest,account_id,device_id,session_chain_handle,scope,reason_code,revoked_at,expires_at FROM sync_cursor_revocations WHERE account_id=$1 AND expires_at>$2")
             .bind::<Jsonb,_>(serde_json::to_value(&account).map_err(PersistenceError::database)?).bind::<Timestamptz,_>(now).load::<CursorRevocationRow>(&mut *conn).await?;
         let digest = arkret_canonical::sha256_hex(input.handle.as_bytes());
         let revoked = entries.iter().any(|entry| match entry.scope.as_str() {
@@ -478,8 +478,8 @@ pub(crate) async fn validate_issuance_inputs(
             "same_device" => entry.device_id == input.device_id,
             "same_session" => {
                 entry.device_id == input.device_id
-                    && input.session_id.is_some()
-                    && entry.session_id == input.session_id
+                    && input.session_chain_handle.is_some()
+                    && entry.session_chain_handle == input.session_chain_handle
             }
             _ => false,
         });
@@ -502,7 +502,7 @@ struct CursorRevocationRow {
     #[diesel(sql_type = Nullable<Text>)]
     device_id: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
-    session_id: Option<String>,
+    session_chain_handle: Option<String>,
     #[diesel(sql_type = Text)]
     scope: String,
     #[diesel(sql_type = Text)]
@@ -519,7 +519,7 @@ impl From<CursorRevocationRow> for CursorRevocation {
             account_id: serde_json::from_value(row.account_id)
                 .expect("stored cursor revocation account_id passed the database constraint"),
             device_id: row.device_id,
-            session_id: row.session_id,
+            session_chain_handle: row.session_chain_handle,
             scope: row.scope,
             reason_code: row.reason_code,
             revoked_at: row.revoked_at,
@@ -620,12 +620,12 @@ pub(crate) async fn upsert_in_connection(
     // The entire issuance instance is immutable, including its expiry.
     let written = sql_query(
             "INSERT INTO sync_cursor_handles \
-             (id, binding_subject, device_id, session_id, service_id, filter_digest, purpose, positions, target, issued_at_ms, expires_at_ms) \
+             (id, binding_subject, device_id, session_chain_handle, service_id, filter_digest, purpose, positions, target, issued_at_ms, expires_at_ms) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
              ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id \
              WHERE sync_cursor_handles.binding_subject IS NOT DISTINCT FROM EXCLUDED.binding_subject \
                AND sync_cursor_handles.device_id IS NOT DISTINCT FROM EXCLUDED.device_id \
-               AND sync_cursor_handles.session_id IS NOT DISTINCT FROM EXCLUDED.session_id \
+               AND sync_cursor_handles.session_chain_handle IS NOT DISTINCT FROM EXCLUDED.session_chain_handle \
                AND sync_cursor_handles.service_id = EXCLUDED.service_id \
                AND sync_cursor_handles.filter_digest IS NOT DISTINCT FROM EXCLUDED.filter_digest \
                AND sync_cursor_handles.purpose = EXCLUDED.purpose \
@@ -637,7 +637,7 @@ pub(crate) async fn upsert_in_connection(
         .bind::<Text, _>(&record.handle)
         .bind::<Nullable<Text>, _>(&record.binding_subject)
         .bind::<Nullable<Text>, _>(&record.device_id)
-        .bind::<Nullable<Text>, _>(&record.session_id)
+        .bind::<Nullable<Text>, _>(&record.session_chain_handle)
         .bind::<Text, _>(&record.service_id)
         .bind::<Nullable<Text>, _>(&record.filter_digest)
         .bind::<Text, _>(&record.purpose)
@@ -661,7 +661,7 @@ pub(crate) async fn get_in_connection(
     handle: &str,
 ) -> PersistenceResult<Option<SyncCursorRecord>> {
     sql_query(
-            "SELECT id AS handle, binding_subject, device_id, session_id, service_id, filter_digest, purpose, \
+            "SELECT id AS handle, binding_subject, device_id, session_chain_handle, service_id, filter_digest, purpose, \
              positions, target, issued_at_ms, expires_at_ms \
              FROM sync_cursor_handles WHERE id = $1",
         )
@@ -694,7 +694,7 @@ mod account_summary_query_tests {
             handle: "immutable-cursor-test".into(),
             binding_subject: None,
             device_id: None,
-            session_id: None,
+            session_chain_handle: None,
             service_id: station_id,
             filter_digest: None,
             purpose: "stream".into(),
@@ -791,7 +791,7 @@ mod account_summary_query_tests {
             handle: "immutable-cursor-test".into(),
             binding_subject: None,
             device_id: None,
-            session_id: None,
+            session_chain_handle: None,
             service_id: station_id,
             filter_digest: None,
             purpose: "stream".into(),

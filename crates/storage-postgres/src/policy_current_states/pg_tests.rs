@@ -17,7 +17,7 @@ fn policy(revision: Option<CurrentRevision>, agent: bool) -> PolicySetStatePaylo
         "value": {
             "schema":"ak.schema.policy.v1", "id":"ak:policy:0198ff00-0000-7000-8000-000000000001",
             "realm_id":realm(), "policy_kind": if agent { "agent" } else { "access" },
-            "rules":[{"rule_id":"allow", "kind":"action", "effect":"allow", "actions":["ak.message.create"]}],
+            "rules":[{"rule_key":"allow", "kind":"action", "effect":"allow", "actions":["ak.message.create"]}],
             "default_effect":"allow", "created_by":{"kind":"account", "account_id":{
                 "principal_id":"ak:did_core:web:controller.example", "station_id":"ak:did_core:web:station.example"
             }}, "created_at":"2026-10-05T12:00:00.000Z"
@@ -186,7 +186,7 @@ fn management_policy(revision: Option<CurrentRevision>, effect: &str) -> PolicyS
         unreachable!()
     };
     document.rules = serde_json::from_value(json!([{
-        "rule_id":"execution", "kind":"agent", "effect":effect,
+        "rule_key":"execution", "kind":"agent", "effect":effect,
         "agent_target":{"kind":"all"}, "agent_operations":["execute"]
     }]))
     .unwrap();
@@ -282,7 +282,7 @@ async fn governance_approval_reference_matching_distinguishes_absence_from_corru
     let independent = event(
         EventKind::PolicyAction,
         json!({
-            "action_id":"independent_review", "value":{"action":"ak.message.create",
+            "policy_action_name":"independent_review", "value":{"action":"ak.message.create",
                 "approval_required":true,"min_approver_count":2,"policy_scope":realm()}
         }),
         3,
@@ -825,7 +825,7 @@ async fn management_authorization_uses_accepted_current_and_refuses_missing_proj
     .unwrap();
     let mut payload = json!(policy(None, true));
     payload["value"]["rules"] = json!([{
-        "rule_id":"ban", "kind":"agent", "agent_target":{"kind":"controller","controller_account_id":controller},
+        "rule_key":"ban", "kind":"agent", "agent_target":{"kind":"controller","controller_account_id":controller},
         "agent_operations":["authorize"], "effect":"deny"
     }]);
     let accepted = event(EventKind::PolicySet, payload, 1);
@@ -909,7 +909,7 @@ async fn join_only_current_preserves_scoped_authorization_and_missing_current_re
         if install_ban {
             let mut payload = json!(policy(None, true));
             payload["value"]["rules"] = json!([{
-                "rule_id":"new_agents", "kind":"agent", "agent_target":{"kind":"all"},
+                "rule_key":"new_agents", "kind":"agent", "agent_target":{"kind":"all"},
                 "agent_operations":["join"], "effect":"deny"
             }]);
             let accepted = event(EventKind::PolicySet, payload, 1);
@@ -1223,7 +1223,7 @@ async fn management_writer_round_trips_all_operations_in_the_realm() {
             .await
             .unwrap();
         let mut payload = json!(policy(None, true));
-        payload["value"]["rules"] = json!([{"rule_id":"managed","kind":"agent","agent_target":{"kind":"all"},"agent_operations":[operation],"effect":"deny"}]);
+        payload["value"]["rules"] = json!([{"rule_key":"managed","kind":"agent","agent_target":{"kind":"all"},"agent_operations":[operation],"effect":"deny"}]);
         payload["value"]["default_effect"] = json!("allow");
         let scope = arkret_wire::ScopeRef::realm(realm());
         let accepted = arkret_wire::test_support::raw_event_for_actor_at(
@@ -1355,8 +1355,8 @@ async fn management_authorize_uses_the_exact_strand_selector_and_fails_closed_on
     let mut payload = json!(policy(None, true));
     payload["value"]["default_effect"] = json!("deny");
     payload["value"]["rules"] = json!([
-      {"rule_id":"narrow_deny","kind":"agent","agent_target":{"kind":"all"},"agent_operations":["authorize"],"actions":["ak.message.create"],"priority":2,"effect":"deny","resources":[{"kind":"strand","realm_id":realm(),"resource_ref":strand}]},
-      {"rule_id":"whole_allow","kind":"agent","agent_target":{"kind":"all"},"agent_operations":["authorize"],"priority":1,"effect":"allow"}]);
+      {"rule_key":"narrow_deny","kind":"agent","agent_target":{"kind":"all"},"agent_operations":["authorize"],"actions":["ak.message.create"],"priority":2,"effect":"deny","resources":[{"kind":"strand","realm_id":realm(),"resource_ref":strand}]},
+      {"rule_key":"whole_allow","kind":"agent","agent_target":{"kind":"all"},"agent_operations":["authorize"],"priority":1,"effect":"allow"}]);
     let accepted = event(EventKind::PolicySet, payload, 2);
     let basis = commit(&accepted, 1);
     admit_in_connection(&mut conn, &accepted, &basis)

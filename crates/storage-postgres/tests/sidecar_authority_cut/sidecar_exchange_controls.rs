@@ -157,7 +157,7 @@ pub(super) async fn assert_current(
         Vec::new(),
     );
     let metadata = serde_json::json!({"sidecar_exchange_binding":{
-        "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_id":"pg-sidecar-current-000001","role":"request",
+        "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_handle":"pg-sidecar-current-000001","role":"request",
         "request_context":{"source_track_ref":{"realm_id":source_project,"strand_id":strand_id,"track_name":"discussion"},
             "source_hlc":"0198ff000000-0001-0a0b0c0d","client_order_key":"pg-request-1","addressed_agent_ids":[agent]}
     }});
@@ -259,7 +259,7 @@ pub(super) async fn assert_current(
     }
     let control = arkret_models_collaboration::sidecar::SidecarExchangeControl {
         schema: arkret_wire::SchemaId::SIDECAR_EXCHANGE_CONTROL_V1.to_owned(),
-        exchange_id: "pg-sidecar-current-000001".to_owned(),
+        exchange_handle: "pg-sidecar-current-000001".to_owned(),
         request_event_id: request.authority_commit.event.event_id.clone(),
         basis_event_ids: vec![request.authority_commit.event.event_id.clone()],
         action: arkret_models_collaboration::sidecar::SidecarExchangeAction::Close,
@@ -347,7 +347,7 @@ pub(super) async fn assert_current(
     assert!(
         !serde_json::to_string(row)
             .unwrap()
-            .contains(&control.exchange_id)
+            .contains(&control.exchange_handle)
     );
     for wrong_epoch in [false, true] {
         let mut wrong = serde_json::to_value(&payload).unwrap();

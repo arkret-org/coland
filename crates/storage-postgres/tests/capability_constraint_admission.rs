@@ -66,6 +66,23 @@ fn by<'a>(
     })
 }
 
+async fn strand_commit_id(pool: &PgPool, strand_id: &arkret_wire::StrandId) -> String {
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        current_commit_id: String,
+    }
+    let mut conn = pool.get().await.unwrap();
+    diesel::sql_query(
+        "SELECT current_commit_id FROM strand_current_states WHERE strand_id = $1",
+    )
+    .bind::<diesel::sql_types::Text, _>(strand_id.as_str())
+    .get_result::<Row>(&mut conn)
+    .await
+    .unwrap()
+    .current_commit_id
+}
+
 /// An open Realm with an active default discussion Strand and a joined
 /// `member`.
 struct Discussion {
@@ -841,6 +858,7 @@ async fn strand_patch_exact_resource_and_field_grant_are_decided_at_the_pg_cut()
     );
     permission = ordinary_realm::source_request(&pool, permission).await;
     uow.commit_event(permission.clone()).await.unwrap();
+    let initial_strand_commit = strand_commit_id(&pool, &discussion.strand_id).await;
     let allowed = by(
         &pool,
         &permission.authority_commit,
@@ -848,6 +866,7 @@ async fn strand_patch_exact_resource_and_field_grant_are_decided_at_the_pg_cut()
         &member,
         serde_json::json!({
             "strand_id": discussion.strand_id,
+            "expected_commit_id": initial_strand_commit,
             "patch":{"metadata.title":{"$op":"set","value":"Authorized title"}}
         }),
     )
@@ -860,11 +879,13 @@ async fn strand_patch_exact_resource_and_field_grant_are_decided_at_the_pg_cut()
         .unwrap();
     for payload in [
         serde_json::json!({
-            "strand_id":discussion.strand_id,
+            "strand_id": discussion.strand_id,
+            "expected_commit_id": allowed.authority_commit.commit.commit_id,
             "patch":{"metadata.summary":{"$op":"set","value":"Unpermitted field"}}
         }),
         serde_json::json!({
-            "strand_id":arkret_wire::StrandId::from_event_id(&permission.authority_commit.event.event_id),
+            "strand_id": arkret_wire::StrandId::from_event_id(&permission.authority_commit.event.event_id),
+            "expected_commit_id": allowed.authority_commit.commit.commit_id,
             "patch":{"metadata.title":{"$op":"set","value":"Unpermitted target"}}
         }),
     ] {
@@ -1481,16 +1502,20 @@ async fn assigned_strand_field_rule_tracks_committed_relations() {
     )
     .await;
     uow.commit_event(permission.clone()).await.unwrap();
-    let patch = |title: &str| {
-        json!({"strand_id":discussion.strand_id,
-        "patch":{"metadata.title":{"$op":"set","value":title}}})
+    let initial_strand_commit = strand_commit_id(&pool, &discussion.strand_id).await;
+    let patch = |title: &str, expected_commit_id: &str| {
+        json!({
+            "strand_id": discussion.strand_id,
+            "expected_commit_id": expected_commit_id,
+            "patch": {"metadata.title":{"$op":"set","value":title}}
+        })
     };
     let before = by(
         &pool,
         &permission.authority_commit,
         EventKind::StrandUpdate,
         &member,
-        patch("before assignment"),
+        patch("before assignment", &initial_strand_commit),
     )
     .await;
     uow.commit_event(before.clone()).await.unwrap();
@@ -1512,7 +1537,10 @@ async fn assigned_strand_field_rule_tracks_committed_relations() {
         &assignment.authority_commit,
         EventKind::StrandUpdate,
         &member,
-        patch("after assignment"),
+        patch(
+            "after assignment",
+            before.authority_commit.commit.commit_id.as_str(),
+        ),
     )
     .await;
     assert_refused(&pool, &uow, refused, ConflictCode::CapabilityDenied).await;
@@ -1668,15 +1696,20 @@ async fn strand_projection_masks_signed_source_fields_at_the_read_cut() {
     let discussion = discussion(&pool, "sensitive-display", &member).await;
     let uow = PgEventCommitUnitOfWork::new(pool.clone());
     let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let initial_strand_commit = strand_commit_id(&pool, &discussion.strand_id).await;
     let edit = by(
         &pool,
         &discussion.head.authority_commit,
         EventKind::StrandUpdate,
         &founder_actor(),
-        json!({"strand_id": discussion.strand_id, "patch":{
-            "metadata.title":{"$op":"set","value":"confidential title"},
-            "metadata.summary":{"$op":"set","value":"private summary"}
-        }}),
+        json!({
+            "strand_id": discussion.strand_id,
+            "expected_commit_id": initial_strand_commit,
+            "patch": {
+                "metadata.title":{"$op":"set","value":"confidential title"},
+                "metadata.summary":{"$op":"set","value":"private summary"}
+            }
+        }),
     )
     .await;
     uow.commit_event(edit.clone()).await.unwrap();

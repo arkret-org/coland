@@ -316,11 +316,15 @@ fn replay(
             (&payload.group_info_ref, group_info),
             (&payload.ratchet_tree_ref, tree),
         ] {
-            let digest = reference
-                .as_str()
-                .strip_prefix("ak:blob:")
+            let token = arkret_identifiers::decode_digest_token(reference.as_str(), "ak:blob:")
                 .ok_or("Genesis material ref is invalid")?;
-            arkret_canonical::verify_digest(bytes, digest).map_err(|error| fail(&error))?;
+            let suite = match token[0] {
+                1 => "sha256",
+                2 => "blake3",
+                _ => return Err("Genesis material ref suite is invalid".into()),
+            };
+            let digest = format!("{suite}:{}", hex::encode(&token[1..]));
+            arkret_canonical::verify_digest(bytes, &digest).map_err(|error| fail(&error))?;
         }
         let tracker = arkret_mls::MlsPublicGroupTracker::from_external(
             group_info,
@@ -415,12 +419,16 @@ fn replay(
             );
         }
         let tree = tracker.ratchet_tree_bytes().map_err(|error| fail(&error))?;
-        let digest = current
-            .public_tree_ref
-            .as_str()
-            .strip_prefix("ak:blob:")
-            .ok_or("MLS current tree ref is invalid")?;
-        arkret_canonical::verify_digest(&tree, digest).map_err(|error| fail(&error))?;
+        let token =
+            arkret_identifiers::decode_digest_token(current.public_tree_ref.as_str(), "ak:blob:")
+                .ok_or("MLS current tree ref is invalid")?;
+        let suite = match token[0] {
+            1 => "sha256",
+            2 => "blake3",
+            _ => return Err("MLS current tree ref suite is invalid".into()),
+        };
+        let digest = format!("{suite}:{}", hex::encode(&token[1..]));
+        arkret_canonical::verify_digest(&tree, &digest).map_err(|error| fail(&error))?;
     }
     let exact = exact_pair(
         &tracker.leaves().map_err(|error| fail(&error))?,
@@ -523,21 +531,20 @@ mod tests {
         let mut tracker =
             MlsPublicGroupTracker::from_external(&group_info, &tree, group.group_id().as_str(), 0)
                 .unwrap();
+        let blob_ref_for = |bytes: &[u8]| {
+            let mut token = [0_u8; 33];
+            token[0] = 1;
+            token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+            arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token("ak:blob:", token))
+                .unwrap()
+        };
         let payload = MlsGenesisPayload {
             cipher_suite: arkret_wire::NonEmptyString::new(
                 tracker.ciphersuite_canonical_id().unwrap(),
             )
             .unwrap(),
-            group_info_ref: arkret_wire::BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret_canonical::sha256_digest(&group_info)
-            ))
-            .unwrap(),
-            ratchet_tree_ref: arkret_wire::BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret_canonical::sha256_digest(&tree)
-            ))
-            .unwrap(),
+            group_info_ref: blob_ref_for(&group_info),
+            ratchet_tree_ref: blob_ref_for(&tree),
             creator_leaf_authority:
                 arkret_models_kernel::events_payloads::mls::MlsGenesisCreatorLeafAuthority {
                     leaf_signature_key_base64url: tracker.leaves().unwrap()[0]
@@ -571,11 +578,7 @@ mod tests {
             epoch: 0,
             current_key_access_revision: 0,
             covered_key_access_revision: 0,
-            public_tree_ref: arkret_wire::BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret_canonical::sha256_digest(&tree)
-            ))
-            .unwrap(),
+            public_tree_ref: blob_ref_for(&tree),
         };
         let mut initial = None;
         for (name, device) in additions {
@@ -674,11 +677,7 @@ mod tests {
             }
             value.current_mls_commit_event_ref = event.event_id.clone();
             value.epoch += 1;
-            value.public_tree_ref = arkret_wire::BlobRef::new(format!(
-                "ak:blob:{}",
-                arkret_canonical::sha256_digest(tracker.ratchet_tree_bytes().unwrap())
-            ))
-            .unwrap();
+            value.public_tree_ref = blob_ref_for(&tracker.ratchet_tree_bytes().unwrap());
             history.push((committed, event));
         }
         let final_commit = &history.last().unwrap().0;
@@ -767,10 +766,12 @@ mod tests {
                     } = &mut bad.current;
                     match mutation {
                         4 => {
-                            value["public_tree_ref"] = serde_json::json!(format!(
-                                "ak:blob:{}",
-                                arkret_canonical::sha256_digest(b"wrong")
-                            ))
+                            let mut token = [0_u8; 33];
+                            token[0] = 1;
+                            token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(b"wrong"));
+                            value["public_tree_ref"] = serde_json::json!(
+                                arkret_identifiers::encode_digest_token("ak:blob:", token)
+                            )
                         }
                         5 => value["epoch"] = serde_json::json!(2),
                         6 => revision.commit_id = StreamCommitId::from_digest([0x96; 32]),

@@ -142,7 +142,7 @@ pub(crate) async fn revoke(
             return Err(denied("revoke authority expired while waiting for package locks").into());
         }
         let mut outcome = KeyPackagesRevokeResponseBody {
-            revoked_keypackage_ids: vec![],
+            revoked_keypackage_digests: vec![],
             failures: Default::default(),
         };
         let mut records = vec![];
@@ -179,7 +179,7 @@ pub(crate) async fn revoke(
                 close_claims(conn, &row.id, at.as_second()).await?;
                 next
             };
-            outcome.revoked_keypackage_ids.push(reference.clone());
+            outcome.revoked_keypackage_digests.push(reference.clone());
             records.push(next);
         }
         sql_query("INSERT INTO mls_keypackage_revocations (holder,request_digest,outcome) VALUES ($1,$2,$3)")

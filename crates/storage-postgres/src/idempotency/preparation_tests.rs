@@ -28,7 +28,7 @@ fn record(owner: &AccountId, key: &str, handle: &str) -> IdempotencyRecord {
     .unwrap();
     IdempotencyRecord {
         authenticated_actor: ActorId::account(owner.clone()),
-        operation_id: "org.arkret.coland.contact.prepare.v1".into(),
+        operation: "org.arkret.coland.contact.prepare.v1".into(),
         idempotency_key: key.into(),
         request_hash: arkret_canonical::sha256_digest(b"request-one"),
         response_status: 200,
@@ -63,7 +63,7 @@ async fn one_primary_concurrent_preparations_keep_only_the_first_matching_contex
     let first_landed = store
         .get(
             &first.authenticated_actor,
-            &first.operation_id,
+            &first.operation,
             "handle-first",
         )
         .await
@@ -71,7 +71,7 @@ async fn one_primary_concurrent_preparations_keep_only_the_first_matching_contex
     let second_landed = store
         .get(
             &first.authenticated_actor,
-            &first.operation_id,
+            &first.operation,
             "handle-second",
         )
         .await
@@ -99,7 +99,7 @@ async fn one_primary_concurrent_preparations_keep_only_the_first_matching_contex
         store
             .get(
                 &conflict.authenticated_actor,
-                &conflict.operation_id,
+                &conflict.operation,
                 "unwanted-new-context"
             )
             .await
@@ -155,7 +155,7 @@ async fn same_principal_foreign_station_and_terminal_owner_keep_independent_prep
         store
             .get(
                 &later.authenticated_actor,
-                &later.operation_id,
+                &later.operation,
                 &later.idempotency_key
             )
             .await
@@ -195,7 +195,7 @@ async fn occupied_context_rolls_back_the_new_primary_in_the_same_transaction() {
         store
             .get(
                 &primary.authenticated_actor,
-                &primary.operation_id,
+                &primary.operation,
                 &primary.idempotency_key
             )
             .await
@@ -206,7 +206,7 @@ async fn occupied_context_rolls_back_the_new_primary_in_the_same_transaction() {
         store
             .get(
                 &occupied.authenticated_actor,
-                &occupied.operation_id,
+                &occupied.operation,
                 &occupied.idempotency_key
             )
             .await

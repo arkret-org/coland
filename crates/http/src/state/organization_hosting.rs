@@ -155,7 +155,7 @@ pub async fn fresh_request(
             .await?
             .ok_or_else(|| invalid("actual H-local Device source unavailable"))?;
         let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
-            prepared.endpoint_bundle_id,
+            prepared.endpoint_bundle_ref,
             prepared.device_authorize_event_id,
             prepared.attested_at,
             prepared.expires_at,

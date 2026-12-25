@@ -58,9 +58,9 @@ pub fn private_packet(fixture: &OriginFixture) -> KeyBackup {
     ]
     .into_iter()
     .map(
-        |(item_kind, secret_id)| arkret_models_crypto::SecretStorageSecret {
+        |(item_kind, secret_key)| arkret_models_crypto::SecretStorageSecret {
             item_kind,
-            secret_id: secret_id.into(),
+            secret_key: secret_key.into(),
             secret_base64url: Base64UrlString::new(arkret_canonical::base64url_encode([41; 32]))
                 .unwrap(),
             secret_generation: Some(1),

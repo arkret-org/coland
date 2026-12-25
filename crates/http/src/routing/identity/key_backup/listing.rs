@@ -343,7 +343,7 @@ async fn list(
                 handle: record.handle,
                 binding_subject: Some(record.context.binding_subject),
                 device_id: record.context.device_id,
-                session_id: Some(session.token_hash.clone()),
+                session_chain_handle: Some(session.token_hash.clone()),
                 service_id: record.context.service_id,
                 filter_digest: Some(record.context.filter_digest),
                 purpose: "stream".to_owned(),

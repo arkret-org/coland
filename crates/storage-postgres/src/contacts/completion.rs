@@ -454,7 +454,7 @@ async fn install_evidence(
             pair.swap(0, 1);
         }
         let basis = ContactRoundBasis {
-            contact_round_id: response_receipt.contact_round_id.clone(),
+            contact_round_digest: response_receipt.contact_round_digest.clone(),
             contact_round: ContactRound::Normal {
                 sorted_pair_member_ids: pair,
                 request_event_ref: original.event_id.clone(),
@@ -475,8 +475,8 @@ async fn install_evidence(
         record
             .current_state
             .close_round(ContactRoundClosure {
-                contact_round_id: lineage
-                    .contact_round_id
+                contact_round_digest: lineage
+                    .contact_round_digest
                     .clone()
                     .ok_or_else(|| invalid("tombstone round missing"))?,
                 operation: ContactTombstoneEvidence {
@@ -496,18 +496,18 @@ async fn install_evidence(
             .find(|d| d.head_operation.holder() == &intent.plan.holder)
             .ok_or_else(|| invalid("source direction missing"))?;
         if proof.trust_domain_id != *operation.trust_domain_id()
-            || proof.initial_contact_round_id
+            || proof.initial_contact_round_digest
                 != record
                     .current_state
                     .initial_identity
                     .as_ref()
-                    .map(|i| i.round.contact_round_id.clone())
-            || proof.contact_round_id
+                    .map(|i| i.round.contact_round_digest.clone())
+            || proof.contact_round_digest
                 != record
                     .current_state
                     .round_basis
                     .as_ref()
-                    .map(|r| r.contact_round_id.clone())
+                    .map(|r| r.contact_round_digest.clone())
             || proof.holder != intent.plan.holder
             || proof.peer != peer
             || proof.head_event_ref != event.event_id
@@ -524,18 +524,18 @@ async fn install_evidence(
         proof.validate_shape().map_err(invalid)?;
         if proof.holder.delivery_station_id() != &proof.issuer_id
             || proof.trust_domain_id != *operation.trust_domain_id()
-            || proof.initial_contact_round_id
+            || proof.initial_contact_round_digest
                 != record
                     .current_state
                     .initial_identity
                     .as_ref()
-                    .map(|i| i.round.contact_round_id.clone())
-            || proof.contact_round_id
+                    .map(|i| i.round.contact_round_digest.clone())
+            || proof.contact_round_digest
                 != record
                     .current_state
                     .round_basis
                     .as_ref()
-                    .map(|r| r.contact_round_id.clone())
+                    .map(|r| r.contact_round_digest.clone())
         {
             return Err(invalid(
                 "additional source proof changes direction domain or fixed identity",
@@ -625,9 +625,9 @@ async fn persist_result(
     let at = arkret_canonical::Timestamp::now();
     let changed = sql_query(
         "INSERT INTO idempotency_keys \
-         (actor_key,authenticated_actor,operation_id,idempotency_key,request_hash,response_status,response_body,created_at,expires_at) \
+         (actor_key,authenticated_actor,operation,idempotency_key,request_hash,response_status,response_body,created_at,expires_at) \
          VALUES($1,$2,'org.arkret.coland.contact.commit.v1',$3,$4,$5,$6,$7,$8) \
-         ON CONFLICT(actor_key,operation_id,idempotency_key) DO UPDATE SET \
+         ON CONFLICT(actor_key,operation,idempotency_key) DO UPDATE SET \
            response_body=idempotency_keys.response_body \
          WHERE idempotency_keys.request_hash=EXCLUDED.request_hash \
            AND idempotency_keys.response_status=EXCLUDED.response_status \

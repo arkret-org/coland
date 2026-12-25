@@ -15,7 +15,7 @@ fn challenge(connection: &str, nonce: &str) -> WebsocketAuthChallengeRecord {
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let expires_at = issued_at + SignedDuration::from_secs(5);
     WebsocketAuthChallengeRecord {
-        connection_id: connection.to_owned(),
+        connection_nonce: connection.to_owned(),
         nonce: nonce.to_owned(),
         canonical_origin: WebOrigin::new("https://client.example").unwrap(),
         canonical_base_url: "wss://station.example/_arkret/ws".to_owned(),
@@ -53,20 +53,20 @@ async fn shared_atomic_consume_allows_one_winner_and_rolls_back_the_other_half()
     assert!(second.prepare_challenge(&c).await.is_err());
     assert_eq!(
         second
-            .get_challenge(&c.connection_id, &c.nonce)
+            .get_challenge(&c.connection_nonce, &c.nonce)
             .await
             .unwrap(),
         Some(c.clone())
     );
     let r = replay("proof-one");
     let (a, b) = tokio::join!(
-        first.consume_challenge(&c.connection_id, &c.nonce, &r),
-        second.consume_challenge(&c.connection_id, &c.nonce, &r),
+        first.consume_challenge(&c.connection_nonce, &c.nonce, &r),
+        second.consume_challenge(&c.connection_nonce, &c.nonce, &r),
     );
     assert_ne!(a.unwrap(), b.unwrap());
     assert!(
         second
-            .get_challenge(&c.connection_id, &c.nonce)
+            .get_challenge(&c.connection_nonce, &c.nonce)
             .await
             .unwrap()
             .unwrap()
@@ -83,13 +83,13 @@ async fn shared_atomic_consume_allows_one_winner_and_rolls_back_the_other_half()
     second.prepare_challenge(&next).await.unwrap();
     assert!(
         !second
-            .consume_challenge(&next.connection_id, &next.nonce, &r)
+            .consume_challenge(&next.connection_nonce, &next.nonce, &r)
             .await
             .unwrap()
     );
     assert!(
         !first
-            .get_challenge(&next.connection_id, &next.nonce)
+            .get_challenge(&next.connection_nonce, &next.nonce)
             .await
             .unwrap()
             .unwrap()
@@ -98,7 +98,7 @@ async fn shared_atomic_consume_allows_one_winner_and_rolls_back_the_other_half()
     let fresh = replay("proof-two");
     assert!(
         !second
-            .consume_challenge(&c.connection_id, &c.nonce, &fresh)
+            .consume_challenge(&c.connection_nonce, &c.nonce, &fresh)
             .await
             .unwrap()
     );
@@ -110,7 +110,7 @@ async fn shared_atomic_consume_allows_one_winner_and_rolls_back_the_other_half()
     );
     assert!(
         first
-            .consume_challenge(&next.connection_id, &next.nonce, &fresh)
+            .consume_challenge(&next.connection_nonce, &next.nonce, &fresh)
             .await
             .unwrap()
     );
@@ -123,7 +123,7 @@ async fn shared_atomic_consume_allows_one_winner_and_rolls_back_the_other_half()
     );
     assert!(
         second
-            .get_challenge(&c.connection_id, &c.nonce)
+            .get_challenge(&c.connection_nonce, &c.nonce)
             .await
             .unwrap()
             .is_some()
@@ -151,7 +151,7 @@ async fn expired_or_unknown_challenge_consumes_no_replay_entry() {
     r.challenge_started -= std::time::Duration::from_secs(5);
     assert!(
         !store
-            .consume_challenge(&c.connection_id, &c.nonce, &r)
+            .consume_challenge(&c.connection_nonce, &c.nonce, &r)
             .await
             .unwrap()
     );
@@ -169,7 +169,7 @@ async fn expired_or_unknown_challenge_consumes_no_replay_entry() {
     );
     assert!(
         !store
-            .get_challenge(&c.connection_id, &c.nonce)
+            .get_challenge(&c.connection_nonce, &c.nonce)
             .await
             .unwrap()
             .unwrap()
@@ -188,7 +188,7 @@ async fn connection_quotas_are_shared_atomic_and_expired_leases_are_reusable() {
         pool: database.pool(),
     };
     let lease = |id: &str, session: char| WebsocketConnectionLease {
-        connection_id: id.to_owned(),
+        connection_nonce: id.to_owned(),
         session_binding: session.to_string().repeat(43),
         device_binding: "d".repeat(43),
         expires_at: arkret_canonical::normalize_timestamp_canonical(

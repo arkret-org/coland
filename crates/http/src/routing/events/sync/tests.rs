@@ -1231,7 +1231,7 @@ impl CommittedRealm {
         for (kind, payload) in [
             (
                 arkret_wire::EventKind::RealmProfile,
-                json!({"schema":"ak.schema.realm_profile.v1","title":"Device lists"}),
+                json!({"expected_commit_id":null,"profile":{"schema":"ak.schema.realm_profile.v1","title":"Device lists"}}),
             ),
             (
                 arkret_wire::EventKind::RealmSettingsUpdate,
@@ -1330,7 +1330,7 @@ impl CommittedRealm {
             actor_id: event.actor_id.to_string(),
             realm_id: Some(event.require_realm_id().expect("Realm fixture").to_string()),
             kind: event.kind.as_str().to_owned(),
-            schema_id: arkret_wire::SchemaId::EVENT_V1.to_owned(),
+            schema: arkret_wire::SchemaId::EVENT_V1.to_owned(),
             digest_suite: arkret_canonical::DigestSuite::Sha256,
             canonical_digest: event
                 .event_digest_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
@@ -1759,7 +1759,7 @@ fn account_filter_digest_retains_explicit_empty_and_false() {
 #[test]
 fn sync_filter_digest_normalizes_events_query_scope_collections() {
     let scope_a = json!({
-        "operation_id": "ak.self.committed_event.read.scan.v1",
+        "operation": "ak.self.committed_event.read.scan.v1",
         "realms": ["ak:realm:b", "ak:realm:a", "ak:realm:a"],
         "actors": ["did:web:bob.example", "did:web:alice.example"],
         "filters": {
@@ -1769,7 +1769,7 @@ fn sync_filter_digest_normalizes_events_query_scope_collections() {
         "order": "default"
     });
     let scope_b = json!({
-        "operation_id": "ak.self.committed_event.read.scan.v1",
+        "operation": "ak.self.committed_event.read.scan.v1",
         "realms": ["ak:realm:a", "ak:realm:b"],
         "actors": ["did:web:alice.example", "did:web:bob.example"],
         "filters": {
@@ -1784,7 +1784,7 @@ fn sync_filter_digest_normalizes_events_query_scope_collections() {
     );
 
     let different_order = json!({
-        "operation_id": "ak.self.committed_event.read.scan.v1",
+        "operation": "ak.self.committed_event.read.scan.v1",
         "realms": ["ak:realm:a", "ak:realm:b"],
         "actors": ["did:web:alice.example", "did:web:bob.example"],
         "filters": {
@@ -1995,7 +1995,7 @@ async fn revoked_cursor_returns_revoked_error() {
                 state.service_core_id(),
             ),
             device_id: None,
-            session_id: None,
+            session_chain_handle: None,
             scope: "this_cursor".to_owned(),
             reason_code: "compromised".to_owned(),
             revoked_at: arkret_canonical::normalize_timestamp_canonical(
@@ -2044,7 +2044,7 @@ async fn cursor_issuance_and_revocation_security_boundaries() {
     .await;
     let decoded = arkret_server::cursor::Cursor::decode(&token).unwrap();
     let original = state.sync().cursor(&decoded.h).await.unwrap().unwrap();
-    assert_eq!(original.session_id.as_deref(), Some("session-one"));
+    assert_eq!(original.session_chain_handle.as_deref(), Some("session-one"));
     let mut changed = original.clone();
     changed.expires_at_ms += 1_000;
     assert!(state.sync().upsert_cursor(&changed).await.is_err());
@@ -2078,7 +2078,7 @@ async fn cursor_issuance_and_revocation_security_boundaries() {
             state.service_core_id(),
         ),
         device_id: Some(first.require_human_device_id().clone()),
-        session_id: Some(first.token_hash.clone()),
+        session_chain_handle: Some(first.token_hash.clone()),
         scope: "same_session".into(),
         reason_code: "compromised".into(),
         revoked_at: at,
@@ -2100,7 +2100,7 @@ async fn cursor_issuance_and_revocation_security_boundaries() {
     let ledger = state.sync().active_cursor_revocations(at).await.unwrap();
     assert_eq!(ledger.len(), 1);
     assert_eq!(ledger[0].expires_at, revocation.expires_at);
-    assert_eq!(ledger[0].session_id.as_deref(), Some("session-one"));
+    assert_eq!(ledger[0].session_chain_handle.as_deref(), Some("session-one"));
     assert!(matches!(
         parse_and_validate_sync_cursor(
             &token,
@@ -2168,7 +2168,7 @@ async fn barrier_cursor_requires_readable_exact_committed_history() {
             String::from_utf8(arkret_canonical::canonical_json_bytes(&account).unwrap()).unwrap(),
         ),
         device_id: Some(session.require_human_device_id().clone()),
-        session_id: Some(session.token_hash.clone()),
+        session_chain_handle: Some(session.token_hash.clone()),
         service_id: state.service_core_id(),
         filter_digest: None,
         purpose: "barrier".into(),
@@ -2272,7 +2272,7 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
                     .unwrap(),
             ),
             device_id: Some(session.require_human_device_id().clone()),
-            session_id: Some(session.token_hash.clone()),
+            session_chain_handle: Some(session.token_hash.clone()),
             service_id: state.service_core_id(),
             filter_digest: None,
             purpose: "barrier".into(),
@@ -2334,7 +2334,7 @@ async fn barrier_revoked_during_projection_timeout_refuses_without_issuing() {
                     cursor_digest: sha256_hex(barrier.h.as_bytes()),
                     account_id: account,
                     device_id: None,
-                    session_id: Some(session.token_hash.clone()),
+                    session_chain_handle: Some(session.token_hash.clone()),
                     scope: "this_cursor".into(),
                     reason_code: "compromised".into(),
                     revoked_at: at,
@@ -2392,7 +2392,7 @@ async fn expired_revocation_entry_is_pruned_and_does_not_block() {
                 state.service_core_id(),
             ),
             device_id: None,
-            session_id: None,
+            session_chain_handle: None,
             scope: "this_cursor".to_owned(),
             reason_code: "stale".to_owned(),
             revoked_at: arkret_canonical::normalize_timestamp_canonical(

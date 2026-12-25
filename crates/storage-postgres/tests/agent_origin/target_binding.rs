@@ -106,8 +106,11 @@ async fn wrong_realm_agent_profile_update_refuses_before_native_locks_while_ordi
         let wrong = agent_control_event(
             &origin.controller.history, &origin.agent, realm,
             &format!("{}#managed-controller", origin.agent_did), EventKind::ActorProfileUpdate,
-            json!({"actor_profile_id":ActorProfileId::from_event_id(&profile.event.event_id),
-                "patch":{"display_name":"Must never reach this ordinary Realm"}}),
+            json!({
+                "actor_profile_id": ActorProfileId::from_event_id(&profile.event.event_id),
+                "expected_commit_id": profile.commit.commit_id,
+                "patch": {"display_name":"Must never reach this ordinary Realm"}
+            }),
             wrong_at,
         );
         arkret_event_draft::validate_event_for_submit(&wrong).unwrap();

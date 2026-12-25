@@ -2679,16 +2679,23 @@ mod consent_proof_tests {
     #[test]
     fn proxy_download_admits_only_typed_blob_references() {
         let state = state();
-        enforce_mimi_proxy_download_egress_policy(
-            &state,
-            &format!("ak:blob:sha256:{}", "a".repeat(64)),
-        )
-        .expect("a content-addressed blob reference stays in-protocol");
+        let valid_blob_ref = {
+            let mut token = [0xaa_u8; 33];
+            token[0] = 1;
+            arkret_identifiers::encode_digest_token("ak:blob:", token)
+        };
+        enforce_mimi_proxy_download_egress_policy(&state, &valid_blob_ref)
+            .expect("a content-addressed blob reference stays in-protocol");
         enforce_mimi_proxy_download_egress_policy(
             &state,
             "ak:blob:01964137-0000-7000-8000-000000000777",
         )
-        .expect_err("a Blob metadata id does not address downloadable bytes");
+        .expect_err("a UUIDv7 blob string is not a valid content-addressed blob reference");
+        enforce_mimi_proxy_download_egress_policy(
+            &state,
+            "ak:message:AcIMom-0qqAXx_hmDJfxxaUJb_oJ64S3ARW1-WKFDCoD",
+        )
+        .expect_err("a non-blob-ref typed id does not address downloadable bytes");
         enforce_mimi_proxy_download_egress_policy(&state, "ak:blob:abc")
             .expect_err("a non-canonical blob payload is not a blob reference");
         enforce_mimi_proxy_download_egress_policy(&state, &format!("sha256:{}", "a".repeat(64)))

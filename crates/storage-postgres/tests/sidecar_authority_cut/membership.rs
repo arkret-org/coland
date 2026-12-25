@@ -101,12 +101,12 @@ async fn ordinary_member_owned_agent_join_scenario() {
                        revision: Option<arkret_wire::CurrentRevision>,
                        exception: bool| {
         let mut rules = vec![serde_json::json!({
-            "rule_id":"new_agents", "kind":"agent", "effect":"deny",
+            "rule_key":"new_agents", "kind":"agent", "effect":"deny",
             "agent_target":{"kind":"all"}, "agent_operations":["join"]
         })];
         if exception {
             rules.push(serde_json::json!({
-                "rule_id":"controller_exception", "kind":"agent", "priority":10,
+                "rule_key":"controller_exception", "kind":"agent", "priority":10,
                 "effect":"allow", "agent_target":{"kind":"controller", "controller_account_id":controller},
                 "agent_operations":["join"]
             }));

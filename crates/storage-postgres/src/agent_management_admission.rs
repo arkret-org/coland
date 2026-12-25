@@ -1563,7 +1563,11 @@ mod key_scope_content_tests {
             (
                 "blob",
                 "blob_ref",
-                format!("ak:blob:sha256:{}", "a".repeat(64)),
+                {
+                    let mut token = [0xaa_u8; 33];
+                    token[0] = 1;
+                    arkret_identifiers::encode_digest_token("ak:blob:", token)
+                },
             ),
         ] {
             let resource: AgentKeyScopeResource = serde_json::from_value(

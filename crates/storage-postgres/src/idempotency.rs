@@ -30,14 +30,14 @@ async fn record_idempotency_with_source_in_connection(
     // and a racer's later read returns it as a Replay.
     sql_query(
         "INSERT INTO idempotency_keys \
-         (actor_key, authenticated_actor, operation_id, idempotency_key, request_hash, response_status, \
+         (actor_key, authenticated_actor, operation, idempotency_key, request_hash, response_status, \
           response_body, created_at, expires_at, source_event_pk) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-         ON CONFLICT (actor_key, operation_id, idempotency_key) DO NOTHING",
+         ON CONFLICT (actor_key, operation, idempotency_key) DO NOTHING",
     )
     .bind::<Text, _>(&actor_key)
     .bind::<Jsonb, _>(&actor_value)
-    .bind::<Text, _>(&record.operation_id)
+    .bind::<Text, _>(&record.operation)
     .bind::<Text, _>(&record.idempotency_key)
     .bind::<Text, _>(&record.request_hash)
     .bind::<Integer, _>(record.response_status)
@@ -83,7 +83,7 @@ fn require_mls_source_identity(
     if event.kind != arkret_wire::EventKind::MlsCommit
         || &record.authenticated_actor != event.actual_signer()
         || !matches!(
-            record.operation_id.as_str(),
+            record.operation.as_str(),
             arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1
                 | arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1
         )
@@ -106,10 +106,10 @@ pub(crate) async fn require_mls_idempotency_in_connection(
     let token = crate::ids::parse_event_id(event.event_id.as_str())
         .ok_or_else(|| PersistenceError::SchemaViolation("invalid MLS source Event ID".into()))?;
     let stored = sql_query(
-        "SELECT k.authenticated_actor,k.operation_id,k.idempotency_key,k.request_hash,k.response_status,k.response_body,k.created_at,k.expires_at \
-         FROM idempotency_keys k JOIN canonical_events e ON e.pk=k.source_event_pk WHERE k.actor_key=$1 AND k.operation_id=$2 AND k.idempotency_key=$3 AND e.id=$4 AND e.envelope=$5 AND e.kind='ak.mls.commit' FOR UPDATE OF k",
+        "SELECT k.authenticated_actor,k.operation,k.idempotency_key,k.request_hash,k.response_status,k.response_body,k.created_at,k.expires_at \
+         FROM idempotency_keys k JOIN canonical_events e ON e.pk=k.source_event_pk WHERE k.actor_key=$1 AND k.operation=$2 AND k.idempotency_key=$3 AND e.id=$4 AND e.envelope=$5 AND e.kind='ak.mls.commit' FOR UPDATE OF k",
     ).bind::<Text,_>(actor_key(&record.authenticated_actor)?)
-        .bind::<Text,_>(&record.operation_id).bind::<Text,_>(&record.idempotency_key)
+        .bind::<Text,_>(&record.operation).bind::<Text,_>(&record.idempotency_key)
         .bind::<diesel::sql_types::Binary,_>(token.to_vec())
         .bind::<Jsonb,_>(serde_json::to_value(event).map_err(PersistenceError::database)?)
         .get_result::<IdempotencyRow>(conn).await.optional().map_err(PersistenceError::database)?
@@ -148,9 +148,9 @@ pub(crate) async fn record_exact_idempotency_in_connection(
         }
     }
     record_idempotency_in_connection(conn, record).await?;
-    let stored = sql_query("SELECT authenticated_actor,operation_id,idempotency_key,request_hash,response_status,response_body,created_at,expires_at FROM idempotency_keys WHERE actor_key=$1 AND operation_id=$2 AND idempotency_key=$3 FOR UPDATE")
+    let stored = sql_query("SELECT authenticated_actor,operation,idempotency_key,request_hash,response_status,response_body,created_at,expires_at FROM idempotency_keys WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3 FOR UPDATE")
         .bind::<Text,_>(actor_key(&record.authenticated_actor)?)
-        .bind::<Text,_>(&record.operation_id).bind::<Text,_>(&record.idempotency_key)
+        .bind::<Text,_>(&record.operation).bind::<Text,_>(&record.idempotency_key)
         .get_result::<IdempotencyRow>(conn).await.map_err(PersistenceError::database)?;
     if stored.request_hash != record.request_hash
         || stored.response_status != record.response_status
@@ -168,7 +168,7 @@ struct IdempotencyRow {
     #[diesel(sql_type = Jsonb)]
     authenticated_actor: Value,
     #[diesel(sql_type = Text)]
-    operation_id: String,
+    operation: String,
     #[diesel(sql_type = Text)]
     idempotency_key: String,
     #[diesel(sql_type = Text)]
@@ -195,7 +195,7 @@ impl TryFrom<IdempotencyRow> for IdempotencyRecord {
                     ))
                 },
             )?,
-            operation_id: row.operation_id,
+            operation: row.operation,
             idempotency_key: row.idempotency_key,
             request_hash: row.request_hash,
             response_status: row.response_status,
@@ -221,9 +221,9 @@ pub(crate) async fn preparation_record(
     conn: &mut diesel_async::AsyncPgConnection,
     record: &IdempotencyRecord,
 ) -> PersistenceResult<Option<IdempotencyRecord>> {
-    sql_query("SELECT authenticated_actor,operation_id,idempotency_key,request_hash,response_status,response_body,created_at,expires_at FROM idempotency_keys WHERE actor_key=$1 AND operation_id=$2 AND idempotency_key=$3 FOR UPDATE")
+    sql_query("SELECT authenticated_actor,operation,idempotency_key,request_hash,response_status,response_body,created_at,expires_at FROM idempotency_keys WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3 FOR UPDATE")
         .bind::<Text,_>(actor_key(&record.authenticated_actor)?)
-        .bind::<Text,_>(&record.operation_id).bind::<Text,_>(&record.idempotency_key)
+        .bind::<Text,_>(&record.operation).bind::<Text,_>(&record.idempotency_key)
         .get_result::<IdempotencyRow>(&mut *conn).await.optional()
         .map_err(crate::persistence_query_error)?
         .map(IdempotencyRecord::try_from).transpose()
@@ -244,7 +244,7 @@ impl IdempotencyStore for PgIdempotencyStore {
         })?;
         if context.is_some_and(|context| {
             context.authenticated_actor != primary.authenticated_actor
-                || context.operation_id != primary.operation_id
+                || context.operation != primary.operation
                 || context.request_hash != primary.request_hash
                 || context.idempotency_key == primary.idempotency_key
         }) {
@@ -263,7 +263,7 @@ impl IdempotencyStore for PgIdempotencyStore {
                 identities.insert(
                     arkret_canonical::canonical_json_string(&(
                         &record.authenticated_actor,
-                        &record.operation_id,
+                        &record.operation,
                         &record.idempotency_key,
                     ))
                     .map_err(PersistenceError::database)?,
@@ -333,7 +333,7 @@ impl IdempotencyStore for PgIdempotencyStore {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, super::PgTransactionError, _>(async move |conn| {
             let lookup_actor = actor_key(&lookup.authenticated_actor)?;
-            let lock = format!("{}:{}:{}", lookup_actor, lookup.operation_id, lookup.idempotency_key);
+            let lock = format!("{}:{}:{}", lookup_actor, lookup.operation, lookup.idempotency_key);
             sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
                 .bind::<Text, _>(lock).execute(&mut *conn).await?;
             record_idempotency_in_connection(conn, &lookup).await?;
@@ -341,11 +341,11 @@ impl IdempotencyStore for PgIdempotencyStore {
             let mut landed = None;
             for candidate in [&lookup, &response] {
                 let stored: IdempotencyRecord = sql_query(
-                    "SELECT authenticated_actor,operation_id,idempotency_key,request_hash,response_status, \
+                    "SELECT authenticated_actor,operation,idempotency_key,request_hash,response_status, \
                      response_body,created_at,expires_at FROM idempotency_keys \
-                     WHERE actor_key=$1 AND operation_id=$2 AND idempotency_key=$3",
+                     WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3",
                 ).bind::<Text, _>(actor_key(&candidate.authenticated_actor)?)
-                    .bind::<Text, _>(&candidate.operation_id)
+                    .bind::<Text, _>(&candidate.operation)
                     .bind::<Text, _>(&candidate.idempotency_key)
                     .get_result::<IdempotencyRow>(&mut *conn).await?.try_into()?;
                 if stored.request_hash != candidate.request_hash {
@@ -362,18 +362,18 @@ impl IdempotencyStore for PgIdempotencyStore {
     async fn get(
         &self,
         authenticated_actor: &arkret_wire::ActorId,
-        operation_id: &str,
+        operation: &str,
         idempotency_key: &str,
     ) -> PersistenceResult<Option<IdempotencyRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         let actor_key = actor_key(authenticated_actor)?;
         Ok(sql_query(
-            "SELECT authenticated_actor, operation_id, idempotency_key, request_hash, response_status, \
+            "SELECT authenticated_actor, operation, idempotency_key, request_hash, response_status, \
              response_body, created_at, expires_at \
-             FROM idempotency_keys WHERE actor_key = $1 AND operation_id = $2 AND idempotency_key = $3",
+             FROM idempotency_keys WHERE actor_key = $1 AND operation = $2 AND idempotency_key = $3",
         )
         .bind::<Text, _>(&actor_key)
-        .bind::<Text, _>(operation_id)
+        .bind::<Text, _>(operation)
         .bind::<Text, _>(idempotency_key)
         .get_result::<IdempotencyRow>(&mut conn)
         .await
@@ -469,7 +469,7 @@ pub(crate) async fn complete_reservation_in_connection(
     completed: &IdempotencyRecord,
 ) -> PersistenceResult<bool> {
     if expected.authenticated_actor != completed.authenticated_actor
-        || expected.operation_id != completed.operation_id
+        || expected.operation != completed.operation
         || expected.idempotency_key != completed.idempotency_key
     {
         return Ok(false);
@@ -478,12 +478,12 @@ pub(crate) async fn complete_reservation_in_connection(
     sql_query(
         "UPDATE idempotency_keys SET request_hash = $9, response_status = $10, \
          response_body = $11, created_at = $12, expires_at = $13 \
-         WHERE actor_key = $1 AND operation_id = $2 AND idempotency_key = $3 \
+         WHERE actor_key = $1 AND operation = $2 AND idempotency_key = $3 \
          AND request_hash = $4 AND response_status = $5 AND response_body = $6 \
          AND created_at = $7 AND expires_at = $8",
     )
     .bind::<Text, _>(&actor_key)
-    .bind::<Text, _>(&expected.operation_id)
+    .bind::<Text, _>(&expected.operation)
     .bind::<Text, _>(&expected.idempotency_key)
     .bind::<Text, _>(&expected.request_hash)
     .bind::<Integer, _>(expected.response_status)

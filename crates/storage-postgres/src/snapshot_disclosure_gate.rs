@@ -2657,12 +2657,12 @@ fn disclose_proved_rows(
                 set.validate_at(source_stream_ref, revision)
                     .map_err(PersistenceError::database)?;
             }
-            CurrentSelector::SchemaDefinition { schema_id } => {
+            CurrentSelector::SchemaDefinition { schema } => {
                 arkret_schema::validate_schema_definition_payload(
                     &serde_json::json!({"value":value}),
                 )
                 .map_err(rejected)?;
-                if value.get("$id").and_then(serde_json::Value::as_str) != Some(schema_id.as_str())
+                if value.get("$id").and_then(serde_json::Value::as_str) != Some(schema.as_str())
                     || source_stream_ref != &realm_stream
                 {
                     return Err(rejected("Schema definition differs from its Realm subject"));
@@ -3926,7 +3926,7 @@ mod tests {
     fn schema_definition_disclosure_checks_nested_schema_and_subject() {
         let (caller, mut material, facts) = joined_fixture();
         let selector = CurrentSelector::SchemaDefinition {
-            schema_id: "ak.schema.vendor.v1".into(),
+            schema: "ak.schema.vendor.v1".into(),
         };
         let document = json!({
             "$schema":"https://json-schema.org/draft/2020-12/schema",
@@ -3958,7 +3958,7 @@ mod tests {
         let policy_id =
             arkret_wire::PolicyId::new("ak:policy:0198ff00-0000-7000-8000-000000000001").unwrap();
         let value = json!({"schema":"ak.schema.policy.v1","id":policy_id,"realm_id":realm_id(),
-            "policy_kind":"agent","rules":[{"rule_id":"ban","kind":"agent","effect":"deny",
+            "policy_kind":"agent","rules":[{"rule_key":"ban","kind":"agent","effect":"deny",
                 "agent_target":{"kind":"all"},"agent_operations":["authorize","execute"]}],
             "default_effect":"allow","created_by":ActorId::account(account("alice")),
             "created_at":"2026-10-05T12:00:00.000Z"});
@@ -3980,7 +3980,7 @@ mod tests {
                     .unwrap();
             let value = json!({"schema":"ak.schema.policy.v1","id":policy_id,
                     "realm_id":realm_id(),"policy_kind":kind,
-                    "rules":[{"rule_id":"typing","kind":"action","effect":"deny",
+                    "rules":[{"rule_key":"typing","kind":"action","effect":"deny",
                         "actions":["ak.typing.broadcast"]}],"default_effect":"allow",
                     "created_by":ActorId::account(caller.clone()),
                     "created_at":"2026-10-05T12:00:00.000Z"});
@@ -4003,7 +4003,7 @@ mod tests {
                 .unwrap();
                 let value = json!({"schema":"ak.schema.policy.v1","id":policy_id,
                     "realm_id":realm_id(),"policy_kind":"applet",
-                    "rules":[{"rule_id":"execute","kind":"applet","effect":"deny",
+                    "rules":[{"rule_key":"execute","kind":"applet","effect":"deny",
                         "applet_target":{"kind":"all"},"applet_operations":["execute"]}],
                     "default_effect":"allow","created_by":ActorId::account(caller.clone()),
                     "created_at":"2026-10-19T10:00:00.000Z"});
@@ -4034,7 +4034,7 @@ mod tests {
         let id =
             arkret_wire::PolicyId::new("ak:policy:0198ff00-0000-7000-8000-000000000001").unwrap();
         let value = json!({"schema":"ak.schema.policy.v1","id":id,"realm_id":realm_id(),
-            "policy_kind":"agent","rules":[{"rule_id":"allow","kind":"agent","effect":"allow",
+            "policy_kind":"agent","rules":[{"rule_key":"allow","kind":"agent","effect":"allow",
                 "agent_target":{"kind":"all"},"agent_operations":["join"]}],
             "default_effect":"allow","created_by":ActorId::account(caller.clone()),
             "created_at":"2026-10-05T12:00:00.000Z"});
@@ -4080,7 +4080,7 @@ mod tests {
         let shared_count = material.current_state_entries.len();
         material.current_state_entries.push(row(
             CurrentSelector::AgentActionApproval {
-                approval_id: "private-controller-confirmation".into(),
+                approval_handle: "private-controller-confirmation".into(),
             },
             9,
             json!({"approval_nonce":"private-controller-nonce"}),

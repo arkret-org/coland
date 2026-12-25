@@ -757,7 +757,7 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
                 })?;
                 if record.idempotency_key != identity.idempotency_key
                     || record.request_hash != identity.request_hash
-                    || record.operation_id != identity.operation_id
+                    || record.operation != identity.operation
                     || &record.authenticated_actor != event.actual_signer()
                 {
                     return Err(PersistenceError::Internal(
@@ -1050,7 +1050,7 @@ async fn commit_one_inner(
                 None => {
                     crate::endpoint_authority::by_id_in_connection(
                         conn,
-                        &attestation.endpoint_bundle_id,
+                        &attestation.endpoint_bundle_ref,
                     )
                     .await?
                 }

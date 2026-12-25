@@ -120,8 +120,11 @@ impl ProjectionState {
                     ),
                 )
             }
-            PolicyActionSubject::Action(action_id) => {
-                let target = FacetRef::new(facet::POLICY_ACTION_REALM_ACTION, action_id.as_str());
+            PolicyActionSubject::Action(policy_action_name) => {
+                let target = FacetRef::new(
+                    facet::POLICY_ACTION_REALM_ACTION,
+                    policy_action_name.as_str(),
+                );
                 if let Some(current) = self.facet_value(&realm_id, &target)
                     && (current.get("action").and_then(Value::as_str)
                         != Some(payload.value.action.as_str())
@@ -132,7 +135,11 @@ impl ProjectionState {
                         reason: arkret_wire::ErrorCode::CAS_CONFLICT.to_owned(),
                     };
                 }
-                ("realm_action", action_id.as_str().to_owned(), target)
+                (
+                    "realm_action",
+                    policy_action_name.as_str().to_owned(),
+                    target,
+                )
             }
         };
 

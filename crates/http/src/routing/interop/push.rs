@@ -38,13 +38,13 @@ pub(super) fn derive_push_target_id(
     root_key: &[u8; 32],
     account_id: &arkret_wire::AccountId,
     device_id: &str,
-    push_route_id: &str,
+    push_route: &str,
     salt_epoch_id: &str,
 ) -> Result<arkret_identifiers::PushTargetId, AppError> {
     let input = json!({
         "account_id": account_id,
         "device_id": device_id,
-        "push_route_id": push_route_id,
+        "push_route": push_route,
         "salt_epoch_id": salt_epoch_id,
     });
     let canonical = arkret_canonical::canonical_json_bytes(&input)
@@ -210,12 +210,12 @@ async fn signed_route(
     })
 }
 
-pub(super) fn push_route_id_for_registration(
+pub(super) fn push_route_for_registration(
     gateway_id: &arkret_wire::DidCoreId,
     body: &PushRegisterDeviceRequestBody,
 ) -> Result<String, AppError> {
     body.intent()
-        .push_route_id(gateway_id)
+        .push_route(gateway_id)
         .map_err(|e| AppError::param_invalid(e.to_string()))
 }
 
@@ -295,7 +295,7 @@ pub(super) async fn push_unregister(
         state,
         &account_id,
         &device_id,
-        Some(body.registration_id.as_str()),
+        Some(body.push_registration_handle.as_str()),
         Some(&submission),
         None,
     )
@@ -333,7 +333,7 @@ pub(super) fn registration_fixture(value: serde_json::Value) -> PushRegisterDevi
     );
     let gateway = DidCoreId::new("ak:did_core:web:push.example").unwrap();
     let digest = intent.registration_intent_digest().unwrap();
-    let payload = json!({"account_id":account,"device_id":device,"push_route":intent.push_route_id(&gateway).unwrap(),"expected_server_revision":"0","registration_intent_digest":digest,"push_gateway_id":gateway,"encryption_key":"public-key","capabilities":["blind_wakeup"]});
+    let payload = json!({"account_id":account,"device_id":device,"push_route":intent.push_route(&gateway).unwrap(),"expected_server_revision":"0","registration_intent_digest":digest,"push_gateway_id":gateway,"encryption_key":"public-key","capabilities":["blind_wakeup"]});
     let realm_id = RealmId::from_event_id(&EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         [4; 32],

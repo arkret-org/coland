@@ -31,9 +31,11 @@ mod directory_relationship_tests;
 mod history_grant_tests;
 
 fn public_blob(bytes: &[u8]) -> MlsPublicBlob {
-    let digest = arkret_canonical::sha256_digest(bytes);
+    let mut token = [0_u8; 33];
+    token[0] = 1;
+    token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
     MlsPublicBlob {
-        blob_ref: BlobRef::new(format!("ak:blob:{digest}")).unwrap(),
+        blob_ref: BlobRef::new(arkret_identifiers::encode_digest_token("ak:blob:", token)).unwrap(),
         bytes: bytes.to_vec(),
     }
 }
@@ -648,7 +650,7 @@ fn sealed_root_package(
     let package = &fixture.package;
     let entry = ContentRootBackupEntry {
         item_kind: ContentRootItemKind::ContentEpochRoot,
-        secret_id: "native_root_0".into(),
+        secret_key: "native_root_0".into(),
         root_context: context.clone(),
         root_ref: arkret_crypto::content_history::content_root_ref(root, context).unwrap(),
         root_base64url: root.clone(),

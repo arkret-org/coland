@@ -431,7 +431,7 @@ impl AppletStore for PgAppletStore {
                 .and_then(Value::as_str)
                 != Some(service_id)
             || coland_storage::applet_id_from_record(expected)? != applet_id
-            || expected.get("install_id") != replacement.get("install_id")
+            || expected.get("install_handle") != replacement.get("install_handle")
             || coland_storage::applet_id_from_record(&replacement)? != applet_id
             || expected.get("target_station_id") != replacement.get("target_station_id")
             || coland_storage::applet_effective_scope_key_from_record(expected)?
@@ -482,7 +482,7 @@ impl AppletStore for PgAppletStore {
                 .and_then(Value::as_str)
                 != Some(service_id)
             || coland_storage::applet_id_from_record(expected)? != applet_id
-            || expected.get("install_id") != replacement.get("install_id")
+            || expected.get("install_handle") != replacement.get("install_handle")
             || coland_storage::applet_id_from_record(&replacement)? != applet_id
             || expected.get("target_station_id") != replacement.get("target_station_id")
             || coland_storage::applet_effective_scope_key_from_record(expected)?
@@ -804,7 +804,7 @@ fn validate_delivery_binding(record: &AppletTransactionReplayRecord) -> Persiste
     if digest.as_str() != record.delivery_authentication_record_digest
         || typed.source_id.as_str() != record.source_id
         || typed.idempotency_key != record.idempotency_key
-        || typed.operation_id
+        || typed.operation
             != arkret_wire::ServiceOperationId::EdgeAppletTransactionCommandSubmitV1
         || typed.direction != arkret_models_applet::AppletDeliveryDirection::AppletToArkretInbound
     {
@@ -829,7 +829,7 @@ mod tests {
             .as_nanos();
         let idempotency_key = format!("delivery-record-{nonce}");
         let delivery_authentication_record = serde_json::json!({
-            "operation_id": "ak.edge.applet.transaction.command.submit.v1",
+            "operation": "ak.edge.applet.transaction.command.submit.v1",
             "direction": "applet_to_arkret_inbound",
             "source_id": "ak:did_core:web:applet.example",
             "destination_id": "ak:did_core:web:station.example",

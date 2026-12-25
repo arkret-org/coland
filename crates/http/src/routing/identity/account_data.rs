@@ -642,7 +642,7 @@ mod tests {
         let key = file_transfer_account_data_key(namespace, id).unwrap();
         let deleted = json!({
             "kind": "file_transfer",
-            "transfer_id": id,
+            "transfer_handle": id,
             "updated_hlc": "01970e589d21-0004-a13f9c2e",
             "status": "deleted"
         });

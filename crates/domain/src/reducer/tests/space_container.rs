@@ -66,7 +66,10 @@ fn space_structure_rejects_cross_realm_and_protects_archived_children() {
     let tombstone = make_operation(
         arkret_wire::EventKind::SpaceTombstone,
         realm,
-        serde_json::json!({"space_id":parent}),
+        serde_json::json!({
+            "space_id": parent,
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([3; 32])
+        }),
     );
     for archived in [false, true] {
         if archived {
@@ -74,7 +77,10 @@ fn space_structure_rejects_cross_realm_and_protects_archived_children() {
                 &make_operation(
                     arkret_wire::EventKind::SpaceArchive,
                     realm,
-                    serde_json::json!({"space_id":child}),
+                    serde_json::json!({
+                        "space_id": child,
+                        "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32])
+                    }),
                 ),
                 &hlc,
             );
@@ -91,7 +97,10 @@ fn space_structure_rejects_cross_realm_and_protects_archived_children() {
         &make_operation(
             arkret_wire::EventKind::SpaceTombstone,
             realm,
-            serde_json::json!({"space_id":child}),
+            serde_json::json!({
+                "space_id": child,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([4; 32])
+            }),
         ),
         &hlc,
     );
@@ -153,7 +162,10 @@ fn space_container_lifecycle_round_trip() {
         &make_operation(
             arkret_wire::EventKind::SpaceArchive,
             realm_id,
-            serde_json::json!({ "space_id": container_space_id }),
+            serde_json::json!({
+                "space_id": container_space_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32])
+            }),
         ),
         &hlc,
     );
@@ -174,7 +186,10 @@ fn space_container_lifecycle_round_trip() {
         &make_operation(
             arkret_wire::EventKind::SpaceRestore,
             realm_id,
-            serde_json::json!({ "space_id": container_space_id }),
+            serde_json::json!({
+                "space_id": container_space_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([2; 32])
+            }),
         ),
         &hlc,
     );
@@ -195,7 +210,10 @@ fn space_container_lifecycle_round_trip() {
         &make_operation(
             arkret_wire::EventKind::SpaceTombstone,
             realm_id,
-            serde_json::json!({ "space_id": container_space_id }),
+            serde_json::json!({
+                "space_id": container_space_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([3; 32])
+            }),
         ),
         &hlc,
     );
@@ -242,6 +260,7 @@ fn space_update_and_parent_accept_canonical_payload_fields() {
         realm_id,
         serde_json::json!({
             "space_id": container_space_id,
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
             "patch": {
                 "title": "Renamed",
                 "rank": "mV"
@@ -427,6 +446,7 @@ fn space_container_child_order_tracks_rank_updates() {
             realm_id,
             serde_json::json!({
                 "space_id": third_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
                 "patch": { "rank": { "$op": "set", "value": "r000" } }
             }),
         ),
@@ -524,7 +544,10 @@ fn space_list_archive_restore_and_tombstone_protect_card_lifecycle_and_rank() {
         &make_operation(
             arkret_wire::EventKind::SpaceArchive,
             realm_id,
-            serde_json::json!({ "space_id": list_id }),
+            serde_json::json!({
+                "space_id": list_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32])
+            }),
         ),
         &hlc,
     );
@@ -532,7 +555,10 @@ fn space_list_archive_restore_and_tombstone_protect_card_lifecycle_and_rank() {
     let tombstone = make_operation(
         arkret_wire::EventKind::SpaceTombstone,
         realm_id,
-        serde_json::json!({"space_id":list_id}),
+        serde_json::json!({
+            "space_id": list_id,
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([3; 32])
+        }),
     );
     assert!(
         matches!(state.apply(&tombstone, &hlc), ProjectionEffect::Rejected { reason } if reason == "space_has_live_dependents")
@@ -548,7 +574,10 @@ fn space_list_archive_restore_and_tombstone_protect_card_lifecycle_and_rank() {
         &make_operation(
             arkret_wire::EventKind::SpaceRestore,
             realm_id,
-            serde_json::json!({ "space_id": list_id }),
+            serde_json::json!({
+                "space_id": list_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([2; 32])
+            }),
         ),
         &hlc,
     );
@@ -563,7 +592,10 @@ fn space_list_archive_restore_and_tombstone_protect_card_lifecycle_and_rank() {
         &make_operation(
             arkret_wire::EventKind::StrandArchive,
             realm_id,
-            serde_json::json!({"target_ref":strand_id}),
+            serde_json::json!({
+                "strand_id": strand_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([3; 32])
+            }),
         ),
         &hlc,
     );
@@ -673,7 +705,10 @@ fn board_archive_and_restore_preserve_child_lists_and_cards() {
         &make_operation(
             arkret_wire::EventKind::SpaceArchive,
             realm_id,
-            serde_json::json!({ "space_id": board_id }),
+            serde_json::json!({
+                "space_id": board_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32])
+            }),
         ),
         &hlc,
     );
@@ -691,11 +726,17 @@ fn board_archive_and_restore_preserve_child_lists_and_cards() {
     for (kind, payload) in [
         (
             arkret_wire::EventKind::SpaceArchive,
-            serde_json::json!({"space_id": list_id}),
+            serde_json::json!({
+                "space_id": list_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([2; 32])
+            }),
         ),
         (
             arkret_wire::EventKind::StrandArchive,
-            serde_json::json!({"target_ref": strand_id}),
+            serde_json::json!({
+                "strand_id": strand_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([3; 32])
+            }),
         ),
     ] {
         state.apply(&make_operation(kind, realm_id, payload), &hlc);
@@ -705,7 +746,10 @@ fn board_archive_and_restore_preserve_child_lists_and_cards() {
         &make_operation(
             arkret_wire::EventKind::SpaceRestore,
             realm_id,
-            serde_json::json!({ "space_id": board_id }),
+            serde_json::json!({
+                "space_id": board_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([4; 32])
+            }),
         ),
         &hlc,
     );

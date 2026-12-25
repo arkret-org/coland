@@ -1151,7 +1151,7 @@ mod tests {
         .bind::<Text, _>(format!("push-key-{namespace}"))
         .bind::<Jsonb, _>(serde_json::json!({
             "account_id": account_id,
-            "push_route_id": format!("route-{namespace}"),
+            "push_route": format!("route-{namespace}"),
             "push_target_id": format!("target-{namespace}")
         }))
         .execute(&mut conn)

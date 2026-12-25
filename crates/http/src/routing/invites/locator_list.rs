@@ -72,7 +72,7 @@ pub(super) async fn list_invite_locators(
     })?;
     let binding = (
         &grant.issuer_id,
-        &grant.session_id,
+        &grant.session_chain_handle,
         &grant.audience_id,
         &grant.holder_binding,
     );

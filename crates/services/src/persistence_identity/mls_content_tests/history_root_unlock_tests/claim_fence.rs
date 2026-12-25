@@ -477,7 +477,7 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, scope: &ScopeRef) -> Prep
     let station_method = fixture.verification_method;
     let leaf = arkret_mls::author_leaf_from_key_package_bytes(&row.key_package_bytes, 0).unwrap();
     let mut claim_attestation = KeyPackageClaimAttestation {
-        endpoint_bundle_id: Some(bundle.endpoint_bundle_id.clone()),
+        endpoint_bundle_ref: Some(bundle.endpoint_bundle_ref.clone()),
         issuer_station_id: account.station_id.clone(),
         source_station_id: account.station_id.clone(),
         claim_request_token: request.claim_request_token.clone(),

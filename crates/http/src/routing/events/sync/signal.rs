@@ -1354,7 +1354,7 @@ pub(crate) async fn admitted_signal_frame(
             },
         };
         let request = SignerKeysQueryRequestBody {
-            known_endpoint_bundle_ids: Vec::new(),
+            known_endpoint_bundle_refs: Vec::new(),
             request_id: arkret_wire::RequestId::new_v7_at(
                 arkret_canonical::Timestamp::now().as_millisecond() as u64,
             ),

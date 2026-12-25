@@ -121,7 +121,7 @@ fn intent(
     accepted_at: Timestamp,
 ) -> ContactCompletionIntent {
     use arkret_wire::ServiceOperationId;
-    let operation_id = match &action {
+    let operation = match &action {
         ContactCompletionAction::Request { .. } => ServiceOperationId::SelfContactCommandRequestV1,
         ContactCompletionAction::Response { .. } => ServiceOperationId::SelfContactCommandRespondV1,
         ContactCompletionAction::Reject { .. } => ServiceOperationId::SelfContactCommandRejectV1,
@@ -131,7 +131,7 @@ fn intent(
     let request = matches!(action, ContactCompletionAction::Request { .. });
     let mut intent = ContactCompletionDraft {
         event: event.clone(),
-        operation_id,
+        operation,
         holder: holder.clone(),
         action,
         response_binding: ContactCompletionBinding {
@@ -252,7 +252,7 @@ async fn requested(database: &TestDatabase) -> Requested {
     let row = ContactRecord {
         requester_id: alice().contact_actor_id(),
         target_id: bob().contact_actor_id(),
-        contact_round_id: None,
+        contact_round_digest: None,
         granted_to_target_scopes: vec!["direct_message".to_owned()],
         granted_to_requester_scopes: Vec::new(),
         status: "pending".to_owned(),
@@ -349,7 +349,7 @@ async fn response(
         request_event_ref: request_event.event_id.clone(),
         request_acceptance_receipt_digest: receipt_digest.clone(),
     };
-    let contact_round_id = Hash::new(
+    let contact_round_digest = Hash::new(
         arkret_canonical::domain_prefixed_canonical_sha256("ak.contact.round.v1", &round).unwrap(),
     )
     .unwrap();
@@ -362,7 +362,7 @@ async fn response(
         serde_json::json!({
             "trust_domain_id":"ak:trust_domain:contact.test",
             "peer": alice(),
-            "contact_round_id": contact_round_id,
+            "contact_round_digest": contact_round_digest,
             "revision": 1,
             "request_event_id": request_event.event_id,
             "request_acceptance_receipt_digest": receipt_digest,
@@ -383,7 +383,7 @@ async fn response(
     );
     let mut row = requested.row.clone();
     row.status = "accepted".to_owned();
-    row.contact_round_id = Some(contact_round_id);
+    row.contact_round_digest = Some(contact_round_digest);
     row.granted_to_requester_scopes = vec!["direct_message".to_owned()];
     row.response_event_ref = Some(event.event_id.clone());
     row.updated_at = accepted_at;
@@ -867,7 +867,7 @@ async fn current_contact_cas_and_frozen_response_rollback_together_on_conflictin
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let result = coland_storage::IdempotencyRecord {
         authenticated_actor: original.requester_id.clone(),
-        operation_id: "ak.peer.contact.command.submit.v1".into(),
+        operation: "ak.peer.contact.command.submit.v1".into(),
         idempotency_key: "current-state-atomicity".into(),
         request_hash: format!("sha256:{}", "a".repeat(64)),
         response_status: 200,
@@ -905,7 +905,7 @@ async fn current_contact_cas_and_frozen_response_rollback_together_on_conflictin
         assert_eq!(
             keys.get(
                 &result.authenticated_actor,
-                &result.operation_id,
+                &result.operation,
                 &result.idempotency_key
             )
             .await

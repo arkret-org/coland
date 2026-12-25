@@ -44,7 +44,7 @@ pub(crate) async fn commit_schema_definition_in_connection(
         .await?;
     }
     let document = serde_json::Value::Object(payload.value.clone());
-    let previous = sql_query("SELECT value FROM schema_definition_current_states WHERE realm_id=$1 AND schema_id=$2 FOR UPDATE")
+    let previous = sql_query("SELECT value FROM schema_definition_current_states WHERE realm_id=$1 AND schema=$2 FOR UPDATE")
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(subject)
         .get_result::<ParentMembershipPolicyRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
     if let Some(previous) = previous {
@@ -56,7 +56,7 @@ pub(crate) async fn commit_schema_definition_in_connection(
         return Ok(());
     }
     let position = i64::try_from(commit.stream_position).map_err(PersistenceError::database)?;
-    sql_query("INSERT INTO schema_definition_current_states (realm_id,schema_id,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6)")
+    sql_query("INSERT INTO schema_definition_current_states (realm_id,schema,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6)")
         .bind::<Text,_>(event_realm_id.as_str()).bind::<Text,_>(subject)
         .bind::<Text,_>(commit.commit_id.as_str()).bind::<BigInt,_>(position)
         .bind::<Jsonb,_>(&document).bind::<Timestamptz,_>(commit.committed_at)

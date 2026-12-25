@@ -23,11 +23,11 @@ async fn rotate(
         .map(|b| b.actor_id.clone())
         .collect();
     let blob = |bytes: &[u8]| {
-        arkret_wire::BlobRef::new(format!(
-            "ak:blob:{}",
-            arkret_canonical::sha256_digest(bytes)
-        ))
-        .unwrap()
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+        arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token("ak:blob:", token))
+            .unwrap()
     };
     let update_binding = arkret_models_crypto::MlsGovernanceBindingPayload::realm(
         authority.realm_id.clone(),

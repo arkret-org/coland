@@ -111,26 +111,62 @@ fn validate_typed_payload_shapes(
             .map(|_| ())
             .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION),
         // ak.space.archive / ak.space.restore use the typed
-        // SpaceStateTransitionPayload (space_id, new_state, reason?).
-        // The removed top-level `target_ref` form is rejected
-        // unconditionally; everything else passes through to the
-        // per-kind SPACE_CONTAINER_LIFECYCLE_REQUIREMENTS validator below.
-        arkret_wire::EventKind::SpaceArchive | arkret_wire::EventKind::SpaceRestore => {
+        // SpaceStateTransitionPayload (space_id, expected_commit_id, reason?, effective_at?).
+        arkret_wire::EventKind::SpaceArchive => {
             if operation.payload.get("target_ref").is_some() {
                 return Err(
-                    "ak.space.archive/restore removed `target_ref` form rejected by round-4 wire",
+                    "ak.space.archive/restore removed `target_ref` form rejected",
                 );
             }
-            Ok(())
+            operation
+                .typed_payload::<arkret_wire::event_spec::SpaceArchive>()
+                .map(|_| ())
+                .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)
         }
-        // ak.space.tombstone — same removed-field reject rule.
+        arkret_wire::EventKind::SpaceRestore => {
+            if operation.payload.get("target_ref").is_some() {
+                return Err(
+                    "ak.space.archive/restore removed `target_ref` form rejected",
+                );
+            }
+            operation
+                .typed_payload::<arkret_wire::event_spec::SpaceRestore>()
+                .map(|_| ())
+                .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)
+        }
+        arkret_wire::EventKind::StrandArchive => {
+            if operation.payload.get("target_ref").is_some() {
+                return Err(
+                    "ak.strand.archive/restore removed `target_ref` form rejected",
+                );
+            }
+            operation
+                .typed_payload::<arkret_wire::event_spec::StrandArchive>()
+                .map(|_| ())
+                .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)
+        }
+        arkret_wire::EventKind::StrandRestore => {
+            if operation.payload.get("target_ref").is_some() {
+                return Err(
+                    "ak.strand.archive/restore removed `target_ref` form rejected",
+                );
+            }
+            operation
+                .typed_payload::<arkret_wire::event_spec::StrandRestore>()
+                .map(|_| ())
+                .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)
+        }
+        // ak.space.tombstone — same removed-field reject rule and mandatory expected_commit_id.
         arkret_wire::EventKind::SpaceTombstone => {
             if operation.payload.get("target_ref").is_some() {
                 return Err(
-                    "ak.space.tombstone removed `target_ref` form rejected by round-4 wire",
+                    "ak.space.tombstone removed `target_ref` form rejected",
                 );
             }
-            Ok(())
+            operation
+                .typed_payload::<arkret_wire::event_spec::SpaceTombstone>()
+                .map(|_| ())
+                .map_err(|_| arkret_wire::ErrorCode::SCHEMA_VIOLATION)
         }
         // ak.audit.accessed — when `access_kind=e2ee_late_recovery`
         // the payload MUST carry `late_recovery_original_event_id`.
@@ -270,7 +306,7 @@ mod tests {
                     "schema": "ak.schema.policy.v1",
                     "policy_kind": "access",
                     "rules": [{
-                        "rule_id": "allow_read",
+                        "rule_key": "allow_read",
                         "kind": "action",
                         "effect": "allow",
                         "actions": ["ak.object.read"]

@@ -1235,7 +1235,7 @@ mod admission_tests {
                 "id": "ak:policy:0198ff00-0000-7000-8000-000000000001",
                 "realm_id": "ak:realm:AT47eNekH0_aKZyIMsXq_s1FAWdYXC71_CUxQ5O478t-",
                 "policy_kind": "agent",
-                "rules": [{"rule_id": "ordinary", "kind": "action", "effect": "allow", "actions": ["ak.message.create"]}],
+                "rules": [{"rule_key": "ordinary", "kind": "action", "effect": "allow", "actions": ["ak.message.create"]}],
                 "default_effect": "deny",
                 "created_by": {"kind": "account", "account_id": {
                     "principal_id": "ak:did_core:webvh:z6mkfixturecontroller",
@@ -1265,7 +1265,7 @@ mod admission_tests {
             "id":"ak:policy:0198ff00-0000-7000-8000-000000000001",
             "realm_id":"ak:realm:AT47eNekH0_aKZyIMsXq_s1FAWdYXC71_CUxQ5O478t-",
             "policy_kind":"agent",
-            "rules":[{"rule_id":"new_agents","kind":"agent","effect":"deny",
+            "rules":[{"rule_key":"new_agents","kind":"agent","effect":"deny",
                 "agent_target":{"kind":"all"},"agent_operations":["join"]}],
             "default_effect":"allow",
             "created_by":{"kind":"account","account_id":{
@@ -1880,7 +1880,7 @@ mod scoped_current_tests {
             "value": {
                 "schema":"ak.schema.policy.v1", "id":format!("ak:policy:0198ff00-0000-7000-8000-00000000000{suffix}"),
                 "realm_id":realm(),"policy_kind":"agent","default_effect":"allow",
-                "rules":[{"rule_id":"all","kind":"agent","effect":"deny","agent_target":{"kind":"all"},"agent_operations":["execute"]}],
+                "rules":[{"rule_key":"all","kind":"agent","effect":"deny","agent_target":{"kind":"all"},"agent_operations":["execute"]}],
                 "created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:controller.example","station_id":"ak:did_core:web:station.example"}},
                 "created_at":"2026-10-12T00:00:00.000Z"
             }
@@ -2122,7 +2122,7 @@ mod scoped_current_tests {
         );
         let mut applet = json!(seventh);
         applet["value"]["policy_kind"] = json!("applet");
-        applet["value"]["rules"] = json!([{"rule_id":"baseline","kind":"applet","effect":"allow","applet_target":{"kind":"all"},"applet_operations":["join"]}]);
+        applet["value"]["rules"] = json!([{"rule_key":"baseline","kind":"applet","effect":"allow","applet_target":{"kind":"all"},"applet_operations":["join"]}]);
         let applet: PolicySetStatePayload = serde_json::from_value(applet).unwrap();
         accepted(&mut conn, &applet, scope, 8, Some(&updated), 91).await;
         assert_eq!(

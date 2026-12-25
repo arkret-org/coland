@@ -126,7 +126,7 @@ pub(crate) async fn prepare_context_in_connection(
         return Err(denied("forward source differs from its exact native revision").into());
     }
     let endpoint_bundle =
-        crate::endpoint_authority::by_id_in_connection(conn, &fact.endpoint_bundle_id).await?;
+        crate::endpoint_authority::by_id_in_connection(conn, &fact.endpoint_bundle_ref).await?;
     let min_chain_cert_expires_at = endpoint_bundle
         .bundle
         .capability_certificates
@@ -204,7 +204,7 @@ impl PreparedForwardDeviceSource {
         }
         Ok(PreparedAccountDeviceForwardSource {
             endpoint_bundle: self.endpoint_bundle.clone(),
-            endpoint_bundle_id: fact.endpoint_bundle_id.clone(),
+            endpoint_bundle_ref: fact.endpoint_bundle_ref.clone(),
             account_id: self.account.clone(),
             device_id: self.device.clone(),
             device_authorize_event_id: self.authorization_event_id.clone(),

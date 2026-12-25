@@ -79,7 +79,7 @@ fn parent_membership_policy_shape_is_admitted_for_durable_transaction_validation
     let payload = json!({
         "join_policy": {
             "gates": [{
-                "gate_id": "same-station-parent",
+                "gate_key": "same-station-parent",
                 "kind": "parent_membership",
                 "auto_resolve": true,
                 "membership_source_realm_ids": [

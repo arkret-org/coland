@@ -42,11 +42,11 @@ struct HandoffIntentRow {
     #[diesel(sql_type = Text)]
     local_device_id: String,
     #[diesel(sql_type = Text)]
-    local_push_route_id: String,
+    local_push_route: String,
     #[diesel(sql_type = Jsonb)]
     device_authorization: Value,
     #[diesel(sql_type = Text)]
-    registration_id: String,
+    push_registration_handle: String,
     #[diesel(sql_type = Text)]
     destination_gateway_id: DidCoreId,
     #[diesel(sql_type = Text)]
@@ -74,11 +74,11 @@ impl TryFrom<HandoffIntentRow> for PushRegistrationHandoffIntentRecord {
 
     fn try_from(row: HandoffIntentRow) -> Result<Self, Self::Error> {
         let canonical_request =
-            crate::push_secrets::thaw(&row.registration_id, &row.canonical_request)?;
+            crate::push_secrets::thaw(&row.push_registration_handle, &row.canonical_request)?;
         let pending_active_request = row
             .pending_active_request
             .as_deref()
-            .map(|data| crate::push_secrets::thaw(&row.registration_id, data))
+            .map(|data| crate::push_secrets::thaw(&row.push_registration_handle, data))
             .transpose()?;
         let local_route = PushRegistrationHandoffRouteLocator {
             account_id: serde_json::from_value(row.local_account_id).map_err(|error| {
@@ -88,7 +88,7 @@ impl TryFrom<HandoffIntentRow> for PushRegistrationHandoffIntentRecord {
             })?,
             device_id: arkret_wire::DeviceId::new(row.local_device_id)
                 .map_err(|error| PersistenceError::Internal(error.to_string()))?,
-            push_route_id: row.local_push_route_id,
+            push_route: row.local_push_route,
             destination_gateway_id: row.destination_gateway_id.clone(),
         };
         let record = Self {
@@ -104,7 +104,7 @@ impl TryFrom<HandoffIntentRow> for PushRegistrationHandoffIntentRecord {
             client_input_digest: Hash::new(row.client_input_digest)
                 .map_err(|error| PersistenceError::Internal(error.to_string()))?,
             destination_gateway_id: row.destination_gateway_id,
-            registration_id: PushRegistrationId::new(row.registration_id)
+            push_registration_handle: PushRegistrationId::new(row.push_registration_handle)
                 .map_err(|error| PersistenceError::Internal(error.to_string()))?,
             desired_state: serde_json::from_value(Value::String(row.desired_state)).map_err(
                 |error| {
@@ -145,7 +145,7 @@ impl TryFrom<HandoffIntentRow> for PushRegistrationHandoffIntentRecord {
 }
 
 const HANDOFF_COLUMNS: &str = "source_station_id, local_account_id, local_device_id, \
-    local_push_route_id, device_authorization, registration_id, destination_gateway_id, \
+    local_push_route, device_authorization, push_registration_handle, destination_gateway_id, \
     desired_state, request_digest, client_input_digest, canonical_request, pending_active_request, status, receipt, \
     created_at, updated_at";
 
@@ -275,17 +275,17 @@ pub(crate) async fn ensure_active_account_in_transaction(
 async fn load_intent(
     conn: &mut AsyncPgConnection,
     source_station_id: &DidCoreId,
-    registration_id: &PushRegistrationId,
+    push_registration_handle: &PushRegistrationId,
     for_update: bool,
 ) -> PersistenceResult<Option<PushRegistrationHandoffIntentRecord>> {
     let suffix = if for_update { " FOR UPDATE" } else { "" };
     let query = format!(
         "SELECT {HANDOFF_COLUMNS} FROM push_registration_handoff_intents \
-         WHERE source_station_id = $1 AND registration_id = $2{suffix}"
+         WHERE source_station_id = $1 AND push_registration_handle = $2{suffix}"
     );
     sql_query(query)
         .bind::<Text, _>(source_station_id)
-        .bind::<Text, _>(registration_id.as_str())
+        .bind::<Text, _>(push_registration_handle.as_str())
         .get_result::<HandoffIntentRow>(conn)
         .await
         .optional()
@@ -306,16 +306,16 @@ async fn load_local_route_intent(
     let query = format!(
         "SELECT {HANDOFF_COLUMNS} FROM push_registration_handoff_intents \
          WHERE source_station_id = $1 AND local_account_id = $2 \
-           AND local_device_id = $3 AND local_push_route_id = $4 \
+           AND local_device_id = $3 AND local_push_route = $4 \
            AND destination_gateway_id = $5 \
-         ORDER BY (status = 'awaiting_receipt') DESC, (pending_active_request IS NOT NULL OR desired_state = 'active') DESC, updated_at DESC, registration_id DESC \
+         ORDER BY (status = 'awaiting_receipt') DESC, (pending_active_request IS NOT NULL OR desired_state = 'active') DESC, updated_at DESC, push_registration_handle DESC \
          LIMIT 1{suffix}"
     );
     sql_query(query)
         .bind::<Text, _>(source_station_id)
         .bind::<Jsonb, _>(&account_id)
         .bind::<Text, _>(local_route.device_id.as_str())
-        .bind::<Text, _>(&local_route.push_route_id)
+        .bind::<Text, _>(&local_route.push_route)
         .bind::<Text, _>(&local_route.destination_gateway_id)
         .get_result::<HandoffIntentRow>(conn)
         .await
@@ -350,7 +350,7 @@ async fn retire_superseded_installation(
     let original = record.pending_active()?;
     let request = original.as_ref().unwrap_or(record).request()?;
     let PushRegistrationHandoffRequestBody::Active {
-        supersedes_registration_id: Some(id),
+        supersedes_push_registration_handle: Some(id),
         ..
     } = request
     else {
@@ -360,12 +360,12 @@ async fn retire_superseded_installation(
     let moved = sql_query(
         "WITH old AS (
             DELETE FROM push_registration_handoff_intents
-            WHERE source_station_id = $1 AND registration_id = $2 AND local_account_id = $3
-              AND local_device_id = $4 AND local_push_route_id = $5 AND destination_gateway_id = $6
-            RETURNING source_station_id, registration_id, client_input_digest
+            WHERE source_station_id = $1 AND push_registration_handle = $2 AND local_account_id = $3
+              AND local_device_id = $4 AND local_push_route = $5 AND destination_gateway_id = $6
+            RETURNING source_station_id, push_registration_handle, client_input_digest
         ) INSERT INTO push_superseded_installations
-          (source_station_id, registration_id, client_input_digest, receipt_digest)
-          SELECT source_station_id, registration_id, client_input_digest, $7 FROM old",
+          (source_station_id, push_registration_handle, client_input_digest, receipt_digest)
+          SELECT source_station_id, push_registration_handle, client_input_digest, $7 FROM old",
     )
     .bind::<Text, _>(&record.source_station_id)
     .bind::<Text, _>(id.as_str())
@@ -373,7 +373,7 @@ async fn retire_superseded_installation(
         serde_json::to_value(&record.local_route.account_id).map_err(PersistenceError::database)?,
     )
     .bind::<Text, _>(record.local_route.device_id.as_str())
-    .bind::<Text, _>(&record.local_route.push_route_id)
+    .bind::<Text, _>(&record.local_route.push_route)
     .bind::<Text, _>(&record.destination_gateway_id)
     .bind::<Text, _>(digest)
     .execute(conn)
@@ -390,7 +390,7 @@ async fn retire_superseded_installation(
 async fn store_receipt_transition(
     conn: &mut AsyncPgConnection,
     source_station_id: &DidCoreId,
-    registration_id: &PushRegistrationId,
+    push_registration_handle: &PushRegistrationId,
     expected_request_digest: &Hash,
     outcome: &PushRegistrationHandoffReceiptWrite,
 ) -> PersistenceResult<()> {
@@ -407,11 +407,11 @@ async fn store_receipt_transition(
     let updated = sql_query(
         "UPDATE push_registration_handoff_intents \
          SET status = $4, receipt = $5, updated_at = $6, pending_active_request = NULL \
-         WHERE source_station_id = $1 AND registration_id = $2 \
+         WHERE source_station_id = $1 AND push_registration_handle = $2 \
            AND request_digest = $3 AND status = 'awaiting_receipt' AND receipt IS NULL",
     )
     .bind::<Text, _>(source_station_id)
-    .bind::<Text, _>(registration_id.as_str())
+    .bind::<Text, _>(push_registration_handle.as_str())
     .bind::<Text, _>(expected_request_digest.as_str())
     .bind::<Text, _>(committed.status.as_str())
     .bind::<Jsonb, _>(&receipt_json)
@@ -432,9 +432,9 @@ async fn store_receipt_transition(
         ..
     } = committed.request()?
     {
-        sql_query("INSERT INTO push_registration_outcomes (source_station_id, registration_id, client_input_digest, push_target_id, expires_at) VALUES ($1,$2,$3,$4,$5)")
+        sql_query("INSERT INTO push_registration_outcomes (source_station_id, push_registration_handle, client_input_digest, push_target_id, expires_at) VALUES ($1,$2,$3,$4,$5)")
             .bind::<Text,_>(source_station_id)
-            .bind::<Text,_>(registration_id.as_str())
+            .bind::<Text,_>(push_registration_handle.as_str())
             .bind::<Text,_>(committed.client_input_digest.as_str())
             .bind::<Text,_>(push_target_id.as_str())
             .bind::<Nullable<Timestamptz>,_>(expires_at)
@@ -457,7 +457,7 @@ async fn accept_route_event(
     let scope = payload.scope();
     if scope.account_id != route.account_id
         || scope.device_id != route.device_id
-        || scope.push_route != route.push_route_id
+        || scope.push_route != route.push_route
         || match payload {
             DevicePushRoutePayload::Active(p) => {
                 revoking || p.push_gateway_id != route.destination_gateway_id
@@ -491,7 +491,7 @@ fn public_unregistration_input_digest(
     cutoff: Option<arkret_canonical::Timestamp>,
 ) -> PersistenceResult<Hash> {
     let digest = arkret_canonical::canonical_sha256(&serde_json::json!({
-        "account_id": account_id, "device_id": device_id, "registration_id": installation, "cutoff": cutoff,
+        "account_id": account_id, "device_id": device_id, "push_registration_handle": installation, "cutoff": cutoff,
     })).map_err(PersistenceError::database)?;
     Hash::new(digest).map_err(PersistenceError::database)
 }
@@ -509,7 +509,7 @@ async fn advance_active_intent_to_revoked(
         ));
     };
     let revoke_request = PushRegistrationHandoffRequestBody::Revoked {
-        registration_id: stored.registration_id.clone(),
+        push_registration_handle: stored.push_registration_handle.clone(),
         push_target_id,
     };
     let candidate = PushRegistrationHandoffIntentRecord::prepare(
@@ -530,18 +530,18 @@ async fn advance_active_intent_to_revoked(
         "UPDATE push_registration_handoff_intents \
          SET desired_state = $5, request_digest = $6, client_input_digest = $7, \
              pending_active_request = CASE WHEN status = 'awaiting_receipt' THEN canonical_request END, canonical_request = $8, status = $9, receipt = NULL, updated_at = $10 \
-         WHERE source_station_id = $1 AND registration_id = $2 \
+         WHERE source_station_id = $1 AND push_registration_handle = $2 \
            AND destination_gateway_id = $3 AND request_digest = $4 \
            AND desired_state = 'active'",
     )
     .bind::<Text, _>(&stored.source_station_id)
-    .bind::<Text, _>(stored.registration_id.as_str())
+    .bind::<Text, _>(stored.push_registration_handle.as_str())
     .bind::<Text, _>(&stored.destination_gateway_id)
     .bind::<Text, _>(stored.request_digest.as_str())
     .bind::<Text, _>(revoked.desired_state.as_str())
     .bind::<Text, _>(revoked.request_digest.as_str())
     .bind::<Text, _>(revoked.client_input_digest.as_str())
-    .bind::<Binary, _>(crate::push_secrets::freeze(revoked.registration_id.as_str(), &revoked.canonical_request)?)
+    .bind::<Binary, _>(crate::push_secrets::freeze(revoked.push_registration_handle.as_str(), &revoked.canonical_request)?)
     .bind::<Text, _>(revoked.status.as_str())
     .bind::<Timestamptz, _>(revoked.updated_at)
     .execute(conn)
@@ -574,7 +574,7 @@ fn expiry_input_digest(
     let input = serde_json::json!({
         "operation": "org.arkret.coland.push.registration_expiry.v1",
         "source_station_id": stored.source_station_id,
-        "registration_id": stored.registration_id,
+        "push_registration_handle": stored.push_registration_handle,
         "expires_at": arkret_canonical::format_timestamp_canonical(expires_at),
     });
     Hash::new(arkret_canonical::canonical_sha256(&input).map_err(PersistenceError::database)?)
@@ -611,7 +611,7 @@ async fn terminalize_public_push_registration(
             .execute(&mut *conn)
             .await?;
 
-        let stored = load_intent(conn, &source_station_id, &snapshot.registration_id, true)
+        let stored = load_intent(conn, &source_station_id, &snapshot.push_registration_handle, true)
             .await?
             .ok_or_else(|| {
                 PersistenceError::Conflict(
@@ -658,7 +658,7 @@ async fn terminalize_public_push_registration(
             let input = serde_json::json!({
                 "operation": "push_target_rotation",
                 "local_route": stored.local_route,
-                "registration_id": stored.registration_id,
+                "push_registration_handle": stored.push_registration_handle,
                 "request_digest": stored.request_digest,
             });
             Hash::new(
@@ -671,7 +671,7 @@ async fn terminalize_public_push_registration(
             "SELECT payload,device_authorization,public_handoff FROM push_devices \
              WHERE id=$1 FOR UPDATE",
         )
-        .bind::<Text, _>(stored.registration_id.as_str())
+        .bind::<Text, _>(stored.push_registration_handle.as_str())
         .get_result::<CurrentPushRouteRow>(&mut *conn)
         .await
         .optional()?;
@@ -711,7 +711,7 @@ async fn terminalize_public_push_registration(
                 "DELETE FROM push_devices WHERE id=$1 AND public_handoff=TRUE \
                    AND device_authorization=$2",
             )
-            .bind::<Text, _>(stored.registration_id.as_str())
+            .bind::<Text, _>(stored.push_registration_handle.as_str())
             .bind::<Jsonb, _>(&route.device_authorization)
             .execute(&mut *conn)
             .await?;
@@ -751,7 +751,7 @@ pub(crate) async fn revoke_public_push_routes_for_device_in_connection(
     let query = format!(
         "SELECT {HANDOFF_COLUMNS} FROM push_registration_handoff_intents \
          WHERE device_authorization = $1 \
-         ORDER BY source_station_id, local_push_route_id, destination_gateway_id, registration_id"
+         ORDER BY source_station_id, local_push_route, destination_gateway_id, push_registration_handle"
     );
     let snapshots = sql_query(query)
         .bind::<Jsonb, _>(&selector_json)
@@ -799,7 +799,7 @@ pub(crate) async fn revoke_public_push_routes_for_device_in_connection(
         let stored = load_intent(
             conn,
             &snapshot.source_station_id,
-            &snapshot.registration_id,
+            &snapshot.push_registration_handle,
             true,
         )
         .await?
@@ -820,7 +820,7 @@ pub(crate) async fn revoke_public_push_routes_for_device_in_connection(
 
     let routes = sql_query(
         "SELECT payload, device_authorization, public_handoff FROM push_devices \
-         WHERE device_authorization = $1 ORDER BY payload->>'push_route_id', id FOR UPDATE",
+         WHERE device_authorization = $1 ORDER BY payload->>'push_route', id FOR UPDATE",
     )
     .bind::<Jsonb, _>(&selector_json)
     .load::<CurrentPushRouteRow>(&mut *conn)
@@ -841,7 +841,7 @@ pub(crate) async fn revoke_public_push_routes_for_device_in_connection(
         }
         let stored = handoffs
             .iter()
-            .find(|record| record.registration_id.as_str() == registration.registration_id.as_str())
+            .find(|record| record.push_registration_handle.as_str() == registration.push_registration_handle.as_str())
             .ok_or_else(|| {
                 PersistenceError::Conflict(
                     "cas_conflict: public push route has no durable handoff".to_owned(),
@@ -879,13 +879,13 @@ pub(crate) async fn revoke_public_push_routes_for_device_in_connection(
     for (registration, authorization) in &public_routes {
         let removed = sql_query(
             "DELETE FROM push_devices WHERE payload->'account_id' = $1 \
-               AND device_id = $2 AND payload->>'push_route_id' = $3 \
+               AND device_id = $2 AND payload->>'push_route' = $3 \
                AND id = $4 AND device_authorization = $5",
         )
         .bind::<Jsonb, _>(&account_json)
         .bind::<Text, _>(&transition.selector.device_id)
-        .bind::<Text, _>(&registration.push_route_id)
-        .bind::<Text, _>(registration.registration_id.as_str())
+        .bind::<Text, _>(&registration.push_route)
+        .bind::<Text, _>(registration.push_registration_handle.as_str())
         .bind::<Jsonb, _>(authorization)
         .execute(&mut *conn)
         .await
@@ -922,7 +922,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             expires_at: Option<arkret_canonical::Timestamp>,
         }
         let mut conn = pg_conn(&self.pool).await?;
-        let row=sql_query("SELECT client_input_digest, push_target_id, expires_at FROM push_registration_outcomes WHERE source_station_id=$1 AND registration_id=$2")
+        let row=sql_query("SELECT client_input_digest, push_target_id, expires_at FROM push_registration_outcomes WHERE source_station_id=$1 AND push_registration_handle=$2")
             .bind::<Text,_>(source).bind::<Text,_>(id.as_str()).get_result::<Frozen>(&mut conn).await.optional().map_err(PersistenceError::database)?;
         let Some(row) = row else { return Ok(None) };
         if row.client_input_digest != digest.as_str() {
@@ -1167,7 +1167,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             if let Some(stored) = load_intent(
                 conn,
                 &candidate.source_station_id,
-                &candidate.registration_id,
+                &candidate.push_registration_handle,
                 true,
             )
             .await?
@@ -1181,18 +1181,18 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                     "UPDATE push_registration_handoff_intents \
                      SET desired_state = $5, request_digest = $6, client_input_digest = $7, \
                          pending_active_request = CASE WHEN status = 'awaiting_receipt' THEN canonical_request END, canonical_request = $8, status = $9, receipt = NULL, updated_at = $10 \
-                     WHERE source_station_id = $1 AND registration_id = $2 \
+                     WHERE source_station_id = $1 AND push_registration_handle = $2 \
                        AND destination_gateway_id = $3 AND request_digest = $4 \
                        AND desired_state = 'active'",
                 )
                 .bind::<Text, _>(&stored.source_station_id)
-                .bind::<Text, _>(stored.registration_id.as_str())
+                .bind::<Text, _>(stored.push_registration_handle.as_str())
                 .bind::<Text, _>(&stored.destination_gateway_id)
                 .bind::<Text, _>(stored.request_digest.as_str())
                 .bind::<Text, _>(revoked.desired_state.as_str())
                 .bind::<Text, _>(revoked.request_digest.as_str())
                 .bind::<Text, _>(revoked.client_input_digest.as_str())
-                .bind::<Binary, _>(crate::push_secrets::freeze(revoked.registration_id.as_str(), &revoked.canonical_request)?)
+                .bind::<Binary, _>(crate::push_secrets::freeze(revoked.push_registration_handle.as_str(), &revoked.canonical_request)?)
                 .bind::<Text, _>(revoked.status.as_str())
                 .bind::<Timestamptz, _>(revoked.updated_at)
                 .execute(conn)
@@ -1230,10 +1230,10 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             // Check the selected predecessor under the same lock as insertion.
             // A planner snapshot cannot authorize a later route generation.
             if let PushRegistrationHandoffRequestBody::Active {
-                supersedes_registration_id: Some(predecessor), ..
+                supersedes_push_registration_handle: Some(predecessor), ..
             } = candidate.request()? {
                 let current = load_local_route_intent(conn, &candidate.source_station_id, &candidate.local_route, true).await?;
-                if !current.is_some_and(|item| item.registration_id == predecessor
+                if !current.is_some_and(|item| item.push_registration_handle == predecessor
                     && item.status == PushRegistrationHandoffIntentStatus::ReceiptVerified
                     && item.desired_state == arkret_push::PushRegistrationHandoffState::Active)
                 {
@@ -1245,20 +1245,20 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 #[diesel(sql_type = super::Bool)]
                 retired: bool,
             }
-            if sql_query("SELECT EXISTS (SELECT 1 FROM push_superseded_installations WHERE source_station_id = $1 AND registration_id = $2) AS retired")
+            if sql_query("SELECT EXISTS (SELECT 1 FROM push_superseded_installations WHERE source_station_id = $1 AND push_registration_handle = $2) AS retired")
                 .bind::<Text, _>(&candidate.source_station_id)
-                .bind::<Text, _>(candidate.registration_id.as_str())
+                .bind::<Text, _>(candidate.push_registration_handle.as_str())
                 .get_result::<SupersededRow>(conn).await?.retired {
                 return Err(PersistenceError::Conflict("push registration was superseded".to_owned()).into());
             }
             let inserted = sql_query(
                 "INSERT INTO push_registration_handoff_intents \
-                 (source_station_id, local_account_id, local_device_id, local_push_route_id, \
-                  device_authorization, registration_id, destination_gateway_id, desired_state, \
+                 (source_station_id, local_account_id, local_device_id, local_push_route, \
+                  device_authorization, push_registration_handle, destination_gateway_id, desired_state, \
                   request_digest, client_input_digest, canonical_request, status, receipt, \
                   created_at, updated_at) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $13) \
-                 ON CONFLICT (source_station_id, registration_id) DO NOTHING",
+                 ON CONFLICT (source_station_id, push_registration_handle) DO NOTHING",
             )
             .bind::<Text, _>(&candidate.source_station_id)
             .bind::<Jsonb, _>(
@@ -1266,17 +1266,17 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                     .map_err(PersistenceError::database)?,
             )
             .bind::<Text, _>(candidate.local_route.device_id.as_str())
-            .bind::<Text, _>(&candidate.local_route.push_route_id)
+            .bind::<Text, _>(&candidate.local_route.push_route)
             .bind::<Jsonb, _>(
                 serde_json::to_value(&candidate.device_authorization)
                     .map_err(PersistenceError::database)?,
             )
-            .bind::<Text, _>(candidate.registration_id.as_str())
+            .bind::<Text, _>(candidate.push_registration_handle.as_str())
             .bind::<Text, _>(&candidate.destination_gateway_id)
             .bind::<Text, _>(candidate.desired_state.as_str())
             .bind::<Text, _>(candidate.request_digest.as_str())
             .bind::<Text, _>(candidate.client_input_digest.as_str())
-            .bind::<Binary, _>(crate::push_secrets::freeze(candidate.registration_id.as_str(), &candidate.canonical_request)?)
+            .bind::<Binary, _>(crate::push_secrets::freeze(candidate.push_registration_handle.as_str(), &candidate.canonical_request)?)
             .bind::<Text, _>(candidate.status.as_str())
             .bind::<Timestamptz, _>(candidate.created_at)
             .execute(conn)
@@ -1290,7 +1290,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             let stored = load_intent(
                 conn,
                 &candidate.source_station_id,
-                &candidate.registration_id,
+                &candidate.push_registration_handle,
                 true,
             )
             .await?
@@ -1308,10 +1308,10 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
     async fn get_intent(
         &self,
         source_station_id: &DidCoreId,
-        registration_id: &PushRegistrationId,
+        push_registration_handle: &PushRegistrationId,
     ) -> PersistenceResult<Option<PushRegistrationHandoffIntentRecord>> {
         let mut conn = pg_conn(&self.pool).await?;
-        load_intent(&mut conn, source_station_id, registration_id, false).await
+        load_intent(&mut conn, source_station_id, push_registration_handle, false).await
     }
 
     async fn lookup_local_route_intent(
@@ -1326,18 +1326,18 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
     async fn commit_verified_receipt(
         &self,
         source_station_id: &DidCoreId,
-        registration_id: &PushRegistrationId,
+        push_registration_handle: &PushRegistrationId,
         expected_request_digest: &Hash,
         receipt: &PushRegistrationInstallationReceipt,
         now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<PushRegistrationHandoffReceiptWrite> {
         let source_station_id = source_station_id.clone();
-        let registration_id = registration_id.clone();
+        let push_registration_handle = push_registration_handle.clone();
         let expected_request_digest = expected_request_digest.clone();
         let receipt = receipt.clone();
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            let record = load_intent(conn, &source_station_id, &registration_id, true)
+            let record = load_intent(conn, &source_station_id, &push_registration_handle, true)
                 .await?
                 .ok_or_else(|| {
                     PersistenceError::NotFound(
@@ -1356,7 +1356,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             store_receipt_transition(
                 conn,
                 &source_station_id,
-                &registration_id,
+                &push_registration_handle,
                 &expected_request_digest,
                 &outcome,
             )
@@ -1423,7 +1423,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                     return Ok(vec![stored]);
                 }
                 let current=load_local_route_intent(conn,&account_id.station_id,&stored.local_route,true).await?;
-                if current.is_none_or(|item|item.registration_id!=installation || item.status!=PushRegistrationHandoffIntentStatus::ReceiptVerified){
+                if current.is_none_or(|item|item.push_registration_handle!=installation || item.status!=PushRegistrationHandoffIntentStatus::ReceiptVerified){
                     return Err(PersistenceError::Conflict("push installation is no longer current or is pending".into()).into());
                 }
                 accept_route_event(conn,submission,&stored.local_route,true).await?;
@@ -1440,8 +1440,8 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 "SELECT payload, device_authorization, public_handoff FROM push_devices \
                  WHERE payload->'account_id' = $1 AND device_id = $2 \
                    AND ($3 IS NULL OR id = $3) \
-                   AND ($4 IS NULL OR EXISTS (SELECT 1 FROM push_registration_handoff_intents h WHERE h.registration_id = push_devices.id AND h.source_station_id = $5 AND h.created_at <= $4)) \
-                 ORDER BY payload->>'push_route_id', id",
+                   AND ($4 IS NULL OR EXISTS (SELECT 1 FROM push_registration_handoff_intents h WHERE h.push_registration_handle = push_devices.id AND h.source_station_id = $5 AND h.created_at <= $4)) \
+                 ORDER BY payload->>'push_route', id",
             )
             .bind::<Jsonb, _>(&account_json)
             .bind::<Text, _>(device_id.as_str())
@@ -1455,7 +1455,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                  WHERE source_station_id = $1 AND local_account_id = $2 \
                    AND local_device_id = $3 AND desired_state = 'active' \
                    AND status = 'awaiting_receipt' \
-                 ORDER BY local_push_route_id, destination_gateway_id, registration_id"
+                 ORDER BY local_push_route, destination_gateway_id, push_registration_handle"
             );
             let awaiting = sql_query(awaiting_query)
                 .bind::<Text, _>(&account_id.station_id)
@@ -1467,8 +1467,8 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 "SELECT {HANDOFF_COLUMNS} FROM push_registration_handoff_intents \
                  WHERE source_station_id = $1 AND local_account_id = $2 \
                    AND local_device_id = $3 AND desired_state = 'revoked' \
-                   AND status = 'awaiting_receipt' AND ($4 IS NULL OR registration_id = $4) AND ($5 IS NULL OR created_at <= $5) \
-                 ORDER BY local_push_route_id, destination_gateway_id, registration_id"
+                   AND status = 'awaiting_receipt' AND ($4 IS NULL OR push_registration_handle = $4) AND ($5 IS NULL OR created_at <= $5) \
+                 ORDER BY local_push_route, destination_gateway_id, push_registration_handle"
             );
             let mut revoked = sql_query(replay_query)
                 .bind::<Text, _>(&account_id.station_id)
@@ -1483,7 +1483,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 .collect::<PersistenceResult<Vec<_>>>()?;
             for snapshot in awaiting {
                 let snapshot: PushRegistrationHandoffIntentRecord = snapshot.try_into()?;
-                if installation.as_deref().is_some_and(|id| id != snapshot.registration_id.as_str())
+                if installation.as_deref().is_some_and(|id| id != snapshot.push_registration_handle.as_str())
                     || cutoff.is_some_and(|at| snapshot.created_at > at)
                 {
                     continue;
@@ -1497,7 +1497,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 let stored = load_intent(
                     conn,
                     &account_id.station_id,
-                    &snapshot.registration_id,
+                    &snapshot.push_registration_handle,
                     true,
                 )
                 .await?
@@ -1539,8 +1539,8 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                             "stored push route is invalid during public unregistration: {error}"
                         ))
                     })?;
-                let registration_id =
-                    PushRegistrationId::new(registration.registration_id.as_str().to_owned())
+                let push_registration_handle =
+                    PushRegistrationId::new(registration.push_registration_handle.as_str().to_owned())
                         .map_err(|error| {
                             PersistenceError::Internal(format!(
                                 "stored public push route has invalid registration identity: {error}"
@@ -1549,7 +1549,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 let snapshot = load_intent(
                     conn,
                     &account_id.station_id,
-                    &registration_id,
+                    &push_registration_handle,
                     false,
                 )
                 .await?
@@ -1564,7 +1564,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                     .bind::<Text, _>(&route_lock_key)
                     .execute(&mut *conn)
                     .await?;
-                let stored = load_intent(conn, &account_id.station_id, &registration_id, true)
+                let stored = load_intent(conn, &account_id.station_id, &push_registration_handle, true)
                     .await?
                     .ok_or_else(|| {
                         PersistenceError::Conflict(
@@ -1586,8 +1586,8 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                     || stored.device_authorization != route_authorization
                     || stored.local_route.account_id != account_id
                     || stored.local_route.device_id != device_id
-                    || stored.local_route.push_route_id != registration.push_route_id
-                    || stored.registration_id != registration_id
+                    || stored.local_route.push_route != registration.push_route
+                    || stored.push_registration_handle != push_registration_handle
                 {
                     return Err(PersistenceError::Conflict(
                         "cas_conflict: current public push route differs from its handoff intent"
@@ -1634,13 +1634,13 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 .await?;
                 let removed = sql_query(
                     "DELETE FROM push_devices WHERE payload->'account_id' = $1 \
-                       AND device_id = $2 AND payload->>'push_route_id' = $3 \
+                       AND device_id = $2 AND payload->>'push_route' = $3 \
                        AND id = $4 AND device_authorization = $5",
                 )
                 .bind::<Jsonb, _>(&account_json)
                 .bind::<Text, _>(device_id.as_str())
-                .bind::<Text, _>(&registration.push_route_id)
-                .bind::<Text, _>(registration.registration_id.as_str())
+                .bind::<Text, _>(&registration.push_route)
+                .bind::<Text, _>(registration.push_registration_handle.as_str())
                 .bind::<Jsonb, _>(&route_row.device_authorization)
                 .execute(&mut *conn)
                 .await?;
@@ -1766,21 +1766,21 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             format!(
                 "SELECT {HANDOFF_COLUMNS} FROM push_registration_handoff_intents \
                  WHERE source_station_id=$1 AND desired_state='active' \
-                   AND (created_at, registration_id) > ($2, $3) AND created_at <= $4 \
-                 ORDER BY created_at, registration_id LIMIT $5"
+                   AND (created_at, push_registration_handle) > ($2, $3) AND created_at <= $4 \
+                 ORDER BY created_at, push_registration_handle LIMIT $5"
             )
         } else {
             format!(
                 "SELECT {HANDOFF_COLUMNS} FROM push_registration_handoff_intents \
                  WHERE source_station_id=$1 AND desired_state='active' \
-                   AND created_at <= $2 ORDER BY created_at, registration_id LIMIT $3"
+                   AND created_at <= $2 ORDER BY created_at, push_registration_handle LIMIT $3"
             )
         };
         let rows = if let Some(after) = after {
             sql_query(query)
                 .bind::<Text, _>(source_station_id)
                 .bind::<Timestamptz, _>(after.created_at)
-                .bind::<Text, _>(&after.registration_id)
+                .bind::<Text, _>(&after.push_registration_handle)
                 .bind::<Timestamptz, _>(created_through)
                 .bind::<BigInt, _>(limit)
                 .load::<HandoffIntentRow>(&mut *conn)
@@ -1801,7 +1801,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             rows.last().map(|row| PushRegistrationHandoffExpiryCursor {
                 created_through,
                 created_at: row.created_at,
-                registration_id: row.registration_id.clone(),
+                push_registration_handle: row.push_registration_handle.clone(),
             })
         } else {
             None
@@ -1861,11 +1861,11 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         let claimed=sql_query("UPDATE push_registration_handoff_intents
            SET retry_not_before = clock_timestamp() + interval '30 seconds' * (1 << retry_exponent::integer),
                retry_exponent = LEAST(retry_exponent + 1, 6)
-           WHERE source_station_id = $1 AND registration_id = $2 AND request_digest = $3
+           WHERE source_station_id = $1 AND push_registration_handle = $2 AND request_digest = $3
              AND desired_state = 'revoked' AND status = 'awaiting_receipt'
              AND (retry_not_before IS NULL OR retry_not_before <= clock_timestamp())")
             .bind::<Text,_>(intent.source_station_id.as_str())
-            .bind::<Text,_>(intent.registration_id.as_str())
+            .bind::<Text,_>(intent.push_registration_handle.as_str())
             .bind::<Text,_>(intent.request_digest.as_str())
             .execute(&mut conn).await.map_err(PersistenceError::database)?;
         Ok(claimed == 1)
@@ -1887,13 +1887,13 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 "SELECT {HANDOFF_COLUMNS} FROM push_registration_handoff_intents \
                  WHERE source_station_id = $1 AND desired_state = 'revoked' \
                    AND status = 'awaiting_receipt' \
-                   AND (updated_at > $2 OR (updated_at = $2 AND registration_id > $3)) \
-                 ORDER BY updated_at, registration_id LIMIT $4"
+                   AND (updated_at > $2 OR (updated_at = $2 AND push_registration_handle > $3)) \
+                 ORDER BY updated_at, push_registration_handle LIMIT $4"
             );
             sql_query(query)
                 .bind::<Text, _>(source_station_id)
                 .bind::<Timestamptz, _>(after.updated_at)
-                .bind::<Text, _>(after.registration_id.as_str())
+                .bind::<Text, _>(after.push_registration_handle.as_str())
                 .bind::<BigInt, _>(limit)
                 .load::<HandoffIntentRow>(&mut conn)
                 .await
@@ -1903,7 +1903,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 "SELECT {HANDOFF_COLUMNS} FROM push_registration_handoff_intents \
                  WHERE source_station_id = $1 AND desired_state = 'revoked' \
                    AND status = 'awaiting_receipt' \
-                 ORDER BY updated_at, registration_id LIMIT $2"
+                 ORDER BY updated_at, push_registration_handle LIMIT $2"
             );
             sql_query(query)
                 .bind::<Text, _>(source_station_id)
@@ -1919,7 +1919,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         &self,
         source_station_id: &DidCoreId,
         local_route: &PushRegistrationHandoffRouteLocator,
-        registration_id: &PushRegistrationId,
+        push_registration_handle: &PushRegistrationId,
         expected_request_digest: &Hash,
         receipt: &PushRegistrationInstallationReceipt,
         authorization: &coland_storage::DeviceRevocationGateSelector,
@@ -1929,7 +1929,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
     ) -> PersistenceResult<PushRegistrationHandoffReceiptWrite> {
         let source_station_id = source_station_id.clone();
         let local_route = local_route.clone();
-        let registration_id = registration_id.clone();
+        let push_registration_handle = push_registration_handle.clone();
         let expected_request_digest = expected_request_digest.clone();
         let receipt = receipt.clone();
         let authorization = authorization.clone();
@@ -1960,7 +1960,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                 .bind::<Text, _>(&route_lock_key)
                 .execute(conn)
                 .await?;
-            let record = load_intent(conn, &source_station_id, &registration_id, true)
+            let record = load_intent(conn, &source_station_id, &push_registration_handle, true)
                 .await?
                 .ok_or_else(|| {
                     PersistenceError::NotFound(
@@ -2003,7 +2003,7 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
             store_receipt_transition(
                 conn,
                 &source_station_id,
-                &registration_id,
+                &push_registration_handle,
                 &expected_request_digest,
                 &outcome,
             )
@@ -2035,18 +2035,18 @@ mod tests {
     }
 
     fn active_request_with_id(
-        registration_id: &str,
-        supersedes_registration_id: Option<&PushRegistrationId>,
+        push_registration_handle: &str,
+        supersedes_push_registration_handle: Option<&PushRegistrationId>,
     ) -> PushRegistrationHandoffRequestBody {
         serde_json::from_value(json!({
-            "registration_id": registration_id,
+            "push_registration_handle": push_registration_handle,
             "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "state": "active",
             "push_key": "provider-secret",
             "platform": "apns",
             "app_id": "com.example.app",
             "visible_notification_opted_in": false,
-            "supersedes_registration_id": supersedes_registration_id
+            "supersedes_push_registration_handle": supersedes_push_registration_handle
         }))
         .unwrap()
     }
@@ -2059,7 +2059,7 @@ mod tests {
         PushRegistrationHandoffRouteLocator {
             account_id,
             device_id,
-            push_route_id: "com.example.app".to_owned(),
+            push_route: "com.example.app".to_owned(),
             destination_gateway_id: destination.clone(),
         }
     }
@@ -2168,22 +2168,22 @@ mod tests {
     }
 
     fn active_request_for_route_superseding(
-        registration_id: &str,
+        push_registration_handle: &str,
         _device_id: &DeviceId,
         push_target_id: &str,
         push_key: &str,
         app_id: &str,
-        supersedes_registration_id: Option<&PushRegistrationId>,
+        supersedes_push_registration_handle: Option<&PushRegistrationId>,
     ) -> PushRegistrationHandoffRequestBody {
         serde_json::from_value(json!({
-            "registration_id": registration_id,
+            "push_registration_handle": push_registration_handle,
             "push_target_id": push_target_id,
             "state": "active",
             "push_key": push_key,
             "platform": "apns",
             "app_id": app_id,
             "visible_notification_opted_in": false,
-            "supersedes_registration_id": supersedes_registration_id
+            "supersedes_push_registration_handle": supersedes_push_registration_handle
         }))
         .unwrap()
     }
@@ -2194,7 +2194,7 @@ mod tests {
         request: &PushRegistrationHandoffRequestBody,
     ) -> PushRegistrationRecord {
         let PushRegistrationHandoffRequestBody::Active {
-            registration_id,
+            push_registration_handle,
             push_target_id,
             push_key,
             platform,
@@ -2207,7 +2207,7 @@ mod tests {
             panic!("test registration request must be active")
         };
         PushRegistrationRecord {
-            registration_id: arkret_wire::OpaqueLocalId::new(registration_id.as_str()).unwrap(),
+            push_registration_handle: arkret_wire::OpaqueLocalId::new(push_registration_handle.as_str()).unwrap(),
             account_id: account_id.clone(),
             device_id: device_id.clone(),
             push_gateway: "https://push.example/".to_owned(),
@@ -2215,7 +2215,7 @@ mod tests {
             platform: platform.clone(),
             app_id: app_id.clone(),
             visible_notification_opt_in: *visible_notification_opt_in,
-            push_route_id: "com.example.app".to_owned(),
+            push_route: "com.example.app".to_owned(),
             push_target_id: push_target_id.clone(),
             salt_epoch_id: "ak.push.salt_epoch.42".to_owned(),
             expires_at: *expires_at,
@@ -2240,11 +2240,11 @@ mod tests {
         sql_query(
             "SELECT payload, updated_at FROM push_devices \
              WHERE payload->'account_id'=$1 AND device_id=$2 \
-               AND payload->>'push_route_id'=$3",
+               AND payload->>'push_route'=$3",
         )
         .bind::<Jsonb, _>(&account)
         .bind::<Text, _>(route.device_id.as_str())
-        .bind::<Text, _>(&route.push_route_id)
+        .bind::<Text, _>(&route.push_route)
         .get_result::<StoredPushRoute>(&mut *conn)
         .await
         .optional()
@@ -2279,12 +2279,12 @@ mod tests {
             at + jiff::SignedDuration::from_millis(1),
         );
         let mut registration = local_registration(&route.account_id, &route.device_id, request);
-        registration.push_route_id = route.push_route_id.clone();
+        registration.push_route = route.push_route.clone();
         store
             .commit_verified_active_receipt_and_push_route(
                 station_id,
                 route,
-                request.registration_id(),
+                request.push_registration_handle(),
                 &request.request_digest().unwrap(),
                 &receipt,
                 authorization,
@@ -2303,7 +2303,7 @@ mod tests {
         stored_at: arkret_canonical::Timestamp,
     ) -> PushRegistrationInstallationReceipt {
         let mut receipt = PushRegistrationInstallationReceipt {
-            registration_id: request.registration_id().clone(),
+            push_registration_handle: request.push_registration_handle().clone(),
             push_target_id: request.push_target_id().clone(),
             state: request.state(),
             request_digest: request.request_digest().unwrap(),
@@ -2363,11 +2363,11 @@ mod tests {
             source.founding_device_id.clone(),
             &gateway,
         );
-        route.push_route_id = "gateway:channel-one".to_owned();
+        route.push_route = "gateway:channel-one".to_owned();
         let mut other_route = route.clone();
         other_route.destination_gateway_id =
             DidCoreId::new("ak:did_core:web:gateway-two.example").unwrap();
-        other_route.push_route_id = "gateway:channel-two".to_owned();
+        other_route.push_route = "gateway:channel-two".to_owned();
         let at = "2026-12-03T00:00:00Z"
             .parse::<arkret_canonical::Timestamp>()
             .unwrap();
@@ -2405,7 +2405,7 @@ mod tests {
         )
         .await;
         let snapshot = store
-            .get_intent(&station, request.registration_id())
+            .get_intent(&station, request.push_registration_handle())
             .await
             .unwrap()
             .unwrap();
@@ -2448,7 +2448,7 @@ mod tests {
         let receipt = receipt_for(&revoke, &station, &gateway, at);
         cold.commit_verified_receipt(
             &station,
-            &retired.registration_id,
+            &retired.push_registration_handle,
             &retired.request_digest,
             &receipt,
             at,
@@ -2495,7 +2495,7 @@ mod tests {
             .begin_public_push_unregistration(
                 &route.account_id,
                 &route.device_id,
-                Some(retired.registration_id.as_str()),
+                Some(retired.push_registration_handle.as_str()),
                 None,
                 at + jiff::SignedDuration::from_secs(4),
             )
@@ -2603,7 +2603,7 @@ mod tests {
                 .commit_verified_active_receipt_and_push_route(
                     &source,
                     &route,
-                    active.registration_id(),
+                    active.push_registration_handle(),
                     &active.request_digest().unwrap(),
                     &receipt,
                     &authorization,
@@ -2686,7 +2686,7 @@ mod tests {
         .unwrap();
         let new_active = active_request_with_id(
             "registration_bbbbbbbbbbbbbbbb",
-            Some(active.registration_id()),
+            Some(active.push_registration_handle()),
         );
         assert!(matches!(
             store
@@ -2709,7 +2709,7 @@ mod tests {
                 .commit_verified_active_receipt_and_push_route(
                     &source,
                     &route,
-                    active.registration_id(),
+                    active.push_registration_handle(),
                     &active.request_digest().unwrap(),
                     &receipt,
                     &authorization,
@@ -2728,7 +2728,7 @@ mod tests {
             1
         );
         let tombstone = store
-            .get_intent(&source, active.registration_id())
+            .get_intent(&source, active.push_registration_handle())
             .await
             .unwrap()
             .unwrap();
@@ -2815,7 +2815,7 @@ mod tests {
         );
         assert!(stored_push_route(&pool, &route).await.is_none());
         let tombstone = store
-            .get_intent(&station_id, request.registration_id())
+            .get_intent(&station_id, request.push_registration_handle())
             .await
             .unwrap()
             .unwrap();
@@ -2857,7 +2857,7 @@ mod tests {
             PushRegistrationHandoffIntentWrite::Created(_)
         ));
         let revoked: PushRegistrationHandoffRequestBody = serde_json::from_value(json!({
-            "registration_id": active.registration_id(),
+            "push_registration_handle": active.push_registration_handle(),
             "push_target_id": active.push_target_id(),
             "state": "revoked"
         }))
@@ -2896,7 +2896,7 @@ mod tests {
             let barrier = barrier.clone();
             let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
             let source = source.clone();
-            let registration_id = active.registration_id().clone();
+            let registration_id = active.push_registration_handle().clone();
             let active_digest = active_digest.clone();
             let receipt = receipt.clone();
             tokio::spawn(async move {
@@ -2924,7 +2924,7 @@ mod tests {
         );
 
         let stored = store
-            .get_intent(&source, active.registration_id())
+            .get_intent(&source, active.push_registration_handle())
             .await
             .unwrap()
             .unwrap();
@@ -2938,7 +2938,7 @@ mod tests {
             store
                 .commit_verified_receipt(
                     &source,
-                    active.registration_id(),
+                    active.push_registration_handle(),
                     &active_digest,
                     &receipt,
                     started_at + jiff::SignedDuration::from_secs(3),
@@ -3066,7 +3066,7 @@ mod tests {
                 panic!("active retry advanced to revoked")
             }
         });
-        assert_eq!(records[0].registration_id, records[1].registration_id);
+        assert_eq!(records[0].push_registration_handle, records[1].push_registration_handle);
         assert_eq!(records[0].canonical_request, records[1].canonical_request);
         assert_eq!(records[0].client_input_digest, same_client_input);
 
@@ -3075,7 +3075,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(pending.registration_id, records[0].registration_id);
+        assert_eq!(pending.push_registration_handle, records[0].push_registration_handle);
         assert_eq!(
             pending.status,
             PushRegistrationHandoffIntentStatus::AwaitingReceipt
@@ -3084,7 +3084,7 @@ mod tests {
         let successor_input = client_input_digest('4');
         let successor = active_request_with_id(
             "registration_cccccccccccccccc",
-            Some(&pending.registration_id),
+            Some(&pending.push_registration_handle),
         );
         assert!(matches!(
             store
@@ -3111,7 +3111,7 @@ mod tests {
         store
             .commit_verified_receipt(
                 &source,
-                &pending.registration_id,
+                &pending.push_registration_handle,
                 &pending.request_digest,
                 &receipt,
                 started_at + jiff::SignedDuration::from_secs(2),
@@ -3123,7 +3123,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(predecessor.registration_id, pending.registration_id);
+        assert_eq!(predecessor.push_registration_handle, pending.push_registration_handle);
         assert_eq!(
             predecessor.status,
             PushRegistrationHandoffIntentStatus::ReceiptVerified
@@ -3149,13 +3149,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(&current.registration_id, successor.registration_id());
+        assert_eq!(&current.push_registration_handle, successor.push_registration_handle());
         assert_eq!(
             current.status,
             PushRegistrationHandoffIntentStatus::AwaitingReceipt
         );
         let retained = store
-            .get_intent(&source, &predecessor.registration_id)
+            .get_intent(&source, &predecessor.push_registration_handle)
             .await
             .unwrap()
             .unwrap();
@@ -3201,7 +3201,7 @@ mod tests {
             local_registration(&source.account, &source.founding_device_id, &request);
         let push_store = PgPushDeviceStore { pool: pool.clone() };
         let mut predecessor = registration.clone();
-        predecessor.registration_id =
+        predecessor.push_registration_handle =
             arkret_wire::OpaqueLocalId::new("push_registration:predecessor").unwrap();
         predecessor.push_target_id =
             "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8"
@@ -3244,7 +3244,7 @@ mod tests {
                 .commit_verified_active_receipt_and_push_route(
                     &station_id,
                     &route,
-                    request.registration_id(),
+                    request.push_registration_handle(),
                     &stale_digest,
                     &receipt,
                     &authorization,
@@ -3267,7 +3267,7 @@ mod tests {
                 .commit_verified_active_receipt_and_push_route(
                     &station_id,
                     &route,
-                    request.registration_id(),
+                    request.push_registration_handle(),
                     &request.request_digest().unwrap(),
                     &wrong_receipt,
                     &authorization,
@@ -3282,13 +3282,13 @@ mod tests {
         assert_eq!(after_wrong_receipt.payload, before.payload);
         assert_eq!(after_wrong_receipt.updated_at, before.updated_at);
         let mut wrong_local_route = registration.clone();
-        wrong_local_route.push_route_id = "other.app".to_owned();
+        wrong_local_route.push_route = "other.app".to_owned();
         assert!(matches!(
             store
                 .commit_verified_active_receipt_and_push_route(
                     &station_id,
                     &route,
-                    request.registration_id(),
+                    request.push_registration_handle(),
                     &request.request_digest().unwrap(),
                     &receipt,
                     &authorization,
@@ -3304,7 +3304,7 @@ mod tests {
         assert_eq!(after_wrong_route.updated_at, before.updated_at);
         assert_eq!(
             store
-                .get_intent(&station_id, request.registration_id())
+                .get_intent(&station_id, request.push_registration_handle())
                 .await
                 .unwrap()
                 .unwrap()
@@ -3314,7 +3314,7 @@ mod tests {
 
         assert_eq!(
             store
-                .frozen_registration(&station_id, request.registration_id(), &client_digest)
+                .frozen_registration(&station_id, request.push_registration_handle(), &client_digest)
                 .await
                 .unwrap(),
             None
@@ -3324,7 +3324,7 @@ mod tests {
             .commit_verified_active_receipt_and_push_route(
                 &station_id,
                 &route,
-                request.registration_id(),
+                request.push_registration_handle(),
                 &request.request_digest().unwrap(),
                 &receipt,
                 &authorization,
@@ -3339,7 +3339,7 @@ mod tests {
             PushRegistrationHandoffReceiptWrite::Stored(_)
         ));
         let frozen = store
-            .frozen_registration(&station_id, request.registration_id(), &client_digest)
+            .frozen_registration(&station_id, request.push_registration_handle(), &client_digest)
             .await
             .unwrap();
         assert_eq!(
@@ -3348,7 +3348,7 @@ mod tests {
         );
         assert!(matches!(
             store
-                .frozen_registration(&station_id, request.registration_id(), &stale_digest)
+                .frozen_registration(&station_id, request.push_registration_handle(), &stale_digest)
                 .await,
             Err(PersistenceError::Conflict(_))
         ));
@@ -3358,8 +3358,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            installed_registration.registration_id.as_str(),
-            request.registration_id().as_str()
+            installed_registration.push_registration_handle.as_str(),
+            request.push_registration_handle().as_str()
         );
         assert_eq!(installed_registration.retained_push_targets.len(), 1);
         assert_eq!(
@@ -3368,7 +3368,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .get_intent(&station_id, request.registration_id())
+                .get_intent(&station_id, request.push_registration_handle())
                 .await
                 .unwrap()
                 .unwrap()
@@ -3380,7 +3380,7 @@ mod tests {
             .commit_verified_active_receipt_and_push_route(
                 &station_id,
                 &route,
-                request.registration_id(),
+                request.push_registration_handle(),
                 &request.request_digest().unwrap(),
                 &receipt,
                 &authorization,
@@ -3428,7 +3428,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .frozen_registration(&station_id, request.registration_id(), &client_digest)
+                .frozen_registration(&station_id, request.push_registration_handle(), &client_digest)
                 .await
                 .unwrap(),
             frozen
@@ -3444,7 +3444,7 @@ mod tests {
                 .commit_verified_active_receipt_and_push_route(
                     &station_id,
                     &route,
-                    successor.registration_id(),
+                    successor.push_registration_handle(),
                     &successor.request_digest().unwrap(),
                     &successor_receipt,
                     &authorization,
@@ -3457,7 +3457,7 @@ mod tests {
         ));
         assert!(stored_push_route(&pool, &route).await.is_none());
         let successor_after_revoke = store
-            .get_intent(&station_id, successor.registration_id())
+            .get_intent(&station_id, successor.push_registration_handle())
             .await
             .unwrap()
             .unwrap();
@@ -3498,7 +3498,7 @@ mod tests {
             &destination,
         );
         let mut route_b = route_a.clone();
-        route_b.push_route_id = "com.example.voip".to_owned();
+        route_b.push_route = "com.example.voip".to_owned();
         let request_a = active_request_for_route(
             "registration_1111111111111111",
             &source.founding_device_id,
@@ -3544,7 +3544,7 @@ mod tests {
             "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "provider-token-a",
             "com.example.app",
-            Some(request_a.registration_id()),
+            Some(request_a.push_registration_handle()),
         );
         store
             .ensure_desired_intent(
@@ -3588,7 +3588,7 @@ mod tests {
                     .begin_public_push_unregistration(
                         &source.account,
                         &source.founding_device_id,
-                        Some(installation.registration_id().as_str()),
+                        Some(installation.push_registration_handle().as_str()),
                         None,
                         started_at + jiff::SignedDuration::from_secs(4),
                     )
@@ -3622,19 +3622,19 @@ mod tests {
         assert!(next_page.iter().all(|record| {
             record.updated_at > cursor.updated_at
                 || (record.updated_at == cursor.updated_at
-                    && record.registration_id > cursor.registration_id)
+                    && record.push_registration_handle > cursor.push_registration_handle)
         }));
         let mut due_ids = due
             .iter()
-            .map(|record| record.registration_id.as_str())
+            .map(|record| record.push_registration_handle.as_str())
             .collect::<Vec<_>>();
         due_ids.sort_unstable();
         assert_eq!(
             due_ids,
             vec![
-                request_a.registration_id().as_str(),
-                successor.registration_id().as_str(),
-                other_gateway_pending.registration_id().as_str(),
+                request_a.push_registration_handle().as_str(),
+                successor.push_registration_handle().as_str(),
+                other_gateway_pending.push_registration_handle().as_str(),
             ]
         );
         let mut retry = Vec::new();
@@ -3644,7 +3644,7 @@ mod tests {
                     .begin_public_push_unregistration(
                         &source.account,
                         &source.founding_device_id,
-                        Some(installation.registration_id().as_str()),
+                        Some(installation.push_registration_handle().as_str()),
                         None,
                         started_at + jiff::SignedDuration::from_secs(5),
                     )
@@ -3655,7 +3655,7 @@ mod tests {
         assert_eq!(retry.len(), revoked.len());
         assert!(retry.iter().all(|replayed| {
             revoked.iter().any(|first| {
-                first.registration_id == replayed.registration_id
+                first.push_registration_handle == replayed.push_registration_handle
                     && first.canonical_request == replayed.canonical_request
             })
         }));
@@ -3669,7 +3669,7 @@ mod tests {
             store
                 .commit_verified_receipt(
                     &station_id,
-                    request_a.registration_id(),
+                    request_a.push_registration_handle(),
                     &request_a.request_digest().unwrap(),
                     &active_receipt,
                     started_at + jiff::SignedDuration::from_secs(7),
@@ -3690,7 +3690,7 @@ mod tests {
                 .commit_verified_active_receipt_and_push_route(
                     &station_id,
                     &route_a,
-                    successor.registration_id(),
+                    successor.push_registration_handle(),
                     &successor.request_digest().unwrap(),
                     &successor_receipt,
                     &authorization,
@@ -3717,7 +3717,7 @@ mod tests {
                 .commit_verified_active_receipt_and_push_route(
                     &station_id,
                     &other_gateway_route,
-                    other_gateway_pending.registration_id(),
+                    other_gateway_pending.push_registration_handle(),
                     &other_gateway_pending.request_digest().unwrap(),
                     &other_gateway_receipt,
                     &authorization,
@@ -3737,7 +3737,7 @@ mod tests {
 
         let predecessor_revoke = retry
             .iter()
-            .find(|record| record.registration_id == *request_a.registration_id())
+            .find(|record| record.push_registration_handle == *request_a.push_registration_handle())
             .unwrap();
         let predecessor_revoke_request = predecessor_revoke.request().unwrap();
         let predecessor_revoke_receipt = receipt_for(
@@ -3749,7 +3749,7 @@ mod tests {
         store
             .commit_verified_receipt(
                 &station_id,
-                &predecessor_revoke.registration_id,
+                &predecessor_revoke.push_registration_handle,
                 &predecessor_revoke.request_digest,
                 &predecessor_revoke_receipt,
                 started_at + jiff::SignedDuration::from_secs(8),
@@ -3763,7 +3763,7 @@ mod tests {
                     .begin_public_push_unregistration(
                         &source.account,
                         &source.founding_device_id,
-                        Some(installation.registration_id().as_str()),
+                        Some(installation.push_registration_handle().as_str()),
                         None,
                         started_at + jiff::SignedDuration::from_secs(9),
                     )
@@ -3787,7 +3787,7 @@ mod tests {
             store
                 .commit_verified_receipt(
                     &station_id,
-                    &record.registration_id,
+                    &record.push_registration_handle,
                     &record.request_digest,
                     &receipt,
                     started_at + jiff::SignedDuration::from_secs(10),
@@ -3800,7 +3800,7 @@ mod tests {
                 .begin_public_push_unregistration(
                     &source.account,
                     &source.founding_device_id,
-                    Some(request_a.registration_id().as_str()),
+                    Some(request_a.push_registration_handle().as_str()),
                     None,
                     started_at + jiff::SignedDuration::from_secs(11),
                 )
@@ -3815,7 +3815,7 @@ mod tests {
         {
             let mut conn = pool.get().await.unwrap();
             sql_query("UPDATE push_devices SET device_authorization=$2 WHERE id=$1")
-                .bind::<Text, _>(request_b.registration_id().as_str())
+                .bind::<Text, _>(request_b.push_registration_handle().as_str())
                 .bind::<Jsonb, _>(serde_json::to_value(&wrong_generation).unwrap())
                 .execute(&mut *conn)
                 .await
@@ -3826,7 +3826,7 @@ mod tests {
                 .begin_public_push_unregistration(
                     &source.account,
                     &source.founding_device_id,
-                    Some(request_b.registration_id().as_str()),
+                    Some(request_b.push_registration_handle().as_str()),
                     None,
                     started_at + jiff::SignedDuration::from_secs(12),
                 )
@@ -3836,7 +3836,7 @@ mod tests {
         assert!(stored_push_route(&pool, &route_b).await.is_some());
         assert_eq!(
             store
-                .get_intent(&station_id, request_b.registration_id())
+                .get_intent(&station_id, request_b.push_registration_handle())
                 .await
                 .unwrap()
                 .unwrap()
@@ -3916,7 +3916,7 @@ mod tests {
         let second = tasks.remove(0).await.unwrap().unwrap();
         assert_eq!(first.len(), 1);
         assert_eq!(second.len(), 1);
-        assert_eq!(first[0].registration_id, second[0].registration_id);
+        assert_eq!(first[0].push_registration_handle, second[0].push_registration_handle);
         assert_eq!(first[0].canonical_request, second[0].canonical_request);
         assert!(stored_push_route(&pool, &route).await.is_none());
         let due = store
@@ -3924,7 +3924,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(due.len(), 1);
-        assert_eq!(due[0].registration_id, *request.registration_id());
+        assert_eq!(due[0].push_registration_handle, *request.push_registration_handle());
         assert_eq!(
             due[0].request().unwrap().state(),
             PushRegistrationHandoffState::Revoked
@@ -4009,7 +4009,7 @@ mod tests {
         ));
 
         let existing_after = store
-            .get_intent(&station_id, existing.registration_id())
+            .get_intent(&station_id, existing.push_registration_handle())
             .await
             .unwrap()
             .unwrap();
@@ -4019,13 +4019,13 @@ mod tests {
             "an intent durable before the account/device lock is always terminated"
         );
         let raced_after = store
-            .get_intent(&station_id, raced.registration_id())
+            .get_intent(&station_id, raced.push_registration_handle())
             .await
             .unwrap()
             .unwrap();
         let raced_was_revoked = revoked
             .iter()
-            .any(|record| record.registration_id == *raced.registration_id());
+            .any(|record| record.push_registration_handle == *raced.push_registration_handle());
         assert_eq!(
             raced_after.desired_state == PushRegistrationHandoffState::Revoked,
             raced_was_revoked,
@@ -4097,7 +4097,7 @@ mod tests {
         let saved = {
             let mut conn = pool.get().await.unwrap();
             sql_query("DELETE FROM push_devices WHERE id=$1 RETURNING to_jsonb(push_devices) AS original_row")
-                .bind::<Text, _>(request.registration_id().as_str())
+                .bind::<Text, _>(request.push_registration_handle().as_str())
                 .get_result::<SavedRoute>(&mut *conn)
                 .await
                 .unwrap()
@@ -4107,7 +4107,7 @@ mod tests {
                 .commit_verified_active_receipt_and_push_route(
                     &station_id,
                     &route,
-                    request.registration_id(),
+                    request.push_registration_handle(),
                     &request.request_digest().unwrap(),
                     &receipt,
                     &authorization,
@@ -4135,7 +4135,7 @@ mod tests {
                 .commit_verified_active_receipt_and_push_route(
                     &station_id,
                     &route,
-                    request.registration_id(),
+                    request.push_registration_handle(),
                     &request.request_digest().unwrap(),
                     &receipt,
                     &authorization,
@@ -4148,16 +4148,16 @@ mod tests {
             PushRegistrationHandoffReceiptWrite::ExactReplay(_)
         ));
         let mut local_only = registration.clone();
-        local_only.registration_id =
+        local_only.push_registration_handle =
             arkret_wire::OpaqueLocalId::new("registration_6666666666666666").unwrap();
-        local_only.push_route_id = "local-only-route".to_owned();
+        local_only.push_route = "local-only-route".to_owned();
         local_only.push_key = arkret_push::PushKey::new("local-provider-token").unwrap();
         local_only.push_target_id = arkret_identifiers::PushTargetId::new(
             "ak:pseudonym:push:7EMHE3J_lA1FENBqXW-mmf4Ku3gfVeCu5N73ThBrOEg",
         )
         .unwrap();
         let mut local_only_locator = route.clone();
-        local_only_locator.push_route_id = local_only.push_route_id.clone();
+        local_only_locator.push_route = local_only.push_route.clone();
         PgPushDeviceStore { pool: pool.clone() }
             .register(&authorization, serde_json::to_value(&local_only).unwrap())
             .await
@@ -4178,7 +4178,7 @@ mod tests {
             "a local-only route is not public merely because its id has public-looking syntax"
         );
         let revoked = store
-            .get_intent(&station_id, request.registration_id())
+            .get_intent(&station_id, request.push_registration_handle())
             .await
             .unwrap()
             .unwrap();
@@ -4190,9 +4190,9 @@ mod tests {
         assert!(matches!(
             revoked.request().unwrap(),
             PushRegistrationHandoffRequestBody::Revoked {
-                registration_id,
+                push_registration_handle,
                 push_target_id,
-            } if registration_id == *request.registration_id()
+            } if push_registration_handle == *request.push_registration_handle()
                 && push_target_id == registration.push_target_id
 
         ));
@@ -4210,7 +4210,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .get_intent(&station_id, request.registration_id())
+                .get_intent(&station_id, request.push_registration_handle())
                 .await
                 .unwrap()
                 .unwrap()
@@ -4223,7 +4223,7 @@ mod tests {
                 .commit_verified_active_receipt_and_push_route(
                     &station_id,
                     &route,
-                    request.registration_id(),
+                    request.push_registration_handle(),
                     &request.request_digest().unwrap(),
                     &receipt,
                     &authorization,
@@ -4295,12 +4295,12 @@ mod tests {
             local_registration(&source.account, &source.founding_device_id, &request);
 
         let mut local_only = registration.clone();
-        local_only.registration_id =
+        local_only.push_registration_handle =
             arkret_wire::OpaqueLocalId::new("registration_8888888888888888").unwrap();
-        local_only.push_route_id = "local-expiring-route".to_owned();
+        local_only.push_route = "local-expiring-route".to_owned();
         local_only.push_key = arkret_push::PushKey::new("local-provider-token").unwrap();
         let mut local_only_locator = route.clone();
-        local_only_locator.push_route_id = local_only.push_route_id.clone();
+        local_only_locator.push_route = local_only.push_route.clone();
         PgPushDeviceStore { pool: pool.clone() }
             .register(&authorization, serde_json::to_value(&local_only).unwrap())
             .await
@@ -4344,7 +4344,7 @@ mod tests {
                 .commit_verified_active_receipt_and_push_route(
                     &station_id,
                     &route,
-                    request.registration_id(),
+                    request.push_registration_handle(),
                     &request.request_digest().unwrap(),
                     &receipt,
                     &authorization,
@@ -4407,7 +4407,7 @@ mod tests {
                 source.founding_device_id.clone(),
                 &destination,
             );
-            route.push_route_id = format!("expiry-route-{index:02}");
+            route.push_route = format!("expiry-route-{index:02}");
             store
                 .ensure_desired_intent(
                     &station_id,
@@ -4427,7 +4427,7 @@ mod tests {
         // expiry candidate fail closed without corrupting its durable intent.
         let mut collision =
             local_registration(&source.account, &source.founding_device_id, &requests[0].0);
-        collision.push_route_id = requests[0].1.push_route_id.clone();
+        collision.push_route = requests[0].1.push_route.clone();
         PgPushDeviceStore { pool: pool.clone() }
             .register(&authorization, serde_json::to_value(collision).unwrap())
             .await
@@ -4455,7 +4455,7 @@ mod tests {
             later + jiff::SignedDuration::from_secs(1),
         );
         let mut new_route = requests[0].1.clone();
-        new_route.push_route_id = "expiry-route-new".to_owned();
+        new_route.push_route = "expiry-route-new".to_owned();
         store
             .ensure_desired_intent(
                 &station_id,
@@ -4477,8 +4477,8 @@ mod tests {
         assert_eq!(second.failed, 0);
         assert_eq!(second.expired.len(), 1);
         assert_eq!(
-            second.expired[0].registration_id,
-            requests[64].0.registration_id().clone()
+            second.expired[0].push_registration_handle,
+            requests[64].0.push_registration_handle().clone()
         );
         assert!(second.next_cursor.is_none());
         let wrapped = store
@@ -4490,12 +4490,12 @@ mod tests {
             (2, 1, 1)
         );
         assert_eq!(
-            &wrapped.expired[0].registration_id,
-            new_request.registration_id()
+            &wrapped.expired[0].push_registration_handle,
+            new_request.push_registration_handle()
         );
         assert_eq!(
             store
-                .get_intent(&station_id, requests[0].0.registration_id())
+                .get_intent(&station_id, requests[0].0.push_registration_handle())
                 .await
                 .unwrap()
                 .unwrap()
@@ -4555,10 +4555,10 @@ mod tests {
             let mut conn = pool.get().await.unwrap();
             sql_query(
                 "DELETE FROM push_registration_handoff_intents \
-                 WHERE source_station_id=$1 AND registration_id=$2",
+                 WHERE source_station_id=$1 AND push_registration_handle=$2",
             )
             .bind::<Text, _>(&station_id)
-            .bind::<Text, _>(request.registration_id().as_str())
+            .bind::<Text, _>(request.push_registration_handle().as_str())
             .execute(&mut *conn)
             .await
             .unwrap();

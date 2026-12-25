@@ -909,7 +909,7 @@ async fn dismiss_in_connection(
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let record = coland_storage::IdempotencyRecord {
         authenticated_actor: actor.clone(),
-        operation_id: arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_ENTRY_COMMAND_DISMISS_V1
+        operation: arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_ENTRY_COMMAND_DISMISS_V1
             .into(),
         idempotency_key: key.to_owned(),
         request_hash: arkret_canonical::canonical_sha256(body)

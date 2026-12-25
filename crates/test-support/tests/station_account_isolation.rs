@@ -123,7 +123,7 @@ async fn seed(
             handle: cursor.clone(),
             binding_subject: Some(account.principal_id.to_string()),
             device_id: Some(DEVICE.into()),
-            session_id: None,
+            session_chain_handle: None,
             service_id: account.station_id.clone(),
             filter_digest: Some("filter".into()),
             purpose: "stream".into(),
@@ -172,7 +172,7 @@ async fn seed(
         .register(
             &device_authorization,
             json!({
-                "registration_id": "same-registration",
+                "push_registration_handle": "same-registration",
                 "account_id": account.clone(),
                 "device_id": DEVICE,
                 "push_gateway": "https://push.example",
@@ -180,7 +180,7 @@ async fn seed(
                 "platform": null,
                 "app_id": "inkson",
                 "visible_notification_opt_in": false,
-                "push_route_id": "inkson",
+                "push_route": "inkson",
                 "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
                 "salt_epoch_id": "station-isolation",
                 "expires_at": null,

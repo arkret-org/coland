@@ -469,7 +469,7 @@ pub(crate) fn apply_conformance_evidence(
     // even with the env var pointed at a real file, `development_mode=true`
     // forces `[]` per service-surface.md §3.0.
     //
-    // Cross-check: every loaded entry's `profile_id` MUST also appear in
+    // Cross-check: every loaded entry's `profile` MUST also appear in
     // the `supported_profiles[]` advertised above. Entries that fail the
     // cross-check are dropped with a warn — we never advertise a verified
     // profile we don't also self-claim.
@@ -488,25 +488,24 @@ pub(crate) fn apply_conformance_evidence(
             loaded_verified
             .iter()
             .filter_map(|entry| {
-                if !supported_id_set.contains(&entry.profile_id) {
+                if !supported_id_set.contains(&entry.profile) {
                     tracing::warn!(
                         target: "verified_profiles",
-                        profile_id = %entry.profile_id,
-                        "dropping verified-profile entry: profile_id absent from supported_profiles"
+                        profile = %entry.profile,
+                        "dropping verified-profile entry: profile absent from supported_profiles"
                     );
                     return None;
                 }
                 Some(arkret_models_discovery::service_description::VerifiedProfileEntry {
-                    profile_id: entry.profile_id.clone(),
+                    profile: entry.profile.clone(),
                     claim_kind: arkret_models_discovery::service_description::ConformanceVerifiedKind::ConformanceVerified,
-                    verification_run_id: entry.verification_run_id.clone(),
+                    verification_run_handle: entry.verification_run_handle.clone(),
                     artifact_digest: entry.artifact_digest.clone(),
                     artifact_ref: entry.artifact_ref.clone(),
                     verifier_id: entry.verifier_id.clone(),
                     signature: entry.signature.clone(),
                     verified_at: entry.verified_at,
                     expires_at: entry.expires_at,
-                    extra: Default::default(),
                 })
             })
             .collect()
@@ -563,7 +562,7 @@ pub(in crate::routing) async fn auth_bridge_describe() -> JsonResult<AuthBridgeD
             unregister_device_request: json!({
                 "principal_id": "ak:did_core:web:alice.example",
                 "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
-                "registration_id": "push:01904100-0000-7000-8000-000000000001.webpush"
+                "push_registration_handle": "push:01904100-0000-7000-8000-000000000001.webpush"
             }),
         },
         todos: Vec::new(),

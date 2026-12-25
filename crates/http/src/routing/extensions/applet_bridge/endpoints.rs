@@ -591,7 +591,7 @@ async fn revoke_install_inner(
         budgets: Vec::new(),
         idempotency: coland_storage::IdempotencyRecord {
             authenticated_actor: admin_actor.clone(),
-            operation_id: operation.to_owned(),
+            operation: operation.to_owned(),
             idempotency_key: key.clone(),
             request_hash: request_digest.clone(),
             response_status: 200,
@@ -1266,7 +1266,10 @@ mod revoke_atomic_tests {
             "capability_revocations": [],
             "membership_removals": [{"event_kind": "ak.member.state", "member_actor_id": member, "membership": "leave", "reason_code": "requested_by_admin"}],
             "registration_event_id": "ak:event:AcQajqaKFvyDoMpqpSlBvMh0d4gheZsVPhbHaTlqXtkV",
-            "planned_fence_refs": ["ak:applet_fence:ak:event:AcQajqaKFvyDoMpqpSlBvMh0d4gheZsVPhbHaTlqXtkV:runtime"],
+            "planned_fence_refs": [{
+                "registration_event_id": "ak:event:AcQajqaKFvyDoMpqpSlBvMh0d4gheZsVPhbHaTlqXtkV",
+                "fence_scope": "runtime"
+            }],
             "widget_token_refs": []
         })).unwrap();
         let mut request = AppletRevokeRequestBody {
@@ -1342,7 +1345,10 @@ mod revoke_atomic_tests {
             }],
             "membership_removals": [],
             "registration_event_id": "ak:event:AcQajqaKFvyDoMpqpSlBvMh0d4gheZsVPhbHaTlqXtkV",
-            "planned_fence_refs": ["ak:applet_fence:ak:event:AcQajqaKFvyDoMpqpSlBvMh0d4gheZsVPhbHaTlqXtkV:runtime"],
+            "planned_fence_refs": [{
+                "registration_event_id": "ak:event:AcQajqaKFvyDoMpqpSlBvMh0d4gheZsVPhbHaTlqXtkV",
+                "fence_scope": "runtime"
+            }],
             "widget_token_refs": []
         }))
         .unwrap();
@@ -1415,7 +1421,7 @@ mod revoke_atomic_tests {
 
     #[test]
     fn exact_ghost_query_preserves_tuple_and_rejects_ambiguous_keys() {
-        let raw = "applet_id=ak%3Aapplet%3A01904100-0000-7000-8000-000000000001&realm_id=ak%3Arealm%3AAcDBmaLJmexYp8de9kbZez_sjHqo3WTTKGdS8F_Tamb6&protocol=slack&instance_id=T123&external_id=U%2B123";
+        let raw = "applet_id=ak%3Aapplet%3A01904100-0000-7000-8000-000000000001&realm_id=ak%3Arealm%3AAcDBmaLJmexYp8de9kbZez_sjHqo3WTTKGdS8F_Tamb6&protocol=slack&external_instance_id=T123&external_id=U%2B123";
         assert_eq!(ghost_query(raw).unwrap().external_id, "U+123");
         for suffix in ["&external%5Fid=another", "&limit=10", "%FF", "%", "%zz"] {
             assert!(ghost_query(&format!("{raw}{suffix}")).is_err());

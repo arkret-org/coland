@@ -282,7 +282,13 @@ async fn canonical_upload_reads_every_member_from_form_parts_body() {
     )
     .await;
     assert_eq!(status, 200, "{outcome}");
-    assert_eq!(outcome["blob_ref"], format!("ak:blob:{digest}"));
+    let expected_blob_ref = {
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&Sha256::digest(bytes));
+        arkret_identifiers::encode_digest_token("ak:blob:", token)
+    };
+    assert_eq!(outcome["blob_ref"], expected_blob_ref);
     assert_eq!(outcome["size_bytes"], bytes.len());
     assert_eq!(outcome["media_type"], "text/markdown");
     let stored = state
@@ -473,10 +479,13 @@ async fn canonical_upload_checks_declared_size_digest_and_realm_body() {
     )
     .await;
     assert_eq!(status, 200, "{outcome}");
-    assert_eq!(
-        outcome["blob_ref"],
-        format!("ak:blob:sha256:{}", hex::encode(Sha256::digest(bytes)))
-    );
+    let expected_blob_ref = {
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&Sha256::digest(bytes));
+        arkret_identifiers::encode_digest_token("ak:blob:", token)
+    };
+    assert_eq!(outcome["blob_ref"], expected_blob_ref);
 
     let wrong = format!("sha256:{}", hex::encode(Sha256::digest(b"other bytes")));
     let (status, body) = upload(
@@ -536,7 +545,12 @@ fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contracts()
 async fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contracts_body() {
     let payload = b"0123456789abcdef";
     let digest = hex::encode(Sha256::digest(payload));
-    let blob_ref = format!("ak:blob:sha256:{digest}");
+    let blob_ref = {
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&Sha256::digest(payload));
+        arkret_identifiers::encode_digest_token("ak:blob:", token)
+    };
 
     let mut config = test_config();
     config

@@ -292,8 +292,11 @@ fn realm_create_writes_both_structured_cache_and_ordered_log_facet() {
             arkret_wire::EventKind::RealmProfile,
             realm_id,
             serde_json::json!({
-                "schema": "ak.schema.realm_profile.v1",
-                "title": "Test Realm"
+                "expected_commit_id": null,
+                "profile": {
+                    "schema": "ak.schema.realm_profile.v1",
+                    "title": "Test Realm"
+                }
             }),
         ),
         &hlc,
@@ -368,8 +371,11 @@ fn audit_regression_realm_non_create_ignores_closed_create_identity_fields() {
             arkret_wire::EventKind::RealmProfile,
             realm_id,
             serde_json::json!({
-                "schema": "ak.schema.realm_profile.v1",
-                "title": "Renamed Realm",
+                "expected_commit_id": null,
+                "profile": {
+                    "schema": "ak.schema.realm_profile.v1",
+                    "title": "Renamed Realm"
+                },
                 "trust_domain": "ak:trust_domain:other.example",
                 "digest_algorithm": "not-a-digest-suite"
             }),
@@ -432,8 +438,11 @@ fn realm_profile_writes_the_profile_facet_and_nothing_else() {
             arkret_wire::EventKind::RealmProfile,
             "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
             serde_json::json!({
-                "schema": "ak.schema.realm_profile.v1",
-                "title": "Renamed Realm",
+                "expected_commit_id": null,
+                "profile": {
+                    "schema": "ak.schema.realm_profile.v1",
+                    "title": "Renamed Realm",
+                }
             }),
         ),
         &hlc,
@@ -442,6 +451,7 @@ fn realm_profile_writes_the_profile_facet_and_nothing_else() {
     let value = state
         .realm_profile_value("ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb")
         .expect("profile facet should hold a value");
+    assert!(value.get("expected_commit_id").is_none());
     // Profile writes must not touch the organization relationship facet.
     assert!(
         state
@@ -480,6 +490,7 @@ fn realm_tombstone_writes_the_tombstone_facet_and_successor() {
             arkret_wire::EventKind::RealmTombstone,
             realm_id,
             serde_json::json!({
+                "expected_lifecycle_commit_id": null,
                 "reason": "migrated",
                 "successor_realm_id": successor
             }),
@@ -789,7 +800,7 @@ fn invite_entry_evaluates_principal_admission_hard_gate() {
             "join_policy": {
                 "combinator": "all",
                 "gates": [{
-                    "gate_id": "principal",
+                    "gate_key": "principal",
                     "kind": "principal_admission",
                     "auto_resolve": true,
                     "denied_principal_ids": [invitee_id]
@@ -842,13 +853,13 @@ fn public_entry_skips_c_axis_but_still_enforces_cooldown() {
                 "combinator": "all",
                 "gates": [
                     {
-                        "gate_id": "cooldown",
+                        "gate_key": "cooldown",
                         "kind": "cooldown",
                         "auto_resolve": true,
                         "min_interval_since_leave_ms": 3_600_000
                     },
                     {
-                        "gate_id": "parent",
+                        "gate_key": "parent",
                         "kind": "parent_membership",
                         "auto_resolve": true,
                         "membership_source_realm_ids": [
@@ -897,7 +908,7 @@ fn parent_membership_is_deferred_to_the_durable_admission_cut() {
             "join_policy": {
                 "combinator": "all",
                 "gates": [{
-                    "gate_id": "parent",
+                    "gate_key": "parent",
                     "kind": "parent_membership",
                     "auto_resolve": true,
                     "membership_source_realm_ids": [
@@ -1580,7 +1591,7 @@ fn the_bundle_projects_every_registered_component() {
         "federation_policy": "restricted",
         "media_service_decryption_allowed": true,
         "join_policy": {"combinator": "all", "gates": [{
-            "gate_id": "open",
+            "gate_key": "open",
             "kind": "principal_admission",
             "allowed_did_methods": ["did:web"]
         }]},

@@ -472,10 +472,12 @@ fn member_state_join_schema_allows_contextual_invite_ref() {
 fn event_payload_validator_enforces_strand_update_patch_schema() {
     let state = make_state(true);
     let strand_id = "ak:strand:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC";
+    let expected_commit_id = arkret_wire::StreamCommitId::from_digest([1; 32]);
     let valid = typed_event_envelope(
         "ak.strand.update",
         json!({
             "strand_id": strand_id,
+            "expected_commit_id": expected_commit_id,
             "patch": {
                 "fields.document": {
                     "$op": "set",
@@ -497,6 +499,7 @@ fn event_payload_validator_enforces_strand_update_patch_schema() {
         "ak.strand.update",
         json!({
             "strand_id": strand_id,
+            "expected_commit_id": expected_commit_id,
             "patch": {
                 "fields.document": {
                     "$op": "replace",
@@ -553,26 +556,18 @@ fn event_payload_validator_enforces_patch_family_schema() {
         "missing patch payload validators: {missing:?}"
     );
 
+    let expected_commit_id = arkret_wire::StreamCommitId::from_digest([1; 32]);
     let payloads = [
         (
             "ak.strand.update",
             json!({
                 "strand_id": "ak:strand:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
+                "expected_commit_id": expected_commit_id,
                 "patch": { "metadata.title": { "$op": "set", "value": "Roadmap" } }
             }),
             json!({
                 "strand_id": "ak:strand:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
-                "patch": { "metadata.title": { "$op": "replace", "value": "Roadmap" } }
-            }),
-        ),
-        (
-            "ak.strand.update",
-            json!({
-                "strand_id": "ak:strand:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
-                "patch": { "metadata.title": { "$op": "set", "value": "Roadmap" } }
-            }),
-            json!({
-                "strand_id": "ak:strand:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
+                "expected_commit_id": expected_commit_id,
                 "patch": { "metadata.title": { "$op": "replace", "value": "Roadmap" } }
             }),
         ),
@@ -580,10 +575,12 @@ fn event_payload_validator_enforces_patch_family_schema() {
             "ak.space.update",
             json!({
                 "space_id": "ak:space:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
+                "expected_commit_id": expected_commit_id,
                 "patch": { "title": { "$op": "set", "value": "Roadmap" } }
             }),
             json!({
                 "space_id": "ak:space:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
+                "expected_commit_id": expected_commit_id,
                 "patch": { "title": { "$op": "replace", "value": "Roadmap" } }
             }),
         ),
@@ -591,10 +588,12 @@ fn event_payload_validator_enforces_patch_family_schema() {
             "ak.actor_profile.update",
             json!({
                 "actor_profile_id": "ak:actor_profile:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
+                "expected_commit_id": expected_commit_id,
                 "patch": { "title": { "$op": "set", "value": "Roadmap" } }
             }),
             json!({
                 "actor_profile_id": "ak:actor_profile:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
+                "expected_commit_id": expected_commit_id,
                 "patch": { "title": { "$op": "replace", "value": "Roadmap" } }
             }),
         ),
@@ -635,6 +634,7 @@ fn event_payload_validator_enforces_patch_family_schema() {
             "ak.strand.tracks.update",
             &json!({
                 "strand_id": "ak:strand:AR3ud0srmtpodQ47XfsVC4uD75mQDAGaKLEww6VGMZZC",
+                "expected_commit_id": expected_commit_id,
                 "patch": {
                     "tracks.discussion.enabled": {"$op": "set", "value": true},
                     "tracks.discussion.primary": {"$op": "set", "value": true}

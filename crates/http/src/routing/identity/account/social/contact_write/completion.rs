@@ -132,7 +132,7 @@ async fn materialize_one(
         } => {
             Box::pin(super::local_requester_current_proof(
                 state,
-                &normal_response_acceptance_receipt.contact_round_id,
+                &normal_response_acceptance_receipt.contact_round_digest,
                 &normal_response_acceptance_receipt.request_receipt,
             ))
             .await?
@@ -191,7 +191,7 @@ async fn sign_outcome(
         .accepted_at()
         .map_err(|error| AppError::internal(error.to_string()))?;
     let event = &intent.plan.event;
-    let operation_id = intent.plan.operation_id.clone();
+    let operation = intent.plan.operation.clone();
     let producer = intent.producer_signer.clone();
     let issuer = state.service_core_id();
     // Receipt signatures refer to the actual durable slot-acceptance instant.
@@ -229,7 +229,7 @@ async fn sign_outcome(
     };
     Ok(match &intent.plan.action {
         ContactCompletionAction::Request { .. } => ContactCompletionEvidence::Request {
-            operation_id,
+            operation,
             request_acceptance_receipt: RequestAcceptanceReceipt::sign_with(
                 intent
                     .request_receipt_core()
@@ -246,10 +246,10 @@ async fn sign_outcome(
             .map_err(|error| AppError::internal(error.to_string()))?;
             let receipt = NormalResponseAcceptanceReceipt::sign_with(
                 payload.trust_domain_id.clone(),
-                payload.initial_contact_round_id.clone(),
+                payload.initial_contact_round_digest.clone(),
                 payload.revision,
                 payload.predecessor_event_ref.clone(),
-                payload.contact_round_id.clone(),
+                payload.contact_round_digest.clone(),
                 request_receipt.as_ref().clone(),
                 event.event_id.clone(),
                 producer.clone(),
@@ -260,8 +260,8 @@ async fn sign_outcome(
             .map_err(error)?;
             let lineage = ContactLineage::sign_with(
                 payload.trust_domain_id.clone(),
-                payload.initial_contact_round_id.clone(),
-                Some(payload.contact_round_id.clone()),
+                payload.initial_contact_round_digest.clone(),
+                Some(payload.contact_round_digest.clone()),
                 intent.plan.holder.clone(),
                 payload.peer.clone(),
                 payload.revision,
@@ -276,20 +276,20 @@ async fn sign_outcome(
             let current_proof = Box::pin(latest_direction_proof(
                 state,
                 intent,
-                &payload.contact_round_id,
+                &payload.contact_round_digest,
                 &payload.peer,
                 None,
             ))
             .await?;
             ContactCompletionEvidence::Response {
-                operation_id,
+                operation,
                 normal_response_acceptance_receipt: receipt,
                 lineage,
                 current_proof,
             }
         }
         ContactCompletionAction::Reject { request_receipt } => ContactCompletionEvidence::Reject {
-            operation_id,
+            operation,
             reject_acceptance_receipt: RejectAcceptanceReceipt::sign_with(
                 state.config().trust_domain.clone(),
                 serde_json::from_value::<ContactRejectedPayload>(
@@ -297,7 +297,7 @@ async fn sign_outcome(
                         .map_err(|e| AppError::internal(e.to_string()))?,
                 )
                 .map_err(|e| AppError::internal(e.to_string()))?
-                .initial_contact_round_id,
+                .initial_contact_round_digest,
                 event
                     .payload
                     .get("revision")
@@ -327,8 +327,8 @@ async fn sign_outcome(
             .map_err(|error| AppError::internal(error.to_string()))?;
             let lineage = ContactLineage::sign_with(
                 payload.trust_domain_id.clone(),
-                Some(payload.initial_contact_round_id.clone()),
-                Some(payload.contact_round_id.clone()),
+                Some(payload.initial_contact_round_digest.clone()),
+                Some(payload.contact_round_digest.clone()),
                 intent.plan.holder.clone(),
                 payload.peer.clone(),
                 payload.revision,
@@ -343,13 +343,13 @@ async fn sign_outcome(
             let current_proof = Box::pin(latest_direction_proof(
                 state,
                 intent,
-                &payload.contact_round_id,
+                &payload.contact_round_digest,
                 &payload.peer,
                 None,
             ))
             .await?;
             ContactCompletionEvidence::ScopeUpdate {
-                operation_id,
+                operation,
                 lineage,
                 current_proof,
             }
@@ -362,8 +362,8 @@ async fn sign_outcome(
             .map_err(|error| AppError::internal(error.to_string()))?;
             let lineage = ContactLineage::sign_with(
                 payload.trust_domain_id.clone(),
-                Some(payload.initial_contact_round_id.clone()),
-                Some(payload.contact_round_id.clone()),
+                Some(payload.initial_contact_round_digest.clone()),
+                Some(payload.contact_round_digest.clone()),
                 intent.plan.holder.clone(),
                 payload.peer.clone(),
                 payload.revision,
@@ -378,10 +378,10 @@ async fn sign_outcome(
             let current_proof = Box::pin(latest_direction_proof(
                 state,
                 intent,
-                &payload.contact_round_id,
+                &payload.contact_round_digest,
                 &payload.peer,
                 Some(ContactRoundClosure {
-                    contact_round_id: payload.contact_round_id.clone(),
+                    contact_round_digest: payload.contact_round_digest.clone(),
                     operation: ContactTombstoneEvidence {
                         kind: ContactTombstoneEvidenceKind::Tombstone,
                         signed_event: event.clone(),
@@ -391,7 +391,7 @@ async fn sign_outcome(
             ))
             .await?;
             ContactCompletionEvidence::Tombstone {
-                operation_id,
+                operation,
                 lineage,
                 current_proof,
             }
@@ -427,7 +427,7 @@ async fn latest_direction_proof(
                 )
             })?
     };
-    if record.contact_round_id.as_ref() != Some(round_id) {
+    if record.contact_round_digest.as_ref() != Some(round_id) {
         return Err(crate::app_error!(
             TemporarilyUnavailable,
             "Contact current round is unavailable"

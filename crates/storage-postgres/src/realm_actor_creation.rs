@@ -271,9 +271,9 @@ pub(crate) async fn revoke_inventory(
     }
     let sources = sql_query("SELECT s.grant_id,g.current_commit_id,g.status FROM applet_grant_registration_sources s
         JOIN capability_grant_current_states g USING (realm_id,grant_id)
-        WHERE s.realm_id=$1 AND s.applet_id=$2 AND s.service_id=$3 AND s.install_id=$4 ORDER BY s.grant_id COLLATE \"C\"")
+        WHERE s.realm_id=$1 AND s.applet_id=$2 AND s.service_id=$3 AND s.install_handle=$4 ORDER BY s.grant_id COLLATE \"C\"")
         .bind::<Text,_>(realm.as_str()).bind::<Text,_>(applet.as_str()).bind::<Text,_>(service.as_str())
-        .bind::<Text,_>(record["install_id"].as_str().ok_or_else(||invalid("missing installation ID"))?)
+        .bind::<Text,_>(record["install_handle"].as_str().ok_or_else(||invalid("missing installation ID"))?)
         .load::<Source>(&mut *conn).await?;
     let grants = crate::managed_message_actor::load_current_grants(conn, realm, true).await?;
     let mut parents = std::collections::BTreeSet::new();

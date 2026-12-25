@@ -716,11 +716,7 @@ pub(crate) async fn materialize_profile_at_with_source(
             update
                 .validate_paths()
                 .map_err(|error| rejected(ConflictCode::SchemaViolation, &error.to_string()))?;
-            if update
-                .expected_commit_id
-                .as_ref()
-                .is_some_and(|expected| expected.as_ref() != Some(&revision))
-            {
+            if update.expected_commit_id != revision {
                 return Err(rejected(
                     ConflictCode::CasConflict,
                     "profile revision changed",

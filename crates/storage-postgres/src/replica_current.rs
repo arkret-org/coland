@@ -142,7 +142,7 @@ async fn guard_schema_definitions(
     let mut incoming = Vec::new();
     for entry in entries {
         let arkret_wire::CurrentState::Value {
-            selector: arkret_wire::CurrentSelector::SchemaDefinition { schema_id },
+            selector: arkret_wire::CurrentSelector::SchemaDefinition { schema },
             value,
             ..
         } = entry
@@ -151,7 +151,7 @@ async fn guard_schema_definitions(
         };
         let payload = serde_json::json!({"value":value});
         arkret_schema::validate_schema_definition_payload(&payload).map_err(malformed)?;
-        if value.get("$id").and_then(Value::as_str) != Some(schema_id.as_str()) {
+        if value.get("$id").and_then(Value::as_str) != Some(schema.as_str()) {
             return Err(malformed("schema definition subject differs from its $id"));
         }
         incoming.push(entry);
@@ -170,7 +170,7 @@ async fn guard_schema_definitions(
                 AND d.current_stream_position::text = i->'revision'->>'stream_position') AS unchanged
          FROM jsonb_array_elements($2) i
          JOIN schema_definition_current_states d
-           ON d.realm_id=$1 AND d.schema_id=i->'selector'->>'schema_id'
+           ON d.realm_id=$1 AND d.schema=i->'selector'->>'schema'
          FOR UPDATE OF d",
     )
     .bind::<Text, _>(realm_id.as_str())
@@ -1222,9 +1222,9 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                     .execute(&mut *conn).await.map_err(PersistenceError::database)?;
                 require_one_current_write(changed)?;
             }
-            S::SchemaDefinition { schema_id } => {
-                let changed = diesel::sql_query("INSERT INTO schema_definition_current_states (realm_id,schema_id,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(realm_id,schema_id) DO UPDATE SET updated_at=schema_definition_current_states.updated_at WHERE schema_definition_current_states.value=EXCLUDED.value AND schema_definition_current_states.current_commit_id=EXCLUDED.current_commit_id AND schema_definition_current_states.current_stream_position=EXCLUDED.current_stream_position")
-                    .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(schema_id)
+            S::SchemaDefinition { schema } => {
+                let changed = diesel::sql_query("INSERT INTO schema_definition_current_states (realm_id,schema,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(realm_id,schema) DO UPDATE SET updated_at=schema_definition_current_states.updated_at WHERE schema_definition_current_states.value=EXCLUDED.value AND schema_definition_current_states.current_commit_id=EXCLUDED.current_commit_id AND schema_definition_current_states.current_stream_position=EXCLUDED.current_stream_position")
+                    .bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(schema)
                     .bind::<Text,_>(row.commit_id).bind::<BigInt,_>(row.stream_position)
                     .bind::<Jsonb,_>(value).bind::<Timestamptz,_>(installed_at)
                     .execute(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -1801,10 +1801,14 @@ pub(crate) async fn advance_scanned_in_connection(
             };
             let body: PolicyActionStatePayload =
                 serde_json::from_value(payload()?).map_err(malformed)?;
-            if let PolicyActionSubject::Action(action_id) = body.subject().map_err(malformed)? {
+            if let PolicyActionSubject::Action(policy_action_name) =
+                body.subject().map_err(malformed)?
+            {
                 let entry = arkret_wire::CurrentState::Value {
                     selector: arkret_wire::CurrentSelector::PolicyAction {
-                        subject: arkret_wire::PolicyActionSelector::RealmAction { action_id },
+                        subject: arkret_wire::PolicyActionSelector::RealmAction {
+                            policy_action_name,
+                        },
                     },
                     revision: arkret_wire::CurrentRevision {
                         commit_id: commit.commit_id.clone(),
@@ -2474,10 +2478,10 @@ mod tests {
             arkret_wire::DidCoreId::new("ak:did_core:web:policy-station.example").unwrap(),
         ));
         let rules = if kind == "agent" {
-            json!([{"rule_id":"ban","kind":"agent","effect":"deny",
+            json!([{"rule_key":"ban","kind":"agent","effect":"deny",
                 "agent_target":{"kind":"all"},"agent_operations":["execute"]}])
         } else {
-            json!([{"rule_id":"ban","kind":"action","effect":"deny",
+            json!([{"rule_key":"ban","kind":"action","effect":"deny",
                 "actions":["ak.typing.broadcast"]}])
         };
         let value = json!({"schema":"ak.schema.policy.v1","id":id,"realm_id":realm,
@@ -2651,7 +2655,8 @@ mod tests {
         // The historical reducer never re-applies the producer's old CAS.
         let mut rebound = next_value;
         rebound["policy_kind"] = json!("access");
-        rebound["rules"] = json!([{"rule_id":"allow","kind":"action","effect":"allow","actions":["ak.message.create"]}]);
+        rebound["rules"] =
+            json!([{"rule_key":"allow","kind":"action","effect":"allow","actions":["ak.message.create"]}]);
         let event = arkret_wire::test_support::raw_event_for_actor_at(
             "ak.policy.set",
             arkret_wire::ScopeRef::Realm {
@@ -3481,7 +3486,7 @@ mod tests {
                     realm_id: realm_id.clone(),
                 },
                 actor.clone(),
-                json!({"strand_id": strand_id, "patch": patch}),
+                json!({"strand_id": strand_id, "expected_commit_id": head.commit_id, "patch": patch}),
                 at,
             )
             .unwrap();
@@ -3641,14 +3646,14 @@ mod tests {
             (
                 9,
                 arkret_wire::EventKind::StrandArchive,
-                json!({"target_ref":strand_id}),
+                json!({"strand_id":strand_id,"expected_commit_id":arkret_wire::StreamCommitId::from_digest([8;32])}),
                 "archived",
                 "planned",
             ),
             (
                 10,
                 arkret_wire::EventKind::StrandRestore,
-                json!({"target_ref":strand_id}),
+                json!({"strand_id":strand_id,"expected_commit_id":arkret_wire::StreamCommitId::from_digest([9;32])}),
                 "active",
                 "planned",
             ),

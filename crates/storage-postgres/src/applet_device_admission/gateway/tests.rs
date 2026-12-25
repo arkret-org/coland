@@ -34,8 +34,8 @@ fn disjoint_channels_do_not_partition_the_gateway_set() {
     let epoch: arkret_wire::Hash = format!("sha256:{}", "1".repeat(64)).parse().unwrap();
     let channel = GhostChannelBinding {
         protocol: "chat".into(),
-        instance_id: "west".into(),
-        location_id: "ops".into(),
+        external_instance_id: "west".into(),
+        external_location_id: "ops".into(),
         strand_id: "ak:strand:AZ6GqZWWvnQ2KFwbBD-MenomzWNz-31MUAuKzBXIP0zv"
             .parse()
             .unwrap(),
@@ -86,7 +86,8 @@ fn disjoint_channels_do_not_partition_the_gateway_set() {
     let child = |seed, actor: &ActorId, location: &str| {
         let mut binding = rule.clone();
         binding.executed_by = Some(actor.clone());
-        binding.allowed_channel_bindings.as_mut().unwrap()[0].location_id = location.to_owned();
+        binding.allowed_channel_bindings.as_mut().unwrap()[0].external_location_id =
+            location.to_owned();
         CapabilityGrant {
             id: GrantId::from_event_id(&event_id(seed)),
             subject: CapabilitySubject::Actor(actor.clone()),
@@ -142,11 +143,11 @@ fn disjoint_channels_do_not_partition_the_gateway_set() {
             ..channel.clone()
         },
         GhostChannelBinding {
-            instance_id: "east".into(),
+            external_instance_id: "east".into(),
             ..channel.clone()
         },
         GhostChannelBinding {
-            location_id: "eng".into(),
+            external_location_id: "eng".into(),
             ..channel.clone()
         },
         GhostChannelBinding {
@@ -177,7 +178,7 @@ fn current_leaf_must_be_unique_and_match_the_authorized_key() {
         signature_key_base64url: key.clone(),
     };
     let leaf = |index, actor, key| arkret_mls::MlsPublicEndpointLeaf {
-        endpoint_bundle_id: None,
+        endpoint_bundle_ref: None,
         leaf_index: index,
         actor_id: actor,
         signature_key: arkret_wire::Base64UrlString::new(key).unwrap(),

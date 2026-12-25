@@ -120,11 +120,11 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                         assert!(persistence.authority_commits().pcr_genesis_replay(&substituted, &body).await.unwrap().is_none());
                     }
 
-                    for field in ["account_subject", "identity_creation_lease_id", "lease_fence", "initial_session", "audience_id", "branch"] {
+                    for field in ["account_subject", "identity_creation_lease_handle", "lease_fence", "initial_session", "audience_id", "branch"] {
                         let mut altered = serde_json::to_value(request).unwrap();
                         match field {
                             "account_subject" => altered[field] = serde_json::json!(request.control_key_digest),
-                            "identity_creation_lease_id" => altered[field] = serde_json::json!("wrong-lease"),
+                            "identity_creation_lease_handle" => altered[field] = serde_json::json!("wrong-lease"),
                             "lease_fence" => altered[field] = serde_json::json!(2),
                             "initial_session" => altered[field]["audience_id"] = serde_json::json!("ak:did_core:web:other.example"),
                             "audience_id" => altered["identity_creation_control_proof"][field] = serde_json::json!("ak:did_core:web:other.example"),

@@ -478,18 +478,18 @@ pub(crate) async fn commit_confirmation(
         .ok_or_else(|| invalid("missing controller"))?;
     let controller_actor_key = event.actor_id.to_string();
 
-    // Check approval_id and global controller approval_nonce reuse first so a
+    // Check approval_handle and global controller approval_nonce reuse first so a
     // reused nonce reports `approval_nonce_reused` consistently across direct and
     // request-bound confirmations.
     let nonce_or_id_taken = sql_query(
         "SELECT EXISTS(\
             SELECT 1 FROM agent_action_approval_current_states \
-            WHERE (realm_id = $1 AND approval_id = $2) \
+            WHERE (realm_id = $1 AND approval_handle = $2) \
                OR (controller_actor_key = $3 AND approval_nonce = $4)\
          ) AS present",
     )
     .bind::<Text, _>(event_realm_id.as_str())
-    .bind::<Text, _>(&payload.approval_id)
+    .bind::<Text, _>(&payload.approval_handle)
     .bind::<Text, _>(&controller_actor_key)
     .bind::<Text, _>(&payload.approval_nonce)
     .get_result::<BoolRow>(&mut *conn)
@@ -553,13 +553,13 @@ pub(crate) async fn commit_confirmation(
 
     let inserted = sql_query(
         "INSERT INTO agent_action_approval_current_states(\
-            realm_id,approval_id,controller_actor_key,approval_nonce,approved_event_id,\
+            realm_id,approval_handle,controller_actor_key,approval_nonce,approved_event_id,\
             current_event_id,current_commit_id,current_stream_position,value,updated_at,request_event_id\
          ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) \
          ON CONFLICT DO NOTHING",
     )
     .bind::<Text, _>(event_realm_id.as_str())
-    .bind::<Text, _>(&payload.approval_id)
+    .bind::<Text, _>(&payload.approval_handle)
     .bind::<Text, _>(&controller_actor_key)
     .bind::<Text, _>(&payload.approval_nonce)
     .bind::<Text, _>(payload.approved_event_id.as_str())
@@ -1112,7 +1112,7 @@ fn confirmation_target_matches(payload: &AgentActionApprovePayload, event: &Even
         .realm_id
         .as_ref()
         .is_some_and(|realm| realm != &event_realm_id)
-        || target.operation_id.is_some()
+        || target.operation.is_some()
         || target.account_data_key.is_some()
     {
         return false;
@@ -1126,14 +1126,6 @@ fn confirmation_target_matches(payload: &AgentActionApprovePayload, event: &Even
                     .get("strand_id")
                     .and_then(serde_json::Value::as_str)
                     == Some(expected.as_str())
-                    || (matches!(
-                        event.kind,
-                        EventKind::StrandArchive | EventKind::StrandRestore
-                    ) && event
-                        .payload
-                        .get("target_ref")
-                        .and_then(serde_json::Value::as_str)
-                        == Some(expected.as_str()))
                     || (event.kind == EventKind::StrandCreate
                         && arkret_wire::StrandId::from_event_id(&event.event_id).as_str()
                             == expected.as_str()))

@@ -185,7 +185,7 @@ struct ContactRow {
     #[diesel(sql_type = Text)]
     target_id: String,
     #[diesel(sql_type = Nullable<Text>)]
-    contact_round_id: Option<Hash>,
+    contact_round_digest: Option<Hash>,
     #[diesel(sql_type = Array<Text>)]
     granted_to_target_scopes: Vec<String>,
     #[diesel(sql_type = Array<Text>)]
@@ -247,7 +247,7 @@ fn contact_record_from_row(row: ContactRow) -> PersistenceResult<ContactRecord> 
         target_id: serde_json::from_str(&row.target_id).map_err(|error| {
             PersistenceError::Internal(format!("invalid contacts.target_id ActorId: {error}"))
         })?,
-        contact_round_id: row.contact_round_id,
+        contact_round_digest: row.contact_round_digest,
         granted_to_target_scopes: row.granted_to_target_scopes,
         granted_to_requester_scopes: row.granted_to_requester_scopes,
         status: row.status,
@@ -296,7 +296,7 @@ async fn decode_contact_rows(rows: Vec<ContactRow>) -> PersistenceResult<Vec<Con
         .map_err(|error| PersistenceError::Internal(format!("Contact row decode task: {error}")))?
 }
 
-const CONTACT_COLUMNS: &str = "requester_id, target_id, contact_round_id, granted_to_target_scopes, granted_to_requester_scopes, status, pending_incoming_admitted, request_event_ref, request_slot_states, request_receipts, request_mirror_receipts, contact_round_evidence, current_state, response_event_ref, tombstone_event_ref, message, peer_id AS peer_host_id, peer_service_resolution, created_at, updated_at";
+const CONTACT_COLUMNS: &str = "requester_id, target_id, contact_round_digest, granted_to_target_scopes, granted_to_requester_scopes, status, pending_incoming_admitted, request_event_ref, request_slot_states, request_receipts, request_mirror_receipts, contact_round_evidence, current_state, response_event_ref, tombstone_event_ref, message, peer_id AS peer_host_id, peer_service_resolution, created_at, updated_at";
 /// Both directional Contact rows of an exact pair, share-locked so a
 /// concurrent Contact change cannot commit inside the reading transaction.
 pub(crate) async fn pair_contacts_in_connection(
@@ -382,7 +382,7 @@ pub(crate) async fn put_if_updated_at_in_connection(
 
     let affected = sql_query(
             "UPDATE contacts SET requester_id = $1, target_id = $2, \
-                contact_round_id = $3, granted_to_target_scopes = $4, \
+                contact_round_digest = $3, granted_to_target_scopes = $4, \
                 granted_to_requester_scopes = $5, status = $6, pending_incoming_admitted = $7, request_event_ref = $8, \
                 request_slot_states = $9, request_receipts = $10, request_mirror_receipts = $11, \
                 contact_round_evidence = $12, current_state = $13, \
@@ -393,7 +393,7 @@ pub(crate) async fn put_if_updated_at_in_connection(
         )
         .bind::<Text, _>(record.requester_id.to_string())
         .bind::<Text, _>(record.target_id.to_string())
-        .bind::<Nullable<Text>, _>(record.contact_round_id.as_ref())
+        .bind::<Nullable<Text>, _>(record.contact_round_digest.as_ref())
         .bind::<Array<Text>, _>(&record.granted_to_target_scopes)
         .bind::<Array<Text>, _>(&record.granted_to_requester_scopes)
         .bind::<Text, _>(&record.status)
@@ -453,7 +453,7 @@ impl ContactStore for PgContactStore {
         Option<arkret_models_collaboration::contact_operations::ContactRoundClosure>,
     > {
         let mut conn = pg_conn(&self.pool).await?;
-        sql_query("SELECT material FROM contact_round_closures WHERE trust_domain_id=$1 AND ((holder=$2 AND peer=$3) OR (holder=$3 AND peer=$2)) AND contact_round_id=$4 ORDER BY holder LIMIT 1")
+        sql_query("SELECT material FROM contact_round_closures WHERE trust_domain_id=$1 AND ((holder=$2 AND peer=$3) OR (holder=$3 AND peer=$2)) AND contact_round_digest=$4 ORDER BY holder LIMIT 1")
             .bind::<Text,_>(domain.as_str()).bind::<Jsonb,_>(serde_json::to_value(holder).map_err(|e|PersistenceError::SchemaViolation(e.to_string()))?).bind::<Jsonb,_>(serde_json::to_value(peer).map_err(|e|PersistenceError::SchemaViolation(e.to_string()))?).bind::<Text,_>(round.as_str()).get_result::<ContactIndexedMaterial>(&mut conn).await.optional().map_err(PersistenceError::database)?.map(|r|decode_contact_json(r.material,"round closure")).transpose()
     }
     async fn completion_for_request(
@@ -520,10 +520,10 @@ impl ContactStore for PgContactStore {
 
         sql_query(
             "INSERT INTO contacts \
-             (id, requester_id, target_id, contact_round_id, granted_to_target_scopes, granted_to_requester_scopes, status, pending_incoming_admitted, request_event_ref, request_slot_states, request_receipts, request_mirror_receipts, contact_round_evidence, current_state, response_event_ref, tombstone_event_ref, message, peer_id, peer_service_resolution, created_at, updated_at) \
+             (id, requester_id, target_id, contact_round_digest, granted_to_target_scopes, granted_to_requester_scopes, status, pending_incoming_admitted, request_event_ref, request_slot_states, request_receipts, request_mirror_receipts, contact_round_evidence, current_state, response_event_ref, tombstone_event_ref, message, peer_id, peer_service_resolution, created_at, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) \
              ON CONFLICT (requester_id, target_id) DO UPDATE SET \
-                contact_round_id = EXCLUDED.contact_round_id, \
+                contact_round_digest = EXCLUDED.contact_round_digest, \
                 granted_to_target_scopes = EXCLUDED.granted_to_target_scopes, \
                 granted_to_requester_scopes = EXCLUDED.granted_to_requester_scopes, \
                 status = EXCLUDED.status, \
@@ -544,7 +544,7 @@ impl ContactStore for PgContactStore {
         .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::now_v7())
         .bind::<Text, _>(record.requester_id.to_string())
         .bind::<Text, _>(record.target_id.to_string())
-        .bind::<Nullable<Text>, _>(record.contact_round_id.as_ref())
+        .bind::<Nullable<Text>, _>(record.contact_round_digest.as_ref())
         .bind::<Array<Text>, _>(&record.granted_to_target_scopes)
         .bind::<Array<Text>, _>(&record.granted_to_requester_scopes)
         .bind::<Text, _>(&record.status)

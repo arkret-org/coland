@@ -223,7 +223,7 @@ impl PushHandoffs<'_> {
     pub async fn commit_verified_push_registration_handoff_receipt(
         &self,
         source_station_id: &arkret_wire::DidCoreId,
-        registration_id: &arkret_push::PushRegistrationId,
+        push_registration_handle: &arkret_push::PushRegistrationId,
         expected_request_digest: &arkret_wire::Hash,
         receipt: &arkret_push::PushRegistrationInstallationReceipt,
         now: arkret_canonical::Timestamp,
@@ -233,7 +233,7 @@ impl PushHandoffs<'_> {
             .push_registration_handoffs()
             .commit_verified_receipt(
                 source_station_id,
-                registration_id,
+                push_registration_handle,
                 expected_request_digest,
                 receipt,
                 now,
@@ -246,7 +246,7 @@ impl PushHandoffs<'_> {
         &self,
         source_station_id: &arkret_wire::DidCoreId,
         local_route: &coland_storage::PushRegistrationHandoffRouteLocator,
-        registration_id: &arkret_push::PushRegistrationId,
+        push_registration_handle: &arkret_push::PushRegistrationId,
         expected_request_digest: &arkret_wire::Hash,
         receipt: &arkret_push::PushRegistrationInstallationReceipt,
         authorization: &coland_storage::DeviceRevocationGateSelector,
@@ -260,7 +260,7 @@ impl PushHandoffs<'_> {
             .commit_verified_active_receipt_and_push_route(
                 source_station_id,
                 local_route,
-                registration_id,
+                push_registration_handle,
                 expected_request_digest,
                 receipt,
                 authorization,

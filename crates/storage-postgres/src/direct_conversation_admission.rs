@@ -563,7 +563,7 @@ pub(crate) async fn contact_grants_direct_message(
         || initial.trust_domain_id != *domain
         || initial.validate_shape().is_err()
         || basis.validate_shape().is_err()
-        || contact.contact_round_id.as_ref() != Some(&basis.contact_round_id)
+        || contact.contact_round_digest.as_ref() != Some(&basis.contact_round_digest)
         || current.directions.len() != 2
     {
         return Ok(false);
@@ -603,7 +603,7 @@ pub(crate) async fn contact_grants_direct_message(
             || direction
                 .closed_round
                 .as_ref()
-                .is_some_and(|c| c.contact_round_id == basis.contact_round_id)
+                .is_some_and(|c| c.contact_round_digest == basis.contact_round_digest)
         {
             return Ok(false);
         }
@@ -626,8 +626,8 @@ pub(crate) async fn contact_grants_direct_message(
         }) {
             return Ok(false);
         }
-        let closed=sql_query("SELECT EXISTS(SELECT 1 FROM contact_round_closures WHERE trust_domain_id=$1 AND ((holder=$2 AND peer=$3) OR (holder=$3 AND peer=$2)) AND contact_round_id=$4) OR EXISTS(SELECT 1 FROM contact_scope_intervals WHERE trust_domain_id=$1 AND holder=$2 AND peer=$3 AND grant_event_ref=$5 AND contact_scope='direct_message' AND closed_by IS NOT NULL) AS closed")
-            .bind::<Text,_>(domain.as_str()).bind::<Jsonb,_>(serde_json::to_value(op.holder()).map_err(PersistenceError::database)?).bind::<Jsonb,_>(serde_json::to_value(op.peer()).map_err(PersistenceError::database)?).bind::<Text,_>(basis.contact_round_id.as_str()).bind::<Text,_>(instance.grant_event_ref.as_str()).get_result::<Closed>(&mut *conn).await.map_err(PersistenceError::database)?;
+        let closed=sql_query("SELECT EXISTS(SELECT 1 FROM contact_round_closures WHERE trust_domain_id=$1 AND ((holder=$2 AND peer=$3) OR (holder=$3 AND peer=$2)) AND contact_round_digest=$4) OR EXISTS(SELECT 1 FROM contact_scope_intervals WHERE trust_domain_id=$1 AND holder=$2 AND peer=$3 AND grant_event_ref=$5 AND contact_scope='direct_message' AND closed_by IS NOT NULL) AS closed")
+            .bind::<Text,_>(domain.as_str()).bind::<Jsonb,_>(serde_json::to_value(op.holder()).map_err(PersistenceError::database)?).bind::<Jsonb,_>(serde_json::to_value(op.peer()).map_err(PersistenceError::database)?).bind::<Text,_>(basis.contact_round_digest.as_str()).bind::<Text,_>(instance.grant_event_ref.as_str()).get_result::<Closed>(&mut *conn).await.map_err(PersistenceError::database)?;
         if closed.closed {
             return Ok(false);
         }
@@ -761,16 +761,7 @@ async fn structure_admits_in_connection(
         arkret_wire::StrandId::new(&founding.main_strand_id).map_err(PersistenceError::database)?;
     let target = event
         .payload
-        .get(
-            if matches!(
-                event.kind,
-                arkret_wire::EventKind::StrandArchive | arkret_wire::EventKind::StrandRestore
-            ) {
-                "target_ref"
-            } else {
-                "strand_id"
-            },
-        )
+        .get("strand_id")
         .and_then(serde_json::Value::as_str)
         .unwrap_or(&founding.main_strand_id);
     let rows = sql_query("SELECT s.value FROM strand_current_states s JOIN stream_commits c ON c.commit_id=s.current_commit_id AND c.realm_id=s.realm_id AND c.stream_position=s.current_stream_position WHERE s.realm_id=$1 AND s.strand_id IN ($2,$3) AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=s.realm_id FOR SHARE OF s")
@@ -1284,7 +1275,7 @@ mod contact_current_tests {
         let mut record = ContactRecord {
             requester_id: a.peer().contact_actor_id(),
             target_id: b.peer().contact_actor_id(),
-            contact_round_id: Some(bundle.contact_round_id.clone()),
+            contact_round_digest: Some(bundle.contact_round_digest.clone()),
             granted_to_target_scopes: vec!["direct_message".into()],
             granted_to_requester_scopes: vec!["direct_message".into()],
             status: "accepted".into(),
@@ -1317,14 +1308,14 @@ mod contact_current_tests {
                 ContactScopeUpdatePayload {
                     schema: ContactScopeUpdateSchema::V1,
                     trust_domain_id: domain.clone(),
-                    initial_contact_round_id: bundle.contact_round_id.clone(),
+                    initial_contact_round_digest: bundle.contact_round_digest.clone(),
                     revision: 4,
                     predecessor_event_ref: EventId::from_digest(
                         arkret_canonical::DigestSuite::Sha256,
                         [99; 32],
                     ),
                     peer: a.peer(),
-                    contact_round_id: bundle.contact_round_id.clone(),
+                    contact_round_digest: bundle.contact_round_digest.clone(),
                     granted_to_peer_scopes: vec![],
                 },
                 at,
@@ -1332,8 +1323,8 @@ mod contact_current_tests {
             .unwrap();
         let lineage = ContactLineage::sign_with(
             domain.clone(),
-            Some(bundle.contact_round_id.clone()),
-            Some(bundle.contact_round_id.clone()),
+            Some(bundle.contact_round_digest.clone()),
+            Some(bundle.contact_round_digest.clone()),
             b.peer(),
             a.peer(),
             4,

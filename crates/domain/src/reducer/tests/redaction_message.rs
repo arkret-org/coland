@@ -348,6 +348,7 @@ fn message_revise_creates_chain() {
         arkret_wire::EventKind::MessageRevise,
         "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
         serde_json::json!({
+            "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
             "creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},"message_id": "ak:message:AR8FzptqPhujyMqtDIr2CTaKC301-QQGktovEDdHy_6R",
             "content": {"kind": "ak.content.text", "body": "revised"}
         }),
@@ -395,6 +396,7 @@ fn message_revise_resolves_schema_message_id_and_preserves_event_id() {
             "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
             serde_json::json!({
                 "event_id": revision_event_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
                 "creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},"message_id": message_id,
                 "content": {"kind": "ak.content.text", "body": "revised"}
             }),
@@ -493,6 +495,7 @@ fn redaction_by_message_id_hides_latest_revision() {
             "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb",
             serde_json::json!({
                 "event_id": revision_event_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
                 "creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},"message_id": message_id,
                 "content": {"kind": "ak.content.text", "body": "revised"}
             }),
@@ -590,7 +593,12 @@ fn accepted_revision_above_floor_materializes_without_hidden_body() {
         let op = make_operation(
             arkret_wire::EventKind::MessageRevise,
             realm,
-            serde_json::json!({"creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},"message_id":target,"content":{"kind":"ak.content.text","format":"plain","body":body}}),
+            serde_json::json!({
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]),
+                "creation_context":{"strand_id":"ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW","created_by":{"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:alice.example"}},"created_at":"2026-01-01T00:00:00.000Z"},
+                "message_id":target,
+                "content":{"kind":"ak.content.text","format":"plain","body":body}
+            }),
         );
         let mut source = accepted_reaction(arkret_wire::EventKind::ReactionAdd, position)
             .context

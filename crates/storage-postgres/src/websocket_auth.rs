@@ -28,7 +28,7 @@ pub struct PgWebsocketAuthStore {
 #[derive(QueryableByName)]
 struct WebsocketChallengeRow {
     #[diesel(sql_type = Text)]
-    connection_id: String,
+    connection_nonce: String,
     #[diesel(sql_type = Text)]
     nonce: String,
     #[diesel(sql_type = Text)]
@@ -50,7 +50,7 @@ impl TryFrom<WebsocketChallengeRow> for WebsocketAuthChallengeRecord {
 
     fn try_from(row: WebsocketChallengeRow) -> Result<Self, Self::Error> {
         Ok(Self {
-            connection_id: row.connection_id,
+            connection_nonce: row.connection_nonce,
             nonce: row.nonce,
             canonical_origin: WebOrigin::new(row.canonical_origin).map_err(|error| {
                 PersistenceError::SchemaViolation(format!(
@@ -91,27 +91,27 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
             sql_query("DELETE FROM websocket_connection_leases WHERE device_binding=$1 AND expires_at<=$2")
                 .bind::<Text,_>(&lease.device_binding).bind::<Timestamptz,_>(cut).execute(&mut *conn).await?;
             let allowed = sql_query(
-                "SELECT NOT EXISTS(SELECT 1 FROM websocket_connection_leases WHERE connection_id=$1 AND device_binding<>$3) \
-                 AND (SELECT count(*) FROM websocket_connection_leases WHERE session_binding=$2 AND connection_id<>$1 AND expires_at>$4)<2 \
-                 AND (SELECT count(*) FROM websocket_connection_leases WHERE device_binding=$3 AND connection_id<>$1 AND expires_at>$4)<4 AS present",
-            ).bind::<Text,_>(&lease.connection_id).bind::<Text,_>(&lease.session_binding).bind::<Text,_>(&lease.device_binding)
+                "SELECT NOT EXISTS(SELECT 1 FROM websocket_connection_leases WHERE connection_nonce=$1 AND device_binding<>$3) \
+                 AND (SELECT count(*) FROM websocket_connection_leases WHERE session_binding=$2 AND connection_nonce<>$1 AND expires_at>$4)<2 \
+                 AND (SELECT count(*) FROM websocket_connection_leases WHERE device_binding=$3 AND connection_nonce<>$1 AND expires_at>$4)<4 AS present",
+            ).bind::<Text,_>(&lease.connection_nonce).bind::<Text,_>(&lease.session_binding).bind::<Text,_>(&lease.device_binding)
                 .bind::<Timestamptz,_>(cut).get_result::<ExistsRow>(&mut *conn).await?.present;
             if !allowed { return Ok(false); }
             let written = sql_query(
-                "INSERT INTO websocket_connection_leases(connection_id,session_binding,device_binding,expires_at) \
+                "INSERT INTO websocket_connection_leases(connection_nonce,session_binding,device_binding,expires_at) \
                  VALUES ($1,$2,$3,$4) \
-                 ON CONFLICT(connection_id) DO UPDATE SET session_binding=EXCLUDED.session_binding,expires_at=EXCLUDED.expires_at \
+                 ON CONFLICT(connection_nonce) DO UPDATE SET session_binding=EXCLUDED.session_binding,expires_at=EXCLUDED.expires_at \
                  WHERE websocket_connection_leases.device_binding=EXCLUDED.device_binding",
-            ).bind::<Text,_>(&lease.connection_id).bind::<Text,_>(&lease.session_binding).bind::<Text,_>(&lease.device_binding)
+            ).bind::<Text,_>(&lease.connection_nonce).bind::<Text,_>(&lease.session_binding).bind::<Text,_>(&lease.device_binding)
                 .bind::<Timestamptz,_>(lease.expires_at).execute(&mut *conn).await?;
             Ok(written == 1)
         }).await.map_err(PgTransactionError::into_persistence)
     }
 
-    async fn release_connection(&self, connection_id: &str) -> PersistenceResult<()> {
+    async fn release_connection(&self, connection_nonce: &str) -> PersistenceResult<()> {
         let mut conn = crate::pg_db(&self.pool);
-        sql_query("DELETE FROM websocket_connection_leases WHERE connection_id=$1")
-            .bind::<Text, _>(connection_id)
+        sql_query("DELETE FROM websocket_connection_leases WHERE connection_nonce=$1")
+            .bind::<Text, _>(connection_nonce)
             .execute(&mut conn)
             .await
             .map_err(PersistenceError::database)?;
@@ -123,11 +123,11 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
     ) -> PersistenceResult<()> {
         let mut conn = crate::pg_db(&self.pool);
         let inserted = sql_query(
-            "INSERT INTO websocket_auth_challenges (connection_id, nonce, canonical_origin, \
+            "INSERT INTO websocket_auth_challenges (connection_nonce, nonce, canonical_origin, \
              canonical_base_url, issued_at, expires_at, consumed, retain_until) \
              VALUES ($1, $2, $3, $4, $5, $6, false, $7) ON CONFLICT DO NOTHING",
         )
-        .bind::<Text, _>(&record.connection_id)
+        .bind::<Text, _>(&record.connection_nonce)
         .bind::<Text, _>(&record.nonce)
         .bind::<Text, _>(record.canonical_origin.as_str())
         .bind::<Text, _>(&record.canonical_base_url)
@@ -147,16 +147,16 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
 
     async fn get_challenge(
         &self,
-        connection_id: &str,
+        connection_nonce: &str,
         nonce: &str,
     ) -> PersistenceResult<Option<WebsocketAuthChallengeRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
-            "SELECT connection_id, nonce, canonical_origin, canonical_base_url, issued_at, \
+            "SELECT connection_nonce, nonce, canonical_origin, canonical_base_url, issued_at, \
              expires_at, consumed, retain_until FROM websocket_auth_challenges \
-             WHERE connection_id = $1 AND nonce = $2",
+             WHERE connection_nonce = $1 AND nonce = $2",
         )
-        .bind::<Text, _>(connection_id)
+        .bind::<Text, _>(connection_nonce)
         .bind::<Text, _>(nonce)
         .get_result::<WebsocketChallengeRow>(&mut conn)
         .await
@@ -188,14 +188,14 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
 
     async fn consume_challenge(
         &self,
-        connection_id: &str,
+        connection_nonce: &str,
         nonce: &str,
         replay: &WebsocketAuthReplayRecord,
     ) -> PersistenceResult<bool> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
-        let connection_id = connection_id.to_owned();
+        let connection_nonce = connection_nonce.to_owned();
         let nonce = nonce.to_owned();
         let replay = replay.clone();
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
@@ -218,10 +218,10 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
             }
             let consumed = sql_query(
                 "UPDATE websocket_auth_challenges SET consumed = true \
-                 WHERE connection_id = $1 AND nonce = $2 AND consumed = false \
+                 WHERE connection_nonce = $1 AND nonce = $2 AND consumed = false \
                  RETURNING *",
             )
-            .bind::<Text, _>(&connection_id)
+            .bind::<Text, _>(&connection_nonce)
             .bind::<Text, _>(&nonce)
             .get_result::<WebsocketChallengeRow>(&mut *conn)
             .await

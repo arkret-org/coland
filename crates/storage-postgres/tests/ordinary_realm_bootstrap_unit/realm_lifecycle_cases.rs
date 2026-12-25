@@ -60,6 +60,7 @@ async fn archive_and_freeze_are_reversible_without_reopening_a_terminal_realm() 
         .await
         .unwrap();
     let mut lifecycle_basis: Option<arkret_wire::StreamCommitId> = None;
+    let mut profile_basis = unit.transactions[1].commit.commit_id.clone();
     for field in ["frozen", "archived"] {
         let selector = arkret_wire::CurrentSelector::RealmLifecycle;
         head = realm_event_request_as(
@@ -76,7 +77,10 @@ async fn archive_and_freeze_are_reversible_without_reopening_a_terminal_realm() 
             &head,
             &actor,
             arkret_wire::EventKind::RealmProfile,
-            serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"blocked ordinary write"}),
+            serde_json::json!({
+                "expected_commit_id": profile_basis,
+                "profile": {"schema":"ak.schema.realm_profile.v1","title":"blocked ordinary write"}
+            }),
         );
         let blocked = lifecycle_future(|| source_if_human(&pool, blocked)).await;
         let before_refusal = terminal_persistent_rows(&pool).await;
@@ -120,12 +124,16 @@ async fn archive_and_freeze_are_reversible_without_reopening_a_terminal_realm() 
             &head,
             &actor,
             arkret_wire::EventKind::RealmProfile,
-            serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":format!("reopened after {field}")}),
+            serde_json::json!({
+                "expected_commit_id": profile_basis,
+                "profile": {"schema":"ak.schema.realm_profile.v1","title":format!("reopened after {field}")}
+            }),
         );
         head = lifecycle_future(|| source_if_human(&pool, head)).await;
         lifecycle_future(|| uow.commit_event(head.clone()))
             .await
             .unwrap();
+        profile_basis = head.authority_commit.commit.commit_id.clone();
     }
 }
 
@@ -340,11 +348,11 @@ if value["plaintext_visible_services"]==policy && revision.commit_id==change.aut
     for (kind, payload) in [
         (
             arkret_wire::EventKind::RealmTombstone,
-            serde_json::json!({"reason":"migrate"}),
+            serde_json::json!({"expected_lifecycle_commit_id":null,"reason":"migrate"}),
         ),
         (
             arkret_wire::EventKind::RealmTombstone,
-            serde_json::json!({"reason":"self", "successor_realm_id":realm}),
+            serde_json::json!({"expected_lifecycle_commit_id":null,"reason":"self", "successor_realm_id":realm}),
         ),
     ] {
         let missing_successor = payload.get("successor_realm_id").is_none();
@@ -391,7 +399,11 @@ if value["plaintext_visible_services"]==policy && revision.commit_id==change.aut
                 .is_none()
         );
     }
+    let expected_tombstone_value = serde_json::json!({
+        "reason":"migrate", "successor_realm_id":"ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"
+    });
     let payload = serde_json::json!({
+        "expected_lifecycle_commit_id": null,
         "reason":"migrate", "successor_realm_id":"ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"
     });
     let terminal = realm_event_request_as(
@@ -411,7 +423,7 @@ if value["plaintext_visible_services"]==policy && revision.commit_id==change.aut
         .unwrap();
     assert!(material.current_state_entries.iter().any(|entry| matches!(entry,
         arkret_wire::CurrentState::Value {selector: arkret_wire::CurrentSelector::RealmTombstone, revision, value, ..}
-        if revision.commit_id == terminal.authority_commit.commit.commit_id && value == &payload
+        if revision.commit_id == terminal.authority_commit.commit.commit_id && value == &expected_tombstone_value
     )));
     let navigation = store
         .object_projection_lists_for_actor(
@@ -438,11 +450,18 @@ if value["plaintext_visible_services"]==policy && revision.commit_id==change.aut
     for (kind, payload) in [
         (
             arkret_wire::EventKind::RealmProfile,
-            serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"reopen"}),
+            serde_json::json!({
+                "expected_commit_id": unit.transactions[1].commit.commit_id,
+                "profile": {"schema":"ak.schema.realm_profile.v1","title":"reopen"}
+            }),
         ),
         (
             arkret_wire::EventKind::RealmTombstone,
-            serde_json::json!({"reason":"again", "successor_realm_id":"ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb"}),
+            serde_json::json!({
+                "expected_lifecycle_commit_id": null,
+                "reason":"again",
+                "successor_realm_id":"ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb"
+            }),
         ),
         (
             arkret_wire::EventKind::RealmLifecycleSet,
@@ -485,15 +504,25 @@ if value["plaintext_visible_services"]==policy && revision.commit_id==change.aut
         ),
         (
             arkret_wire::EventKind::SpaceUpdate,
-            serde_json::json!({"space_id":spaces[0],"patch":{"title":{"$op":"set","value":"terminal update"}}}),
+            serde_json::json!({
+                "space_id": spaces[0],
+                "expected_commit_id": grant_commit_id,
+                "patch":{"title":{"$op":"set","value":"terminal update"}}
+            }),
         ),
         (
             arkret_wire::EventKind::SpaceArchive,
-            serde_json::json!({"space_id":spaces[0]}),
+            serde_json::json!({
+                "space_id": spaces[0],
+                "expected_commit_id": grant_commit_id
+            }),
         ),
         (
             arkret_wire::EventKind::SpaceRestore,
-            serde_json::json!({"space_id":spaces[0]}),
+            serde_json::json!({
+                "space_id": spaces[0],
+                "expected_commit_id": grant_commit_id
+            }),
         ),
         (
             arkret_wire::EventKind::StrandMove,
@@ -501,7 +530,10 @@ if value["plaintext_visible_services"]==policy && revision.commit_id==change.aut
         ),
         (
             arkret_wire::EventKind::StrandRestore,
-            serde_json::json!({"target_ref":public_strand}),
+            serde_json::json!({
+                "strand_id": public_strand,
+                "expected_commit_id": strand.authority_commit.commit.commit_id
+            }),
         ),
         (
             arkret_wire::EventKind::StrandCreate,

@@ -80,14 +80,14 @@ impl PendingChallenge {
 
 async fn prepare_challenge(
     state: &AppState,
-    connection_id: &str,
+    connection_nonce: &str,
     origin: &str,
     base_url: &str,
 ) -> Result<PendingChallenge, WebSocketCloseCode> {
     let started = std::time::Instant::now();
     let issued_at = arkret_canonical::Timestamp::now();
     let record = WebSocketChallengeRecord {
-        connection_id: connection_id.to_owned(),
+        connection_nonce: connection_nonce.to_owned(),
         nonce: opaque(),
         canonical_origin: arkret_wire::WebOrigin::new(origin)
             .map_err(|_| WebSocketCloseCode::PolicyViolation)?,
@@ -106,7 +106,7 @@ async fn prepare_challenge(
         .sync()
         .websocket_auth()
         .prepare_challenge(&coland_services::sync::WebsocketChallengeState {
-            connection_id: record.connection_id.clone(),
+            connection_nonce: record.connection_nonce.clone(),
             nonce: record.nonce.clone(),
             canonical_origin: record.canonical_origin.clone(),
             canonical_base_url: record.canonical_base_url.clone(),
@@ -153,14 +153,16 @@ async fn authenticate(
     frame: &WebSocketClientFrame,
 ) -> Result<Credential, WebSocketCloseCode> {
     let WebSocketClientFrame::Authenticate {
-        connection_id,
+        connection_nonce,
         session_grant,
         dpop_proof,
     } = frame
     else {
         return Err(WebSocketCloseCode::ProtocolError);
     };
-    if connection_id != &challenge.connection_id || !challenge.is_open_after(challenge.elapsed()) {
+    if connection_nonce != &challenge.connection_nonce
+        || !challenge.is_open_after(challenge.elapsed())
+    {
         return Err(WebSocketCloseCode::PolicyViolation);
     }
     let protected = dpop_proof
@@ -180,7 +182,7 @@ async fn authenticate(
     // challenge lookup. The second verification pins the introspected holder.
     verify_formal_socket_proof(&WebSocketAuthVerificationRequest {
         compact_jws: dpop_proof,
-        connection_id,
+        connection_nonce,
         session_grant,
         socket_origin: origin,
         challenge,
@@ -192,7 +194,7 @@ async fn authenticate(
     let stored = state
         .sync()
         .websocket_auth()
-        .challenge(connection_id, &challenge.nonce)
+        .challenge(connection_nonce, &challenge.nonce)
         .await
         .map_err(|_| WebSocketCloseCode::InternalError)?
         .ok_or(WebSocketCloseCode::PolicyViolation)?;
@@ -214,7 +216,7 @@ async fn authenticate(
         .ok_or(WebSocketCloseCode::PolicyViolation)?;
     let verified = verify_formal_socket_proof(&WebSocketAuthVerificationRequest {
         compact_jws: dpop_proof,
-        connection_id,
+        connection_nonce,
         session_grant,
         socket_origin: origin,
         challenge,
@@ -228,7 +230,7 @@ async fn authenticate(
         .sync()
         .websocket_auth()
         .consume_challenge(
-            connection_id,
+            connection_nonce,
             &challenge.nonce,
             &coland_services::sync::WebsocketReplayState {
                 challenge_started: challenge.started,
@@ -351,13 +353,13 @@ fn delivery_bytes(
         (
             WebSocketServerFrame::Data {
                 payload: WebSocketDataPayload::Events(events),
-                channel_id,
+                channel_key,
             },
             WebSocketOpenParameters::Events(params),
         ) if !params.include_authority_signatures.unwrap_or(false) => {
             let mut projected = events.clone();
             projected.project_ordinary_event();
-            let delivered = events_frame(channel_id, *projected);
+            let delivered = events_frame(channel_key, *projected);
             delivered
                 .validate()
                 .map_err(|_| WebSocketCloseCode::InternalError)?;
@@ -401,7 +403,7 @@ async fn send_encoded(socket: &mut WebSocket, bytes: Vec<u8>) -> Result<(), WebS
 
 fn channel_error(id: &str, code: ErrorCode) -> WebSocketServerFrame {
     WebSocketServerFrame::ChannelError {
-        channel_id: id.to_owned(),
+        channel_key: id.to_owned(),
         error: WebSocketTransportError::new(
             code,
             "channel cannot continue under its requested authorization",
@@ -412,12 +414,12 @@ fn channel_error(id: &str, code: ErrorCode) -> WebSocketServerFrame {
 fn account_frame(id: &str, frame: AccountSubscribeFrame) -> WebSocketServerFrame {
     if frame.kind == AccountSubscribeFrameKind::Delta {
         WebSocketServerFrame::Data {
-            channel_id: id.to_owned(),
+            channel_key: id.to_owned(),
             payload: WebSocketDataPayload::Account(Box::new(frame)),
         }
     } else {
         WebSocketServerFrame::ChannelControl {
-            channel_id: id.to_owned(),
+            channel_key: id.to_owned(),
             payload: WebSocketChannelControlPayload::Account(Box::new(frame)),
         }
     }
@@ -425,12 +427,12 @@ fn account_frame(id: &str, frame: AccountSubscribeFrame) -> WebSocketServerFrame
 fn events_frame(id: &str, frame: CommittedEventSubscribeFrame) -> WebSocketServerFrame {
     if frame.kind == CommittedEventSubscribeFrameKind::CommittedEvent {
         WebSocketServerFrame::Data {
-            channel_id: id.to_owned(),
+            channel_key: id.to_owned(),
             payload: WebSocketDataPayload::Events(Box::new(frame)),
         }
     } else {
         WebSocketServerFrame::ChannelControl {
-            channel_id: id.to_owned(),
+            channel_key: id.to_owned(),
             payload: WebSocketChannelControlPayload::Events(Box::new(frame)),
         }
     }
@@ -438,12 +440,12 @@ fn events_frame(id: &str, frame: CommittedEventSubscribeFrame) -> WebSocketServe
 fn signal_frame(id: &str, frame: SignalStreamFrame) -> WebSocketServerFrame {
     if matches!(frame, SignalStreamFrame::Signal { .. }) {
         WebSocketServerFrame::Data {
-            channel_id: id.to_owned(),
+            channel_key: id.to_owned(),
             payload: WebSocketDataPayload::Signal(Box::new(frame)),
         }
     } else {
         WebSocketServerFrame::ChannelControl {
-            channel_id: id.to_owned(),
+            channel_key: id.to_owned(),
             payload: WebSocketChannelControlPayload::Signal(Box::new(frame)),
         }
     }
@@ -520,7 +522,7 @@ async fn current_delivery(
     parameters: &WebSocketOpenParameters,
 ) -> Result<Delivery, ErrorCode> {
     if let PendingFrame::Signal {
-        channel_id,
+        channel_key,
         envelope,
     } = pending
     {
@@ -555,7 +557,7 @@ async fn current_delivery(
             // live rail for other scopes. Global credential checks stay above.
             return Ok(Delivery::DiscardSignal);
         };
-        *pending = PendingFrame::Ready(signal_frame(channel_id, admitted));
+        *pending = PendingFrame::Ready(signal_frame(channel_key, admitted));
         return Ok(Delivery::Admit(None));
     }
     let PendingFrame::Ready(frame) = pending else {
@@ -864,7 +866,7 @@ struct QueuedFrame {
 enum PendingFrame {
     Ready(WebSocketServerFrame),
     Signal {
-        channel_id: String,
+        channel_key: String,
         envelope: Box<arkret_wire::SignalEnvelope>,
     },
 }
@@ -1108,7 +1110,7 @@ fn start_channel(
                     ChannelInput::Signal(candidate) => match *candidate {
                         super::signal::SignalCandidate::Envelope(envelope) => {
                             Ok(PendingFrame::Signal {
-                                channel_id: id.clone(),
+                                channel_key: id.clone(),
                                 envelope: Box::new(envelope),
                             })
                         }
@@ -1250,7 +1252,7 @@ fn connection_lease(
         ))
     };
     Ok(coland_services::sync::WebsocketConnectionLease {
-        connection_id: id.to_owned(),
+        connection_nonce: id.to_owned(),
         session_binding: digest(serde_json::json!([
             state.service_id(),
             credential.session.token_hash
@@ -1288,7 +1290,7 @@ async fn connection_inner(
         socket,
         &mut outgoing,
         &WebSocketServerFrame::Challenge {
-            connection_id: id.clone(),
+            connection_nonce: id.clone(),
             nonce: c.nonce.clone(),
             expires_at: c.expires_at,
         },
@@ -1379,21 +1381,21 @@ async fn connection_inner(
             _=heartbeat.tick(),if credential.is_some()=>{
                 if outstanding_ping.is_some(){return WebSocketCloseCode::PolicyViolation;}
                 let ping=opaque();
-                if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Ping {ping_id:ping.clone(),sent_at:arkret_canonical::Timestamp::now()}).await{return code;}
+                if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Ping {ping_nonce:ping.clone(),sent_at:arkret_canonical::Timestamp::now()}).await{return code;}
                 outstanding_ping=Some(ping);
             }
-            Some((channel_id,code))=failure_rx.recv()=>{
-                if !channels.contains_key(&channel_id){continue;}
-                channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);
-                if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_id,code)).await{return code;}
-                if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}
+            Some((channel_key,code))=failure_rx.recv()=>{
+                if !channels.contains_key(&channel_key){continue;}
+                channels.remove(&channel_key);schedule.retain(|id|id!=&channel_key);
+                if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_key,code)).await{return code;}
+                if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::Error}).await{return code;}
             }
             _=ready.notified(),if credential.is_some()=>{
                 let count=schedule.len();
                 for _ in 0..count {
-                    let Some(channel_id)=schedule.pop_front() else{break;};
-                    schedule.push_back(channel_id.clone());
-                    let Some(channel)=channels.get_mut(&channel_id) else{continue;};
+                    let Some(channel_key)=schedule.pop_front() else{break;};
+                    schedule.push_back(channel_key.clone());
+                    let Some(channel)=channels.get_mut(&channel_key) else{continue;};
                     let operation=channel.operation;
                     let Some(queued)=channel.pending.take().or_else(||channel.queue.try_recv().ok()) else{continue;};
                     let length=match queued.frame.length(){Ok(length)=>length,Err(_)=>return WebSocketCloseCode::InternalError};
@@ -1405,9 +1407,9 @@ async fn connection_inner(
                     let current=credential.as_ref().unwrap();
                     #[cfg(feature = "conformance-harness")]
                     if let PendingFrame::Ready(ready_frame)=&frame && let Err(error)=cursor_emission_probe::pause(&state,&read_inputs,ready_frame).await {
-                        channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);
-                        if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_id,error)).await{return code;}
-                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}
+                        channels.remove(&channel_key);schedule.retain(|id|id!=&channel_key);
+                        if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_key,error)).await{return code;}
+                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::Error}).await{return code;}
                         continue;
                     }
                     let delivery=match crate::routing::session_budget::reader(&current.session).scope(current_delivery(&state,current,&mut frame,&read_inputs)).await {
@@ -1415,9 +1417,9 @@ async fn connection_inner(
                         Ok(Delivery::DiscardSignal)=>{ready.notify_one();continue;},
                         Err(error)=>{
                             if error==ErrorCode::Unauthenticated{return WebSocketCloseCode::PolicyViolation;}
-                            channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);
-                            if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_id,error)).await{return code;}
-                            if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Unauthorized}).await{return code;}
+                            channels.remove(&channel_key);schedule.retain(|id|id!=&channel_key);
+                            if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_key,error)).await{return code;}
+                            if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::Unauthorized}).await{return code;}
                             ready.notify_one();continue;
                         }
                     };
@@ -1425,14 +1427,14 @@ async fn connection_inner(
                     let wire=match delivery_bytes(ready_frame,&read_inputs){Ok(bytes)=>bytes,Err(code)=>return code};
                     let actual_length=wire.len();
                     if actual_length>MAX_FRAME as usize || ready_frame.validate().is_err() {
-                        channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);
-                        if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_id,ErrorCode::RateLimited)).await{return code;}
-                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}
+                        channels.remove(&channel_key);schedule.retain(|id|id!=&channel_key);
+                        if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_key,ErrorCode::RateLimited)).await{return code;}
+                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::Error}).await{return code;}
                         ready.notify_one();continue;
                     }
                     if actual_length>length && (!outgoing.add_bytes(actual_length-length)
                         || (operation==WebSocketOperationId::SignalStreamSubscribe && !signal_budget.add_bytes(actual_length-length))) {
-                        if let Some(channel)=channels.get_mut(&channel_id){channel.pending=Some(QueuedFrame {frame,read_inputs,_permit});}
+                        if let Some(channel)=channels.get_mut(&channel_key){channel.pending=Some(QueuedFrame {frame,read_inputs,_permit});}
                         continue;
                     }
                     let ending=terminal(ready_frame);
@@ -1442,8 +1444,8 @@ async fn connection_inner(
                     if let Err(code)=send_encoded(socket,wire).await{return code;}
                     if let Some(guard) = delivery && guard.finish().await.is_err() {return WebSocketCloseCode::InternalError;}
                     if ending {
-                        channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);
-                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Completed}).await{return code;}
+                        channels.remove(&channel_key);schedule.retain(|id|id!=&channel_key);
+                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::Completed}).await{return code;}
                     }
                     ready.notify_one();
                     break;
@@ -1469,17 +1471,17 @@ async fn connection_inner(
                 if !message.is_text(){return WebSocketCloseCode::ProtocolError;}
                 let incoming=match ingress.decode_server_ingress(message.as_bytes()){Ok(frame)=>frame,Err(error)=>return error.close_code.unwrap_or(WebSocketCloseCode::ProtocolError)};
                 match incoming {
-                    WebSocketClientIngress::SelectorRefused {channel_id,error}=>{
+                    WebSocketClientIngress::SelectorRefused {channel_key,error}=>{
                         if credential.is_none()||challenge.is_some(){return WebSocketCloseCode::ProtocolError;}
                         if used.len()>=MAX_USED_CHANNEL_IDS {return WebSocketCloseCode::PolicyViolation;}
-                        let frame=if used.insert(channel_id.clone()){WebSocketServerFrame::ChannelError {channel_id:channel_id.clone(),error}}else{channel_error(&channel_id,ErrorCode::FailedPrecondition)};
-                        channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);
+                        let frame=if used.insert(channel_key.clone()){WebSocketServerFrame::ChannelError {channel_key:channel_key.clone(),error}}else{channel_error(&channel_key,ErrorCode::FailedPrecondition)};
+                        channels.remove(&channel_key);schedule.retain(|id|id!=&channel_key);
                         if let Err(code)=send(socket,&mut outgoing,&frame).await{return code;}
-                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}
+                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::Error}).await{return code;}
                     }
-                    WebSocketClientIngress::Frame(WebSocketClientFrame::Authenticate {connection_id,session_grant,dpop_proof})=>{
+                    WebSocketClientIngress::Frame(WebSocketClientFrame::Authenticate {connection_nonce,session_grant,dpop_proof})=>{
                         let Some(c)=challenge.as_ref() else{return WebSocketCloseCode::ProtocolError;};
-                        let frame=WebSocketClientFrame::Authenticate {connection_id,session_grant,dpop_proof};
+                        let frame=WebSocketClientFrame::Authenticate {connection_nonce,session_grant,dpop_proof};
                         let next=match authenticate(&state,&origin,c,&frame).await{Ok(c)=>c,Err(code)=>return code};
                         if credential.as_ref().is_some_and(|old|!same_holder(old,&next)){return WebSocketCloseCode::PolicyViolation;}
                         let lease=match connection_lease(&id,&state,&next){Ok(lease)=>lease,Err(code)=>return code};
@@ -1495,38 +1497,38 @@ async fn connection_inner(
                         if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Welcome {limits:limits(),authentication_expires_at:next.session.expires_at}).await{return code;}
                         credential=Some(next);challenge=None;
                     }
-                    WebSocketClientIngress::Frame(WebSocketClientFrame::Open {channel_id,operation_id,parameters})=>{
+                    WebSocketClientIngress::Frame(WebSocketClientFrame::Open {channel_key,operation,parameters})=>{
                         let Some(current)=credential.as_ref() else{return WebSocketCloseCode::ProtocolError;};
                         if challenge.is_some(){return WebSocketCloseCode::ProtocolError;}
                         if used.len()>=MAX_USED_CHANNEL_IDS {return WebSocketCloseCode::PolicyViolation;}
-                        let error=if !used.insert(channel_id.clone()){Some(ErrorCode::FailedPrecondition)}
+                        let error=if !used.insert(channel_key.clone()){Some(ErrorCode::FailedPrecondition)}
                             else if drain_deadline.is_some(){Some(ErrorCode::TemporarilyUnavailable)}
-                            else if channels.len()>=MAX_CHANNELS as usize || (operation_id!=WebSocketOperationId::CommittedEventStreamSubscribe && channels.values().any(|channel|channel.operation==operation_id)){Some(ErrorCode::RateLimited)}
-                            else if crate::routing::events::require_agent_session_scope(&current.session,operation_id.as_str()).is_err(){Some(ErrorCode::CapabilityDenied)}else{None};
+                            else if channels.len()>=MAX_CHANNELS as usize || (operation!=WebSocketOperationId::CommittedEventStreamSubscribe && channels.values().any(|channel|channel.operation==operation)){Some(ErrorCode::RateLimited)}
+                            else if crate::routing::events::require_agent_session_scope(&current.session,operation.as_str()).is_err(){Some(ErrorCode::CapabilityDenied)}else{None};
                         if let Some(error)=error {
-                            channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);
-                            if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_id,error)).await{return code;}
-                            if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}
+                            channels.remove(&channel_key);schedule.retain(|id|id!=&channel_key);
+                            if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_key,error)).await{return code;}
+                            if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::Error}).await{return code;}
                             continue;
                         }
                         if !super::subscribe::stream_session_current(&state,&current.session,Some(current.grant.as_str())).await{return WebSocketCloseCode::PolicyViolation;}
                         let response=crate::routing::session_budget::reader(&current.session).scope(response_for(true,&state,current,&parameters)).await;
                         if response.status_code.is_some_and(|s|!s.is_success()) {
-                            if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_id,problem_code(&response))).await{return code;}
-                            if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::Error}).await{return code;}
+                            if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_key,problem_code(&response))).await{return code;}
+                            if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::Error}).await{return code;}
                             continue;
                         }
-                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Opened {channel_id:channel_id.clone()}).await{return code;}
-                        let channel=start_channel(state.clone(),channel_id.clone(),operation_id,parameters,credential_updates.as_ref().unwrap().subscribe(),ready.clone(),failures.clone(),response);
-                        channels.insert(channel_id.clone(),channel);schedule.push_back(channel_id);
+                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Opened {channel_key:channel_key.clone()}).await{return code;}
+                        let channel=start_channel(state.clone(),channel_key.clone(),operation,parameters,credential_updates.as_ref().unwrap().subscribe(),ready.clone(),failures.clone(),response);
+                        channels.insert(channel_key.clone(),channel);schedule.push_back(channel_key);
                     }
-                    WebSocketClientIngress::Frame(WebSocketClientFrame::Close {channel_id,..})=>{
-                        if !used.contains(&channel_id){return WebSocketCloseCode::ProtocolError;}
-                        channels.remove(&channel_id);schedule.retain(|id|id!=&channel_id);
-                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_id,reason:WebSocketClosedReason::ClientRequest}).await{return code;}
+                    WebSocketClientIngress::Frame(WebSocketClientFrame::Close {channel_key,..})=>{
+                        if !used.contains(&channel_key){return WebSocketCloseCode::ProtocolError;}
+                        channels.remove(&channel_key);schedule.retain(|id|id!=&channel_key);
+                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::ClientRequest}).await{return code;}
                     }
-                    WebSocketClientIngress::Frame(WebSocketClientFrame::Pong {ping_id})=>{
-                        if outstanding_ping.as_deref()!=Some(&ping_id){return WebSocketCloseCode::ProtocolError;}
+                    WebSocketClientIngress::Frame(WebSocketClientFrame::Pong {ping_nonce})=>{
+                        if outstanding_ping.as_deref()!=Some(&ping_nonce){return WebSocketCloseCode::ProtocolError;}
                         outstanding_ping=None;
                     }
                 }
@@ -1717,7 +1719,7 @@ mod tests {
         let stored = &kat["challenge_state"];
         let issued_at = serde_json::from_value(stored["issued_at"].clone()).unwrap();
         let challenge = WebSocketChallengeRecord {
-            connection_id: kat["connection_id"].as_str().unwrap().to_owned(),
+            connection_nonce: kat["connection_nonce"].as_str().unwrap().to_owned(),
             nonce: kat["nonce"].as_str().unwrap().to_owned(),
             canonical_origin: arkret_wire::WebOrigin::new(
                 stored["canonical_origin"].as_str().unwrap(),
@@ -1731,7 +1733,7 @@ mod tests {
         let request = |proof: &str, jkt: &str| {
             verify_formal_socket_proof(&WebSocketAuthVerificationRequest {
                 compact_jws: proof,
-                connection_id: &challenge.connection_id,
+                connection_nonce: &challenge.connection_nonce,
                 session_grant: kat["session_grant"].as_str().unwrap(),
                 socket_origin: kat["origin"].as_str().unwrap(),
                 challenge: &challenge,
@@ -1746,7 +1748,7 @@ mod tests {
         assert!(
             verify_websocket_auth_proof(&WebSocketAuthVerificationRequest {
                 compact_jws: published,
-                connection_id: &challenge.connection_id,
+                connection_nonce: &challenge.connection_nonce,
                 session_grant: kat["session_grant"].as_str().unwrap(),
                 socket_origin: kat["origin"].as_str().unwrap(),
                 challenge: &challenge,

@@ -68,7 +68,7 @@ fn validate_exchange_fields(event: &Event) -> ServiceResult<()> {
     fn misplaced(value: &Value) -> bool {
         match value {
             Value::Object(fields) => fields.iter().any(|(name, child)| {
-                matches!(name.as_str(), "sidecar_exchange_binding" | "exchange_id")
+                matches!(name.as_str(), "sidecar_exchange_binding" | "exchange_handle")
                     || (name == "schema"
                         && matches!(
                             child.as_str(),
@@ -100,7 +100,8 @@ fn validate_exchange_fields(event: &Event) -> ServiceResult<()> {
             )
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
             if fields.iter().all(|(field, child)| {
-                field == "sidecar_exchange_binding" || (field != "exchange_id" && !misplaced(child))
+                field == "sidecar_exchange_binding"
+                    || (field != "exchange_handle" && !misplaced(child))
             }) {
                 continue;
             }
@@ -114,7 +115,9 @@ fn validate_exchange_fields(event: &Event) -> ServiceResult<()> {
             .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
             continue;
         }
-        if matches!(name.as_str(), "exchange_id" | "sidecar_exchange_binding") || misplaced(value) {
+        if matches!(name.as_str(), "exchange_handle" | "sidecar_exchange_binding")
+            || misplaced(value)
+        {
             return Err(ServiceError::SchemaViolation(
                 "private exchange material requires its registered Sidecar carrier".into(),
             ));
@@ -478,7 +481,7 @@ pub(super) async fn commit_call_founder(
     let now = arkret_canonical::Timestamp::now();
     first.command.idempotency = Some(coland_services::events::IdempotentResponse {
         authenticated_actor: actor,
-        operation_id: operation.to_owned(),
+        operation: operation.to_owned(),
         key,
         request_hash: hash,
         status: 200,
@@ -578,14 +581,16 @@ pub(crate) async fn commit_applet_revoke(
             .with_clock(session.issuer_clock.clone()),
         );
     }
-    let local_effect_refs = unit.plan.local_effects().map_err(|_| stale())?;
+    let (applied_fence_refs, revoked_widget_token_ids) =
+        unit.plan.local_effects().map_err(|_| stale())?;
     let members = refs.split_off(request.capability_revoke_events.len());
     let outcome = AppletRevokeResponseBody {
         revoke_plan_digest: request.revoke_plan_digest.clone(),
         effective_stream_head: head,
         capability_revoke_commit_refs: refs,
         membership_state_commit_refs: members,
-        local_effect_refs,
+        applied_fence_refs,
+        revoked_widget_token_ids,
     };
     outcome
         .validate_for_plan(&unit.plan, request)
@@ -826,7 +831,7 @@ async fn prepare_self_event_unit(
                     public_key_base64url: arkret_canonical::base64url_encode(key),
                     authorization_event_ref: original.key_authorization_event.event_id.clone(),
                     accepted_at: arkret_canonical::normalize_timestamp_canonical(committed_at),
-                    endpoint_bundle_id: entry.endpoint_bundle_id.clone(),
+                    endpoint_bundle_ref: entry.endpoint_bundle_ref.clone(),
                 },
             ))
         }
@@ -949,7 +954,7 @@ async fn prepare_self_event_unit(
                 .to_string(),
         ),
         kind: event.kind.as_str().to_owned(),
-        schema_id: arkret_wire::SchemaId::EVENT_V1.to_owned(),
+        schema: arkret_wire::SchemaId::EVENT_V1.to_owned(),
         digest_suite: arkret_canonical::DigestSuite::Sha256,
         canonical_digest,
         canonical_bytes,
@@ -1436,7 +1441,7 @@ mod claim_privacy_tests {
             "ak.message.create",
             &owner,
             json!({"strand_id":strand,"track_name":"discussion","content":content,"metadata":{"sidecar_exchange_binding":{
-            "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_id":exchange,"role":"request",
+            "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_handle":exchange,"role":"request",
             "request_context":{"source_track_ref":{"realm_id":arkret_wire::RealmId::from_event_id(&id(4)),"strand_id":strand,"track_name":"discussion"},
             "source_hlc":"0198ff000000-0001-0a0b0c0d","client_order_key":"order-1","addressed_agent_ids":[agent]}}}}),
         );
@@ -1444,7 +1449,7 @@ mod claim_privacy_tests {
             "ak.message.create",
             &agent,
             json!({"strand_id":strand,"track_name":"discussion","content":content,"metadata":{"sidecar_exchange_binding":{
-            "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_id":exchange,"role":"user_facing_response","request_event_id":request}}}),
+            "schema":"ak.schema.sidecar_event_exchange_binding.v1","exchange_handle":exchange,"role":"user_facing_response","request_event_id":request}}}),
         );
         let mut basis = [request.clone(), reply.clone()];
         basis.sort();
@@ -1452,7 +1457,7 @@ mod claim_privacy_tests {
             "ak.sidecar.exchange.control",
             &owner,
             json!({"source_context_ref":{"kind":"strand","strand_id":strand},"plaintext_control":{
-            "schema":"ak.schema.sidecar_exchange_control.v1","exchange_id":exchange,"request_event_id":request,"basis_event_ids":basis,"response_event_ids":[reply],"action":"close"}}),
+            "schema":"ak.schema.sidecar_exchange_control.v1","exchange_handle":exchange,"request_event_id":request,"basis_event_ids":basis,"response_event_ids":[reply],"action":"close"}}),
         );
     }
 
@@ -1486,8 +1491,18 @@ mod claim_privacy_tests {
         let payload = MlsGenesisPayload {
             cipher_suite: NonEmptyString::new("MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519")
                 .unwrap(),
-            group_info_ref: BlobRef::new(format!("ak:blob:sha256:{}", "1".repeat(64))).unwrap(),
-            ratchet_tree_ref: BlobRef::new(format!("ak:blob:sha256:{}", "2".repeat(64))).unwrap(),
+            group_info_ref: BlobRef::new({
+                let mut token = [0x11_u8; 33];
+                token[0] = 1;
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            })
+            .unwrap(),
+            ratchet_tree_ref: BlobRef::new({
+                let mut token = [0x22_u8; 33];
+                token[0] = 1;
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            })
+            .unwrap(),
             creator_leaf_authority: MlsGenesisCreatorLeafAuthority {
                 leaf_signature_key_base64url: Base64UrlString::new(
                     arkret_canonical::base64url_encode([7; 32]),

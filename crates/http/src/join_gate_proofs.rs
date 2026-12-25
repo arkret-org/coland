@@ -30,13 +30,13 @@ pub(crate) async fn verify(
     if proofs.len() > 16
         || proofs
             .iter()
-            .map(|p| &p.gate_id)
+            .map(|p| &p.gate_key)
             .collect::<std::collections::BTreeSet<_>>()
             .len()
             != proofs.len()
     {
         return Err(ServiceError::SchemaViolation(
-            "invalid join gate proof count or repeated gate_id".into(),
+            "invalid join gate proof count or repeated gate_key".into(),
         ));
     }
     if proofs.is_empty() {
@@ -59,7 +59,7 @@ pub(crate) async fn verify(
         }
         let gate = gates
             .iter()
-            .find(|g| g["gate_id"].as_str() == Some(&proof.gate_id))
+            .find(|g| g["gate_key"].as_str() == Some(&proof.gate_key))
             .and_then(Value::as_object)
             .ok_or_else(failed)?;
         let age = reducer::gate_max_proof_age(gate);
@@ -117,7 +117,7 @@ pub(crate) async fn verify(
             .await
             .map_err(|_| failed())?;
         }
-        satisfied_gates.insert(proof.gate_id);
+        satisfied_gates.insert(proof.gate_key);
     }
     Ok(Some(VerifiedJoinProofs {
         event_digest: arkret_canonical::canonical_sha256(event).map_err(|_| failed())?,

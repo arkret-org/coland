@@ -184,7 +184,7 @@ async fn request(f: &Fixture, pool: &PgPool, target: &Event) {
     } else {
         "ak.message.create"
     };
-    let payload = json!({"request_id":"request-1","agent_id":agent(f).principal_id,"controller_account_id":owner(f),"proposed_action":action,
+    let payload = json!({"request_id":"ak:request:0198ff00-0000-7000-8000-000000000001","agent_id":agent(f).principal_id,"controller_account_id":owner(f),"proposed_action":action,
         "target":{"kind":"realm","realm_id":realm(f)},"request_canonical_digest":arkret_canonical::canonical_sha256(target).unwrap(),
         "expires_at":arkret_canonical::format_timestamp_canonical(at(f)+jiff::SignedDuration::from_secs(120))});
     let source = event(
@@ -223,7 +223,7 @@ fn approval(f: &Fixture, target: &Event, id: &str, nonce: &str) -> Event {
         f,
         EventKind::AgentActionApprove,
         &owner(f),
-        json!({"approval_id":id,"request_id":"request-1","agent_id":agent(f).principal_id,"proposed_action":action,
+        json!({"approval_handle":id,"request_id":"ak:request:0198ff00-0000-7000-8000-000000000001","agent_id":agent(f).principal_id,"proposed_action":action,
         "target":{"kind":"realm","realm_id":realm(f)},"approved_event_id":target.event_id,"approval_nonce":nonce,
         "expires_at":arkret_canonical::format_timestamp_canonical(at(f)+jiff::SignedDuration::from_secs(10))}),
         2,
@@ -232,7 +232,7 @@ fn approval(f: &Fixture, target: &Event, id: &str, nonce: &str) -> Event {
 async fn install(f: &Fixture, conn: &mut AsyncPgConnection, confirmation: &Event, position: u64) {
     if confirmation.payload.contains_key("request_id") {
         let stored = sql_query(
-            "SELECT attestation,jsonb_build_object('request_id', request->'request_id', 'proposed_action', request->'proposed_action', 'target_descriptor', request->'target', 'request_canonical_digest', request->'request_canonical_digest') AS descriptor FROM agent_action_requests WHERE request_id='request-1'",
+            "SELECT attestation,jsonb_build_object('request_id', request->'request_id', 'proposed_action', request->'proposed_action', 'target_descriptor', request->'target', 'request_canonical_digest', request->'request_canonical_digest') AS descriptor FROM agent_action_requests WHERE request_id='ak:request:0198ff00-0000-7000-8000-000000000001'",
         );
         #[derive(QueryableByName)]
         struct HomeRow {
@@ -297,7 +297,7 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
     let mut wrong = approval(&f, &target, "approval-wrong", "BBBBBBBBBBBBBBBBBBBBBB");
     wrong
         .payload
-        .insert("request_id".into(), json!("another-request"));
+        .insert("request_id".into(), json!("ak:request:0198ff00-0000-7000-8000-000000000002"));
     let wrong = signed(
         &f,
         wrong,
@@ -375,7 +375,7 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
             .to_string()
             .contains("covering committed_at is after expires_at")
     );
-    sql_query("UPDATE agent_action_requests SET workflow_state='rejected',rejection_id='rejection-1' WHERE request_id='request-1'").execute(&mut conn).await.unwrap();
+    sql_query("UPDATE agent_action_requests SET workflow_state='rejected',rejection_handle='rejection-1' WHERE request_id='ak:request:0198ff00-0000-7000-8000-000000000001'").execute(&mut conn).await.unwrap();
     // A local rejection cannot undo a durable governor approval.
     require_publication(&mut conn,&target,&covering).await.unwrap();
 }
@@ -462,7 +462,7 @@ async fn private_request_selection_holds_its_workflow_lock_until_transaction_end
     let rejection_pool = pool.clone();
     let mut rejection = tokio::spawn(async move {
         let mut conn = rejection_pool.get().await.unwrap();
-        sql_query("UPDATE agent_action_requests SET workflow_state='rejected',rejection_id='rejection-1' WHERE request_id='request-1'").execute(&mut conn).await.unwrap()
+        sql_query("UPDATE agent_action_requests SET workflow_state='rejected',rejection_handle='rejection-1' WHERE request_id='ak:request:0198ff00-0000-7000-8000-000000000001'").execute(&mut conn).await.unwrap()
     });
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(100), &mut rejection)

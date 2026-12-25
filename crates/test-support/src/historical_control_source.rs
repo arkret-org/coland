@@ -149,11 +149,15 @@ impl HistoricalControlStation {
             Did::new("did:webvh:z6mkfixture:provider.example:webvh:service").unwrap();
         let log_head_digest =
             arkret_canonical::canonical_sha256(&self.inception.log_entry).unwrap();
+        let mut placeholder = [0_u8; 33];
+        placeholder[0] = 1;
         let mut receipt = ServiceRegistrationReceipt {
-            registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(format!(
-                "ak:service_registration_receipt:{}",
-                "0".repeat(64)
-            ))
+            registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(
+                arkret_identifiers::encode_digest_token(
+                    "ak:service_registration_receipt:",
+                    placeholder,
+                ),
+            )
             .unwrap(),
             registration_key: self.registration.clone(),
             service_id: self.core.clone(),
@@ -273,7 +277,7 @@ impl HistoricalControlStation {
         let root = arkret_models_identity::AccountDeviceSignerEvidence {
             endpoint_liveness_attestation:
                 arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
-                    bundle.endpoint_bundle_id.clone(),
+                    bundle.endpoint_bundle_ref.clone(),
                     authorization.clone(),
                     at,
                     expires_at,

@@ -143,13 +143,17 @@ mod tests {
             .iter()
             .find(|row| row["case_id"] == "pause_resume_lifecycle_accept")
             .unwrap();
-        let bundle_digest = arkret_canonical::sha256_digest(
-            case["authenticated_signer_evidence"]["verification_method"]
+        let bundle_ref = {
+            let method = case["authenticated_signer_evidence"]["verification_method"]
                 .as_str()
-                .unwrap(),
-        );
+                .unwrap();
+            let mut token = [0_u8; 33];
+            token[0] = 1;
+            token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(method.as_bytes()));
+            arkret_identifiers::encode_digest_token("ak:endpoint_bundle:", token)
+        };
         let evidence: AgentProducerEvidence = serde_json::from_value(serde_json::json!({
-            "endpoint_bundle_id": format!("ak:endpoint_bundle:{bundle_digest}"),
+            "endpoint_bundle_ref": bundle_ref,
             "authenticated_signer_evidence": case["authenticated_signer_evidence"],
             "agent_authority_state_evidence": case["evidence"],
             "controller_account_gate_attestation": case["controller_account_gate_attestation"],

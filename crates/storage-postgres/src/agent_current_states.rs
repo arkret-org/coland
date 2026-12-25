@@ -338,10 +338,17 @@ pub(crate) async fn project_agent_status_in_connection(
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
+    #[derive(QueryableByName)]
+    struct LockedAgentStatusRow {
+        #[diesel(sql_type = Text)]
+        current_commit_id: String,
+        #[diesel(sql_type = Jsonb)]
+        value: Value,
+    }
     let event_realm_id = event
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
-    let (expected, next) = match event.kind {
+    let (expected, next, expected_commit_id) = match event.kind {
         arkret_wire::EventKind::RealmCreate
             if event
                 .payload
@@ -349,25 +356,29 @@ pub(crate) async fn project_agent_status_in_connection(
                 .and_then(|object| object.get("purpose"))
                 == Some(&Value::String("agent_control".to_owned())) =>
         {
-            ("uninitialized".to_owned(), "active")
+            ("uninitialized".to_owned(), "active", None)
         }
         arkret_wire::EventKind::AgentPause => {
-            let _: arkret_models_collaboration::events_payloads::agent::AgentPausePayload =
+            let payload: arkret_models_collaboration::events_payloads::agent::AgentPausePayload =
                 serde_json::from_value(json!(event.payload))
                     .map_err(|error| invalid(error.to_string()))?;
-            ("active".to_owned(), "paused")
+            ("active".to_owned(), "paused", Some(payload.expected_commit_id))
         }
         arkret_wire::EventKind::AgentResume => {
-            let _: arkret_models_collaboration::events_payloads::agent::AgentResumePayload =
+            let payload: arkret_models_collaboration::events_payloads::agent::AgentResumePayload =
                 serde_json::from_value(json!(event.payload))
                     .map_err(|error| invalid(error.to_string()))?;
-            ("paused".to_owned(), "active")
+            ("paused".to_owned(), "active", Some(payload.expected_commit_id))
         }
         arkret_wire::EventKind::AgentDeactivate => {
             let payload: arkret_models_collaboration::events_payloads::agent::AgentDeactivatePayload =
                 serde_json::from_value(json!(event.payload))
                     .map_err(|error| invalid(error.to_string()))?;
-            (payload.expected_status, "deactivated")
+            (
+                payload.expected_status,
+                "deactivated",
+                Some(payload.expected_commit_id),
+            )
         }
         _ => return Ok(()),
     };
@@ -379,11 +390,11 @@ pub(crate) async fn project_agent_status_in_connection(
     let current_key = arkret_wire::derive_agent_status_current_key(&event.actor_id)
         .map_err(|error| invalid(error.to_string()))?;
     let previous = sql_query(
-        "SELECT value FROM agent_status_current_states WHERE realm_id=$1 AND current_key=$2 FOR UPDATE",
+        "SELECT current_commit_id, value FROM agent_status_current_states WHERE realm_id=$1 AND current_key=$2 FOR UPDATE",
     )
     .bind::<Text, _>(event_realm_id.as_str())
     .bind::<Text, _>(&current_key)
-    .get_result::<CurrentValueRow>(&mut *conn)
+    .get_result::<LockedAgentStatusRow>(&mut *conn)
     .await
     .optional()
     .map_err(PersistenceError::database)?;
@@ -392,6 +403,16 @@ pub(crate) async fn project_agent_status_in_connection(
         &expected,
         next,
     )?;
+    if let Some(expected_commit_id) = expected_commit_id {
+        let Some(prev) = previous.as_ref() else {
+            return Err(invalid("Agent status current state is uninitialized"));
+        };
+        if prev.current_commit_id != expected_commit_id.as_str() {
+            return Err(PersistenceError::Conflict(
+                "cas_conflict: Agent status revision changed".to_owned(),
+            ));
+        }
+    }
     let position = i64::try_from(commit.stream_position)
         .map_err(|_| invalid("Agent status stream position exceeds i64"))?;
     sql_query(

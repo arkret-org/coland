@@ -43,7 +43,7 @@ pub(crate) async fn write_push_device_route_in_transaction(
         .account_id
         .validate()
         .map_err(|error| PersistenceError::Internal(error.to_string()))?;
-    if registration.push_gateway.is_empty() || registration.push_route_id.is_empty() {
+    if registration.push_gateway.is_empty() || registration.push_route.is_empty() {
         return Err(PersistenceError::Internal(
             "push registration requires gateway and route".to_owned(),
         ));
@@ -69,11 +69,11 @@ pub(crate) async fn write_push_device_route_in_transaction(
     let mut previous = sql_query(
         "SELECT payload,device_authorization,public_handoff FROM push_devices \
          WHERE payload->'account_id' = $1 AND device_id = $2 \
-           AND payload->>'push_route_id' = $3 FOR UPDATE",
+           AND payload->>'push_route' = $3 FOR UPDATE",
     )
     .bind::<Jsonb, _>(&account)
     .bind::<Text, _>(registration.device_id.as_str())
-    .bind::<Text, _>(&registration.push_route_id)
+    .bind::<Text, _>(&registration.push_route)
     .get_result::<PushSourceRow>(&mut *conn)
     .await
     .optional()
@@ -133,14 +133,14 @@ pub(crate) async fn write_push_device_route_in_transaction(
          (id, actor_id, device_id, push_gateway, push_key, platform, app_id, payload, \
           device_authorization, updated_at, public_handoff) \
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) \
-         ON CONFLICT ((payload->'account_id'), device_id, (payload->>'push_route_id')) \
+         ON CONFLICT ((payload->'account_id'), device_id, (payload->>'push_route')) \
          DO UPDATE SET id=EXCLUDED.id, actor_id=EXCLUDED.actor_id, \
            push_gateway=EXCLUDED.push_gateway, push_key=EXCLUDED.push_key, \
            platform=EXCLUDED.platform, app_id=EXCLUDED.app_id, payload=EXCLUDED.payload, \
            device_authorization=EXCLUDED.device_authorization, updated_at=EXCLUDED.updated_at, \
            public_handoff=EXCLUDED.public_handoff",
     )
-    .bind::<Text, _>(registration.registration_id.as_str())
+    .bind::<Text, _>(registration.push_registration_handle.as_str())
     .bind::<Text, _>(registration.account_id.principal_id.as_str())
     .bind::<Text, _>(registration.device_id.as_str())
     .bind::<Text, _>(&registration.push_gateway)
@@ -255,7 +255,7 @@ impl PushDeviceStore for PgPushDeviceStore {
                 // Re-read under the same device lock as replacement/cleanup.
                 let id = source
                     .payload
-                    .get("registration_id")
+                    .get("push_registration_handle")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
                         PersistenceError::SchemaViolation("push registration id missing".into())
@@ -357,10 +357,10 @@ mod tests {
             .await
             .expect("accepted PCR genesis");
         let mut record: arkret_push::PushRegistrationRecord = serde_json::from_value(serde_json::json!({
-            "registration_id":"push_registration:first", "account_id":{"principal_id":"ak:did_core:web:alice.example", "station_id":"ak:did_core:web:station.example"},
+            "push_registration_handle":"push_registration:first", "account_id":{"principal_id":"ak:did_core:web:alice.example", "station_id":"ak:did_core:web:station.example"},
             "device_id":"ak:device:0196419b-0000-7000-8000-000000000001",
             "push_gateway":"https://push.example/", "push_key":"token", "platform":null,
-            "app_id":"app", "visible_notification_opt_in":false, "push_route_id":"app",
+            "app_id":"app", "visible_notification_opt_in":false, "push_route":"app",
             "push_target_id":"ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "salt_epoch_id":"first", "expires_at":null, "retained_push_targets":[]
         })).unwrap();
@@ -372,7 +372,7 @@ mod tests {
             .await
             .unwrap();
         let first_target = record.push_target_id.clone();
-        record.registration_id =
+        record.push_registration_handle =
             arkret_wire::OpaqueLocalId::new("push_registration:second").unwrap();
         record.push_target_id = "ak:pseudonym:push:lg8aqJ2eJjms1GQpkzloxGn8F802f8RfmfmfsC85eRo"
             .parse()
@@ -408,7 +408,7 @@ mod tests {
             let mut conn = store.pool.get().await.unwrap();
             sql_query("UPDATE push_devices SET payload=$1 WHERE id=$2")
                 .bind::<Jsonb, _>(serde_json::to_value(&expired_alias).unwrap())
-                .bind::<Text, _>(record.registration_id.as_str())
+                .bind::<Text, _>(record.push_registration_handle.as_str())
                 .execute(&mut *conn)
                 .await
                 .unwrap();
@@ -429,7 +429,7 @@ mod tests {
         {
             let mut conn = store.pool.get().await.unwrap();
             let durable = sql_query("SELECT payload FROM push_devices WHERE id=$1")
-                .bind::<Text, _>(record.registration_id.as_str())
+                .bind::<Text, _>(record.push_registration_handle.as_str())
                 .get_result::<JsonPayloadRow>(&mut *conn)
                 .await
                 .unwrap();

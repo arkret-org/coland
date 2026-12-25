@@ -49,6 +49,7 @@ async fn withdrawn_terminal_case() {
         arkret_wire::EventKind::RealmTombstone,
         &founder(),
         arkret_models_kernel::governance::realm_lifecycle::RealmTombstonePayload::new(
+            None,
             "ak:realm:ASR8x2N1qyfyy6I-eob3l-FNhx4FPBTyMJrIfifkksgW"
                 .parse()
                 .unwrap(),

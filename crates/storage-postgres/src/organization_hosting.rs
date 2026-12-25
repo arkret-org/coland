@@ -515,7 +515,7 @@ impl PgAuthorityCommitStore {
                 let matches_current = current.as_ref().is_some_and(|prepared| {
                     prepared.account_id == device.account_id
                         && prepared.device_id == device.device_id
-                        && prepared.endpoint_bundle_id == attestation.endpoint_bundle_id
+                        && prepared.endpoint_bundle_ref == attestation.endpoint_bundle_ref
                         && prepared.device_authorize_event_id == attestation.device_authorize_event_id
                         && prepared.attested_at == attestation.attested_at
                         && prepared.expires_at == attestation.expires_at

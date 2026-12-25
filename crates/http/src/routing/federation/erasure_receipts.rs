@@ -176,7 +176,7 @@ async fn submit(
     let now = arkret_canonical::Timestamp::now();
     let response_record = IdempotencyState {
         authenticated_actor: arkret_wire::ActorId::service(source_id),
-        operation_id: arkret_wire::ServiceOperationId::PEER_ERASURE_RECEIPT_COMMAND_SUBMIT_V1
+        operation: arkret_wire::ServiceOperationId::PEER_ERASURE_RECEIPT_COMMAND_SUBMIT_V1
             .to_owned(),
         idempotency_key: key,
         request_hash,
@@ -191,7 +191,7 @@ async fn submit(
     };
     let lookup = IdempotencyState {
         authenticated_actor: arkret_wire::ActorId::service(state.service_core_id()),
-        operation_id: coland_services::jobs::INTERNAL_IDEMPOTENCY_OPERATION.to_owned(),
+        operation: coland_services::jobs::INTERNAL_IDEMPOTENCY_OPERATION.to_owned(),
         idempotency_key: lookup_key,
         request_hash: receipt_digest.to_string(),
         response_status: StatusCode::OK.as_u16() as i32,
@@ -283,7 +283,7 @@ async fn persist_lookup(
         .jobs()
         .store_idempotency_record(IdempotencyState {
             authenticated_actor: arkret_wire::ActorId::service(state.service_core_id()),
-            operation_id: coland_services::jobs::INTERNAL_IDEMPOTENCY_OPERATION.to_owned(),
+            operation: coland_services::jobs::INTERNAL_IDEMPOTENCY_OPERATION.to_owned(),
             idempotency_key: lookup_key,
             request_hash: package
                 .computed_receipt_digest()

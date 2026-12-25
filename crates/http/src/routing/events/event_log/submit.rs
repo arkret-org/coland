@@ -36,7 +36,7 @@ pub(in crate::routing) struct ValidatedEventEnvelope {
     pub(in crate::routing) device_id: Option<DeviceId>,
     pub(in crate::routing) realm_id: RealmId,
     pub(in crate::routing) kind: String,
-    pub(in crate::routing) schema_id: String,
+    pub(in crate::routing) schema: String,
     pub(in crate::routing) canonical_digest: String,
     pub(in crate::routing) digest_suite: arkret_canonical::DigestSuite,
     pub(in crate::routing) canonical_bytes: Vec<u8>,

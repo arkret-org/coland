@@ -243,19 +243,19 @@ impl RealmOrganizationStatementStore for PgRealmOrganizationStatementStore {
             .unwrap_or_else(|_| Value::Array(Vec::new()));
         sql_query(
             "INSERT INTO realm_organizations \
-             (realm_id, organization_id, relationship, statement_id, status, control_scopes, \
-              issued_at, not_before, expires_at, supersedes_statement_id, revokes_statement_id, \
+             (realm_id, organization_id, relationship, statement_handle, status, control_scopes, \
+              issued_at, not_before, expires_at, supersedes_statement_handle, revokes_statement_handle, \
               stream_commit_ref, proof_digest, delegation_ref, issuer_role, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
              ON CONFLICT (realm_id, organization_id, relationship) DO UPDATE SET \
-               statement_id = EXCLUDED.statement_id, \
+               statement_handle = EXCLUDED.statement_handle, \
                status = EXCLUDED.status, \
                control_scopes = EXCLUDED.control_scopes, \
                issued_at = EXCLUDED.issued_at, \
                not_before = EXCLUDED.not_before, \
                expires_at = EXCLUDED.expires_at, \
-               supersedes_statement_id = EXCLUDED.supersedes_statement_id, \
-               revokes_statement_id = EXCLUDED.revokes_statement_id, \
+               supersedes_statement_handle = EXCLUDED.supersedes_statement_handle, \
+               revokes_statement_handle = EXCLUDED.revokes_statement_handle, \
                stream_commit_ref = EXCLUDED.stream_commit_ref, \
                proof_digest = EXCLUDED.proof_digest, \
                delegation_ref = EXCLUDED.delegation_ref, \
@@ -265,14 +265,14 @@ impl RealmOrganizationStatementStore for PgRealmOrganizationStatementStore {
         .bind::<Text, _>(&record.realm_id)
         .bind::<Text, _>(&record.organization_id)
         .bind::<Text, _>(&record.relationship)
-        .bind::<Text, _>(&record.statement_id)
+        .bind::<Text, _>(&record.statement_handle)
         .bind::<Text, _>(&record.status)
         .bind::<Jsonb, _>(&control_scopes)
         .bind::<Timestamptz, _>(record.issued_at)
         .bind::<Nullable<Timestamptz>, _>(record.not_before)
         .bind::<Nullable<Timestamptz>, _>(record.expires_at)
-        .bind::<Nullable<Text>, _>(&record.supersedes_statement_id)
-        .bind::<Nullable<Text>, _>(&record.revokes_statement_id)
+        .bind::<Nullable<Text>, _>(&record.supersedes_statement_handle)
+        .bind::<Nullable<Text>, _>(&record.revokes_statement_handle)
         .bind::<Nullable<Text>, _>(&record.stream_commit_ref)
         .bind::<Nullable<Text>, _>(&record.proof_digest)
         .bind::<Nullable<Text>, _>(&record.delegation_ref)
@@ -287,9 +287,9 @@ impl RealmOrganizationStatementStore for PgRealmOrganizationStatementStore {
     async fn snapshot_all(&self) -> PersistenceResult<Vec<RealmOrganizationStatementRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
-            "SELECT realm_id, organization_id, relationship, statement_id, status, control_scopes, \
-                    issued_at, not_before, expires_at, supersedes_statement_id, \
-                    revokes_statement_id, stream_commit_ref, proof_digest, delegation_ref, \
+            "SELECT realm_id, organization_id, relationship, statement_handle, status, control_scopes, \
+                    issued_at, not_before, expires_at, supersedes_statement_handle, \
+                    revokes_statement_handle, stream_commit_ref, proof_digest, delegation_ref, \
                     issuer_role, updated_at \
              FROM realm_organizations \
              ORDER BY realm_id, organization_id, relationship",
@@ -313,7 +313,7 @@ struct RealmOrganizationStatementRow {
     #[diesel(sql_type = Text)]
     relationship: String,
     #[diesel(sql_type = Text)]
-    statement_id: String,
+    statement_handle: String,
     #[diesel(sql_type = Text)]
     status: String,
     #[diesel(sql_type = Jsonb)]
@@ -325,9 +325,9 @@ struct RealmOrganizationStatementRow {
     #[diesel(sql_type = Nullable<Timestamptz>)]
     expires_at: Option<arkret_canonical::Timestamp>,
     #[diesel(sql_type = Nullable<Text>)]
-    supersedes_statement_id: Option<String>,
+    supersedes_statement_handle: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
-    revokes_statement_id: Option<String>,
+    revokes_statement_handle: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
     stream_commit_ref: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
@@ -345,14 +345,14 @@ impl From<RealmOrganizationStatementRow> for RealmOrganizationStatementRecord {
             realm_id: row.realm_id,
             organization_id: row.organization_id,
             relationship: row.relationship,
-            statement_id: row.statement_id,
+            statement_handle: row.statement_handle,
             status: row.status,
             control_scopes: json_string_array(row.control_scopes),
             issued_at: row.issued_at,
             not_before: row.not_before,
             expires_at: row.expires_at,
-            supersedes_statement_id: row.supersedes_statement_id,
-            revokes_statement_id: row.revokes_statement_id,
+            supersedes_statement_handle: row.supersedes_statement_handle,
+            revokes_statement_handle: row.revokes_statement_handle,
             stream_commit_ref: row.stream_commit_ref,
             proof_digest: row.proof_digest,
             delegation_ref: row.delegation_ref,

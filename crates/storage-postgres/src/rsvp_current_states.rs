@@ -485,7 +485,7 @@ mod typed_basis_tests {
         let expected = target(2);
         let (row, id) = basis(
             EventKind::StrandUpdate,
-            json!({"strand_id": expected, "patch": {"metadata.title": {"$op": "set", "value": "Changed"}}}),
+            json!({"strand_id": expected, "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32]), "patch": {"metadata.title": {"$op": "set", "value": "Changed"}}}),
         );
         assert!(basis_names_target(&row, &id, &expected).unwrap());
         assert!(!basis_names_target(&row, &id, &target(3)).unwrap());

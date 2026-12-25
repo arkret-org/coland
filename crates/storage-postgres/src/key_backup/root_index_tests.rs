@@ -60,7 +60,7 @@ fn root_packet(fixture: &OriginFixture) -> KeyBackup {
     .seal(
         vec![arkret_models_crypto::ContentRootBackupEntry {
             item_kind: arkret_models_crypto::ContentRootItemKind::ContentEpochRoot,
-            secret_id: "root_original".into(),
+            secret_key: "root_original".into(),
             root_context: context,
             root_ref,
             root_base64url,

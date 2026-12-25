@@ -117,12 +117,27 @@ async fn rsvp_current_accepts_encrypted_entry_and_rejects_without_partial_commit
         .require_realm_id()
         .expect("Realm fixture");
     let at = discussion.head.authority_commit.commit.committed_at;
+    let strand_commit_id = {
+        #[derive(diesel::QueryableByName)]
+        struct Row {
+            #[diesel(sql_type = Text)]
+            current_commit_id: String,
+        }
+        let mut conn = pool.get().await.unwrap();
+        diesel::sql_query("SELECT current_commit_id FROM strand_current_states WHERE strand_id=$1")
+            .bind::<Text, _>(discussion.strand_id.as_str())
+            .get_result::<Row>(&mut conn)
+            .await
+            .unwrap()
+            .current_commit_id
+    };
     let calendar = next_request(
         &discussion.head.authority_commit,
         arkret_wire::EventKind::StrandUpdate,
         &author,
         json!({
             "strand_id": discussion.strand_id,
+            "expected_commit_id": strand_commit_id,
             "patch": {
                 "schema_refs": {"$op":"set", "value":["ak.schema.calendar_event.v1"]},
                 "metadata.fields.calendar": {"$op":"set", "value":{

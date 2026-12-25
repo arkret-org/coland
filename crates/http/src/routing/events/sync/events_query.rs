@@ -43,7 +43,7 @@ pub(crate) fn subscribe_subject(req: &Request, session: Option<&SessionIdentityS
 /// digest, and `parse_and_validate_events_query_cursor` rejects a token whose
 /// digest does not match — so a cursor issued for one realm-set cannot be
 /// replayed against another (`cursor_integrity_invalid`). Distinct from the
-/// account stream's filter (different `operation_id`), keeping the two streams'
+/// account stream's filter (different `operation`), keeping the two streams'
 /// cursors non-interchangeable per `encoding.md` §8.3.1.
 pub(crate) fn events_subscribe_filter_digest(
     streams: &[arkret_wire::StreamRef],
@@ -51,7 +51,7 @@ pub(crate) fn events_subscribe_filter_digest(
 ) -> String {
     let streams = streams.iter().collect::<BTreeSet<_>>();
     sync_filter_digest(Some(&json!({
-        "operation_id":arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_STREAM_SUBSCRIBE_V1,
+        "operation":arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_STREAM_SUBSCRIBE_V1,
         "stream_refs":streams,
         "actor_ids": actors.iter().map(|actor| serde_json::from_str::<arkret_wire::ActorId>(actor)
             .expect("actor selector was validated before cursor binding")).collect::<Vec<_>>(),

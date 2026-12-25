@@ -238,10 +238,7 @@ fn retained_result(
     next: Option<&CallRecordingRetention>,
     at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<()> {
-    let source = previous
-        .pointer("/details/artifact/retention")
-        .or_else(|| previous.pointer("/details/retention"));
-    if let Some(source) = source {
+    if let Some(source) = previous.pointer("/details/retention") {
         let source: CallRecordingRetention =
             serde_json::from_value(source.clone()).map_err(PersistenceError::database)?;
         if let Some(next) = next {
@@ -358,7 +355,7 @@ pub(super) async fn start(
                 .focus
                 .as_ref()
                 .and_then(|f| f.session_focus.as_ref())
-                .is_none_or(|focus| !media.foci.iter().any(|f| f.focus_id == *focus))
+                .is_none_or(|focus| !media.foci.iter().any(|f| f.focus_handle == *focus))
             {
                 return Err(conflict(
                     "Capture media policy or committed focus is unavailable",
@@ -637,10 +634,7 @@ async fn transition_recording(
             .artifact
             .as_ref()
             .ok_or_else(|| invalid("Recording artifact is absent"))?;
-        validate_recording_artifact(
-            conn, commit, &start, &opening, current, artifact, &old.value,
-        )
-        .await?;
+        validate_recording_artifact(conn, commit, &start, &opening, current, artifact).await?;
         crate::boxed_future(|| {
             require_capture_initiator(
                 conn,
@@ -745,9 +739,7 @@ async fn transition_transcript(
             .ok_or_else(|| invalid("Transcript artifact is absent"))?;
         retained_result(&old.value, Some(&artifact.retention), commit.committed_at)?;
         crate::boxed_future(|| {
-            validate_transcript_artifact(
-                conn, commit, &start, &opening, current, artifact, &old.value,
-            )
+            validate_transcript_artifact(conn, commit, &start, &opening, current, artifact)
         })
         .await?;
         crate::boxed_future(|| {
@@ -863,7 +855,7 @@ async fn require_capture_origin(
         .validate_for_scope(&current.scope_ref)
         .map_err(PersistenceError::wire_validation)?;
     let CaptureOrigin::MediaService {
-        focus_id,
+        focus_handle,
         media_service_id,
     } = origin
     else {
@@ -888,11 +880,11 @@ async fn require_capture_origin(
             .focus
             .as_ref()
             .and_then(|f| f.session_focus.as_ref())
-            .is_none_or(|focus| focus.as_str() != focus_id)
+            .is_none_or(|focus| focus.as_str() != focus_handle)
         || !media
             .foci
             .iter()
-            .any(|focus| focus.focus_id.as_str() == focus_id)
+            .any(|focus| focus.focus_handle.as_str() == focus_handle)
     {
         return Err(conflict(
             "Capture service or focus differs from the authorized assignment",
@@ -938,7 +930,6 @@ async fn validate_recording_artifact(
     opening: &CallRecordingStartPayload,
     current: Option<&coland_storage::CallCurrentCut>,
     artifact: &CallRecordingArtifact,
-    previous: &Value,
 ) -> PersistenceResult<()> {
     artifact.validate().map_err(|e| invalid(&e.to_string()))?;
     artifact
@@ -966,16 +957,6 @@ async fn validate_recording_artifact(
         &artifact.retention,
         commit.committed_at,
     )?;
-    if let Some(old) = previous.pointer("/details/artifact") {
-        let old: CallRecordingArtifact =
-            serde_json::from_value(old.clone()).map_err(PersistenceError::database)?;
-        retention(&old.retention, &artifact.retention, commit.committed_at)?;
-        if &old != artifact {
-            return Err(conflict(
-                "Ordinary recording result cannot rewrite the original Blob, encryption or audit obligations",
-            ));
-        }
-    }
     validate_artifact_storage(
         conn,
         commit,
@@ -994,7 +975,6 @@ async fn validate_transcript_artifact(
     opening: &CallRecordingStartPayload,
     current: Option<&coland_storage::CallCurrentCut>,
     artifact: &CallTranscriptArtifact,
-    previous: &Value,
 ) -> PersistenceResult<()> {
     artifact.validate().map_err(|e| invalid(&e.to_string()))?;
     require_capture_origin(conn, current, opening, &artifact.encryption.context.origin).await?;
@@ -1018,15 +998,6 @@ async fn validate_transcript_artifact(
         &artifact.retention,
         commit.committed_at,
     )?;
-    if let Some(old) = previous.pointer("/details/artifact") {
-        let old: CallTranscriptArtifact =
-            serde_json::from_value(old.clone()).map_err(PersistenceError::database)?;
-        if &old != artifact {
-            return Err(conflict(
-                "Ordinary transcript result cannot rewrite its original ciphertext or audit obligations",
-            ));
-        }
-    }
     validate_artifact_storage(
         conn,
         commit,
@@ -1063,7 +1034,8 @@ async fn validate_artifact_storage(
         || blob.size_bytes < 0
         || blob.size_bytes as u64 != size_bytes
         || blob.media_type != "application/octet-stream"
-        || blob_ref.as_str() != format!("ak:blob:sha256:{}", blob.sha256)
+        || !arkret_identifiers::decode_digest_token(blob_ref.as_str(), "ak:blob:")
+            .is_some_and(|token| token[0] == 1 && hex::encode(&token[1..]) == blob.sha256)
         || (blob.legal_hold && audit_lock != Some(true))
     {
         return Err(conflict(
@@ -1127,7 +1099,7 @@ async fn require_capture_upload(
            AND u.committed_at >= c.committed_at
            AND u.committed_at < c.committed_at + interval '120 seconds'
            AND u.source_service_id = $8 AND octet_length(b.capture_bytes)=u.size_bytes
-           AND u.blob_ref='ak:blob:sha256:' || encode(sha256(b.capture_bytes),'hex')
+           AND u.blob_ref='ak:blob:' || translate(replace(encode('\x01'::bytea || sha256(b.capture_bytes), 'base64'), E'\n', ''), '+/', '-_')
            AND u.committed_at <= $7 FOR SHARE OF u,b",
     )
     .bind::<Text, _>(start.as_str())

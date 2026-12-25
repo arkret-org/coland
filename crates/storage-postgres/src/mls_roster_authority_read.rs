@@ -659,7 +659,7 @@ pub(crate) async fn original_facts(
         )
         .await?;
         for entry in entries {
-            bundles.insert(entry.endpoint_bundle_id.clone(), entry);
+            bundles.insert(entry.endpoint_bundle_ref.clone(), entry);
         }
     }
     for record in &records {
@@ -668,13 +668,13 @@ pub(crate) async fn original_facts(
             MlsRosterRecord::Genesis { .. } => None,
             MlsRosterRecord::Add {
                 claim_attestation, ..
-            } => claim_attestation.endpoint_bundle_id.as_ref(),
+            } => claim_attestation.endpoint_bundle_ref.as_ref(),
             MlsRosterRecord::Recovery {
                 producer_signer_fact,
                 ..
             } => match producer_signer_fact {
-                Fact::AccountDevice(f) => Some(&f.endpoint_bundle_id),
-                Fact::AgentRuntime(f) => Some(&f.endpoint_bundle_id),
+                Fact::AccountDevice(f) => Some(&f.endpoint_bundle_ref),
+                Fact::AgentRuntime(f) => Some(&f.endpoint_bundle_ref),
                 _ => None,
             },
         };

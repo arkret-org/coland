@@ -1538,7 +1538,7 @@ pub(in crate::routing) async fn authenticated_peer_context(
         let now = arkret_canonical::Timestamp::now();
         Some(coland_storage::IdempotencyRecord {
             authenticated_actor: arkret_wire::ActorId::service(source_service_id.clone()),
-            operation_id: arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1.to_owned(),
+            operation: arkret_wire::ServiceOperationId::PEER_EVENTS_COMMAND_SUBMIT_V1.to_owned(),
             // The registered request identity is canonical_hash of
             // the full body, also when no optional HTTP key is sent.
             idempotency_key: request_hash.clone(),
@@ -1718,7 +1718,7 @@ mod membership_identity_tests {
             actor_id: actor.to_string(),
             realm_id: Some("ak:realm:AYqyX_pkT3hbwKscye0o3wq75G7axNkEMZADE88iy_gD".into()),
             kind: kind.into(),
-            schema_id: String::new(),
+            schema: String::new(),
             digest_suite: arkret_canonical::DigestSuite::Sha256,
             canonical_digest: String::new(),
             canonical_bytes: Vec::new(),

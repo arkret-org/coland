@@ -1660,9 +1660,9 @@ async fn resolve_direct_peer(
             send_blockers.push(DirectConversationSendBlocker::PolicyStale);
         }
         if let Some(contact) = contact.as_ref() {
-            let current_contact_evidence=contact.status=="accepted" && contact.current_state.initial_identity.is_some() && contact.current_state.round_basis.as_ref().is_some_and(|r|Some(&r.contact_round_id)==contact.contact_round_id.as_ref()) && contact.current_state.directions.len()==2 && contact.current_state.directions.iter().all(|d|d.scope_instances.iter().any(|i|i.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage) && d.closed_round.as_ref().is_none_or(|c|Some(&c.contact_round_id)!=contact.contact_round_id.as_ref()));
+            let current_contact_evidence=contact.status=="accepted" && contact.current_state.initial_identity.is_some() && contact.current_state.round_basis.as_ref().is_some_and(|r|Some(&r.contact_round_digest)==contact.contact_round_digest.as_ref()) && contact.current_state.directions.len()==2 && contact.current_state.directions.iter().all(|d|d.scope_instances.iter().any(|i|i.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage) && d.closed_round.as_ref().is_none_or(|c|Some(&c.contact_round_digest)!=contact.contact_round_digest.as_ref()));
             let known_closed = if let (Some(round), Some(direction)) = (
-                contact.contact_round_id.as_ref(),
+                contact.contact_round_digest.as_ref(),
                 contact.current_state.directions.first(),
             ) {
                 state

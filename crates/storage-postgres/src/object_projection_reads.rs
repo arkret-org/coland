@@ -35,7 +35,6 @@ fn terminal_projection(value: &Value, realm: &RealmId, space: bool) -> Persisten
         &["kind", "rank", "parent_space_id"]
     } else {
         row["strand_id"] = value["id"].clone();
-        row["is_default_strand"] = Value::Bool(false);
         &["stage", "stage_changed_at", "updated_by"]
     };
     for key in extra
@@ -210,9 +209,9 @@ impl ObjectCurrentSnapshotStore for PgObjectCurrentSnapshotStore {
                  ORDER BY s.realm_id,s.strand_id",
             )).load::<StrandSnapshotRow>(&mut *conn).await?;
             let r_source=hydration_source_sql("mask","jsonb_build_object('kind','object_redaction','target_ref',mask.target_ref)");
-            let d_source=hydration_source_sql("s","jsonb_build_object('kind','schema_definition','schema_id',s.schema_id)");
+            let d_source=hydration_source_sql("s","jsonb_build_object('kind','schema_definition','schema',s.schema)");
             let redactions=diesel::sql_query(format!("SELECT mask.target_ref AS id,mask.realm_id,mask.value,COALESCE({r_source}=jsonb_build_object('kind','realm','realm_id',mask.realm_id),false) AS proved FROM object_redaction_current_states mask WHERE mask.target_ref LIKE 'ak:space:%' OR mask.target_ref LIKE 'ak:strand:%'")).load::<CurrentObjectRow>(&mut *conn).await?;
-            let definitions=diesel::sql_query(format!("SELECT s.schema_id AS id,s.realm_id,s.value,COALESCE({d_source}={realm_source},false) AS proved FROM schema_definition_current_states s")).load::<CurrentObjectRow>(&mut *conn).await?;
+            let definitions=diesel::sql_query(format!("SELECT s.schema AS id,s.realm_id,s.value,COALESCE({d_source}={realm_source},false) AS proved FROM schema_definition_current_states s")).load::<CurrentObjectRow>(&mut *conn).await?;
             Ok((spaces,strands,redactions,definitions))
         }).await.map_err(PgTransactionError::into_persistence)?;
         let mut schema_definitions = BTreeMap::new();
@@ -442,18 +441,15 @@ pub(crate) async fn lists_for_actor_in_connection(
     .get_result(&mut *conn)
     .await
     .optional()?;
-    let default = default
-        .map(|row| {
-            serde_json::from_value::<Option<StrandId>>(
-                row.value
-                    .get("default_strand_id")
-                    .cloned()
-                    .ok_or_else(|| corrupt("default Strand pointer absent"))?,
-            )
-            .map_err(PersistenceError::database)
-        })
-        .transpose()?
-        .flatten();
+    if let Some(row) = default {
+        serde_json::from_value::<Option<StrandId>>(
+            row.value
+                .get("default_strand_id")
+                .cloned()
+                .ok_or_else(|| corrupt("default Strand pointer absent"))?,
+        )
+        .map_err(PersistenceError::database)?;
+    }
     let mut assignments: BTreeMap<StrandId, Vec<ProjectionAssignedToRelation>> = BTreeMap::new();
     let relations = diesel::sql_query(
         "SELECT value FROM relation_current_states WHERE realm_id=$1 AND state='active' \
@@ -596,14 +592,7 @@ pub(crate) async fn lists_for_actor_in_connection(
             placement = Some((board_id, position));
         }
         let assigned = assignments.remove(&id).unwrap_or_default();
-        let mut actors = assigned
-            .iter()
-            .map(|row| row.actor_id.clone())
-            .collect::<Vec<_>>();
-        actors.sort_by_key(ToString::to_string);
-        actors.dedup();
         strands.push(StrandView {
-            is_default_strand: default.as_ref() == Some(&id),
             strand_id: id,
             realm_id: strand.realm_id,
             state,
@@ -625,7 +614,6 @@ pub(crate) async fn lists_for_actor_in_connection(
                 .as_ref()
                 .map(|(_, position)| position.list_space_id.clone()),
             rank: placement.map(|(_, position)| position.rank),
-            assigned_actor_ids: actors.into(),
             assigned_to_relations: assigned.into(),
             created_by: Some(strand.created_by),
             created_at: Some(strand.created_at),
@@ -858,16 +846,11 @@ pub(crate) async fn projection_lists_match_in_connection(
             .assigned_to_relations
             .iter()
             .any(|edge| !owner_row.assigned_to_relations.contains(edge))
-            || row
-                .assigned_actor_ids
-                .iter()
-                .any(|actor| !owner_row.assigned_actor_ids.contains(actor))
         {
             return Ok(false);
         }
         let mut owner_row = owner_row.clone();
         owner_row.assigned_to_relations = row.assigned_to_relations.clone();
-        owner_row.assigned_actor_ids = row.assigned_actor_ids.clone();
         if arkret_canonical::canonical_json_bytes(&owner_row).map_err(PersistenceError::database)?
             != arkret_canonical::canonical_json_bytes(row).map_err(PersistenceError::database)?
         {

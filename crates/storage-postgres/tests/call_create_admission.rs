@@ -494,7 +494,7 @@ async fn joined_account_needs_call_join_grant_and_other_station_cannot_borrow_it
         &call.authority_commit,
         EventKind::RealmSettingsUpdate,
         founder.clone(),
-coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&call.authority_commit,"media_service",json!({"service_id":issuer,"foci":[{            "focus_id":"permission-cut","focus_kind":"livekit",            "token_endpoint":"https://media.example/token","connect_url":"wss://media.example"        }]})).await,
+coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&call.authority_commit,"media_service",json!({"service_id":issuer,"foci":[{            "focus_handle":"permission-cut","focus_kind":"livekit",            "token_endpoint":"https://media.example/token","connect_url":"wss://media.example"        }]})).await,
         at,
     );
     uow.commit_event(media.clone()).await.unwrap();
@@ -514,7 +514,7 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
     );
     let mut request = arkret_models_collaboration::objects::media::CallMediaTokenExchangeRequestBody {
         scope_ref:arkret_wire::ScopeRef::realm(realm.clone()), call_id, actor_id: ActorId::account(member.clone()), endpoint:arkret_wire::EndpointId::Device{device_id:device},
-        focus_id: "permission-cut".to_owned(), capability_refs: None, desired_media: None,
+        focus_handle: "permission-cut".to_owned(), capability_refs: None, desired_media: None,
         join_context: arkret_models_collaboration::call_invitation::CallMediaJoinContext::Voluntary(
             arkret_models_collaboration::call_invitation::CallVoluntaryJoinContext {
                 kind: arkret_models_collaboration::call_invitation::CallVoluntaryJoinKind::Voluntary,
@@ -917,7 +917,7 @@ async fn exercise_actor_roster(plaintext: bool) {
         &call.authority_commit,
         EventKind::RealmSettingsUpdate,
         founder.clone(),
-coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&call.authority_commit,"media_service",json!({"service_id":issuer,"foci":[{            "focus_id":"direct-actor","focus_kind":"livekit",            "token_endpoint":"https://media.example/token","connect_url":"wss://media.example"        }]})).await,
+coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&call.authority_commit,"media_service",json!({"service_id":issuer,"foci":[{            "focus_handle":"direct-actor","focus_kind":"livekit",            "token_endpoint":"https://media.example/token","connect_url":"wss://media.example"        }]})).await,
         at,
     );
     uow.commit_event(service.clone()).await.unwrap();
@@ -927,7 +927,7 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
             &service.authority_commit,
             EventKind::RealmSettingsUpdate,
             founder.clone(),
-coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&service.authority_commit,"plaintext_visible_services",json!([{"service_id":issuer,"service_kind":"media","purposes":["recording"],            "data_classes":[arkret_wire::PlaintextDataClassKind::MediaPlaintext],"visibility":"private_plaintext"}])).await,
+coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&service.authority_commit,"plaintext_visible_services",json!([{"service_id":issuer,"service_kind":"media_service","purposes":["recording"],            "data_classes":[arkret_wire::PlaintextDataClassKind::MediaPlaintext],"visibility":"private_plaintext"}])).await,
             at,
         );
         uow.commit_event(visible.clone()).await.unwrap();
@@ -978,7 +978,7 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
             },
             call_id: &call_id,
             scope_ref: &arkret_wire::ScopeRef::realm((&realm_id).clone()),
-            focus_id: "direct-actor",
+            focus_handle: "direct-actor",
             participant_id: &participant,
             expires_at,
             issuer_kid: &issuer_kid,
@@ -1000,7 +1000,7 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
             founder.clone(),
             json!({"call_id":call_id,"focus":{"call_topology_kind":"sfu","session_focus":"direct-actor"},
             "roster_delta":{"operation":"join","participant":{
-                "actor_id":founder,"endpoint":{"kind":"device","device_id":device},"focus_id":"direct-actor",
+                "actor_id":founder,"endpoint":{"kind":"device","device_id":device},"focus_handle":"direct-actor",
                 "participant_id":participant,"media":{"audio_enabled":true,"video_enabled":false,"screen_share_enabled":false},
                 "participant_binding":{"expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
                     "issuer_kid":issuer_kid,"signature":signature}
@@ -1138,7 +1138,7 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
         endpoint: arkret_wire::EndpointId::Device {
             device_id: device.clone(),
         },
-        focus_id: "direct-actor".into(),
+        focus_handle: "direct-actor".into(),
         capability_refs: None,
         desired_media: Some(CallMediaDesiredMedia {
             audio: Some(true),
@@ -1391,7 +1391,7 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
     stop.verified_livekit_stop = Some(coland_storage::VerifiedLiveKitStop {
         event_id: stop.authority_commit.event.event_id.clone(),
         realm_id: realm_id.clone(),
-        focus_id: "direct-actor".to_owned(),
+        focus_handle: "direct-actor".to_owned(),
         connect_url: control_focus.foci[0].connect_url.to_string(),
         room: room.clone(),
         participant_id: target.participant_id.clone().unwrap(),

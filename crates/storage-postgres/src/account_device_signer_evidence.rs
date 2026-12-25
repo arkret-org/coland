@@ -239,7 +239,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         let bundles_slice = if bundles.is_empty() {
             fallback_bundle =
                 [
-                    crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_id)
+                    crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_ref)
                         .await?,
                 ];
             &fallback_bundle[..]
@@ -277,7 +277,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             for final_check in [false,true] {
                 let current=forward_source::prepare_in_connection(conn,event,&source.destination_service_id,&digest,attestation.attested_at).await?;
                 let matches_current = current.as_ref().is_some_and(|prepared| {
-                    prepared.endpoint_bundle_id == attestation.endpoint_bundle_id
+                    prepared.endpoint_bundle_ref == attestation.endpoint_bundle_ref
                         && prepared.account_id == producer.account_id
                         && prepared.device_id == producer.device_id
                         && prepared.device_authorize_event_id == attestation.device_authorize_event_id
@@ -361,7 +361,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
                 continue;
             }
             let Ok(entry) =
-                crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_id).await
+                crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_ref).await
             else {
                 continue;
             };
@@ -445,7 +445,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         let attestation = &evidence.endpoint_liveness_attestation;
         let source = &evidence.event_authorization;
         let entry =
-            crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_id).await?;
+            crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_ref).await?;
         let suite = event
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?
@@ -483,7 +483,7 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
 
             let matches_prepared = |prepared: Option<&coland_storage::PreparedAccountDeviceForwardSource>| {
                 prepared.is_some_and(|p| {
-                    p.endpoint_bundle_id == attestation.endpoint_bundle_id
+                    p.endpoint_bundle_ref == attestation.endpoint_bundle_ref
                         && p.account_id == producer.account_id
                         && p.device_id == producer.device_id
                         && p.device_authorize_event_id == attestation.device_authorize_event_id
@@ -620,7 +620,7 @@ impl PgAccountDeviceSignerEvidenceArchive {
     ) -> PersistenceResult<SignerEvidenceRef> {
         let attestation = &evidence.endpoint_liveness_attestation;
         let entry =
-            crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_id).await?;
+            crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_ref).await?;
         let recovered = attestation
             .recover_device_projection(&entry)
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
@@ -726,9 +726,9 @@ impl PgAccountDeviceSignerEvidenceArchive {
                 attestation.attested_at,
             )
             .await?;
-            if resolved_bundle.endpoint_bundle_id != attestation.endpoint_bundle_id {
+            if resolved_bundle.endpoint_bundle_ref != attestation.endpoint_bundle_ref {
                 return Err(PersistenceError::SchemaViolation(
-                    "account-device endpoint_bundle_id differs from accepted authorization".into(),
+                    "account-device endpoint_bundle_ref differs from accepted authorization".into(),
                 ).into());
             }
             if require_current {
@@ -898,8 +898,8 @@ pub(crate) async fn retain_forwarded_producer_evidence_in_connection(
         .as_ref()
         .ok_or_else(|| invalid("missing forwarded user endpoint proof"))?;
     let attestation = &retained.evidence.endpoint_liveness_attestation;
-    if attestation.endpoint_bundle_id != entry.endpoint_bundle_id
-        || entry.endpoint_bundle_id != retained.producer_signer_fact.endpoint_bundle_id
+    if attestation.endpoint_bundle_ref != entry.endpoint_bundle_ref
+        || entry.endpoint_bundle_ref != retained.producer_signer_fact.endpoint_bundle_ref
     {
         return Err(invalid("forwarded endpoint ID differs"));
     }

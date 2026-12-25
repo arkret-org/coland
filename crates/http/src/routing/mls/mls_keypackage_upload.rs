@@ -39,7 +39,7 @@ pub(super) async fn resolve(
         for entry in &body.keypackages {
             let bytes = arkret_canonical::base64url_decode(entry.keypackage.as_bytes())
                 .map_err(|e| AppError::param_invalid(e.to_string()))?;
-            if arkret_mls::endpoint_bundle_id_from_key_package_bytes(&bytes)
+            if arkret_mls::endpoint_bundle_ref_from_key_package_bytes(&bytes)
                 .map_err(|_| AppError::param_invalid("key_package_invalid"))?
                 .is_some()
             {
@@ -186,7 +186,7 @@ pub(super) async fn resolve(
     for entry in &body.keypackages {
         let bytes = arkret_canonical::base64url_decode(entry.keypackage.as_bytes())
             .map_err(|e| AppError::param_invalid(e.to_string()))?;
-        let endpoint = arkret_mls::endpoint_bundle_id_from_key_package_bytes(&bytes)
+        let endpoint = arkret_mls::endpoint_bundle_ref_from_key_package_bytes(&bytes)
             .map_err(|_| AppError::param_invalid("key_package_invalid"))?;
         if entry.last_resort == Some(true) {
             let ceiling = current
@@ -198,7 +198,7 @@ pub(super) async fn resolve(
             arkret_mls::validate_keypackage_reuse(&bytes, true, ceiling)
                 .map_err(|e| AppError::schema_violation(e.to_string()))?;
         }
-        if endpoint.as_ref() != Some(&current.endpoint_bundle_id) {
+        if endpoint.as_ref() != Some(&current.endpoint_bundle_ref) {
             return Err(AppError::capability_denied(
                 "KeyPackage LeafNode is not bound to the current endpoint authorization",
             ));

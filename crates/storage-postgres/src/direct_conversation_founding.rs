@@ -527,7 +527,7 @@ pub(crate) fn current_contact(records: Vec<ContactRecord>) -> Option<ContactReco
 async fn verify_contact_round_founding_authority(
     conn: &mut diesel_async::AsyncPgConnection,
     facts: &DirectConversationFoundingFacts,
-    contact_round_id: &arkret_wire::Hash,
+    contact_round_digest: &arkret_wire::Hash,
     incoming: Option<&DirectConversationFoundingAuthorityEvidence>,
     local_station: &arkret_wire::DidCoreId,
     at: arkret_canonical::Timestamp,
@@ -595,8 +595,8 @@ async fn verify_contact_round_founding_authority(
     } else {
         evidence
     };
-    if contact.contact_round_id.as_ref() != Some(&evidence.contact_round_id)
-        || &evidence.contact_round_id != contact_round_id
+    if contact.contact_round_digest.as_ref() != Some(&evidence.contact_round_digest)
+        || &evidence.contact_round_digest != contact_round_digest
     {
         return Err(stale(
             "the genesis names a Contact round that is not the pair's current round",
@@ -613,7 +613,7 @@ async fn verify_contact_round_founding_authority(
             .current_state
             .direction(&proof.holder)
             .ok_or_else(|| stale("current direction missing"))?;
-        if !arkret_wire::ProtocolTimeToleranceScenario::ContactCurrent.accepts_at(proof.issued_at,at) || !arkret_wire::ProtocolTimeToleranceScenario::ContactCurrent.accepts_lifetime(proof.issued_at,proof.cache_expires_at) || proof.contact_round_id.as_ref()!=Some(&evidence.contact_round_id) || proof.closed_round.as_ref().is_some_and(|c|c.contact_round_id==evidence.contact_round_id) || actual.head_operation.event().event_id!=proof.head_event_ref || actual.head_operation.revision()!=proof.revision || actual.scope_instances!=proof.scope_instances || !proof.scope_instances.iter().any(|i|i.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage) || ((incoming.is_some() || &proof.issuer_id!=local_station) && proof.cache_expires_at<=at) {return Err(stale("Contact current original head, exact scope instance, closure or freshness mismatch"));}
+        if !arkret_wire::ProtocolTimeToleranceScenario::ContactCurrent.accepts_at(proof.issued_at,at) || !arkret_wire::ProtocolTimeToleranceScenario::ContactCurrent.accepts_lifetime(proof.issued_at,proof.cache_expires_at) || proof.contact_round_digest.as_ref()!=Some(&evidence.contact_round_digest) || proof.closed_round.as_ref().is_some_and(|c|c.contact_round_digest==evidence.contact_round_digest) || actual.head_operation.event().event_id!=proof.head_event_ref || actual.head_operation.revision()!=proof.revision || actual.scope_instances!=proof.scope_instances || !proof.scope_instances.iter().any(|i|i.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage) || ((incoming.is_some() || &proof.issuer_id!=local_station) && proof.cache_expires_at<=at) {return Err(stale("Contact current original head, exact scope instance, closure or freshness mismatch"));}
     }
     if contact.current_state.initial_identity.as_ref() != Some(&evidence.initial_identity) {
         return Err(stale("Contact immutable first identity mismatch"));
@@ -872,11 +872,11 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
             .into());
         }
         let (authorization_basis, founding_evidence) = match &facts.authority_ref {
-            DirectConversationFoundingAuthorityRef::ContactRound(contact_round_id) => {
+            DirectConversationFoundingAuthorityRef::ContactRound(contact_round_digest) => {
                 verify_contact_round_founding_authority(
                     conn,
                     &facts,
-                    contact_round_id,
+                    contact_round_digest,
                     match origin {
                         Origin::Local(_)=>None,
                         Origin::Forwarded(admission)=>Some(&admission.authority),
@@ -1119,8 +1119,8 @@ fn same_peer_founding_evidence(
             if a.trust_domain_id != b.trust_domain_id
                 || a.holder != b.holder
                 || a.peer != b.peer
-                || a.initial_contact_round_id != b.initial_contact_round_id
-                || a.contact_round_id != b.contact_round_id
+                || a.initial_contact_round_digest != b.initial_contact_round_digest
+                || a.contact_round_digest != b.contact_round_digest
                 || a.issuer_id != b.issuer_id
                 || a.head_event_ref != b.head_event_ref
                 || a.revision != b.revision
@@ -1212,16 +1212,16 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
         // the founding commits. A rejected unit must leave no evidence behind.
         arkret_wire::validate_endpoint_auth_dictionary(
             bundles,
-            unit.transactions.iter().filter_map(|tx| tx.producer_signer_fact.as_ref()?.user_bundle_id()),
+            unit.transactions.iter().filter_map(|tx| tx.producer_signer_fact.as_ref()?.user_bundle_ref()),
         ).map_err(PersistenceError::wire_validation)?;
         for tx in &unit.transactions {
             let fact = tx.producer_signer_fact.as_ref();
-            let entry = fact.and_then(|f| f.user_bundle_id())
-                .and_then(|id| bundles.iter().find(|entry| &entry.endpoint_bundle_id == id));
+            let entry = fact.and_then(|f| f.user_bundle_ref())
+                .and_then(|id| bundles.iter().find(|entry| &entry.endpoint_bundle_ref == id));
             crate::endpoint_authority::verify_replica_endpoint(conn, fact, entry, tx.commit.committed_at).await?;
         }
         let basis = match &facts.authority_ref {
-            DirectConversationFoundingAuthorityRef::ContactRound(round_id) => {
+            DirectConversationFoundingAuthorityRef::ContactRound(round_digest) => {
                 // A valid earlier acceptance survives a later scope closure.
                 // Authenticate originals in the HTTP verifier; here pin them
                 // to our own immutable Contact lineage, never to a newer head.
@@ -1231,7 +1231,7 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
                 let contact=current_contact(crate::contacts::pair_contacts_in_connection(conn,&facts.founder_id,&facts.peer_id).await?)
                  .ok_or_else(||conflict(ConflictCode::DependencyMissing,"missing founding Contact lineage"))?;
                 if contact.current_state.initial_identity.as_ref()!=Some(&round.initial_identity) ||
-                    &round.contact_round_id!=round_id {
+                    &round.contact_round_digest!=round_digest {
                     return Err(conflict(ConflictCode::FailedPrecondition,"founding proof differs from immutable Contact lineage").into());
                 }
                 let (participants,anchor)=evidence.participants_and_founder().map_err(|e|conflict(ConflictCode::FailedPrecondition,e))?;
@@ -1240,8 +1240,8 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
                 !participants.contains(&facts.founder_id) || !participants.contains(&facts.peer_id) ||
                 round.current_proofs.len()!=2 || round.current_proofs.iter().any(|proof|
                     proof.trust_domain_id!=facts.trust_domain_id || proof.issued_at>at ||
-                    proof.contact_round_id.as_ref()!=Some(round_id) ||
-                    proof.closed_round.as_ref().is_some_and(|close|&close.contact_round_id==round_id) ||
+                    proof.contact_round_digest.as_ref()!=Some(round_digest) ||
+                    proof.closed_round.as_ref().is_some_and(|close|&close.contact_round_digest==round_digest) ||
                     (proof.issuer_id!=facts.governance_station_id && proof.cache_expires_at<=at) ||
                     !proof.scope_instances.iter().any(|instance|instance.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage)){
                     return Err(conflict(ConflictCode::FailedPrecondition,"Contact proofs do not authorize both directions at source acceptance").into());

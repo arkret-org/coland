@@ -323,7 +323,7 @@ diesel::table! {
         realm_pk -> Nullable<Int8>,
         scope_ref -> Jsonb,
         kind -> Text,
-        schema_id -> Text,
+        schema -> Text,
         canonical_bytes -> Bytea,
         envelope -> Jsonb,
         successor_device_evidence_json -> Nullable<Jsonb>,
@@ -449,7 +449,7 @@ diesel::table! {
         id -> Uuid,
         requester_id -> Text,
         target_id -> Text,
-        contact_round_id -> Nullable<Text>,
+        contact_round_digest -> Nullable<Text>,
         granted_to_target_scopes -> Array<Text>,
         granted_to_requester_scopes -> Array<Text>,
         status -> Text,
@@ -686,8 +686,8 @@ diesel::table! {
 }
 
 diesel::table! {
-    websocket_auth_challenges (connection_id, nonce) {
-        connection_id -> Text,
+    websocket_auth_challenges (connection_nonce, nonce) {
+        connection_nonce -> Text,
         nonce -> Text,
         canonical_origin -> Text,
         canonical_base_url -> Text,
@@ -709,10 +709,10 @@ diesel::table! {
 }
 
 diesel::table! {
-    idempotency_keys (actor_key, operation_id, idempotency_key) {
+    idempotency_keys (actor_key, operation, idempotency_key) {
         actor_key -> Text,
         authenticated_actor -> Jsonb,
-        operation_id -> Text,
+        operation -> Text,
         idempotency_key -> Text,
         source_event_pk -> Nullable<Int8>,
         request_hash -> Text,
@@ -933,8 +933,8 @@ diesel::table! {
 }
 
 diesel::table! {
-    endpoint_authority_bundles (bundle_id) {
-        bundle_id -> Text,
+    endpoint_authority_bundles (endpoint_bundle_ref) {
+        endpoint_bundle_ref -> Text,
         original -> Jsonb,
         source_event_id -> Text,
     }
@@ -966,7 +966,7 @@ diesel::table! {
 diesel::table! {
     endpoint_remote_bundles (revision) {
         revision -> Int8,
-        bundle_id -> Text,
+        endpoint_bundle_ref -> Text,
         account_key -> Text,
         authorization_ref -> Text,
         original -> Jsonb,
@@ -975,13 +975,13 @@ diesel::table! {
 }
 
 diesel::table! {
-    push_registration_handoff_intents (source_station_id, registration_id) {
+    push_registration_handoff_intents (source_station_id, push_registration_handle) {
         source_station_id -> Text,
         local_account_id -> Jsonb,
         local_device_id -> Text,
-        local_push_route_id -> Text,
+        local_push_route -> Text,
         device_authorization -> Jsonb,
-        registration_id -> Text,
+        push_registration_handle -> Text,
         destination_gateway_id -> Text,
         desired_state -> Text,
         request_digest -> Text,
@@ -996,9 +996,9 @@ diesel::table! {
 }
 
 diesel::table! {
-    push_registration_outcomes (source_station_id, registration_id) {
+    push_registration_outcomes (source_station_id, push_registration_handle) {
         source_station_id -> Text,
-        registration_id -> Text,
+        push_registration_handle -> Text,
         push_target_id -> Text,
         expires_at -> Nullable<Timestamptz>,
         client_input_digest -> Text,
@@ -1006,9 +1006,9 @@ diesel::table! {
 }
 
 diesel::table! {
-    push_superseded_installations (source_station_id, registration_id) {
+    push_superseded_installations (source_station_id, push_registration_handle) {
         source_station_id -> Text,
-        registration_id -> Text,
+        push_registration_handle -> Text,
         client_input_digest -> Text,
         receipt_digest -> Text,
     }
@@ -1039,14 +1039,14 @@ diesel::table! {
         realm_id -> Text,
         organization_id -> Text,
         relationship -> Text,
-        statement_id -> Text,
+        statement_handle -> Text,
         status -> Text,
         control_scopes -> Jsonb,
         issued_at -> Timestamptz,
         not_before -> Nullable<Timestamptz>,
         expires_at -> Nullable<Timestamptz>,
-        supersedes_statement_id -> Nullable<Text>,
-        revokes_statement_id -> Nullable<Text>,
+        supersedes_statement_handle -> Nullable<Text>,
+        revokes_statement_handle -> Nullable<Text>,
         stream_commit_ref -> Nullable<Text>,
         proof_digest -> Nullable<Text>,
         delegation_ref -> Nullable<Text>,
@@ -1248,7 +1248,7 @@ diesel::table! {
         id -> Text,
         binding_subject -> Nullable<Text>,
         device_id -> Nullable<Text>,
-        session_id -> Nullable<Text>,
+        session_chain_handle -> Nullable<Text>,
         service_id -> Text,
         filter_digest -> Nullable<Text>,
         purpose -> Text,
@@ -1265,7 +1265,7 @@ diesel::table! {
         cursor_digest -> Text,
         account_id -> Jsonb,
         device_id -> Nullable<Text>,
-        session_id -> Nullable<Text>,
+        session_chain_handle -> Nullable<Text>,
         scope -> Text,
         reason_code -> Text,
         revoked_at -> Timestamptz,

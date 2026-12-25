@@ -150,7 +150,7 @@ pub(crate) async fn prepare_current_account_device_signer_evidence(
         ))
     })?;
     let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
-        bundle.endpoint_bundle_id,
+        bundle.endpoint_bundle_ref,
         authorization_ref.event_id.clone(),
         attested_at,
         expires_at,
@@ -356,7 +356,7 @@ fn device_endpoint_matches<'a>(
 
 async fn device_dictionary<'a>(
     state: &AppState,
-    ids: std::collections::BTreeSet<&'a arkret_wire::EndpointAuthBundleId>,
+    ids: std::collections::BTreeSet<&'a arkret_wire::EndpointBundleRef>,
 ) -> Result<Vec<arkret_wire::EndpointAuthBundleEntry>, AppError> {
     let mut rows = Vec::new();
     for id in ids {
@@ -365,7 +365,7 @@ async fn device_dictionary<'a>(
             .endpoint_auth_bundle_by_id(id)
             .await
             .map_err(|_| AppError::not_found("endpoint authority unavailable"))?;
-        if &entry.endpoint_bundle_id != id || entry.validate_content_address().is_err() {
+        if &entry.endpoint_bundle_ref != id || entry.validate_content_address().is_err() {
             return Err(AppError::not_found("endpoint authority unavailable"));
         }
         rows.push(entry);
@@ -400,7 +400,7 @@ async fn verified_remote_device_projection(
     let attestation = &record.endpoint_liveness_attestation;
     let entry = bundles
         .iter()
-        .find(|entry| entry.endpoint_bundle_id == attestation.endpoint_bundle_id)?;
+        .find(|entry| entry.endpoint_bundle_ref == attestation.endpoint_bundle_ref)?;
     let recovered = record
         .validate_bundle_binding(entry, account_id, device_id)
         .ok()?;
@@ -559,7 +559,7 @@ async fn keys_query(
                 signer_evidence_ref: None,
                 trust_algorithms: recovered.trust_algorithms,
                 device_projection: recovered.projection,
-                endpoint_bundle_id: bundle.endpoint_bundle_id,
+                endpoint_bundle_ref: bundle.endpoint_bundle_ref,
             };
             if !projected.is_usable_in_generation(Some(&generation.generation_state))
                 || projected.validate_projection().is_err()
@@ -687,7 +687,7 @@ async fn keys_query(
                     entry
                         .device_keys
                         .values()
-                        .map(|key| &key.endpoint_bundle_id)
+                        .map(|key| &key.endpoint_bundle_ref)
                 })
                 .collect(),
         )
@@ -903,7 +903,7 @@ pub(crate) async fn current_device_projection_for_signer(
         };
         let bundle_entry = state
             .endpoint_authority()
-            .endpoint_auth_bundle_by_id(&record.endpoint_liveness_attestation.endpoint_bundle_id)
+            .endpoint_auth_bundle_by_id(&record.endpoint_liveness_attestation.endpoint_bundle_ref)
             .await
             .ok()?;
         if !attested_row_is_current(&record, &bundle_entry, &generation) {
@@ -1125,7 +1125,7 @@ async fn peer_keys_query(
                     entry
                         .device_keys
                         .values()
-                        .map(|key| &key.endpoint_liveness_attestation.endpoint_bundle_id)
+                        .map(|key| &key.endpoint_liveness_attestation.endpoint_bundle_ref)
                 })
                 .collect(),
         )
@@ -1292,11 +1292,13 @@ mod tests {
         let signing_key = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
         let station_id = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
         let method = arkret_wire::DidUrl::new("did:web:station.example#station-signing").unwrap();
-        let bundle_id = arkret_wire::EndpointAuthBundleId::new(format!(
-            "ak:endpoint_bundle:sha256:{}",
-            "e".repeat(64)
-        ))
-        .unwrap();
+        let bundle_id = {
+            let mut token = [0xee_u8; 33];
+            token[0] = 1;
+            arkret_identifiers::encode_digest_token("ak:endpoint_bundle:", token)
+                .parse()
+                .unwrap()
+        };
         let auth_event_id =
             arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x33; 32]);
         let attested_at =

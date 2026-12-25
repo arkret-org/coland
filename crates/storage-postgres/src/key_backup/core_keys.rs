@@ -367,7 +367,7 @@ pub(crate) async fn guard_put(
     }
     let current_index =
         serde_json::to_value(&backup.contents).map_err(PersistenceError::database)?;
-    let reused = sql_query("SELECT EXISTS(SELECT 1 FROM key_backup_identities i CROSS JOIN LATERAL jsonb_array_elements(i.core_secret_index) AS prior_item CROSS JOIN LATERAL jsonb_array_elements($2::jsonb) AS incoming WHERE i.actor_id=$1 AND prior_item->>'secret_id'=incoming->>'secret_id' AND incoming ? 'key_ref' AND prior_item ? 'key_ref' AND prior_item->>'key_ref'<>incoming->>'key_ref') AS present")
+    let reused = sql_query("SELECT EXISTS(SELECT 1 FROM key_backup_identities i CROSS JOIN LATERAL jsonb_array_elements(i.core_secret_index) AS prior_item CROSS JOIN LATERAL jsonb_array_elements($2::jsonb) AS incoming WHERE i.actor_id=$1 AND prior_item->>'secret_key'=incoming->>'secret_key' AND incoming ? 'key_ref' AND prior_item ? 'key_ref' AND prior_item->>'key_ref'<>incoming->>'key_ref') AS present")
         .bind::<Text,_>(backup.actor_id.to_string()).bind::<Jsonb,_>(current_index)
         .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
     if reused {
@@ -413,7 +413,7 @@ mod tests {
         let packet = |refs: &[&Sha256Digest]| {
             CorePacket {
             backup_id: arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7())).unwrap(),
-            contents: refs.iter().enumerate().map(|(index, reference)| serde_json::from_value(json!({"item_kind":"mls_account_secret","secret_id":format!("core.{index}"),"key_ref":reference})).unwrap()).collect(),
+            contents: refs.iter().enumerate().map(|(index, reference)| serde_json::from_value(json!({"item_kind":"mls_account_secret","secret_key":format!("core.{index}"),"key_ref":reference})).unwrap()).collect(),
             recipient_kind: KeyBackupRecipientMethod::RecoveryPublicKey,
             recipient_key_ref: None,
             recovery_policy_ref: None,
@@ -470,7 +470,7 @@ mod tests {
         let second = arkret_models_crypto::core_item_key_ref_mls_account_secret(&[2; 32]);
         let index = |id: &str, key_ref: &Sha256Digest| {
             serde_json::from_value(
-                json!({"item_kind":"mls_account_secret","secret_id":id,"key_ref":key_ref}),
+                json!({"item_kind":"mls_account_secret","secret_key":id,"key_ref":key_ref}),
             )
             .unwrap()
         };

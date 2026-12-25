@@ -46,21 +46,19 @@ fn complete_with_material(
     let (info, tree) = group
         .pending_public_group_state_bytes(&commit, &binding)
         .unwrap();
+    let blob_ref_for = |bytes: &[u8]| {
+        let mut token = [0_u8; 33];
+        token[0] = 1;
+        token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
+        BlobRef::new(arkret_identifiers::encode_digest_token("ak:blob:", token)).unwrap()
+    };
     let payload = MlsCommitPayload::new(
         base,
         0,
         &commit,
         binding,
-        BlobRef::new(format!(
-            "ak:blob:{}",
-            arkret_canonical::sha256_digest(&info)
-        ))
-        .unwrap(),
-        BlobRef::new(format!(
-            "ak:blob:{}",
-            arkret_canonical::sha256_digest(&tree)
-        ))
-        .unwrap(),
+        blob_ref_for(&info),
+        blob_ref_for(&tree),
     )
     .unwrap();
     let event = historical_human::signed_ordinary_event(
@@ -436,8 +434,17 @@ async fn known_mls_result_does_not_hide_opposite_or_mixed_producer_evidence() {
         let device = ordinary.producer_device_evidence.unwrap();
         let fixture = arkret_schema_conformance::spec_json_artifact("fixtures/agent-authority-evidence-fixture.json").unwrap();
         let case = &fixture["cases"][0];
+        let bundle_ref = {
+            let method = case["authenticated_signer_evidence"]["verification_method"]
+                .as_str()
+                .unwrap();
+            let mut token = [0_u8; 33];
+            token[0] = 1;
+            token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(method.as_bytes()));
+            arkret_identifiers::encode_digest_token("ak:endpoint_bundle:", token)
+        };
         let agent: arkret_models_identity::AgentProducerEvidence = serde_json::from_value(serde_json::json!({
-            "endpoint_bundle_id":format!("ak:endpoint_bundle:{}", arkret_canonical::sha256_digest(case["authenticated_signer_evidence"]["verification_method"].as_str().unwrap())),
+            "endpoint_bundle_ref":bundle_ref,
             "authenticated_signer_evidence":case["authenticated_signer_evidence"],
             "agent_authority_state_evidence":case["evidence"],
             "controller_account_gate_attestation":case["controller_account_gate_attestation"],

@@ -61,7 +61,7 @@ pub(crate) async fn bound_paths(
     for id in bindings.custom_ids() {
         let row = diesel::sql_query(
             "SELECT value AS payload FROM schema_definition_current_states \
-             WHERE realm_id=$1 AND schema_id=$2 AND current_stream_position<$3 AND value->>'$id'=$2",
+             WHERE realm_id=$1 AND schema=$2 AND current_stream_position<$3 AND value->>'$id'=$2",
         )
         .bind::<Text, _>(realm.as_str())
         .bind::<Text, _>(id)

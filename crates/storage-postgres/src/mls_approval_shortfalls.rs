@@ -30,10 +30,10 @@ pub(crate) async fn original(
 ) -> PersistenceResult<Option<Problem>> {
     let row = sql_query(
         "SELECT event_id, request_hash, problem FROM mls_approval_shortfalls
-        WHERE actor_key=$1 AND operation_id=$2 AND idempotency_key=$3",
+        WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3",
     )
     .bind::<Text, _>(crate::idempotency::actor_key(event.actual_signer())?)
-    .bind::<Text, _>(&attempt.operation_id)
+    .bind::<Text, _>(&attempt.operation)
     .bind::<Text, _>(&attempt.idempotency_key)
     .get_result::<Stored>(conn)
     .await
@@ -60,7 +60,7 @@ pub(crate) async fn prepare(
         conn,
         format!(
             "mls-approval-attempt:{actor}:{}:{}",
-            attempt.operation_id, attempt.idempotency_key
+            attempt.operation, attempt.idempotency_key
         ),
     )
     .await?;
@@ -75,10 +75,10 @@ pub(crate) async fn prepare(
     let conflict = sql_query("SELECT EXISTS(SELECT 1 FROM mls_approval_shortfalls
             WHERE realm_id=$1 AND event_id=$2 AND (comparison_hash<>$3 OR NOT $8))
         OR EXISTS(SELECT 1 FROM idempotency_keys
-            WHERE actor_key=$4 AND operation_id=$5 AND idempotency_key=$6 AND request_hash<>$7) AS changed")
+            WHERE actor_key=$4 AND operation=$5 AND idempotency_key=$6 AND request_hash<>$7) AS changed")
         .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(event.event_id.as_str())
         .bind::<Text,_>(&attempt.comparison_hash).bind::<Text,_>(actor)
-        .bind::<Text,_>(&attempt.operation_id).bind::<Text,_>(&attempt.idempotency_key)
+        .bind::<Text,_>(&attempt.operation).bind::<Text,_>(&attempt.idempotency_key)
         .bind::<Text,_>(&attempt.request_hash).bind::<Bool,_>(attempt.carries_approvals)
         .get_result::<Conflict>(conn).await
         .map_err(PersistenceError::database)?;
@@ -111,11 +111,11 @@ pub(crate) async fn retain(
         serde_json::json!(ReasonCode::APPROVAL_REQUIRED),
     );
     sql_query("INSERT INTO mls_approval_shortfalls
-        (realm_id,event_id,actor_key,operation_id,idempotency_key,request_hash,comparison_hash,problem)
+        (realm_id,event_id,actor_key,operation,idempotency_key,request_hash,comparison_hash,problem)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
         .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(event.event_id.as_str())
         .bind::<Text,_>(crate::idempotency::actor_key(event.actual_signer())?)
-        .bind::<Text,_>(&attempt.operation_id).bind::<Text,_>(&attempt.idempotency_key)
+        .bind::<Text,_>(&attempt.operation).bind::<Text,_>(&attempt.idempotency_key)
         .bind::<Text,_>(&attempt.request_hash).bind::<Text,_>(&attempt.comparison_hash)
         .bind::<Jsonb,_>(serde_json::to_value(&problem).map_err(PersistenceError::database)?)
         .execute(conn).await.map_err(PersistenceError::database)?;

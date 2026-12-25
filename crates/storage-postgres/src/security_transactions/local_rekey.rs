@@ -116,10 +116,12 @@ pub(super) async fn replacement_inventory(
         || expected_digest.is_some_and(|d| d.as_str() != active.inventory_digest)
         || arkret_canonical::canonical_json_bytes(&inv).map_err(invalid)? != active.canonical_bytes
         || active.blob_ref
-            != format!(
-                "ak:blob:sha256:{}",
-                arkret_canonical::sha256_hex(&active.canonical_bytes)
-            )
+            != {
+                let mut token = [0_u8; 33];
+                token[0] = 1;
+                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&active.canonical_bytes));
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            }
     {
         return Err(invalid("private inventory original differs"));
     }
@@ -398,8 +400,8 @@ pub(crate) async fn accept_signed(
                 .clone()
         };
         let id = match fact {
-            Fact::AccountDevice(f) => &f.endpoint_bundle_id,
-            Fact::AgentRuntime(f) => &f.endpoint_bundle_id,
+            Fact::AccountDevice(f) => &f.endpoint_bundle_ref,
+            Fact::AgentRuntime(f) => &f.endpoint_bundle_ref,
             _ => return Err(invalid("unsupported roster producer")),
         };
         let bundle = crate::endpoint_authority::by_id_in_connection(conn, id).await?;

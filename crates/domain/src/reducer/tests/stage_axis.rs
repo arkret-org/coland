@@ -183,7 +183,10 @@ fn strand_stage_set_is_refused_on_archived_and_terminal_objects() {
         &make_operation(
             arkret_wire::EventKind::StrandArchive,
             REALM,
-            serde_json::json!({ "target_ref": strand_id }),
+            serde_json::json!({
+                "strand_id": strand_id,
+                "expected_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32])
+            }),
         ),
         &hlc,
     );

@@ -1728,7 +1728,7 @@ mod capability_grant_current_state_tests {
         let policy = serde_json::from_value(serde_json::json!({
             "id":"ak:policy:0198ff00-0000-7000-8000-000000000001",
             "schema":"ak.schema.policy.v1", "realm_id":realm(), "policy_kind":"agent",
-            "rules":[{"rule_id":"no_execute", "kind":"agent", "effect":"deny",
+            "rules":[{"rule_key":"no_execute", "kind":"agent", "effect":"deny",
                 "priority":1, "agent_target":{"kind":"all"}, "agent_operations":["execute"]}],
             "default_effect":"allow", "created_by":controller.actor,
             "created_at":"2026-10-01T00:00:00.000Z"

@@ -23,11 +23,17 @@ async fn blob_encryption_survives_reconnect_and_sql_rejects_private_descriptors(
             scheme: BlobStorageEncryptionScheme::StreamV1,
         }),
     ] {
-        let sha256 = arkret_canonical::sha256_bytes(uuid::Uuid::now_v7().as_bytes())
+        let raw_digest = arkret_canonical::sha256_bytes(uuid::Uuid::now_v7().as_bytes());
+        let sha256 = raw_digest
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        let blob_ref = format!("ak:blob:sha256:{sha256}");
+        let blob_ref = {
+            let mut token = [0_u8; 33];
+            token[0] = 1;
+            token[1..].copy_from_slice(&raw_digest);
+            arkret_identifiers::encode_digest_token("ak:blob:", token)
+        };
         let record = BlobRecord {
             sha256: sha256.clone(),
             size_bytes: 4,

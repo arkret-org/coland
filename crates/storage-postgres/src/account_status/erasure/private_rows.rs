@@ -205,7 +205,7 @@ pub(super) async fn purge(
         }
     }
     // Per-handle retention children cascade; global revision clocks stay intact.
-    sql_query("DELETE FROM sync_cursor_handles h WHERE h.binding_subject=$1 OR h.session_id IN(SELECT id FROM sessions WHERE account_pk=$2 AND actor_id=$3)")
+    sql_query("DELETE FROM sync_cursor_handles h WHERE h.binding_subject=$1 OR h.session_chain_handle IN(SELECT id FROM sessions WHERE account_pk=$2 AND actor_id=$3)")
         .bind::<Text,_>(account.to_string()).bind::<BigInt,_>(pk).bind::<Text,_>(account.principal_id.as_str())
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     sql_query("DELETE FROM recovery_sessions WHERE principal_id=$1 AND station_id=$2")

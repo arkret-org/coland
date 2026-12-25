@@ -4503,19 +4503,14 @@ impl RealmAuthorizationCut {
         if matches!(
             event.kind,
             EventKind::StrandArchive | EventKind::StrandRestore | EventKind::StrandStageSet
-        ) {
-            let field = if event.kind == EventKind::StrandStageSet {
-                "strand_id"
-            } else {
-                "target_ref"
-            };
-            if let Some(strand) = payload_id(field).and_then(|id| StrandId::new(id).ok()) {
-                facts.strand_id = Some(strand.to_string());
-                return (
-                    WireResourceSelector::strand(self.realm_id.clone(), strand),
-                    facts,
-                );
-            }
+        ) && let Some(strand) =
+            payload_id("strand_id").and_then(|id| StrandId::new(id).ok())
+        {
+            facts.strand_id = Some(strand.to_string());
+            return (
+                WireResourceSelector::strand(self.realm_id.clone(), strand),
+                facts,
+            );
         }
         if event.kind == EventKind::StrandUpdate {
             // The patch target and touched fields are producer-bound payload
@@ -5393,7 +5388,7 @@ mod operation_fact_tests {
                 realm_id: realm_id.clone(),
             },
             actor.clone(),
-            json!({"strand_id":strand_id,"patch":{"metadata.title":{"$op":"set","value":"Title"}}}),
+            json!({"strand_id":strand_id,"expected_commit_id":arkret_wire::StreamCommitId::from_digest([1;32]),"patch":{"metadata.title":{"$op":"set","value":"Title"}}}),
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         )
         .unwrap();
@@ -5466,7 +5461,7 @@ mod operation_fact_tests {
                 realm_id: realm_id.clone(),
             },
             actor.clone(),
-            json!({"schema":"ak.schema.realm_profile.v1","title":"Only a title"}),
+            json!({"expected_commit_id":null,"profile":{"schema":"ak.schema.realm_profile.v1","title":"Only a title"}}),
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now()),
         )
         .unwrap();

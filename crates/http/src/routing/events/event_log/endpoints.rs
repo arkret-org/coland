@@ -307,7 +307,10 @@ async fn event_delivery_status(
         if can_read_service_id {
             target.service_id = Some(delivery.delivery.peer_id.clone());
         }
-        if targets.insert(target.target_id.clone(), target).is_some() {
+        if targets
+            .insert(target.delivery_target_key.clone(), target)
+            .is_some()
+        {
             return Err(AppError::internal(
                 "duplicate durable Realm fanout target for one Event",
             ));

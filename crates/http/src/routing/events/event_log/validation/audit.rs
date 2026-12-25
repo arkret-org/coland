@@ -78,7 +78,7 @@ mod tests {
             )
             .unwrap(),
             kind: kind.to_owned(),
-            schema_id: arkret_wire::SchemaId::EVENT_V1.to_owned(),
+            schema: arkret_wire::SchemaId::EVENT_V1.to_owned(),
             digest_suite: arkret_canonical::DigestSuite::Sha256,
             canonical_digest:
                 "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),

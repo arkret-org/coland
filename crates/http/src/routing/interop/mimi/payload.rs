@@ -142,7 +142,7 @@ pub(super) fn mimi_provider_directory_value(
     )?;
     let features = endpoints
         .iter()
-        .map(|row| row.endpoint_id.clone())
+        .map(|row| row.endpoint_kind.clone())
         .collect();
     let mut directory = ProviderDirectory {
         schema: arkret_wire::SchemaId::MIMI_INTEROP_V1.to_owned(),
@@ -235,7 +235,7 @@ fn mimi_provider_directory_endpoints(
                 .find(|row| row.id == operation)
                 .expect("registered MIMI operation");
             ProviderDirectoryEndpoint {
-                endpoint_id: feature.to_owned(),
+                endpoint_kind: feature.to_owned(),
                 relative_path: format!("{prefix}{}", descriptor.http_path),
             }
         })
@@ -306,13 +306,13 @@ pub(super) fn mimi_room_uri(state: &AppState, room_id: &str) -> Result<MimiRoomU
 
 pub(super) fn mimi_receipt(
     state: &AppState,
-    operation_id: &str,
+    operation: &str,
     body: &Value,
     extra: Value,
 ) -> Value {
     json!({
         "profile": arkret_wire::ProfileId::MIMI_INTEROP_V1,
-        "operation_id": operation_id,
+        "operation": operation,
         "service_id": state.service_id(),
         "provider_id": mimi_provider_id(state),
         "request_hash": arkret_canonical::sha256_digest(body.to_string().as_bytes()),
@@ -377,7 +377,7 @@ mod directory_endpoint_tests {
             assert_eq!(configured.len(), empty.len() + 1);
             let added = configured
                 .iter()
-                .filter(|row| row.endpoint_id == "proxy_download")
+                .filter(|row| row.endpoint_kind == "proxy_download")
                 .collect::<Vec<_>>();
             assert_eq!(added.len(), 1);
             assert_eq!(
@@ -390,7 +390,7 @@ mod directory_endpoint_tests {
             assert_eq!(
                 configured
                     .into_iter()
-                    .filter(|row| row.endpoint_id != "proxy_download")
+                    .filter(|row| row.endpoint_kind != "proxy_download")
                     .collect::<Vec<_>>(),
                 empty
             );

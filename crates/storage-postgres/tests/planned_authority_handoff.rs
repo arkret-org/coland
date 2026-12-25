@@ -827,7 +827,7 @@ async fn call_current_handoff_scenario() {
         &pool,
         &call.authority_commit,
         EventKind::RealmSettingsUpdate,
-coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&call.authority_commit,"media_service",serde_json::json!({"service_id":issuer,"foci":[{            "focus_id":"handoff-media","focus_kind":"livekit",            "token_endpoint":"https://media.example/token","connect_url":"wss://media.example"        }]})).await,
+coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(&pool,&call.authority_commit,"media_service",serde_json::json!({"service_id":issuer,"foci":[{            "focus_handle":"handoff-media","focus_kind":"livekit",            "token_endpoint":"https://media.example/token","connect_url":"wss://media.example"        }]})).await,
     ))
     .await;
     Box::pin(isolated_commit(&pool, service.clone()))
@@ -841,7 +841,7 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
         call_id: &call_id,
         endpoint: &endpoint,
         expires_at,
-        focus_id: "handoff-media",
+        focus_handle: "handoff-media",
         participant_id: &participant,
         scope_ref: &arkret_wire::ScopeRef::realm((&realm).clone()),
         issuer_kid: issuer_kid.as_str(),
@@ -879,7 +879,7 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
                 video: Some(signed_media.video),
                 screen: Some(signed_media.screen),
             }),
-            focus_id: Some("handoff-media".into()),
+            focus_handle: Some("handoff-media".into()),
         },
     };
     let mut joined = Box::pin(isolated_request(
@@ -999,7 +999,10 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
         &pool,
         &change.authority_commit,
         EventKind::RealmProfile,
-        serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Must not commit"}),
+        serde_json::json!({
+            "expected_commit_id": fixture.unit.transactions[1].commit.commit_id,
+            "profile": {"schema":"ak.schema.realm_profile.v1","title":"Must not commit"}
+        }),
     ))
     .await;
     assert!(

@@ -137,7 +137,7 @@ fn current_request(
             account_id: requester.history.account.clone(),
         },
         trust_domain_id: state.config().trust_domain.clone(),
-        initial_contact_round_id: None,
+        initial_contact_round_digest: None,
         known_revision: 0,
         grant_event_ids: vec![],
         contact_address: PeerContactAddress::for_recipient(

@@ -19,7 +19,7 @@ pub trait MaintenancePort: Send + Sync {
     async fn idempotency_record_scoped(
         &self,
         authenticated_actor: &ActorId,
-        operation_id: &str,
+        operation: &str,
         key: &str,
     ) -> ServiceResult<Option<IdempotencyState>>;
     async fn store_idempotency_record(&self, record: IdempotencyState) -> ServiceResult<()>;
@@ -87,11 +87,11 @@ impl JobsService {
     pub async fn scoped_idempotency_record(
         &self,
         authenticated_actor: &ActorId,
-        operation_id: &str,
+        operation: &str,
         key: &str,
     ) -> ServiceResult<Option<IdempotencyState>> {
         self.maintenance
-            .idempotency_record_scoped(authenticated_actor, operation_id, key)
+            .idempotency_record_scoped(authenticated_actor, operation, key)
             .await
     }
     pub async fn store_idempotency_record(&self, record: IdempotencyState) -> ServiceResult<()> {

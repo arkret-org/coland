@@ -201,11 +201,15 @@ async fn sign_registration_receipt(
         .current_service_receipt_binding()
         .await
         .map_err(AppError::internal)?;
+    let mut placeholder = [0_u8; 33];
+    placeholder[0] = 1;
     let mut receipt = ServiceRegistrationReceipt {
-        registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(format!(
-            "ak:service_registration_receipt:{}",
-            "0".repeat(64)
-        ))
+        registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(
+            arkret_identifiers::encode_digest_token(
+                "ak:service_registration_receipt:",
+                placeholder,
+            ),
+        )
         .map_err(|error| AppError::internal(error.to_string()))?,
         registration_key: key.clone(),
         service_id,

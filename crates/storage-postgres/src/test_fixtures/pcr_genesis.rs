@@ -149,7 +149,7 @@ impl PcrGenesisFixture {
                 founding_authorize_payload_digest: authorize_digest,
                 initial_session_request_digest: initial_session.canonical_request_digest().unwrap(),
                 genesis_unit_kinds: PCR_GENESIS_UNIT_KINDS,
-                identity_creation_lease_id: "fixture-lease".to_owned(),
+                identity_creation_lease_handle: "fixture-lease".to_owned(),
                 lease_fence: 1,
                 dpop_jkt: initial_session
                     .session_public_key
@@ -182,7 +182,7 @@ impl PcrGenesisFixture {
             .unwrap(),
             registration_request_digest,
             account_subject: proof.account_subject.clone(),
-            identity_creation_lease_id: proof.identity_creation_lease_id.clone(),
+            identity_creation_lease_handle: proof.identity_creation_lease_handle.clone(),
             lease_fence: proof.lease_fence,
             initial_session,
             principal_registration_anchor: history.registration_anchor.clone(),

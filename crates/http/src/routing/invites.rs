@@ -706,7 +706,7 @@ async fn self_invites_dispatch(
     let timestamp = now();
     let proposed = IdempotencyRecord {
         authenticated_actor: session_actor.clone(),
-        operation_id: op.to_owned(),
+        operation: op.to_owned(),
         idempotency_key: key.clone(),
         request_hash,
         response_status: 202,
@@ -1080,7 +1080,7 @@ async fn enqueue_remote_invite_delivery(
             .request_receipts()
             .scoped_idempotency_record(
                 &pending.authenticated_actor,
-                &pending.operation_id,
+                &pending.operation,
                 &pending.idempotency_key,
             )
             .await

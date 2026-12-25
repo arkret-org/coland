@@ -366,7 +366,7 @@ pub(super) async fn put_key_backup(
         let created_at = write.queued_at;
         let record = coland_storage::IdempotencyRecord {
             authenticated_actor,
-            operation_id: "ak.self.keys.backup.resource.replace".to_owned(),
+            operation: "ak.self.keys.backup.resource.replace".to_owned(),
             idempotency_key: idempotency_key.clone(),
             request_hash: request_hash.clone(),
             response_status: StatusCode::OK.as_u16() as i32,
@@ -524,7 +524,7 @@ async fn persist_key_backup_idempotency(
             principal_id.clone(),
             state.service_core_id(),
         )),
-        operation_id: "ak.self.keys.backup.resource.replace".to_owned(),
+        operation: "ak.self.keys.backup.resource.replace".to_owned(),
         idempotency_key: idempotency_key.to_owned(),
         request_hash: request_hash.to_owned(),
         response_status: StatusCode::OK.as_u16() as i32,
@@ -828,7 +828,7 @@ pub(super) async fn delete_key_backup(
     let now = arkret_canonical::Timestamp::now();
     let replay = coland_storage::IdempotencyRecord {
         authenticated_actor: authenticated_actor.clone(),
-        operation_id: "ak.self.keys.backup.command.erase".to_owned(),
+        operation: "ak.self.keys.backup.command.erase".to_owned(),
         idempotency_key: idempotency_key.clone(),
         request_hash: request_hash.clone(),
         response_status: i32::from(StatusCode::NO_CONTENT.as_u16()),

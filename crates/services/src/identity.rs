@@ -2932,8 +2932,8 @@ mod tests {
             current_generation_ref: Some(7),
             checkpoint_signing_key: Some("did:key:z6MkCheckpoint"),
             current_signing_key: Some("did:key:z6MkCheckpoint"),
-            checkpoint_hpke_key: Some("z6LSCheckpoint"),
-            current_hpke_key: Some("z6LSCheckpoint"),
+            checkpoint_hpke_key: Some("z6LSbysY2xFMRpGMhb7tFTLMpeuPRaqaWM1yECx2AtzE3KCc"),
+            current_hpke_key: Some("z6LSbysY2xFMRpGMhb7tFTLMpeuPRaqaWM1yECx2AtzE3KCc"),
         }
     }
 
@@ -2977,7 +2977,8 @@ mod tests {
         );
 
         let mut hpke_key_rotated = live_checkpoint_facts();
-        hpke_key_rotated.current_hpke_key = Some("z6LSRotated");
+        hpke_key_rotated.current_hpke_key =
+            Some("z6LShs9GGnqk85isEBzzshkuVWrVKsRp24GnDuHk8QWkARMW");
         assert_eq!(
             evaluate_device_checkpoint_live_eligibility(hpke_key_rotated),
             Err(DeviceCheckpointIneligibility::HpkeKeyMismatch),

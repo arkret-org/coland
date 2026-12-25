@@ -144,7 +144,7 @@ pub(crate) async fn current_consent(
         .get("install_body_digest")
         .and_then(Value::as_str)
         .ok_or_else(|| refused("accepted installation request identity is absent"))?;
-    let accepted = sql_query("SELECT canonical_request_hash,request_body,response_body,accepted_at FROM applet_authoring_units WHERE operation_id='ak.self.applet.command.install' AND canonical_request_hash=$1 AND request_body#>>'{authoring_request_basis,applet_id}'=$2 AND request_body#>'{authoring_request_basis,effective_scope}'=$3 FOR SHARE")
+    let accepted = sql_query("SELECT canonical_request_hash,request_body,response_body,accepted_at FROM applet_authoring_units WHERE operation='ak.self.applet.command.install' AND canonical_request_hash=$1 AND request_body#>>'{authoring_request_basis,applet_id}'=$2 AND request_body#>'{authoring_request_basis,effective_scope}'=$3 FOR SHARE")
         .bind::<Text,_>(digest).bind::<Text,_>(registration.applet_id.as_str())
         .bind::<Jsonb,_>(json!(scope)).get_results::<AcceptedInstall>(&mut *conn).await
         .map_err(PersistenceError::database)?;

@@ -36,7 +36,7 @@ pub mod facet {
     pub const POLICY: &str = "policy";
     /// Policy-attached approval configuration keyed by `(policy_id, action)`.
     pub const POLICY_ACTION_POLICY_REF: &str = "policy_action.policy_ref";
-    /// Realm-local approval configuration keyed by opaque `action_id`.
+    /// Realm-local approval configuration keyed by opaque `policy_action_name`.
     pub const POLICY_ACTION_REALM_ACTION: &str = "policy_action.realm_action";
     pub const REALM_ALIAS: &str = "realm.alias";
     pub const REALM_ARCHIVE: &str = "realm.archive";

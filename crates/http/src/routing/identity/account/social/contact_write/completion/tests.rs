@@ -124,7 +124,7 @@ fn confirmed_contact_receipt_uses_historical_key_after_rotation_and_keystore_reo
             peer,
             revision: 1,
             predecessor_event_ref: None,
-            initial_contact_round_id: None,
+            initial_contact_round_digest: None,
             request_event_ref: EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,
                 [3_u8; 32],

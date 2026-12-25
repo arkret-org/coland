@@ -49,9 +49,9 @@ impl ProjectionState {
     ///
     /// On an `active` statement that passes the organization-side verifier the
     /// relationship projection is written/updated; a `revoked` statement marks
-    /// the relationship inactive while retaining `statement_id` for audit.
-    /// Supports `expires_at` / `not_before` / `supersedes_statement_id` /
-    /// `revokes_statement_id`.
+    /// the relationship inactive while retaining `statement_handle` for audit.
+    /// Supports `expires_at` / `not_before` / `supersedes_statement_handle` /
+    /// `revokes_statement_handle`.
     pub(crate) fn apply_realm_organization(
         &mut self,
         operation: &Operation,
@@ -104,7 +104,7 @@ impl ProjectionState {
                     && payload.is_not_yet_valid(now));
             if !window_only {
                 tracing::warn!(
-                    statement_id = %payload.statement_id,
+                    statement_handle = %payload.statement_handle,
                     organization_id = %payload.organization_id.as_str(),
                     error = %error,
                     "rejected ak.realm.organization: organization-side verification failed"
@@ -125,7 +125,7 @@ impl ProjectionState {
         // Index the committed statement by its composite relationship subject.
         {
             let value = serde_json::json!({
-                "statement_id": payload.statement_id,
+                "statement_handle": payload.statement_handle,
                 "realm_id": realm_id,
                 "organization_id": organization_id,
                 "relationship": relationship,
@@ -146,14 +146,14 @@ impl ProjectionState {
             realm_id: realm_id.clone(),
             organization_id: organization_id.clone(),
             relationship: relationship.clone(),
-            statement_id: payload.statement_id.clone(),
+            statement_handle: payload.statement_handle.clone(),
             status: status.to_owned(),
             control_scopes: control_scopes_str(&payload),
             issued_at: payload.issued_at,
             not_before: payload.not_before,
             expires_at: payload.expires_at,
-            supersedes_statement_id: payload.supersedes_statement_id.clone(),
-            revokes_statement_id: payload.revokes_statement_id.clone(),
+            supersedes_statement_handle: payload.supersedes_statement_handle.clone(),
+            revokes_statement_handle: payload.revokes_statement_handle.clone(),
             stream_commit_ref: payload.stream_commit_ref.as_ref().map(ToString::to_string),
             proof_digest: proof_digest(&payload.authorization.proof),
             delegation_ref: payload.authorization.delegation_ref.clone(),
@@ -350,7 +350,7 @@ mod tests {
     fn active_payload(org: &str, relationship: &str, scopes: &[&str]) -> Value {
         let did = if org == ORG { ORG_DID } else { ORG2_DID };
         json!({
-            "statement_id": format!("org-stmt-{relationship}"),
+            "statement_handle": format!("org-stmt-{relationship}"),
             "organization_id": org,
             "relationship": relationship,
             "status": "active",
@@ -428,8 +428,8 @@ mod tests {
 
         let mut revoke = active_payload(ORG, "owner", &["realm_admin"]);
         revoke["status"] = json!("revoked");
-        revoke["statement_id"] = json!("org-stmt-owner-2");
-        revoke["revokes_statement_id"] = json!("org-stmt-owner");
+        revoke["statement_handle"] = json!("org-stmt-owner-2");
+        revoke["revokes_statement_handle"] = json!("org-stmt-owner");
         let effect = apply(&mut state, revoke);
         assert!(matches!(
             effect,
@@ -441,13 +441,13 @@ mod tests {
                 .verified_organization_relationships(REALM, now())
                 .is_empty()
         );
-        // Audit row retained with the revoking statement_id.
+        // Audit row retained with the revoking statement_handle.
         let all = state.realm_organization_statements_for_realm(REALM);
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].status, "revoked");
-        assert_eq!(all[0].statement_id, "org-stmt-owner-2");
+        assert_eq!(all[0].statement_handle, "org-stmt-owner-2");
         assert_eq!(
-            all[0].revokes_statement_id.as_deref(),
+            all[0].revokes_statement_handle.as_deref(),
             Some("org-stmt-owner")
         );
     }
@@ -463,8 +463,8 @@ mod tests {
         apply(&mut state, active_payload(ORG, "owner", &["realm_admin"]));
         let mut revoke = active_payload(ORG2, "governance", &["moderation_policy"]);
         revoke["status"] = json!("revoked");
-        revoke["statement_id"] = json!("org-stmt-governance-2");
-        revoke["revokes_statement_id"] = json!("org-stmt-governance");
+        revoke["statement_handle"] = json!("org-stmt-governance-2");
+        revoke["revokes_statement_handle"] = json!("org-stmt-governance");
         apply(&mut state, revoke);
 
         let rows = state.realm_organization_statements_for_realm(REALM);

@@ -43,7 +43,7 @@ pub trait ContactVerifiedMirrorStore: Send + Sync {
 #[serde(deny_unknown_fields)]
 pub struct ContactCompletionDraft {
     pub event: arkret_wire::Event,
-    pub operation_id: arkret_wire::ServiceOperationId,
+    pub operation: arkret_wire::ServiceOperationId,
     pub holder: arkret_models_collaboration::contact_operations::ContactPeer,
     pub action: ContactCompletionAction,
     pub response_binding: ContactCompletionBinding,
@@ -444,31 +444,31 @@ pub type ContactKey = (ActorId, ActorId);
 #[serde(tag = "operation_kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ContactCompletionEvidence {
     Request {
-        #[serde(rename = "contact_operation_id")]
-        operation_id: ServiceOperationId,
+        #[serde(rename = "contact_operation")]
+        operation: ServiceOperationId,
         request_acceptance_receipt: RequestAcceptanceReceipt,
     },
     Response {
-        #[serde(rename = "contact_operation_id")]
-        operation_id: ServiceOperationId,
+        #[serde(rename = "contact_operation")]
+        operation: ServiceOperationId,
         normal_response_acceptance_receipt: NormalResponseAcceptanceReceipt,
         lineage: ContactLineage,
         current_proof: ContactCurrentProof,
     },
     Reject {
-        #[serde(rename = "contact_operation_id")]
-        operation_id: ServiceOperationId,
+        #[serde(rename = "contact_operation")]
+        operation: ServiceOperationId,
         reject_acceptance_receipt: RejectAcceptanceReceipt,
     },
     ScopeUpdate {
-        #[serde(rename = "contact_operation_id")]
-        operation_id: ServiceOperationId,
+        #[serde(rename = "contact_operation")]
+        operation: ServiceOperationId,
         lineage: ContactLineage,
         current_proof: ContactCurrentProof,
     },
     Tombstone {
-        #[serde(rename = "contact_operation_id")]
-        operation_id: ServiceOperationId,
+        #[serde(rename = "contact_operation")]
+        operation: ServiceOperationId,
         lineage: ContactLineage,
         current_proof: ContactCurrentProof,
     },

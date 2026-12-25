@@ -763,7 +763,7 @@ pub(crate) fn remote_device_window_with_bundles(
     let recovered = if !bundles.is_empty() {
         let entry = bundles
             .iter()
-            .find(|entry| entry.endpoint_bundle_id == attestation.endpoint_bundle_id)
+            .find(|entry| entry.endpoint_bundle_ref == attestation.endpoint_bundle_ref)
             .ok_or_else(|| denied("remote claim endpoint bundle is absent"))?;
         let recovered = evidence
             .record
@@ -830,9 +830,9 @@ pub(crate) fn remote_device_window_with_bundles(
     }
     let bytes = arkret_canonical::base64url_decode(&claim.keypackage).map_err(denied)?;
     let reference =
-        arkret_mls::endpoint_bundle_id_from_key_package_bytes(&bytes).map_err(denied)?;
-    if reference.as_ref() != Some(&attestation.endpoint_bundle_id)
-        || claim.claim_attestation.endpoint_bundle_id != reference
+        arkret_mls::endpoint_bundle_ref_from_key_package_bytes(&bytes).map_err(denied)?;
+    if reference.as_ref() != Some(&attestation.endpoint_bundle_ref)
+        || claim.claim_attestation.endpoint_bundle_ref != reference
     {
         return Err(denied(
             "remote claim, MLS leaf and Device attestation disagree on endpoint authorization",

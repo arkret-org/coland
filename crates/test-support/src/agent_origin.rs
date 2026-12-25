@@ -348,19 +348,38 @@ impl OriginFixture {
         kind: EventKind,
         previous: &str,
     ) -> AuthorityCommitTransaction {
+        let realm_id = self
+            .genesis
+            .event
+            .require_realm_id()
+            .expect("Realm fixture");
+        let arkret_wire::CurrentState::Value { revision, .. } = PgAuthorityCommitStore {
+            pool: self.pool.clone(),
+        }
+        .current_agent_result(
+            &realm_id,
+            &arkret_wire::CurrentSelector::AgentStatus {
+                agent_id: self.agent.principal_id.clone(),
+            },
+        )
+        .await
+        .unwrap()
+        .expect("Agent status current state must exist")
+        else {
+            unreachable!();
+        };
         let at = parent.committed_at + SignedDuration::from_secs(1);
         let event = agent_control_event(
             &self.controller.history,
             &self.agent,
-            &self
-                .genesis
-                .event
-                .require_realm_id()
-                .expect("Realm fixture"),
+            &realm_id,
             self.genesis.event.event_id.as_str(),
             kind.clone(),
             {
-                let mut payload = serde_json::json!({"status_changed_at":arkret_canonical::format_timestamp_canonical(at)});
+                let mut payload = serde_json::json!({
+                    "expected_commit_id": revision.commit_id,
+                    "status_changed_at": arkret_canonical::format_timestamp_canonical(at),
+                });
                 match kind {
                     EventKind::AgentDeactivate => {
                         payload["expected_status"] = serde_json::json!(previous)
@@ -486,7 +505,7 @@ impl OriginFixture {
         let directory = arkret_models_identity::AccountDeviceSignerEvidence {
             endpoint_liveness_attestation:
                 arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
-                    founding_bundle.endpoint_bundle_id.clone(),
+                    founding_bundle.endpoint_bundle_ref.clone(),
                     controller.history.events[1].event_id.clone(),
                     at,
                     expires_at,

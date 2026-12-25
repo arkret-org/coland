@@ -84,7 +84,7 @@ async fn store_execution(
         .jobs()
         .store_idempotency_record(coland_services::jobs::IdempotencyState {
             authenticated_actor: arkret_wire::ActorId::service(execution_principal_id(state)),
-            operation_id: coland_services::jobs::INTERNAL_IDEMPOTENCY_OPERATION.to_owned(),
+            operation: coland_services::jobs::INTERNAL_IDEMPOTENCY_OPERATION.to_owned(),
             idempotency_key: execution_key(&execution.triggering_status_record_id, execution.state),
             request_hash: execution_hash(execution)?,
             response_status: if execution.state == ExecutionState::Pending {

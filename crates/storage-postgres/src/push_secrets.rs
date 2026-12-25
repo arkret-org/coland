@@ -69,7 +69,7 @@ pub(crate) fn thaw(id: &str, data: &[u8]) -> PersistenceResult<Vec<u8>> {
 
 pub(crate) fn protect(mut payload: Value, public: bool) -> PersistenceResult<Value> {
     if public {
-        let id = payload["registration_id"].as_str().ok_or_else(invalid)?;
+        let id = payload["push_registration_handle"].as_str().ok_or_else(invalid)?;
         let token = payload["push_key"].as_str().ok_or_else(invalid)?;
         let sealed = crypt(id, "token", token.as_bytes(), true)?;
         payload["push_key"] = Value::String(arkret_canonical::base64url_encode(sealed));
@@ -79,7 +79,7 @@ pub(crate) fn protect(mut payload: Value, public: bool) -> PersistenceResult<Val
 
 pub(crate) fn reveal(mut payload: Value, public: bool) -> PersistenceResult<Value> {
     if public {
-        let id = payload["registration_id"].as_str().ok_or_else(invalid)?;
+        let id = payload["push_registration_handle"].as_str().ok_or_else(invalid)?;
         let sealed =
             arkret_canonical::base64url_decode(payload["push_key"].as_str().ok_or_else(invalid)?)
                 .map_err(|_| invalid())?;
@@ -103,8 +103,7 @@ mod tests {
         assert!(crypt("one", "token", &sealed, false).is_err());
         sealed[25] ^= 1;
         assert!(thaw("one", &sealed).is_err());
-        let payload =
-            serde_json::json!({"registration_id":"one","push_key":"opaque-provider-token"});
+        let payload = serde_json::json!({"push_registration_handle":"one","push_key":"opaque-provider-token"});
         let encrypted = protect(payload.clone(), true).unwrap();
         assert!(!encrypted.to_string().contains("opaque-provider-token"));
         assert_eq!(reveal(encrypted, true).unwrap(), payload);

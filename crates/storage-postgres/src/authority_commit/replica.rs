@@ -1309,17 +1309,17 @@ pub(super) async fn install_committed_peer_replica_in_connection(
     // The authority/member/visibility checks above cannot be bypassed by a hit.
     let lock = format!(
         "peer-receipt:{actor_key}:{}:{}",
-        receipt.operation_id, receipt.idempotency_key
+        receipt.operation, receipt.idempotency_key
     );
     sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind::<Text, _>(&lock)
         .execute(&mut *conn)
         .await?;
-    sql_query("DELETE FROM idempotency_keys WHERE actor_key=$1 AND operation_id=$2 AND idempotency_key=$3 AND expires_at<=$4")
-        .bind::<Text,_>(&actor_key).bind::<Text,_>(&receipt.operation_id).bind::<Text,_>(&receipt.idempotency_key)
+    sql_query("DELETE FROM idempotency_keys WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3 AND expires_at<=$4")
+        .bind::<Text,_>(&actor_key).bind::<Text,_>(&receipt.operation).bind::<Text,_>(&receipt.idempotency_key)
         .bind::<Timestamptz,_>(receipt.created_at).execute(&mut *conn).await?;
-    let cached = sql_query("SELECT request_hash,response_body FROM idempotency_keys WHERE actor_key=$1 AND operation_id=$2 AND idempotency_key=$3 AND expires_at>$4 FOR UPDATE")
-        .bind::<Text,_>(&actor_key).bind::<Text,_>(&receipt.operation_id).bind::<Text,_>(&receipt.idempotency_key)
+    let cached = sql_query("SELECT request_hash,response_body FROM idempotency_keys WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3 AND expires_at>$4 FOR UPDATE")
+        .bind::<Text,_>(&actor_key).bind::<Text,_>(&receipt.operation).bind::<Text,_>(&receipt.idempotency_key)
         .bind::<Timestamptz,_>(receipt.created_at).get_result::<PeerReceiptRow>(&mut *conn).await.optional()?;
     if let Some(cached) = &cached {
         if cached.request_hash != receipt.request_hash {

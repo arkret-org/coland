@@ -25,7 +25,7 @@ impl ContactCompletionIntent {
             peer: payload.peer,
             revision: *version,
             predecessor_event_ref: predecessor_event_ref.clone(),
-            initial_contact_round_id: payload.initial_contact_round_id,
+            initial_contact_round_digest: payload.initial_contact_round_digest,
             request_event_ref: self.plan.event.event_id.clone(),
             producer_signer: self.producer_signer.clone(),
             accepted_at: self.accepted_at()?,
@@ -105,24 +105,24 @@ impl ContactCompletionIntent {
         self.validate_event_binding()?;
         let accepted_at = self.accepted_at()?;
         let event = &self.plan.event;
-        let expected_operation = &self.plan.operation_id;
+        let expected_operation = &self.plan.operation;
         let issuer = self.plan.holder.delivery_station_id();
         let mut lineage_and_proof = None;
         let valid = match (&self.plan.action, outcome) {
             (
                 ContactCompletionAction::Request { .. },
                 ContactCompletionEvidence::Request {
-                    operation_id,
+                    operation,
                     request_acceptance_receipt: receipt,
                 },
             ) => {
                 receipt.validate_shape().map_err(invalid)?;
-                operation_id == expected_operation && receipt.core == self.request_receipt_core()?
+                operation == expected_operation && receipt.core == self.request_receipt_core()?
             }
             (
                 ContactCompletionAction::Response { request_receipt },
                 ContactCompletionEvidence::Response {
-                    operation_id,
+                    operation,
                     normal_response_acceptance_receipt: receipt,
                     lineage,
                     current_proof,
@@ -135,28 +135,28 @@ impl ContactCompletionIntent {
                     lineage,
                     current_proof,
                     payload.peer,
-                    payload.contact_round_id.clone(),
+                    payload.contact_round_digest.clone(),
                     payload.revision,
                     payload.predecessor_event_ref,
                     payload.granted_to_peer_scopes,
                     false,
                 ));
-                operation_id == expected_operation
+                operation == expected_operation
                     && &receipt.request_receipt == request_receipt.as_ref()
                     && receipt.response_event_ref == event.event_id
                     && receipt.producer_signer == self.producer_signer
                     && receipt.accepted_at == accepted_at
                     && &receipt.issuer_id == issuer
-                    && receipt.contact_round_id == payload.contact_round_id
+                    && receipt.contact_round_digest == payload.contact_round_digest
             }
             (
                 ContactCompletionAction::Reject { request_receipt },
                 ContactCompletionEvidence::Reject {
-                    operation_id,
+                    operation,
                     reject_acceptance_receipt: receipt,
                 },
             ) => {
-                operation_id == expected_operation
+                operation == expected_operation
                     && &receipt.request_receipt == request_receipt.as_ref()
                     && receipt.reject_event_ref == event.event_id
                     && receipt.producer_signer == self.producer_signer
@@ -166,7 +166,7 @@ impl ContactCompletionIntent {
             (
                 ContactCompletionAction::ScopeUpdate,
                 ContactCompletionEvidence::ScopeUpdate {
-                    operation_id,
+                    operation,
                     lineage,
                     current_proof,
                 },
@@ -178,18 +178,18 @@ impl ContactCompletionIntent {
                     lineage,
                     current_proof,
                     payload.peer,
-                    payload.contact_round_id,
+                    payload.contact_round_digest,
                     payload.revision,
                     Some(payload.predecessor_event_ref),
                     payload.granted_to_peer_scopes,
                     false,
                 ));
-                operation_id == expected_operation
+                operation == expected_operation
             }
             (
                 ContactCompletionAction::Tombstone,
                 ContactCompletionEvidence::Tombstone {
-                    operation_id,
+                    operation,
                     lineage,
                     current_proof,
                 },
@@ -201,13 +201,13 @@ impl ContactCompletionIntent {
                     lineage,
                     current_proof,
                     payload.peer,
-                    payload.contact_round_id,
+                    payload.contact_round_digest,
                     payload.revision,
                     Some(payload.predecessor_event_ref),
                     Vec::new(),
                     true,
                 ));
-                operation_id == expected_operation
+                operation == expected_operation
             }
             _ => false,
         };
@@ -220,13 +220,13 @@ impl ContactCompletionIntent {
             lineage_and_proof
             && (lineage.issuer != self.plan.holder
                 || lineage.peer != peer
-                || lineage.contact_round_id.as_ref() != Some(&round)
+                || lineage.contact_round_digest.as_ref() != Some(&round)
                 || lineage.revision != version
                 || lineage.predecessor_event_ref != predecessor
                 || lineage.event_ref != event.event_id
                 || lineage.producer_signer != self.producer_signer
                 || lineage.granted_to_peer_scopes != scopes
-                || proof.contact_round_id.as_ref() != Some(&round)
+                || proof.contact_round_digest.as_ref() != Some(&round)
                 || proof.peer != peer
                 || &proof.issuer_id != issuer)
         {

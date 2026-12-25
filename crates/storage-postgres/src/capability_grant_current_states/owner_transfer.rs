@@ -212,7 +212,7 @@ pub(crate) async fn require_author_current(
             None => {
                 crate::endpoint_authority::by_id_in_connection(
                     conn,
-                    &attestation.endpoint_bundle_id,
+                    &attestation.endpoint_bundle_ref,
                 )
                 .await?
             }
@@ -360,7 +360,7 @@ pub(crate) async fn require_source(
     known_account_denials(conn, account).await?;
     let attestation = &source.evidence().endpoint_liveness_attestation;
     let entry =
-        crate::endpoint_authority::by_id_in_connection(conn, &attestation.endpoint_bundle_id)
+        crate::endpoint_authority::by_id_in_connection(conn, &attestation.endpoint_bundle_ref)
             .await?;
     let recovered = attestation
         .recover_device_projection(&entry)

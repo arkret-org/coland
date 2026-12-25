@@ -574,12 +574,17 @@ pub async fn assert_organization_registration_store_contract(
         .registration_receipt
         .registration_receipt_id
         .clone();
+    let wrong_receipt_id = {
+        let mut token = [0x99_u8; 33];
+        token[0] = 1;
+        arkret_identifiers::encode_digest_token("ak:organization_registration_receipt:", token)
+    };
     assert!(
         store
             .mark_stale(
                 &organization_id,
                 2,
-                "ak:organization_registration_receipt:wrong",
+                &wrong_receipt_id,
                 now + SignedDuration::from_secs(8),
             )
             .await
@@ -789,8 +794,7 @@ pub async fn assert_organization_registration_store_contract(
             .deactivate(OrganizationRegistrationLifecycleCommit {
                 organization_id: organization_id.clone(),
                 expected_current_generation: 3,
-                expected_current_outcome_id: "ak:organization_registration_receipt:wrong"
-                    .to_owned(),
+                expected_current_outcome_id: wrong_receipt_id,
                 outcome: deactivated_outcome.clone(),
                 reason: OrganizationRegistrationTerminalReason::ExternalDidDeactivated,
                 committed_at: now + SignedDuration::from_secs(16),
@@ -874,9 +878,12 @@ fn registration_challenge(
     scopes: &[OrganizationRegistrationScope],
     created_at: arkret_canonical::Timestamp,
 ) -> OrganizationRegistrationChallenge {
-    let challenge_hash = test_hash_hex(&format!("{namespace}:challenge:{label}"));
+    let challenge_seed = format!("{namespace}:challenge:{label}");
+    let challenge_hash = test_hash_hex(&challenge_seed);
+    let challenge_token =
+        arkret_canonical::base64url_encode(arkret_canonical::sha256_bytes(challenge_seed.as_bytes()));
     OrganizationRegistrationChallenge {
-        challenge_id: format!("ak:organization_registration_challenge:{challenge_hash}"),
+        challenge_id: format!("ak:organization_registration_challenge:{challenge_token}"),
         organization_id: organization_id.clone(),
         organization_did: organization_did.clone(),
         purpose: ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1.to_owned(),
@@ -907,8 +914,13 @@ fn registration_outcome(
 ) -> OrganizationRegistrationResponseBody {
     let issuer = DidCoreId::new("ak:did_core:webvh:zService").expect("valid service core id");
     let issuer_did = Did::new("did:webvh:zService:service.example").expect("valid service DID");
+    let mut placeholder = [0_u8; 33];
+    placeholder[0] = 1;
     let mut receipt = OrganizationRegistrationReceipt {
-        registration_receipt_id: "ak:organization_registration_receipt:placeholder".to_owned(),
+        registration_receipt_id: arkret_identifiers::encode_digest_token(
+            "ak:organization_registration_receipt:",
+            placeholder,
+        ),
         organization_id: organization_id.clone(),
         organization_did: organization_did.clone(),
         registration_generation: generation,
@@ -963,11 +975,11 @@ pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, nam
         principal_id.clone(),
         DidCoreId::new(format!("ak:did_core:web:{namespace}-station.example")).unwrap(),
     ));
-    let operation_id = "arkret://operations/contract/idempotency".to_owned();
+    let operation = "arkret://operations/contract/idempotency".to_owned();
     let idempotency_key = format!("idempotency:{namespace}");
     let first = IdempotencyRecord {
         authenticated_actor: authenticated_actor.clone(),
-        operation_id: operation_id.clone(),
+        operation: operation.clone(),
         idempotency_key: idempotency_key.clone(),
         request_hash: "sha256:first".to_owned(),
         response_status: 200,
@@ -978,7 +990,7 @@ pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, nam
     store.record(&first).await.expect("record first response");
     assert_eq!(
         store
-            .get(&authenticated_actor, &operation_id, &idempotency_key)
+            .get(&authenticated_actor, &operation, &idempotency_key)
             .await
             .expect("read first response"),
         Some(first.clone())
@@ -993,7 +1005,7 @@ pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, nam
         .expect("record competing response");
     assert_eq!(
         store
-            .get(&authenticated_actor, &operation_id, &idempotency_key)
+            .get(&authenticated_actor, &operation, &idempotency_key)
             .await
             .expect("read first-writer response"),
         Some(first.clone()),
@@ -1013,16 +1025,16 @@ pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, nam
         .expect("record other Station");
     assert_eq!(
         store
-            .get(&other_station_actor, &operation_id, &idempotency_key)
+            .get(&other_station_actor, &operation, &idempotency_key)
             .await
             .expect("read other Station"),
         Some(other_station),
         "the same principal and key at another Station is an independent scope"
     );
 
-    let other_operation_id = "arkret://operations/contract/idempotency-other";
+    let other_operation_name = "arkret://operations/contract/idempotency-other";
     let mut other_operation = first.clone();
-    other_operation.operation_id = other_operation_id.to_owned();
+    other_operation.operation = other_operation_name.to_owned();
     other_operation.response_body = serde_json::json!({"operation": "other"});
     store
         .record(&other_operation)
@@ -1030,7 +1042,7 @@ pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, nam
         .expect("record other operation");
     assert_eq!(
         store
-            .get(&authenticated_actor, other_operation_id, &idempotency_key)
+            .get(&authenticated_actor, other_operation_name, &idempotency_key)
             .await
             .expect("read other operation"),
         Some(other_operation),
@@ -1040,7 +1052,7 @@ pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, nam
     let reservation_key = format!("idempotency-reservation:{namespace}");
     let reservation = IdempotencyRecord {
         authenticated_actor: authenticated_actor.clone(),
-        operation_id: operation_id.clone(),
+        operation: operation.clone(),
         idempotency_key: reservation_key.clone(),
         request_hash: "sha256:reserved".to_owned(),
         response_status: 102,
@@ -1074,7 +1086,7 @@ pub async fn assert_idempotency_store_contract(store: &dyn IdempotencyStore, nam
     );
     assert_eq!(
         store
-            .get(&authenticated_actor, &operation_id, &reservation_key)
+            .get(&authenticated_actor, &operation, &reservation_key)
             .await
             .expect("read completed reservation"),
         Some(completed),
@@ -1350,7 +1362,7 @@ fn canonical_wire_event_record(
         actor_id: event.actor_id.to_string(),
         realm_id: Some(event.require_realm_id().expect("Realm fixture").to_string()),
         kind: event_kind.to_owned(),
-        schema_id: arkret_wire::EventKind::try_new(event_kind)
+        schema: arkret_wire::EventKind::try_new(event_kind)
             .and_then(|kind| kind.descriptor())
             .and_then(|descriptor| descriptor.payload_schema_ref)
             .unwrap_or(arkret_wire::SchemaId::EVENT_PAYLOAD_V1)
@@ -1409,8 +1421,8 @@ impl AppletFormalCommitUnit {
                 self.input.clone(),
                 self.author.clone(),
                 self.attester.clone(),
-                std::sync::Arc::new(move |refs, install_id| {
-                    finalize(refs, install_id, identity.clone(), installation.clone())
+                std::sync::Arc::new(move |refs, install_handle| {
+                    finalize(refs, install_handle, identity.clone(), installation.clone())
                 }),
             )
             .await
@@ -1555,7 +1567,7 @@ pub async fn assert_applet_formal_commit_transaction_contract(
                 actor_id: event.actor_id.to_string(),
                 realm_id: Some(event.require_realm_id().expect("Realm fixture").to_string()),
                 kind: event.kind.as_str().to_owned(),
-                schema_id: event
+                schema: event
                     .kind
                     .descriptor()
                     .and_then(|descriptor| descriptor.payload_schema_ref)
@@ -1662,8 +1674,8 @@ pub async fn assert_applet_formal_commit_transaction_contract(
             _ => serde_json::json!(principal),
         };
         let finalize = unit.finalize.clone();
-        unit.finalize = std::sync::Arc::new(move |refs, install_id, identity, installation| {
-            let mut result = finalize(refs, install_id, identity, installation)?;
+        unit.finalize = std::sync::Arc::new(move |refs, install_handle, identity, installation| {
+            let mut result = finalize(refs, install_handle, identity, installation)?;
             result.applet_record.record["bots"] = serde_json::json!([{"bot_actor_id": actor}]);
             Ok(result)
         });
@@ -1730,8 +1742,8 @@ pub async fn assert_applet_formal_commit_transaction_contract(
         } else {
             "019c8b80-0000-7000-8000-000000000001"
         };
-        result.response_body["install_id"] = serde_json::json!(alternative);
-        result.applet_record.record["install_id"] = serde_json::json!(alternative);
+        result.response_body["install_handle"] = serde_json::json!(alternative);
+        result.applet_record.record["install_handle"] = serde_json::json!(alternative);
         result.applet_record.record["install_response"] = result.response_body.clone();
         result.idempotency_record.response_body = result.response_body.clone();
         Ok(result)
@@ -1818,8 +1830,9 @@ pub async fn assert_applet_formal_commit_transaction_contract(
         .prepare_install(&scopes_id, &format!("{namespace}:scope-conflict"))
         .await;
     let finalize = conflicting.finalize.clone();
-    conflicting.finalize = std::sync::Arc::new(move |refs, install_id, identity, installation| {
-        let mut result = finalize(refs, install_id, identity, installation)?;
+    conflicting.finalize =
+        std::sync::Arc::new(move |refs, install_handle, identity, installation| {
+            let mut result = finalize(refs, install_handle, identity, installation)?;
         result.applet_record.identity.record["registry_id"] =
             serde_json::json!("ak:did_core:web:other-registry.example");
         Ok(result)
@@ -2054,7 +2067,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
     );
     request.idempotency = Some(IdempotencyRecord {
         authenticated_actor: arkret_wire::ActorId::service(idempotency_principal_id.clone()),
-        operation_id: "arkret://operations/contract/event-commit".to_owned(),
+        operation: "arkret://operations/contract/event-commit".to_owned(),
         idempotency_key: idempotency_key.clone(),
         request_hash: format!("sha256:{event_uuid}"),
         response_status: 200,
@@ -2154,7 +2167,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
             DidCoreId::new(format!("ak:did_core:web:contact-peer-{namespace}.example")).unwrap(),
             DidCoreId::new("ak:did_core:web:peer-principal.example").unwrap(),
         )),
-        contact_round_id: None,
+        contact_round_digest: None,
         granted_to_target_scopes: vec!["direct_conversation".to_owned()],
         granted_to_requester_scopes: Vec::new(),
         status: "pending".to_owned(),
@@ -2223,7 +2236,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
         projections: Vec::new(),
         idempotency: Some(IdempotencyRecord {
             authenticated_actor: arkret_wire::ActorId::service(idempotency_principal_id.clone()),
-            operation_id: "arkret://operations/contract/contact-commit".to_owned(),
+            operation: "arkret://operations/contract/contact-commit".to_owned(),
             idempotency_key: contact_idempotency_key.clone(),
             request_hash: format!("sha256:contact-{event_uuid}"),
             response_status: 200,
@@ -2382,7 +2395,7 @@ pub async fn assert_event_commit_unit_of_work_contract(
     projection.realm_id = "not-a-typed-realm-id".to_owned();
     failed.idempotency = Some(IdempotencyRecord {
         authenticated_actor: arkret_wire::ActorId::service(idempotency_principal_id.clone()),
-        operation_id: "arkret://operations/contract/rollback".to_owned(),
+        operation: "arkret://operations/contract/rollback".to_owned(),
         idempotency_key: rollback_idempotency_key.clone(),
         request_hash: format!("sha256:{rollback_uuid}"),
         response_status: 200,

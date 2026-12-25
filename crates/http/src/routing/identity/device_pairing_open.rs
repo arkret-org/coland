@@ -192,7 +192,7 @@ mod tests {
         );
         let resolve = json!({"pairing_token": "A".repeat(32)});
         let status = json!({
-            "device_pairing_request_id": "device_pairing_request:01999999-0000-7000-8000-00000000feed",
+            "device_pairing_request_id": "ak:device_pairing_request:01999999-0000-7000-8000-00000000feed",
             "pairing_code": "ABCD2345",
         });
         // The same status key must call the authority on every read, even after a

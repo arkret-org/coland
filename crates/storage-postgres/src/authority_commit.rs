@@ -848,7 +848,7 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
                     'authority_event_id',authority_event_ref) AS value \
            FROM realm_authority_root_current_states WHERE realm_id = $1 \
          UNION ALL \
-         SELECT 'schema_definition'::text AS selector_kind, to_jsonb(schema_id) AS selector_subject, \
+         SELECT 'schema_definition'::text AS selector_kind, to_jsonb(schema) AS selector_subject, \
                 current_commit_id, current_stream_position, value \
            FROM schema_definition_current_states WHERE realm_id = $1 \
          UNION ALL \
@@ -883,7 +883,7 @@ pub(crate) const SNAPSHOT_CURRENT_SQL: &str = "SELECT result.*, \
            FROM member_identity_updates_current_states WHERE realm_id = $1 \
          UNION ALL \
          SELECT 'policy_action'::text AS selector_kind, \
-                CASE subject_kind WHEN 'realm_action' THEN jsonb_build_object('kind','policy_action','target_kind','realm_action','action_id',subject_id) \
+                CASE subject_kind WHEN 'realm_action' THEN jsonb_build_object('kind','policy_action','target_kind','realm_action','policy_action_name',subject_id) \
                   ELSE jsonb_build_object('kind','policy_action','target_kind','policy_ref','policy_id',subject_id,'action',action_key) END AS selector_subject, \
                 current_commit_id,current_stream_position,value FROM policy_action_current_states WHERE realm_id=$1 \
          UNION ALL \
@@ -1095,8 +1095,8 @@ pub(crate) async fn realm_state_snapshot_material_in_connection(
                 ("realm_settings", None) => arkret_wire::CurrentSelector::RealmSettings,
                 ("realm_authority_root", None) => arkret_wire::CurrentSelector::RealmAuthorityRoot,
                 ("realm_profile", None) => arkret_wire::CurrentSelector::RealmProfile,
-                ("schema_definition", Some(schema_id)) => arkret_wire::CurrentSelector::SchemaDefinition {
-                    schema_id: serde_json::from_value(schema_id).map_err(PersistenceError::database)?,
+                ("schema_definition", Some(schema)) => arkret_wire::CurrentSelector::SchemaDefinition {
+                    schema: serde_json::from_value(schema).map_err(PersistenceError::database)?,
                 },
                 ("pin", Some(pin_scope)) => arkret_wire::CurrentSelector::Pin {
                     pin_scope: serde_json::from_value(pin_scope).map_err(PersistenceError::database)?,

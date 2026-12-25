@@ -126,7 +126,7 @@ where
     let binding = match &session.session_grant {
         Some(grant) => arkret_canonical::canonical_json_string(&(
             &grant.issuer_id,
-            &grant.session_id,
+            &grant.session_chain_handle,
             &grant.audience_id,
             &grant.holder_binding,
         ))

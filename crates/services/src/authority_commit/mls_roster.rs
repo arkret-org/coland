@@ -378,7 +378,7 @@ fn page_bundles(
     use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     let mut chosen = std::collections::BTreeMap::new();
     for entry in entries {
-        let id = &entry.endpoint_bundle_id;
+        let id = &entry.endpoint_bundle_ref;
         let selected = records.iter().any(|record| match record {
             MlsRosterRecord::Genesis {
                 leaf_signature_key_base64url,
@@ -400,13 +400,13 @@ fn page_bundles(
             }
             MlsRosterRecord::Add {
                 claim_attestation, ..
-            } => claim_attestation.endpoint_bundle_id.as_ref() == Some(id),
+            } => claim_attestation.endpoint_bundle_ref.as_ref() == Some(id),
             MlsRosterRecord::Recovery {
                 producer_signer_fact,
                 ..
             } => match producer_signer_fact {
-                Fact::AgentRuntime(f) => &f.endpoint_bundle_id == id,
-                Fact::AccountDevice(f) => &f.endpoint_bundle_id == id,
+                Fact::AgentRuntime(f) => &f.endpoint_bundle_ref == id,
+                Fact::AccountDevice(f) => &f.endpoint_bundle_ref == id,
                 _ => false,
             },
         });
@@ -757,7 +757,7 @@ mod tests {
         let mut wire = vec![0, 1];
         wire.extend(arkret_canonical::base64url_decode(&package.keypackage).unwrap());
         let mut attestation = arkret_wire::KeyPackageClaimAttestation {
-            endpoint_bundle_id: Some(fixture.endpoint_auth_bundle.endpoint_bundle_id.clone()),
+            endpoint_bundle_ref: Some(fixture.endpoint_auth_bundle.endpoint_bundle_ref.clone()),
             issuer_station_id: station.clone(),
             source_station_id: station.clone(),
             claim_request_token: Base64UrlString::new("0123456789012345678901").unwrap(),
@@ -799,8 +799,18 @@ mod tests {
                 resolution.clone(),
             )]),
             endpoint_auth_bundles: vec![fixture.endpoint_auth_bundle],
-            group_info_ref: BlobRef::new(format!("ak:blob:sha256:{}", "3".repeat(64))).unwrap(),
-            ratchet_tree_ref: BlobRef::new(format!("ak:blob:sha256:{}", "4".repeat(64))).unwrap(),
+            group_info_ref: BlobRef::new({
+                let mut token = [0x33_u8; 33];
+                token[0] = 1;
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            })
+            .unwrap(),
+            ratchet_tree_ref: BlobRef::new({
+                let mut token = [0x44_u8; 33];
+                token[0] = 1;
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            })
+            .unwrap(),
             authority_head_commit_event_ref: commit.clone(),
             records: vec![
                 MlsRosterRecord::Genesis {
@@ -897,8 +907,18 @@ mod tests {
         let facts = MlsRosterAuthorityFacts {
             service_resolutions: Originals::new(),
             endpoint_auth_bundles: Vec::new(),
-            group_info_ref: BlobRef::new(format!("ak:blob:sha256:{}", "1".repeat(64))).unwrap(),
-            ratchet_tree_ref: BlobRef::new(format!("ak:blob:sha256:{}", "2".repeat(64))).unwrap(),
+            group_info_ref: BlobRef::new({
+                let mut token = [0x11_u8; 33];
+                token[0] = 1;
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            })
+            .unwrap(),
+            ratchet_tree_ref: BlobRef::new({
+                let mut token = [0x22_u8; 33];
+                token[0] = 1;
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            })
+            .unwrap(),
             authority_head_commit_event_ref: target.clone(),
             records: (0..257)
                 .map(|_| MlsRosterRecord::Genesis {

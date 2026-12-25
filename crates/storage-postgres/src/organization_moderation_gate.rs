@@ -202,7 +202,7 @@ pub(crate) async fn accepted_relationships_in_connection(
         let commit: arkret_wire::StreamCommit =
             serde_json::from_value(row.commit_json).map_err(corrupt)?;
         result.push(RealmOrganizationRelationshipView {
-            statement_id: value.statement_id,
+            statement_handle: value.statement_handle,
             organization_id: value.organization_id,
             relationship: value.relationship,
             status: value.status,
@@ -210,8 +210,8 @@ pub(crate) async fn accepted_relationships_in_connection(
             issued_at: value.issued_at,
             not_before: value.not_before,
             expires_at: value.expires_at,
-            supersedes_statement_id: value.supersedes_statement_id,
-            revokes_statement_id: value.revokes_statement_id,
+            supersedes_statement_handle: value.supersedes_statement_handle,
+            revokes_statement_handle: value.revokes_statement_handle,
             stream_commit_ref: value.stream_commit_ref,
             issuer_role: value.authorization.issuer_role,
             delegation_ref: value
@@ -357,13 +357,13 @@ pub(crate) async fn commit_realm_organization_current_state_in_connection(
         .map(|row| accepted_value(row, &event_realm_id, position))
         .transpose()?;
     for reference in value
-        .supersedes_statement_id
+        .supersedes_statement_handle
         .iter()
-        .chain(value.revokes_statement_id.iter())
+        .chain(value.revokes_statement_handle.iter())
     {
         if previous
             .as_ref()
-            .is_none_or(|previous| &previous.statement_id != reference)
+            .is_none_or(|previous| &previous.statement_handle != reference)
         {
             return Err(denied(
                 "organization statement reference does not name current accepted relationship",

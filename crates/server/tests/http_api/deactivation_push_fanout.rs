@@ -422,7 +422,7 @@ fn gateway_receipt(
     use arkret_push::{PushRegistrationHandoffResponseBody, PushRegistrationInstallationReceipt};
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let mut receipt = PushRegistrationInstallationReceipt {
-        registration_id: request.registration_id().clone(),
+        push_registration_handle: request.push_registration_handle().clone(),
         push_target_id: request.push_target_id().clone(),
         state: request.state(),
         request_digest: request.request_digest().unwrap(),
@@ -518,7 +518,7 @@ async fn opaque_deactivation_recovery_body() {
         .event
         .require_realm_id()
         .unwrap();
-    let event=arkret_wire::test_support::raw_event_at("ak.device.push_route",arkret_wire::ScopeRef::Realm{realm_id},account.principal_id.clone(),state.service_core_id(),serde_json::json!({"account_id":account,"device_id":device,"expected_server_revision":"0","push_gateway_id":gateway_id,"push_route":intent.push_route_id(&gateway_id).unwrap(),"registration_intent_digest":intent.registration_intent_digest().unwrap(),"encryption_key":"public-key","capabilities":["blind_wakeup"]}),arkret_canonical::Timestamp::now()).unwrap();
+    let event=arkret_wire::test_support::raw_event_at("ak.device.push_route",arkret_wire::ScopeRef::Realm{realm_id},account.principal_id.clone(),state.service_core_id(),serde_json::json!({"account_id":account,"device_id":device,"expected_server_revision":"0","push_gateway_id":gateway_id,"push_route":intent.push_route(&gateway_id).unwrap(),"registration_intent_digest":intent.registration_intent_digest().unwrap(),"encryption_key":"public-key","capabilities":["blind_wakeup"]}),arkret_canonical::Timestamp::now()).unwrap();
     let event = coland_test_support::signed_event::sign_fixture_event(
         event,
         fixture.history.did.as_str(),
@@ -546,11 +546,11 @@ async fn opaque_deactivation_recovery_body() {
         "real public-Gateway registration must succeed"
     );
     let installed: PushRegisterDeviceResponseBody = response.take_json().await.unwrap();
-    let registration_id = installed.registration_id;
+    let push_registration_handle = installed.push_registration_handle;
     let persistence = state.test_persistence();
     let active = persistence
         .push_registration_handoffs()
-        .get_intent(&account.station_id, &registration_id)
+        .get_intent(&account.station_id, &push_registration_handle)
         .await
         .unwrap()
         .unwrap();
@@ -585,7 +585,7 @@ async fn opaque_deactivation_recovery_body() {
     );
     let pending = persistence
         .push_registration_handoffs()
-        .get_intent(&account.station_id, &registration_id)
+        .get_intent(&account.station_id, &push_registration_handle)
         .await
         .unwrap()
         .unwrap();
@@ -617,7 +617,7 @@ async fn opaque_deactivation_recovery_body() {
     );
     let refused = persistence
         .push_registration_handoffs()
-        .get_intent(&account.station_id, &registration_id)
+        .get_intent(&account.station_id, &push_registration_handle)
         .await
         .unwrap()
         .unwrap();
@@ -632,7 +632,7 @@ async fn opaque_deactivation_recovery_body() {
     assert!(!cold.deactivation_push_partial(account.principal_id.as_str()));
     let committed = persistence
         .push_registration_handoffs()
-        .get_intent(&account.station_id, &registration_id)
+        .get_intent(&account.station_id, &push_registration_handle)
         .await
         .unwrap()
         .unwrap();
@@ -696,7 +696,7 @@ async fn opaque_deactivation_recovery_body() {
     );
     let replay = persistence
         .push_registration_handoffs()
-        .get_intent(&account.station_id, &registration_id)
+        .get_intent(&account.station_id, &push_registration_handle)
         .await
         .unwrap()
         .unwrap();

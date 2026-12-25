@@ -35,7 +35,7 @@ fn fixture() -> (
     .unwrap();
     let account = originals.account;
     let bundle = originals.endpoint_auth_bundle;
-    let bundle_id = bundle.endpoint_bundle_id.clone();
+    let bundle_id = bundle.endpoint_bundle_ref.clone();
     let anchor_algorithms = bundle.bundle.generation_entries[0]
         .certificate
         .anchor_algorithms
@@ -76,10 +76,11 @@ fn fixture() -> (
             },
         },
         record: PeerDeviceKeyView {
-            signer_evidence_ref: arkret_wire::SignerEvidenceRef::new(format!(
-                "ak:signer_evidence:sha256:{}",
-                "a".repeat(64)
-            ))
+            signer_evidence_ref: arkret_wire::SignerEvidenceRef::new({
+                let mut token = [0xaa_u8; 33];
+                token[0] = 1;
+                arkret_identifiers::encode_digest_token("ak:signer_evidence:", token)
+            })
             .unwrap(),
             trust_algorithms: anchor_algorithms,
             endpoint_liveness_attestation: attestation,
@@ -224,7 +225,7 @@ fn remote_device_delivery_requires_original_signature_generation_and_real_leaf()
     .key_package_record()
     .unwrap();
     let mut unbound = claim.clone();
-    unbound.claim_attestation.endpoint_bundle_id = None;
+    unbound.claim_attestation.endpoint_bundle_ref = None;
     assert!(
         remote_device_window_with_bundles(&unbound, std::slice::from_ref(&evidence), bundles)
             .is_err()

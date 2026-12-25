@@ -111,11 +111,16 @@ impl HumanFixture {
         seed: [u8; 32],
     ) -> EventCommitRequest {
         let at = previous.commit.committed_at + jiff::SignedDuration::from_secs(1);
+        let expected_profile_commit = if previous.event.kind == EventKind::RealmProfile {
+            &previous.commit.commit_id
+        } else {
+            &self.unit.transactions[1].commit.commit_id
+        };
         let unsigned = ordinary_realm::next_request_for_actor(
             previous,
             EventKind::RealmProfile,
             ActorId::account(self.pcr.history.account.clone()),
-            serde_json::json!({"schema":"ak.schema.realm_profile.v1","title":"Historical producer fixture"}),
+            serde_json::json!({"expected_commit_id":expected_profile_commit,"profile":{"schema":"ak.schema.realm_profile.v1","title":"Historical producer fixture"}}),
             at,
         );
         let event = device_authorization_history::sign_event(

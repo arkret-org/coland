@@ -323,7 +323,7 @@ impl Fixture {
         let root = arkret_models_identity::AccountDeviceSignerEvidence {
             endpoint_liveness_attestation:
                 arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
-                    founding_bundle.endpoint_bundle_id.clone(),
+                    founding_bundle.endpoint_bundle_ref.clone(),
                     original.event.event_id,
                     tx.commit.committed_at,
                     expires_at,
@@ -436,7 +436,10 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     f.accept(revoke).await;
     let pause = f.control(
         EventKind::AgentPause,
-        serde_json::json!({"status_changed_at":arkret_canonical::format_timestamp_canonical(at)}),
+        serde_json::json!({
+            "expected_commit_id": f.originals[0].1.commit_id,
+            "status_changed_at": arkret_canonical::format_timestamp_canonical(at),
+        }),
     );
     f.accept(pause).await;
     assert!(
@@ -507,6 +510,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     let fresh = f.control(
         EventKind::AgentResume,
         serde_json::json!({
+            "expected_commit_id": f.originals.last().unwrap().1.commit_id,
             "status_changed_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now())
         }),
     );
@@ -813,7 +817,10 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
     let at = arkret_canonical::format_timestamp_canonical(arkret_canonical::Timestamp::now());
     let pause = f.control(
         EventKind::AgentPause,
-        serde_json::json!({"status_changed_at":at}),
+        serde_json::json!({
+            "expected_commit_id": f.originals[0].1.commit_id,
+            "status_changed_at": at,
+        }),
     );
     let pause_transaction = f
         .state

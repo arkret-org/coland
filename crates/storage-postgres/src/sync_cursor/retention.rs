@@ -4,6 +4,17 @@ use crate::{AsyncPgConnection, PgTransactionError};
 
 pub(crate) const LOCK_KEY: i64 = 0x414b_5359_4e43;
 
+const RESERVATION_BUCKET_MS: i64 = match arkret_identifiers::clock_tier_descriptor(
+    arkret_identifiers::ClockTier::InteractiveAssertionLease,
+)
+.max_window_ms
+{
+    Some(window_ms) => window_ms,
+    None => panic!("InteractiveAssertionLease must define max_window_ms"),
+};
+// One-hour reservation covering the current bucket plus 60 full buckets.
+const RESERVATION_TTL_MS: i64 = 61 * RESERVATION_BUCKET_MS;
+
 #[derive(QueryableByName)]
 struct Floors {
     #[diesel(sql_type = BigInt)]
@@ -69,8 +80,13 @@ pub(super) async fn freeze_on_connection(
             .get_result::<AccountWatermarksRow>(&mut *conn).await?;
     // One global protection bucket per minute coalesces concurrent initial
     // reads. It grants no access authority and contains no account data.
-    sql_query("INSERT INTO account_sync_snapshot_reservations(bucket,summary_floor,global_floor,expires_at_ms) VALUES($3::bigint/60000,$1,$2,$3::bigint+3660000) ON CONFLICT(bucket) DO UPDATE SET summary_floor=LEAST(account_sync_snapshot_reservations.summary_floor,EXCLUDED.summary_floor),global_floor=LEAST(account_sync_snapshot_reservations.global_floor,EXCLUDED.global_floor),expires_at_ms=GREATEST(account_sync_snapshot_reservations.expires_at_ms,EXCLUDED.expires_at_ms)")
-            .bind::<BigInt,_>(cut.summary_revision).bind::<BigInt,_>(cut.global_revision).bind::<BigInt,_>(arkret_canonical::Timestamp::now().as_millisecond()).execute(&mut *conn).await?;
+    sql_query("INSERT INTO account_sync_snapshot_reservations(bucket,summary_floor,global_floor,expires_at_ms) VALUES($3::bigint/$4::bigint,$1,$2,$3::bigint+$5::bigint) ON CONFLICT(bucket) DO UPDATE SET summary_floor=LEAST(account_sync_snapshot_reservations.summary_floor,EXCLUDED.summary_floor),global_floor=LEAST(account_sync_snapshot_reservations.global_floor,EXCLUDED.global_floor),expires_at_ms=GREATEST(account_sync_snapshot_reservations.expires_at_ms,EXCLUDED.expires_at_ms)")
+            .bind::<BigInt,_>(cut.summary_revision)
+            .bind::<BigInt,_>(cut.global_revision)
+            .bind::<BigInt,_>(arkret_canonical::Timestamp::now().as_millisecond())
+            .bind::<BigInt,_>(RESERVATION_BUCKET_MS)
+            .bind::<BigInt,_>(RESERVATION_TTL_MS)
+            .execute(&mut *conn).await?;
     Ok((cut.summary_revision, cut.global_revision))
 }
 

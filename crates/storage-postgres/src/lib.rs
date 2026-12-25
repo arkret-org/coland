@@ -81,6 +81,7 @@ mod organization_pcr_governance_change;
 mod producer_signer_keys;
 mod realm_actor_material;
 mod realm_ghost;
+mod realm_search;
 pub use consent_current::PgConsentCurrentStore;
 mod contacts;
 mod content_dependencies;

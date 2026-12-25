@@ -263,4 +263,24 @@ impl MembershipPort for PgAuthorityCommitStore {
     > {
         crate::object_projection_reads::realm_organization_read(&self.pool, realm, caller, at).await
     }
+
+    async fn authorized_plaintext_search(
+        &self,
+        realm: &arkret_wire::RealmId,
+        actor: &arkret_wire::ActorId,
+        station_service_id: &arkret_wire::DidCoreId,
+        request: &arkret_models_collaboration::objects::queries::SearchRequestBody,
+        evaluation_time: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<Option<arkret_models_collaboration::objects::queries::SearchResponseBody>>
+    {
+        crate::realm_search::execute(
+            &self.pool,
+            realm,
+            actor,
+            station_service_id,
+            request,
+            evaluation_time,
+        )
+        .await
+    }
 }

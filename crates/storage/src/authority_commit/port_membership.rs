@@ -142,4 +142,20 @@ pub trait MembershipPort: Send + Sync {
             arkret_models_kernel::governance::realm_governance::RealmOrganizationRelationshipList,
         >,
     >;
+
+    /// Execute an authorized plaintext-scope read-only search over one Realm.
+    ///
+    /// Returns `Ok(None)` when the caller is not a current authorized reader
+    /// (to avoid disclosing Realm existence). Returns a `Conflict` prefixed
+    /// with `encrypted_scope_server_search_forbidden` when the Realm lacks
+    /// active `ak.profile.search.authorized_plaintext.v1` / `full_text_index`
+    /// authorization for `station_service_id`.
+    async fn authorized_plaintext_search(
+        &self,
+        realm: &arkret_wire::RealmId,
+        actor: &arkret_wire::ActorId,
+        station_service_id: &arkret_wire::DidCoreId,
+        request: &arkret_models_collaboration::objects::queries::SearchRequestBody,
+        evaluation_time: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<Option<arkret_models_collaboration::objects::queries::SearchResponseBody>>;
 }

@@ -128,6 +128,22 @@ impl ContentAuthority<'_> {
             .await
     }
 
+    /// Execute an authorized plaintext-scope read-only search over one Realm.
+    pub async fn authorized_plaintext_search(
+        &self,
+        realm: &arkret_wire::RealmId,
+        actor: &arkret_wire::ActorId,
+        station_service_id: &arkret_wire::DidCoreId,
+        request: &arkret_models_collaboration::objects::queries::SearchRequestBody,
+        evaluation_time: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<Option<arkret_models_collaboration::objects::queries::SearchResponseBody>>
+    {
+        self.persistence
+            .authority_commits()
+            .authorized_plaintext_search(realm, actor, station_service_id, request, evaluation_time)
+            .await
+    }
+
     pub async fn require_organization_moderation_authority(
         &self,
         realm_id: &arkret_wire::RealmId,

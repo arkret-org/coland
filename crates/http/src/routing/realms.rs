@@ -16,11 +16,17 @@ use salvo::prelude::*;
 use super::AuthArgs;
 use crate::state::AppState;
 
+#[path = "realms/search.rs"]
+mod search;
+
 /// Protocol-surface realm governance routes, mounted under
 /// `/_arkret/self/realms/...`. Only spec-registered `ak.self.realm_link.*`
-/// operations live here — every URL has an `operation-registry.json` entry.
+/// and `ak.self.realm.content.read.search.v1` operations live here — every URL
+/// has an `operation-registry.json` entry.
 pub(crate) fn router() -> Router {
-    Router::with_path("realms").push(Router::with_path("{realm_id}/links").get(list_realm_links))
+    Router::with_path("realms")
+        .push(Router::with_path("{realm_id}/links").get(list_realm_links))
+        .push(Router::with_path("{realm_id}/search").post(search::search_realm_content))
 }
 
 #[cfg_attr(

@@ -365,6 +365,10 @@ pub struct AppConfig {
     pub livekit_foci: BTreeMap<String, LiveKitConfig>,
     /// Offer the independent producer upload operation on an HTTPS Station.
     pub capture_blob_upload: bool,
+    /// When true, advertise and serve only Tier 0 core Station bundles and
+    /// profiles, failing closed on optional extensions (MIMI interop, Applet,
+    /// Agent, Media/Cadra, Push, authorized plaintext search, etc.).
+    pub tier_0_core_only: bool,
     pub capture_host_policy: Option<std::path::PathBuf>,
     pub capture_host_inbox: Option<std::path::PathBuf>,
     pub capture_lease_inbox: Option<std::path::PathBuf>,
@@ -1023,6 +1027,7 @@ impl AppConfig {
             livekit: LiveKitConfig::default(),
             livekit_foci: Default::default(),
             capture_blob_upload: false,
+            tier_0_core_only: false,
             capture_host_policy: None,
             capture_host_inbox: None,
             capture_lease_inbox: None,
@@ -1611,6 +1616,7 @@ impl AppConfig {
                 .get("COLAND_CAPTURE_HOST_INBOX")
                 .map(std::path::PathBuf::from),
             capture_blob_upload: env_bool(values, "COLAND_CAPTURE_BLOB_UPLOAD")?.unwrap_or(false),
+            tier_0_core_only: env_bool(values, "COLAND_TIER_0_CORE_ONLY")?.unwrap_or(false),
             media,
             cors_allow_origin,
             tls_termination_proxy_ips,

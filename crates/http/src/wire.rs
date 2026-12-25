@@ -571,22 +571,26 @@ pub fn describe(
                 arkret_wire::ProfileId::CORE_EVENT_STORE_V1.to_owned(),
                 arkret_wire::ProfileId::STATION_V1.to_owned(),
                 arkret_wire::ProfileId::STATION_EVENTS_API_V1.to_owned(),
-                arkret_wire::ProfileId::MIMI_INTEROP_V1.to_owned(),
-                arkret_wire::ProfileId::FILE_TRANSFER_V1.to_owned(),
-                arkret_wire::ProfileId::WEBRTC_MEDIA_V1.to_owned(),
                 ProfileId::DIRECT_CONVERSATION_REALM_V1.to_owned(),
             ];
-            // PROF-1 (R3 spec-sync 2026-05-27, arkret b47ff6ec) —
-            // advertise `ak.profile.media_service_binding.v1` whenever the
-            // server exposes the `ak.self.call.media_token.exchange.issue.v1`
-            // handler. coland mounts the handler unconditionally, and also
-            // claims the required `ak.profile.webrtc_media.v1` dependency above.
-            profiles.push(arkret_wire::ProfileId::MEDIA_SERVICE_BINDING_V1.to_owned());
-            profiles.push(arkret_wire::ProfileId::MEDIA_SERVICE_BINDING_ARKRET_NATIVE_V1.to_owned());
-            if !config.livekit_foci.is_empty() || config.livekit.api_key.as_deref().is_some_and(|key| !key.is_empty())
-                && config.livekit.api_secret.as_deref().is_some_and(|secret| !secret.is_empty())
-            {
-                profiles.push(arkret_wire::ProfileId::MEDIA_SERVICE_BINDING_LIVEKIT_V1.to_owned());
+            if !config.tier_0_core_only {
+                profiles.push(arkret_wire::ProfileId::MIMI_INTEROP_V1.to_owned());
+                profiles.push(arkret_wire::ProfileId::FILE_TRANSFER_V1.to_owned());
+                profiles.push(arkret_wire::ProfileId::WEBRTC_MEDIA_V1.to_owned());
+                profiles.push(arkret_wire::ProfileId::SEARCH_AUTHORIZED_PLAINTEXT_V1.to_owned());
+                // PROF-1 (R3 spec-sync 2026-05-27, arkret b47ff6ec) —
+                // advertise `ak.profile.media_service_binding.v1` whenever the
+                // server exposes the `ak.self.call.media_token.exchange.issue.v1`
+                // handler. coland mounts the handler unconditionally, and also
+                // claims the required `ak.profile.webrtc_media.v1` dependency above.
+                profiles.push(arkret_wire::ProfileId::MEDIA_SERVICE_BINDING_V1.to_owned());
+                profiles.push(arkret_wire::ProfileId::MEDIA_SERVICE_BINDING_ARKRET_NATIVE_V1.to_owned());
+                if !config.livekit_foci.is_empty()
+                    || config.livekit.api_key.as_deref().is_some_and(|key| !key.is_empty())
+                        && config.livekit.api_secret.as_deref().is_some_and(|secret| !secret.is_empty())
+                {
+                    profiles.push(arkret_wire::ProfileId::MEDIA_SERVICE_BINDING_LIVEKIT_V1.to_owned());
+                }
             }
 
             if websocket_binding.is_some() {
@@ -597,43 +601,48 @@ pub fn describe(
         profile_bindings: Default::default(),
         supported_operation_bundles: {
             let mut bundles = vec![
-            arkret_wire::OperationBundleDescriptor::STATION_AGENT_ACTION_GOVERNANCE_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_AGENT_ACTION_HOME_V1.to_owned(),
-            // Caller-signed actor-private Events without a dedicated operation
-            // (actor-private-effects.md §2.1).
-            arkret_wire::OperationBundleDescriptor::STATION_AGENT_RUNTIME_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_APPLET_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_APPLET_INSTALL_V1.to_owned(),
-            // service-surface.md 2.7: the client-visible resolve/status
-            // origin is the Station, which forwards the exact DTO to its
-            // Account Authority. The Authority is a Station-internal role, so
-            // its unavailability is runtime availability, not a missing member.
-            arkret_wire::OperationBundleDescriptor::STATION_DEVICE_PAIRING_HANDOFF_READ_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_ACCOUNT_GATE_PAIRING_APPROVAL_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_ACCOUNT_GATE_SESSION_REVOCATION_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_BLOB_PRESIGN_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_BLOB_STORAGE_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_CALL_ICE_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_CORE_BASE_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_MEDIA_ISSUER_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_MEDIA_RELAY_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_RECOVERY_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_REALM_AUTHORITY_HANDOFF_V1.to_owned(),
-            // Private invite dispatch is a mounted optional operation. It has
-            // its own bundle so core tier no longer implies reachability.
-            arkret_wire::OperationBundleDescriptor::STATION_INVITE_DELIVERY_V1.to_owned(),
-            // The recipient's own read of the claim a Welcome names
-            // (device-lifecycle.md §9 `claims/query`).
-            arkret_wire::OperationBundleDescriptor::STATION_KEYPACKAGE_CLAIM_READ_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_MIMI_INTEROP_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_PUSH_V1.to_owned(),
-            // Exact by-ref read of a Snapshot this Station issued to the
-            // caller at `/head`, re-proved for disclosure at the read cut.
-            arkret_wire::OperationBundleDescriptor::STATION_SNAPSHOT_EXACT_READ_V1.to_owned(),
-            arkret_wire::OperationBundleDescriptor::STATION_TUS_UPLOAD_V1.to_owned(),
+                arkret_wire::OperationBundleDescriptor::STATION_CORE_BASE_V1.to_owned(),
+                // service-surface.md 2.7: the client-visible resolve/status
+                // origin is the Station, which forwards the exact DTO to its
+                // Account Authority. The Authority is a Station-internal role, so
+                // its unavailability is runtime availability, not a missing member.
+                arkret_wire::OperationBundleDescriptor::STATION_DEVICE_PAIRING_HANDOFF_READ_V1.to_owned(),
+                arkret_wire::OperationBundleDescriptor::STATION_ACCOUNT_GATE_PAIRING_APPROVAL_V1.to_owned(),
+                arkret_wire::OperationBundleDescriptor::STATION_ACCOUNT_GATE_SESSION_REVOCATION_V1.to_owned(),
+                arkret_wire::OperationBundleDescriptor::STATION_RECOVERY_V1.to_owned(),
+                arkret_wire::OperationBundleDescriptor::STATION_REALM_AUTHORITY_HANDOFF_V1.to_owned(),
+                // The recipient's own read of the claim a Welcome names
+                // (device-lifecycle.md §9 `claims/query`).
+                arkret_wire::OperationBundleDescriptor::STATION_KEYPACKAGE_CLAIM_READ_V1.to_owned(),
+                // Exact by-ref read of a Snapshot this Station issued to the
+                // caller at `/head`, re-proved for disclosure at the read cut.
+                arkret_wire::OperationBundleDescriptor::STATION_SNAPSHOT_EXACT_READ_V1.to_owned(),
             ];
-            if config.capture_blob_upload && storage == "postgres" && public_base_url.starts_with("https://") {
-                bundles.push(arkret_wire::OperationBundleDescriptor::STATION_CAPTURE_BLOB_V1.to_owned());
+            if !config.tier_0_core_only {
+                bundles.extend([
+                    arkret_wire::OperationBundleDescriptor::STATION_AGENT_ACTION_GOVERNANCE_V1.to_owned(),
+                    arkret_wire::OperationBundleDescriptor::STATION_AGENT_ACTION_HOME_V1.to_owned(),
+                    // Caller-signed actor-private Events without a dedicated operation
+                    // (actor-private-effects.md §2.1).
+                    arkret_wire::OperationBundleDescriptor::STATION_AGENT_RUNTIME_V1.to_owned(),
+                    arkret_wire::OperationBundleDescriptor::STATION_APPLET_V1.to_owned(),
+                    arkret_wire::OperationBundleDescriptor::STATION_APPLET_INSTALL_V1.to_owned(),
+                    arkret_wire::OperationBundleDescriptor::STATION_AUTHORIZED_PLAINTEXT_SEARCH_V1.to_owned(),
+                    arkret_wire::OperationBundleDescriptor::STATION_BLOB_PRESIGN_V1.to_owned(),
+                    arkret_wire::OperationBundleDescriptor::STATION_BLOB_STORAGE_V1.to_owned(),
+                    arkret_wire::OperationBundleDescriptor::STATION_CALL_ICE_V1.to_owned(),
+                    arkret_wire::OperationBundleDescriptor::STATION_MEDIA_ISSUER_V1.to_owned(),
+                    arkret_wire::OperationBundleDescriptor::STATION_MEDIA_RELAY_V1.to_owned(),
+                    // Private invite dispatch is a mounted optional operation. It has
+                    // its own bundle so core tier no longer implies reachability.
+                    arkret_wire::OperationBundleDescriptor::STATION_INVITE_DELIVERY_V1.to_owned(),
+                    arkret_wire::OperationBundleDescriptor::STATION_MIMI_INTEROP_V1.to_owned(),
+                    arkret_wire::OperationBundleDescriptor::STATION_PUSH_V1.to_owned(),
+                    arkret_wire::OperationBundleDescriptor::STATION_TUS_UPLOAD_V1.to_owned(),
+                ]);
+                if config.capture_blob_upload && storage == "postgres" && public_base_url.starts_with("https://") {
+                    bundles.push(arkret_wire::OperationBundleDescriptor::STATION_CAPTURE_BLOB_V1.to_owned());
+                }
             }
             if websocket_binding.is_some() {
                 bundles.push(arkret_wire::OperationBundleDescriptor::STATION_WEBSOCKET_V1.to_owned());

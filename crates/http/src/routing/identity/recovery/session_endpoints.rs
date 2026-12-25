@@ -1413,9 +1413,7 @@ pub(super) async fn recovery_session_proof_submit(
 
     // A 2xx reply already means the proof verified and the session entered
     // `verified`, so the outcome echoes neither `state` nor `verification`.
-    json_ok(RecoverySessionProofSubmitResponseBody {
-        proof_summary,
-    })
+    json_ok(RecoverySessionProofSubmitResponseBody { proof_summary })
 }
 
 // Local retry policy. The ledger is bounded by this many unique failed attempts.

@@ -896,17 +896,21 @@ async fn strand_update_calendar_profile_requires_ref_and_subtree_together() {
         initial.strand_revision.commit_id,
         accepted.authority_commit.commit.commit_id
     );
-    let title = Box::pin(ordinary_realm::source_request(&pool, next_request(
-        &accepted.authority_commit,
-        arkret_wire::EventKind::StrandUpdate,
-        &author,
-        json!({
-            "strand_id": discussion.strand_id,
-            "expected_commit_id": accepted.authority_commit.commit.commit_id,
-            "patch": {"metadata.title":{"$op":"set","value":"Renamed calendar"}}
-        }),
-        at,
-    ))).await;
+    let title = Box::pin(ordinary_realm::source_request(
+        &pool,
+        next_request(
+            &accepted.authority_commit,
+            arkret_wire::EventKind::StrandUpdate,
+            &author,
+            json!({
+                "strand_id": discussion.strand_id,
+                "expected_commit_id": accepted.authority_commit.commit.commit_id,
+                "patch": {"metadata.title":{"$op":"set","value":"Renamed calendar"}}
+            }),
+            at,
+        ),
+    ))
+    .await;
     uow.commit_event(title.clone()).await.unwrap();
     let renamed = source(&pool, &discussion.strand_id).await;
     assert_eq!(renamed.source, initial.source);
@@ -914,17 +918,21 @@ async fn strand_update_calendar_profile_requires_ref_and_subtree_together() {
         renamed.strand_revision.commit_id,
         title.authority_commit.commit.commit_id
     );
-    let same_schedule = Box::pin(ordinary_realm::source_request(&pool, next_request(
-        &title.authority_commit,
-        arkret_wire::EventKind::StrandUpdate,
-        &author,
-        json!({
-            "strand_id": discussion.strand_id,
-            "expected_commit_id": title.authority_commit.commit.commit_id,
-            "patch": {"metadata.fields.calendar":{"$op":"set","value":schedule}}
-        }),
-        at,
-    ))).await;
+    let same_schedule = Box::pin(ordinary_realm::source_request(
+        &pool,
+        next_request(
+            &title.authority_commit,
+            arkret_wire::EventKind::StrandUpdate,
+            &author,
+            json!({
+                "strand_id": discussion.strand_id,
+                "expected_commit_id": title.authority_commit.commit.commit_id,
+                "patch": {"metadata.fields.calendar":{"$op":"set","value":schedule}}
+            }),
+            at,
+        ),
+    ))
+    .await;
     uow.commit_event(same_schedule.clone()).await.unwrap();
     let repeated = source(&pool, &discussion.strand_id).await;
     assert_eq!(

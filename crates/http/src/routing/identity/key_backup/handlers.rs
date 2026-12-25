@@ -249,9 +249,7 @@ pub(super) async fn put_key_backup(
             .put_agent_root_backup(writer, &backup, &idempotency_key)
             .await
             .map_err(super::storage_error)?;
-        return json_ok(
-            result,
-        );
+        return json_ok(result);
     }
     validate_key_backup_body_typed(&typed_backup_id, &account_actor, &backup)?;
     validate_key_backup_session_device(&backup, session.require_human_device_id())?;
@@ -299,9 +297,7 @@ pub(super) async fn put_key_backup(
                         "stored key-backup replay outcome is invalid: {error}"
                     ))
                 })?;
-            return json_ok(
-                outcome,
-            );
+            return json_ok(outcome);
         }
         Some(_) => {
             return Err(crate::app_error!(
@@ -350,9 +346,7 @@ pub(super) async fn put_key_backup(
             &outcome,
         )
         .await;
-        return json_ok(
-            outcome,
-        );
+        return json_ok(outcome);
     }
     if backup.backup_kind == arkret_models_crypto::BackupKind::SecretStorage {
         enforce_key_backup_series_chain_typed(state, &backup).await?;

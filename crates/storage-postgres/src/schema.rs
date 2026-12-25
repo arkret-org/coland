@@ -827,7 +827,6 @@ diesel::table! {
     }
 }
 
-
 diesel::table! {
     keypackage_claim_attempts (source_id, claim_request_token) {
         source_id -> Text,
@@ -1055,7 +1054,6 @@ diesel::table! {
     }
 }
 
-
 diesel::table! {
     recovery_policies (id) {
         id -> Uuid,
@@ -1129,7 +1127,6 @@ diesel::table! {
         canonical_request -> Binary,
     }
 }
-
 
 diesel::table! {
     retention_tombstones (event_id) {

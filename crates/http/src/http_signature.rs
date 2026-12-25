@@ -11,6 +11,7 @@ pub(crate) fn transport_error(error: HttpMessageVerificationError) -> AppError {
     match error {
         HttpMessageVerificationError::MissingHeader("Signature" | "Signature-Input") => {
             crate::app_error!(Unauthenticated, error.to_string())
+                .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_REQUIRED)
         }
         HttpMessageVerificationError::Signature(
             SignatureError::MissingSignatureInputParameter("created" | "expires"),
@@ -20,8 +21,10 @@ pub(crate) fn transport_error(error: HttpMessageVerificationError) -> AppError {
             | SignaturePolicyError::CreatedInFuture
             | SignaturePolicyError::CreatedTooOld
             | SignaturePolicyError::Expired,
-        ) => crate::app_error!(AuthExpired, error.to_string()),
-        _ => crate::app_error!(SignatureInvalid, error.to_string()),
+        ) => crate::app_error!(AuthExpired, error.to_string())
+            .with_rejection_code(arkret_wire::ReasonCode::SIGNATURE_WINDOW_INVALID),
+        _ => crate::app_error!(SignatureInvalid, error.to_string())
+            .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID),
     }
 }
 
@@ -37,36 +40,36 @@ pub(crate) fn preflight(
     };
     for name in ["signature", "signature-input"] {
         if !req.headers().contains_key(name) {
-            return Err(crate::app_error!(
-                Unauthenticated,
-                "signature pair required"
-            ));
+            return Err(
+                crate::app_error!(Unauthenticated, "signature pair required")
+                    .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_REQUIRED),
+            );
         }
     }
     for name in ["signature", "signature-input", "content-digest"] {
         if req.headers().get_all(name).iter().count() > 1 {
-            return Err(crate::app_error!(
-                SignatureInvalid,
-                format!("duplicate {name}")
-            ));
+            return Err(
+                crate::app_error!(SignatureInvalid, format!("duplicate {name}"))
+                    .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID),
+            );
         }
     }
     let input = parse_signature_input_header(req).map_err(transport_error)?;
     if input.algorithm != "ed25519" {
-        return Err(crate::app_error!(
-            SignatureInvalid,
-            "unsupported signature algorithm"
-        ));
+        return Err(
+            crate::app_error!(SignatureInvalid, "unsupported signature algorithm")
+                .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID),
+        );
     }
     let digest = req
         .headers()
         .get("content-digest")
         .and_then(|v| v.to_str().ok());
     if bytes.is_empty() && req.headers().contains_key("content-digest") {
-        return Err(crate::app_error!(
-            SignatureInvalid,
-            "unexpected digest without content"
-        ));
+        return Err(
+            crate::app_error!(SignatureInvalid, "unexpected digest without content")
+                .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID),
+        );
     }
     policy
         .validate(
@@ -231,8 +234,10 @@ pub(crate) async fn claim_transport_nonce(
     signer: &str,
     input: &SignatureInput,
 ) -> Result<(), AppError> {
-    let expiry = arkret_canonical::Timestamp::from_parts(input.expires, 0)
-        .ok_or_else(|| crate::app_error!(AuthExpired, "invalid signature expiry"))?;
+    let expiry = arkret_canonical::Timestamp::from_parts(input.expires, 0).ok_or_else(|| {
+        crate::app_error!(AuthExpired, "invalid signature expiry")
+            .with_rejection_code(arkret_wire::ReasonCode::SIGNATURE_WINDOW_INVALID)
+    })?;
     let fresh = state
         .persistence()
         .record_federation_signature_nonce(signer, &input.key_id, &input.nonce, expiry)
@@ -241,10 +246,10 @@ pub(crate) async fn claim_transport_nonce(
             crate::app_error!(TemporarilyUnavailable, "transport replay store unavailable")
         })?;
     if !fresh {
-        return Err(crate::app_error!(
-            SignatureInvalid,
-            "transport nonce already consumed"
-        ));
+        return Err(
+            crate::app_error!(SignatureInvalid, "transport nonce already consumed")
+                .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID),
+        );
     }
     Ok(())
 }

@@ -165,7 +165,6 @@ impl AuthorityCommitApplication {
         reason = "Admission binds the complete original producer, request and current authority cut."
     )]
 
-
     /// Sign only the complete exact-scope material proved for this Device by
     /// the owning store's current PCR/business transaction.
     pub async fn issue_realm_state_snapshot_for_applet_device(
@@ -311,8 +310,6 @@ impl AuthorityCommitApplication {
     ) -> ServiceResult<bool> {
         Ok(self.store().is_private_snapshot_stream(stream).await?)
     }
-
-
 
     /// Keyset page over one independent commit stream.
     ///

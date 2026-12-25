@@ -1736,7 +1736,10 @@ fn asset_privacy_projection_preserves_sparse_value_and_default_absence() {
             Some(&value)
         );
     }
-    for invalid in [serde_json::json!({}), serde_json::json!({"direct_download_allowed":true,"routing_unlinkability_required":true})] {
+    for invalid in [
+        serde_json::json!({}),
+        serde_json::json!({"direct_download_allowed":true,"routing_unlinkability_required":true}),
+    ] {
         let rejected = state.apply_projected(
             &make_operation(
                 arkret_wire::EventKind::RealmSettingsUpdate,
@@ -1747,7 +1750,10 @@ fn asset_privacy_projection_preserves_sparse_value_and_default_absence() {
         );
         assert!(matches!(rejected, ProjectionEffect::Rejected { .. }));
         assert_eq!(
-            state.facet_value(realm, &FacetRef::singleton(facet::REALM_ASSET_PRIVACY_POLICY)),
+            state.facet_value(
+                realm,
+                &FacetRef::singleton(facet::REALM_ASSET_PRIVACY_POLICY)
+            ),
             Some(&serde_json::json!({"download_mode":"provider_proxy"}))
         );
     }

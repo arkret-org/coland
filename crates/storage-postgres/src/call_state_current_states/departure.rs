@@ -198,7 +198,8 @@ pub(super) async fn lost(
             if source.actor_id != *actor || source.verification_method != *verification_method {
                 return Ok(false);
             }
-            let inactive=sql_query("SELECT to_jsonb(true) AS payload FROM agent_status_current_states s
+            let inactive = sql_query(
+                "SELECT to_jsonb(true) AS payload FROM agent_status_current_states s
                 
                 WHERE s.actor_id=$2 AND (s.value#>>'{}' IN ('paused','deactivated') OR EXISTS (
                     SELECT 1 FROM agent_key_current_states k
@@ -209,10 +210,16 @@ pub(super) async fn lost(
                       AND ka.envelope#>'{payload,public_key,verification_method}'=$3
                       AND (k.value->>'tag_id' IS DISTINCT FROM ((ka.envelope->>'event_id')||':1')
                         OR (ka.envelope#>>'{payload,expires_at}')::timestamptz<=$4)
-                )) LIMIT 1 FOR SHARE OF s")
-                .bind::<Text,_>(source.authorization_event_ref.as_str()).bind::<Jsonb,_>(json!(actor))
-                .bind::<Jsonb,_>(json!(verification_method)).bind::<Timestamptz,_>(at)
-                .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+                )) LIMIT 1 FOR SHARE OF s",
+            )
+            .bind::<Text, _>(source.authorization_event_ref.as_str())
+            .bind::<Jsonb, _>(json!(actor))
+            .bind::<Jsonb, _>(json!(verification_method))
+            .bind::<Timestamptz, _>(at)
+            .get_result::<crate::JsonPayloadRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?;
             if inactive.is_some() {
                 return Ok(true);
             }

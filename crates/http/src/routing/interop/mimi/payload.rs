@@ -302,12 +302,7 @@ pub(super) fn mimi_room_uri(state: &AppState, room_id: &str) -> Result<MimiRoomU
     })
 }
 
-pub(super) fn mimi_receipt(
-    state: &AppState,
-    operation: &str,
-    body: &Value,
-    extra: Value,
-) -> Value {
+pub(super) fn mimi_receipt(state: &AppState, operation: &str, body: &Value, extra: Value) -> Value {
     json!({
         "profile": arkret_wire::ProfileId::MIMI_INTEROP_V1,
         "operation": operation,

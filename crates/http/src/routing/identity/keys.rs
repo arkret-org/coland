@@ -8,9 +8,7 @@ use serde_json::json;
 
 use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
-use crate::wire::{
-    DeviceKeyView, KeysQueryRequestBody, KeysQueryResponseBody, PeerDeviceKeyView,
-};
+use crate::wire::{DeviceKeyView, KeysQueryRequestBody, KeysQueryResponseBody, PeerDeviceKeyView};
 
 mod owner_transfer;
 
@@ -186,7 +184,9 @@ async fn current_local_device(
     use arkret_wire::ActorId;
     use coland_services::ServiceError;
 
-    if account_id.station_id != state.service_core_id() || facet.status != super::device_signing::DeviceStatus::Active {
+    if account_id.station_id != state.service_core_id()
+        || facet.status != super::device_signing::DeviceStatus::Active
+    {
         return Ok(None);
     }
     let actor = ActorId::account(account_id.clone());

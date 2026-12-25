@@ -77,7 +77,7 @@ pub(crate) async fn build_publishable_sync_snapshot(
             0,
             delta.position,
             0,
-        Some(json!({"agent_memberships":delta.agent_disclosures})),
+            Some(json!({"agent_memberships":delta.agent_disclosures})),
             after_cursor.detail_positions.clone(),
             false,
             after_cursor.detail_next_realm.clone(),
@@ -272,19 +272,14 @@ async fn build_global_sync_snapshot(
             }
         }
         if to_device_limited && to_device_next_cursor.is_none() {
-            to_device_next_cursor = match cursor::device_messages_cursor(
-                state,
-                session,
-                to_device_position,
-            )
-            .await
-            {
-                Ok(cursor) => Some(cursor),
-                Err(error) => {
-                    tracing::error!(?error, "recipient queue continuation unavailable");
-                    return Err(account_unavailable());
-                }
-            };
+            to_device_next_cursor =
+                match cursor::device_messages_cursor(state, session, to_device_position).await {
+                    Ok(cursor) => Some(cursor),
+                    Err(error) => {
+                        tracing::error!(?error, "recipient queue continuation unavailable");
+                        return Err(account_unavailable());
+                    }
+                };
         }
         deliveries
     } else {
@@ -397,7 +392,8 @@ pub(crate) async fn projection_record_visible_to_session(
         _ => crate::routing::mls::payload_fields::governance_binding(&event.payload)
             .and_then(|binding| binding.pointer("/effective_scope/realm_id"))
             .and_then(Value::as_str)
-            .filter(|id|projection.sidecars.contains_key(*id)).map(ToOwned::to_owned),
+            .filter(|id| projection.sidecars.contains_key(*id))
+            .map(ToOwned::to_owned),
     };
     if let Some(sidecar_id) = sidecar_id {
         return session.is_some_and(|session| {

@@ -61,7 +61,9 @@ pub(crate) async fn verify_agent_archive(
         .bind::<Text,_>(realm.as_str()).bind::<BigInt,_>(i64::try_from(commit.stream_position).map_err(invalid)?)
         .bind::<Jsonb,_>(serde_json::json!(commit.stream_ref)).bind::<Jsonb,_>(serde_json::json!(authorization.actor_id))
         .get_result::<JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
-    if prior.payload.as_bool()!=Some(true){return Err(invalid("replacement lacks a prior authorization"));}
+    if prior.payload.as_bool() != Some(true) {
+        return Err(invalid("replacement lacks a prior authorization"));
+    }
     if authorization
         .executed_by
         .as_ref()
@@ -161,14 +163,13 @@ pub(crate) async fn accept(
             .actor_id
             .as_account_id()
             .is_none_or(|account| account.station_id != tx.expected_authority.service_id)
-        || checkpoint.inventory_blob_ref.as_str()
-            != {
-                let bytes = arkret_canonical::canonical_json_bytes(&inventory).map_err(invalid)?;
-                let mut token = [0_u8; 33];
-                token[0] = 1;
-                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&bytes));
-                arkret_identifiers::encode_digest_token("ak:blob:", token)
-            }
+        || checkpoint.inventory_blob_ref.as_str() != {
+            let bytes = arkret_canonical::canonical_json_bytes(&inventory).map_err(invalid)?;
+            let mut token = [0_u8; 33];
+            token[0] = 1;
+            token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&bytes));
+            arkret_identifiers::encode_digest_token("ak:blob:", token)
+        }
     {
         return Err(invalid("does not bind the prepared personal stream"));
     }

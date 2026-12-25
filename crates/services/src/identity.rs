@@ -882,7 +882,7 @@ impl RecoverySessionService {
 }
 
 pub use coland_storage::{
-    SeriesEraseWrite, DeviceRevokeWrite, RecoveryUnitCommitWrite, SecurityTransactionRecord,
+    DeviceRevokeWrite, RecoveryUnitCommitWrite, SecurityTransactionRecord, SeriesEraseWrite,
 };
 
 #[async_trait]
@@ -1109,12 +1109,6 @@ impl SecurityTransactionService {
         self.transactions.commit_device_revoke(write).await
     }
 
-
-
-
-
-
-
     pub async fn transaction(
         &self,
         transaction_id: &str,
@@ -1122,21 +1116,12 @@ impl SecurityTransactionService {
         self.transactions.transaction(transaction_id).await
     }
 
-
-
-
-
-
     pub async fn commit_recovery_unit(
         &self,
         write: RecoveryUnitCommitWrite,
     ) -> ServiceResult<SecurityTransactionRecord> {
         self.transactions.commit_recovery_unit(write).await
     }
-
-
-
-
 }
 
 #[async_trait]

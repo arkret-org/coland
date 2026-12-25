@@ -61,14 +61,14 @@ pub use applet_completion::{
 pub(crate) use authority_contact::{commit_contact_event_unit, verify_contact_producer};
 #[cfg(feature = "test-support")]
 pub(crate) use authority_forward::{
-    admit_forwarded_event, forward_self_event, fresh_device_request,
-    fresh_producer_agent_evidence,
+    admit_forwarded_event, forward_self_event, fresh_device_request, fresh_producer_agent_evidence,
 };
 pub(crate) use authority_producer_validation::{
     verify_account_device_payload_proof, verify_mimi_binding_producer, verify_self_event_producer,
 };
 pub(crate) use authority_self_event_unit::{
-    commit_applet_revoke, submit_applet_event, submit_applet_ghost_creation, submit_mimi_binding_event,
+    commit_applet_revoke, submit_applet_event, submit_applet_ghost_creation,
+    submit_mimi_binding_event,
 };
 pub use coland_services::events::{RealmDirectoryEntry, RealmDirectoryIndex, RealmDirectoryQuery};
 pub use notification::{

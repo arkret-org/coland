@@ -524,9 +524,7 @@ pub(crate) async fn issue_actor_head_in_connection(
     .bind::<Text, _>(&account_key)
     .bind::<Text, _>(material.realm_id.as_str())
     .bind::<Text, _>(issued.snapshot_id.as_str())
-    .bind::<super::BigInt, _>(
-        coland_storage::MAX_ISSUED_SNAPSHOTS_PER_ACCOUNT_COVERAGE - 1,
-    )
+    .bind::<super::BigInt, _>(coland_storage::MAX_ISSUED_SNAPSHOTS_PER_ACCOUNT_COVERAGE - 1)
     .execute(&mut *conn)
     .await
     .map_err(|error| snapshot_write_error("issuance_prune", error))?;
@@ -734,8 +732,7 @@ pub(crate) fn require_observed_cut(
     use arkret_wire::CurrentState::Value;
     let project = |material: &coland_storage::RealmStateSnapshotMaterial| {
         let mut selected = material.clone();
-        if !shared_pin_observed_by_reader
-        {
+        if !shared_pin_observed_by_reader {
             selected
                 .current_state_entries
                 .retain(|row| !is_pin_row(row));
@@ -774,7 +771,9 @@ pub(crate) fn require_observed_cut(
         }
     }
     use crate::replica_current::pin_disclosure::DisclosureCut;
-    snapshot.validate_coverage().map_err(PersistenceError::database)?;
+    snapshot
+        .validate_coverage()
+        .map_err(PersistenceError::database)?;
     let signed_cut = DisclosureCut::from_snapshot(account, snapshot)?;
     let minimum_cut = DisclosureCut::from_material(account, minimum);
     let current_cut = DisclosureCut::from_material(account, current);
@@ -813,12 +812,12 @@ pub(crate) fn require_observed_cut(
             if let Some(signed) = signed_rows.get(key).copied()
                 && (signed == *row
                     || (same_pin_on_new_cut(
-                            &minimum.realm_id,
-                            signed,
-                            row,
-                            &signed_cut,
-                            &current_cut,
-                        )?))
+                        &minimum.realm_id,
+                        signed,
+                        row,
+                        &signed_cut,
+                        &current_cut,
+                    )?))
             {
                 continue;
             }
@@ -863,8 +862,8 @@ pub(crate) fn require_observed_cut(
             )
         };
         if !current_rows.contains_key(key)
-            && !((matches!(selector, arkret_wire::CurrentSelector::Pin { .. })
-                    || missing_reactions()?))
+            && !(matches!(selector, arkret_wire::CurrentSelector::Pin { .. })
+                || missing_reactions()?)
         {
             return Err(undisclosable(&format!(
                 "a signed subject is not currently disclosed: {key}"
@@ -885,12 +884,12 @@ pub(crate) fn require_observed_cut(
                     && (revision.commit_id != known.commit_id
                         || (value != known_value
                             && !(same_pin_on_new_cut(
-                                    &minimum.realm_id,
-                                    row,
-                                    previous,
-                                    &signed_cut,
-                                    &minimum_cut,
-                                )?)))))
+                                &minimum.realm_id,
+                                row,
+                                previous,
+                                &signed_cut,
+                                &minimum_cut,
+                            )?)))))
         {
             return Err(undisclosable(&format!(
                 "a signed row regresses the known revision: {key}"
@@ -915,8 +914,10 @@ fn require_fresh_sidecar_join(
     current: &coland_storage::RealmStateSnapshotMaterial,
     account: &arkret_wire::AccountId,
 ) -> PersistenceResult<()> {
-    if !snapshot.visible_stream_heads.iter().any(|h| matches!(&h.stream_ref,
-        arkret_wire::StreamRef::Realm {realm_id} if realm_id != &snapshot.realm_id)) {
+    if !snapshot.visible_stream_heads.iter().any(|h| {
+        matches!(&h.stream_ref,
+        arkret_wire::StreamRef::Realm {realm_id} if realm_id != &snapshot.realm_id)
+    }) {
         return Ok(());
     }
     let actor = arkret_wire::ActorId::account(account.clone());
@@ -1130,7 +1131,8 @@ pub(crate) async fn served_current_snapshot(
     .load::<SnapshotJsonRow>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
-    let shared_pin_incomplete = crate::replica_current::pin_disclosure::window_basis(conn, &material.realm_id, account)
+    let shared_pin_incomplete =
+        crate::replica_current::pin_disclosure::window_basis(conn, &material.realm_id, account)
             .await?
             .is_some_and(|basis| basis.other_reader || basis.pending);
     for row in rows {
@@ -1299,8 +1301,7 @@ pub(crate) async fn recheck_actor_disclosure_in_connection(
             return Err(undisclosable("a signed floor is no longer disclosed"));
         }
     }
-    if disclosed.current_state_entries != snapshot.current_state_entries
-    {
+    if disclosed.current_state_entries != snapshot.current_state_entries {
         return Err(undisclosable("a signed row is no longer disclosed"));
     }
     for row in &snapshot.current_state_entries {
@@ -1459,8 +1460,7 @@ pub(crate) async fn freeze_window(
         return Err(window_rejected("max_window_event_count must be in 1..=100"));
     }
     if request.expires_at_ms <= request.now_ms
-        || request.expires_at_ms - request.now_ms
-            > coland_storage::MAX_ACCOUNT_WINDOW_TTL_MS
+        || request.expires_at_ms - request.now_ms > coland_storage::MAX_ACCOUNT_WINDOW_TTL_MS
     {
         return Err(window_rejected(
             "the consumable deadline is outside the cursor lifetime",
@@ -1801,7 +1801,6 @@ pub(crate) async fn freeze_window(
     conn.finish(result).await
 }
 
-
 /// Reclaim issued snapshots on the retention sweep's exclusive lock (0441).
 ///
 /// Reclaim expired issuances in bounded batches, preserving shared snapshots.
@@ -1872,7 +1871,9 @@ pub(crate) async fn issued_snapshot_stream(
     if snapshot.snapshot_id != *snapshot_id || derived_snapshot_id(&snapshot)? != *snapshot_id {
         return Err(PersistenceError::Internal("snapshot index mismatch".into()));
     }
-    Ok(Some(arkret_wire::StreamRef::Realm { realm_id: snapshot.realm_id }))
+    Ok(Some(arkret_wire::StreamRef::Realm {
+        realm_id: snapshot.realm_id,
+    }))
 }
 
 fn actor_key(actor: &arkret_wire::ActorId) -> PersistenceResult<String> {

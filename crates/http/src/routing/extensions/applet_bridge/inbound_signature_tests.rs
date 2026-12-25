@@ -78,10 +78,7 @@ fn keyid_mismatch_is_invalid_signature() {
     .unwrap();
     let err = applet_validate_signature_input(&input, "did:web:other#applet-service-key")
         .expect_err("keyid mismatch must fail");
-    assert_eq!(
-        err.code,
-        coland_http::error::ErrorCode::SignatureInvalid
-    );
+    assert_eq!(err.code, coland_http::error::ErrorCode::SignatureInvalid);
 }
 
 #[test]

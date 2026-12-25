@@ -641,10 +641,8 @@ async fn choose_installation_id(
         }
         return Ok(uuid::Uuid::now_v7().to_string());
     };
-    let active = matches!(
-        old["status"].as_str(),
-        Some("installed")
-    ) && old.get("revoked_at").is_none_or(serde_json::Value::is_null)
+    let active = matches!(old["status"].as_str(), Some("installed"))
+        && old.get("revoked_at").is_none_or(serde_json::Value::is_null)
         && identity.as_ref().is_some_and(|i| {
             i.get("globally_fenced_at")
                 .is_none_or(serde_json::Value::is_null)

@@ -130,7 +130,6 @@ pub trait SnapshotPort: Send + Sync {
         sign: RealmStateSnapshotSigner<'_>,
     ) -> PersistenceResult<Option<RealmStateSnapshot>>;
 
-
     async fn issued_snapshot_stream(
         &self,
         _actor: &arkret_wire::ActorId,
@@ -220,7 +219,6 @@ pub trait SnapshotPort: Send + Sync {
         request: &AccountRealmWindowRequest,
         sign: RealmStateSnapshotSigner<'_>,
     ) -> PersistenceResult<Option<AccountRealmWindow>>;
-
 
     /// Latest handoff-installed snapshot. Account-issued `/head` objects are
     /// caller-scoped disclosures and never serve as this Realm-wide anchor.

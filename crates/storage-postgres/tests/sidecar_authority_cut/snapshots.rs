@@ -60,7 +60,8 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
     let stream = StreamRef::Realm {
         realm_id: private_realm.clone(),
     };
-    let ordinary_realm::PrivateUnit { main, genesis, .. } = Box::pin(ordinary_realm::ensure_private_unit(&pool, &create, &source)).await;
+    let ordinary_realm::PrivateUnit { main, genesis, .. } =
+        Box::pin(ordinary_realm::ensure_private_unit(&pool, &create, &source)).await;
     let other = accepted_controller(&pool, did.clone()).await;
     let foreign = other.history.account.clone();
     let join = ordinary_realm::next_request_for_actor(
@@ -265,7 +266,8 @@ pub(super) async fn case_sidecar_snapshot_lists_and_scans_keep_private_stream_co
         &create.authority_commit.commit
     );
     assert_eq!(
-        private.committed_events[1].commit(), &main.authority_commit.commit
+        private.committed_events[1].commit(),
+        &main.authority_commit.commit
     );
     assert_eq!(
         private.committed_events[2].commit(),

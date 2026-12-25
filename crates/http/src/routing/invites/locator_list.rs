@@ -27,8 +27,9 @@ fn parse_query(query: &str) -> Result<(Option<String>, u16), AppError> {
                 limit = Some(parsed);
             }
             "cursor" if cursor.is_none() => {
-                arkret_wire::cursor::validate_stream_cursor(&value, "cursor")
-                    .map_err(|_| crate::app_error!(InvalidRequest, "invalid locator list cursor"))?;
+                arkret_wire::cursor::validate_stream_cursor(&value, "cursor").map_err(|_| {
+                    crate::app_error!(InvalidRequest, "invalid locator list cursor")
+                })?;
                 cursor = Some(value.into_owned());
             }
             _ => {

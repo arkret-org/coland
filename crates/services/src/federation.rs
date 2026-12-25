@@ -714,7 +714,10 @@ mod tests {
             .unwrap()
             .unwrap();
             assert_eq!(projected.status, expected);
-            assert_eq!(projected.delivery_target_key.as_str(), "A_frozen_target_0001");
+            assert_eq!(
+                projected.delivery_target_key.as_str(),
+                "A_frozen_target_0001"
+            );
             assert!(projected.service_id.is_none());
         }
     }

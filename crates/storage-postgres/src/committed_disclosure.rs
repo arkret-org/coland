@@ -493,8 +493,7 @@ pub(crate) async fn member_event_visible_in_connection(
                 Some(StrandWatchLevel::All | StrandWatchLevel::Participating)
             ) && level_public == Some(true)
         };
-        return Ok(&event.actor_id == caller
-            || public(watch.level, watch.level_public));
+        return Ok(&event.actor_id == caller || public(watch.level, watch.level_public));
     }
     Ok(&event.actor_id == caller
         || crate::snapshot_disclosure_gate::member_shared_event_kind(&event.kind))

@@ -52,11 +52,6 @@ pub trait StreamCommitPort: Send + Sync {
         event_id: &arkret_wire::EventId,
     ) -> PersistenceResult<Option<CommittedEventRecord>>;
 
-
-
-
-
-
     async fn committed_event_by_commit_id(
         &self,
         commit_id: &arkret_wire::StreamCommitId,

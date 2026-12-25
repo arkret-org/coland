@@ -123,8 +123,13 @@ pub(crate) async fn commit_in_connection(
                 "realm_lifecycle",
             )
             .await?;
-            if prior_lifecycle.as_ref().map(|row| row.current_commit_id.as_str())
-                != body.expected_lifecycle_commit_id.as_ref().map(|id| id.as_str())
+            if prior_lifecycle
+                .as_ref()
+                .map(|row| row.current_commit_id.as_str())
+                != body
+                    .expected_lifecycle_commit_id
+                    .as_ref()
+                    .map(|id| id.as_str())
             {
                 return Err(PersistenceError::Conflict(
                     "cas_conflict: lifecycle revision changed".into(),
@@ -221,7 +226,11 @@ mod tests {
             .bind::<Text, _>(arkret_wire::StreamCommitId::from_digest([73; 32]).as_str())
             .bind::<Jsonb, _>(&terminal).bind::<Timestamptz, _>(at)
             .execute(&mut *conn).await.unwrap();
-        for kind in ["ak.space.update", "ak.realm.lifecycle.set", "ak.realm.tombstone"] {
+        for kind in [
+            "ak.space.update",
+            "ak.realm.lifecycle.set",
+            "ak.realm.tombstone",
+        ] {
             let error = require_replica_live_in_connection(&mut conn, &event(kind))
                 .await
                 .unwrap_err();

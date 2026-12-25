@@ -880,8 +880,9 @@ fn registration_challenge(
 ) -> OrganizationRegistrationChallenge {
     let challenge_seed = format!("{namespace}:challenge:{label}");
     let challenge_hash = test_hash_hex(&challenge_seed);
-    let challenge_token =
-        arkret_canonical::base64url_encode(arkret_canonical::sha256_bytes(challenge_seed.as_bytes()));
+    let challenge_token = arkret_canonical::base64url_encode(arkret_canonical::sha256_bytes(
+        challenge_seed.as_bytes(),
+    ));
     OrganizationRegistrationChallenge {
         challenge_id: format!("ak:organization_registration_challenge:{challenge_token}"),
         organization_id: organization_id.clone(),
@@ -1833,10 +1834,10 @@ pub async fn assert_applet_formal_commit_transaction_contract(
     conflicting.finalize =
         std::sync::Arc::new(move |refs, install_handle, identity, installation| {
             let mut result = finalize(refs, install_handle, identity, installation)?;
-        result.applet_record.identity.record["registry_id"] =
-            serde_json::json!("ak:did_core:web:other-registry.example");
-        Ok(result)
-    });
+            result.applet_record.identity.record["registry_id"] =
+                serde_json::json!("ak:did_core:web:other-registry.example");
+            Ok(result)
+        });
     assert_eq!(
         conflicting
             .commit(stores.applets)

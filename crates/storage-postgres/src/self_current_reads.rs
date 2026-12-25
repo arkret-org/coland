@@ -653,8 +653,12 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         return owned_agent_grant_read(conn, request, selector, account, issuer).await;
     }
     let cut = match member_cut(conn, &request_realm_id, &caller, issuer).await {
-        Err(PgTransactionError::Storage(PersistenceError::Conflict(_) | PersistenceError::NotFound(_)))
-            if matches!(request.selector, ExactCurrentStateSelector::ObjectRedaction(_)) =>
+        Err(PgTransactionError::Storage(
+            PersistenceError::Conflict(_) | PersistenceError::NotFound(_),
+        )) if matches!(
+            request.selector,
+            ExactCurrentStateSelector::ObjectRedaction(_)
+        ) =>
         {
             return Ok(SelfExactCurrentRead::NotFound);
         }
@@ -796,9 +800,18 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 },
                 None => return Ok(unresolved()),
                 Some(row) => {
-                    let Some(item) = history.last() else {return Ok(unresolved());};
-                    let Ok(commit) = serde_json::from_value::<arkret_wire::StreamCommit>(item.payload.clone()) else {return Ok(unresolved());};
-                    let revision = CurrentRevision {commit_id:commit.commit_id,stream_position:commit.stream_position};
+                    let Some(item) = history.last() else {
+                        return Ok(unresolved());
+                    };
+                    let Ok(commit) =
+                        serde_json::from_value::<arkret_wire::StreamCommit>(item.payload.clone())
+                    else {
+                        return Ok(unresolved());
+                    };
+                    let revision = CurrentRevision {
+                        commit_id: commit.commit_id,
+                        stream_position: commit.stream_position,
+                    };
                     if revision.commit_id.as_str()!=row.current_commit_id || revision.stream_position!=to_u64(row.current_stream_position,"profile override position")?
                         || commit.stream_ref != request.stream_ref
                         || crate::realm_metadata_current_states::validate_profile_realm_override_value(&row.value,&request_realm_id,&selector.actor_profile_id).is_err() {
@@ -845,7 +858,9 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             )
             .bind::<Text, _>(request_realm_id.as_str())
             .bind::<Text, _>(target_ref)
-            .bind::<Jsonb, _>(serde_json::to_value(&request.stream_ref).map_err(PersistenceError::database)?)
+            .bind::<Jsonb, _>(
+                serde_json::to_value(&request.stream_ref).map_err(PersistenceError::database)?,
+            )
             .get_result::<CurrentRow>(&mut *conn)
             .await
             .optional()?
@@ -853,13 +868,20 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 return Ok(SelfExactCurrentRead::NotFound);
             };
             let revision = CurrentRevision {
-                commit_id: row.current_commit_id.parse().map_err(PersistenceError::database)?,
+                commit_id: row
+                    .current_commit_id
+                    .parse()
+                    .map_err(PersistenceError::database)?,
                 stream_position: to_u64(row.current_stream_position, "redaction position")?,
             };
             let value: arkret_models_collaboration::events_payloads::redaction::ObjectRedactionCurrentValue =
                 serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-            value.validate_at_revision(target_ref, &revision).map_err(PersistenceError::database)?;
-            value.validate_realm(&request_realm_id).map_err(PersistenceError::database)?;
+            value
+                .validate_at_revision(target_ref, &revision)
+                .map_err(PersistenceError::database)?;
+            value
+                .validate_realm(&request_realm_id)
+                .map_err(PersistenceError::database)?;
             let outcome = ExactCurrentStateReadResponseBody::Present {
                 governance_generation: generation,
                 effective_stream_head: head,
@@ -871,7 +893,9 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                     revision,
                 }),
             };
-            outcome.validate_for_request(request, generation).map_err(|e| corrupt(e.to_string()))?;
+            outcome
+                .validate_for_request(request, generation)
+                .map_err(|e| corrupt(e.to_string()))?;
             return Ok(SelfExactCurrentRead::Answer(outcome));
         }
         ExactCurrentStateSelector::MessageRevision(selector) => {

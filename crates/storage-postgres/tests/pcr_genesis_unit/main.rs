@@ -2911,10 +2911,7 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
         "patch": {"display_name": "Alice C."},
         "expected_commit_id": arkret_wire::StreamCommitId::from_digest([0; 32])
     }));
-    assert_eq!(
-        refusal(&stale).await,
-        Some(ConflictCode::CasConflict)
-    );
+    assert_eq!(refusal(&stale).await, Some(ConflictCode::CasConflict));
 
     // A guarded delta commits with its derived update members.
     let delta = update(serde_json::json!({

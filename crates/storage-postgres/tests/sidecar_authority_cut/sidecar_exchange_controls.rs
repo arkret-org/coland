@@ -343,7 +343,10 @@ pub(super) async fn assert_current(
         revision.stream_position,
         accepted.authority_commit.commit.stream_position
     );
-    assert_eq!(*value, serde_json::to_value(&payload.encrypted_payload).unwrap());
+    assert_eq!(
+        *value,
+        serde_json::to_value(&payload.encrypted_payload).unwrap()
+    );
     assert!(
         !serde_json::to_string(row)
             .unwrap()

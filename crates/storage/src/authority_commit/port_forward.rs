@@ -4,7 +4,6 @@ use super::*;
 pub trait ForwardPort: Send + Sync {
     async fn queue_event(&self, event: &Event, queued_at: Timestamp) -> PersistenceResult<()>;
 
-
     /// Freeze the complete original Event or MLS submission without admitting it.
     async fn retain_forwarded_submission(
         &self,

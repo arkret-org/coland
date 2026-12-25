@@ -73,14 +73,12 @@ async fn strand_commit_id(pool: &PgPool, strand_id: &arkret_wire::StrandId) -> S
         current_commit_id: String,
     }
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query(
-        "SELECT current_commit_id FROM strand_current_states WHERE strand_id = $1",
-    )
-    .bind::<diesel::sql_types::Text, _>(strand_id.as_str())
-    .get_result::<Row>(&mut conn)
-    .await
-    .unwrap()
-    .current_commit_id
+    diesel::sql_query("SELECT current_commit_id FROM strand_current_states WHERE strand_id = $1")
+        .bind::<diesel::sql_types::Text, _>(strand_id.as_str())
+        .get_result::<Row>(&mut conn)
+        .await
+        .unwrap()
+        .current_commit_id
 }
 
 /// An open Realm with an active default discussion Strand and a joined

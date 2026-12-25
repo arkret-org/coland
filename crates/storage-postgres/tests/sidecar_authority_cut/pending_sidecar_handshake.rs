@@ -120,10 +120,7 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
         .unwrap()
         .unwrap();
     assert!(not_joined.desired_agents.is_empty());
-    assert_eq!(
-        not_joined.desired_agents,
-        no_key.desired_agents
-    );
+    assert_eq!(not_joined.desired_agents, no_key.desired_agents);
     let join = project_agent_change(
         &pool,
         &project_strand.authority_commit,

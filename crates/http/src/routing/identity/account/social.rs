@@ -514,10 +514,9 @@ async fn contact_list_rows(
             None
         };
         let next_prepare_input = if row_state == ContactState::Accepted {
-            let contact_round_digest =
-                record.contact_round_digest.as_ref().ok_or_else(|| {
-                    AppError::internal("accepted Contact has no contact_round_digest")
-                })?;
+            let contact_round_digest = record.contact_round_digest.as_ref().ok_or_else(|| {
+                AppError::internal("accepted Contact has no contact_round_digest")
+            })?;
             // The holder's own direction: its committed head and that head's
             // confirmed revision (section 3 founding edge included).
             let (predecessor, current_version) =

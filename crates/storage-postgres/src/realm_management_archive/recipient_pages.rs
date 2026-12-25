@@ -2,8 +2,9 @@
 //! originals and the frozen acknowledgement references before accepting it.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::*;
 use arkret_wire::{EndpointId, MlsWelcomeDelivery};
+
+use super::*;
 
 pub(super) fn validate(
     realm: &RealmId,

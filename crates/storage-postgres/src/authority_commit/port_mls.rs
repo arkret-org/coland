@@ -6,7 +6,9 @@ impl MlsPort for PgAuthorityCommitStore {
         &self,
         request: &arkret_wire::MlsFirstLeafRequestBody,
         issuer: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Option<arkret_wire::MlsLeafAllocation>> { crate::mls_first_leaf::reconcile(&self.pool,request,issuer).await }
+    ) -> PersistenceResult<Option<arkret_wire::MlsLeafAllocation>> {
+        crate::mls_first_leaf::reconcile(&self.pool, request, issuer).await
+    }
 
     async fn mls_member_roster_selector(
         &self,

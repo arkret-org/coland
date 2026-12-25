@@ -77,13 +77,12 @@ pub(super) async fn read(
         .as_str()
         != doc.cleanup_digest
         || arkret_canonical::canonical_json_bytes(&cleanup).map_err(invalid)? != doc.canonical_bytes
-        || reference.as_str()
-            != {
-                let mut token = [0_u8; 33];
-                token[0] = 1;
-                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&doc.canonical_bytes));
-                arkret_identifiers::encode_digest_token("ak:blob:", token)
-            }
+        || reference.as_str() != {
+            let mut token = [0_u8; 33];
+            token[0] = 1;
+            token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&doc.canonical_bytes));
+            arkret_identifiers::encode_digest_token("ak:blob:", token)
+        }
     {
         return Err(invalid("stored cleanup digest or canonical bytes differ"));
     }
@@ -206,7 +205,8 @@ pub(super) async fn confirm(
                     || commit.stream_ref != winning_commit.stream_ref
                     || commit.stream_position != winning_commit.stream_position
                     || payload.recovery_binding().is_none_or(|b| {
-                        b.replacement.authorization_event_ref != inv.replacement.authorization_event_ref
+                        b.replacement.authorization_event_ref
+                            != inv.replacement.authorization_event_ref
                             || b.replacement != inv.replacement
                     })
                 {

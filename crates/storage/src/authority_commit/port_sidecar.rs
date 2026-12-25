@@ -87,7 +87,6 @@ pub trait SidecarPort: Send + Sync {
         minimum: &[arkret_wire::CommitStreamHead],
     ) -> PersistenceResult<Vec<arkret_wire::CommitStreamHead>>;
 
-
     async fn owner_sidecar_history_material(
         &self,
         _reader: &OwnerSidecarHistoryReader,
@@ -101,7 +100,6 @@ pub trait SidecarPort: Send + Sync {
         _request: &AccountRealmWindowRequest,
         _sign: RealmStateSnapshotSigner<'_>,
     ) -> PersistenceResult<Option<AccountRealmWindow>>;
-
 
     async fn private_sidecar_stream_listing(
         &self,

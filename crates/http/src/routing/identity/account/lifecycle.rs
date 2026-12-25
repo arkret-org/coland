@@ -625,7 +625,10 @@ fn build_erasure_receipt_package(
                 ))
             },
         )?;
-    let signature = arkret_signatures::sign_native_ed25519(state.station_signing_key().as_ref(), &proof_payload);
+    let signature = arkret_signatures::sign_native_ed25519(
+        state.station_signing_key().as_ref(),
+        &proof_payload,
+    );
     receipt.proofs.push(ErasureReceiptProof {
         verification_method,
         signature,

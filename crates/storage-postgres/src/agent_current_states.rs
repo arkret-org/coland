@@ -362,13 +362,21 @@ pub(crate) async fn project_agent_status_in_connection(
             let payload: arkret_models_collaboration::events_payloads::agent::AgentPausePayload =
                 serde_json::from_value(json!(event.payload))
                     .map_err(|error| invalid(error.to_string()))?;
-            ("active".to_owned(), "paused", Some(payload.expected_commit_id))
+            (
+                "active".to_owned(),
+                "paused",
+                Some(payload.expected_commit_id),
+            )
         }
         arkret_wire::EventKind::AgentResume => {
             let payload: arkret_models_collaboration::events_payloads::agent::AgentResumePayload =
                 serde_json::from_value(json!(event.payload))
                     .map_err(|error| invalid(error.to_string()))?;
-            ("paused".to_owned(), "active", Some(payload.expected_commit_id))
+            (
+                "paused".to_owned(),
+                "active",
+                Some(payload.expected_commit_id),
+            )
         }
         arkret_wire::EventKind::AgentDeactivate => {
             let payload: arkret_models_collaboration::events_payloads::agent::AgentDeactivatePayload =

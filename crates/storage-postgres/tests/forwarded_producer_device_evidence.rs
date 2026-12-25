@@ -90,7 +90,8 @@ async fn forwarded_evidence_is_retained_with_the_first_commit_or_not_at_all() {
     request.authority_commit.commit.committed_at = attested_at;
     request.self_producer_guard = None;
     let mut retained =
-        ForwardedProducerDeviceEvidence::new(evidence, forward.producer_service_resolution, fact).unwrap();
+        ForwardedProducerDeviceEvidence::new(evidence, forward.producer_service_resolution, fact)
+            .unwrap();
     retained.endpoint_auth_bundle = bundle_entry;
     request.forwarded_producer_evidence = Some(retained.clone());
     request.realm_fanout_source = Some(arkret_wire::EventAdmissionSubmission::new(

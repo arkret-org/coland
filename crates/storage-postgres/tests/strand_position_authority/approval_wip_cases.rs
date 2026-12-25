@@ -74,7 +74,7 @@ fn batch(
         event_approvals: Some(proof),
         mimi_mapping: None,
         applet_revoke: None,
-            applet_authoring_preview: None,
+        applet_authoring_preview: None,
         agent_membership_cascade: None,
     }
 }

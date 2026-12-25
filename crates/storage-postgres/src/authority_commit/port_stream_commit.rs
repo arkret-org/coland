@@ -229,11 +229,6 @@ impl StreamCommitPort for PgAuthorityCommitStore {
         .transpose()
     }
 
-
-
-
-
-
     async fn committed_event_by_commit_id(
         &self,
         commit_id: &arkret_wire::StreamCommitId,

@@ -1034,11 +1034,7 @@ async fn validate_artifact_storage(
         || blob.size_bytes < 0
         || blob.size_bytes as u64 != size_bytes
         || blob.media_type != "application/octet-stream"
-        || blob_ref
-            .content_digest()
-            .as_str()
-            .strip_prefix("sha256:")
-            != Some(blob.sha256.as_str())
+        || blob_ref.content_digest().as_str().strip_prefix("sha256:") != Some(blob.sha256.as_str())
         || (blob.legal_hold && audit_lock != Some(true))
     {
         return Err(conflict(

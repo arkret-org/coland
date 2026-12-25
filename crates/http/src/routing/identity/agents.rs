@@ -23,10 +23,9 @@ use arkret_identifiers::{BlobRef, DidCoreId, EventId, RealmId};
 use arkret_models_collaboration::agent_operations::{
     AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody,
     AgentIssuerProjectionKind, AgentIssuerView, AgentLifecycleState, AgentPage, AgentPresence,
-    AgentPresenceState, AgentProjection, AgentProvisionRequestBody,
-    AgentProvisionResponseBody, AgentReadiness, AgentReadinessBlocker, AgentReadinessState,
-    AgentRuntimeSelfProjectionKind, AgentRuntimeSelfView, AgentRuntimeState, AgentVerifiedBirth,
-    KeyState,
+    AgentPresenceState, AgentProjection, AgentProvisionRequestBody, AgentProvisionResponseBody,
+    AgentReadiness, AgentReadinessBlocker, AgentReadinessState, AgentRuntimeSelfProjectionKind,
+    AgentRuntimeSelfView, AgentRuntimeState, AgentVerifiedBirth, KeyState,
 };
 use arkret_models_collaboration::events_payloads::agent::AgentKeyScope;
 use arkret_models_identity::validate_agent_slug;

@@ -526,7 +526,9 @@ async fn issued_snapshot_stream(
         .issued_snapshot_stream(actor, id)
         .await
         .map_err(|err| coland_http::error::AppError::internal(err.to_string()))?
-        .ok_or_else(|| crate::routing::realm_state_snapshot::snapshot_unavailable("snapshot unavailable"))
+        .ok_or_else(|| {
+            crate::routing::realm_state_snapshot::snapshot_unavailable("snapshot unavailable")
+        })
 }
 
 #[test]

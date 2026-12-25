@@ -392,7 +392,7 @@ pub(super) async fn issue_key_backup_unlock_challenge(
     crate::routing::authority_commit::no_store(res);
     use rand::RngExt as _;
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let request=body.into_inner();
+    let request = body.into_inner();
     request
         .validate()
         .map_err(|error| schema_error(error.to_string()))?;
@@ -472,9 +472,7 @@ pub(super) async fn issue_key_backup_unlock_challenge(
             .issue_human_pcr_history_unlock_challenge(&reader, &challenge)
             .await
             .map_err(history_unlock_error)?;
-        return json_ok(
-            stored,
-        );
+        return json_ok(stored);
     }
     let stored = state
         .key_backups()
@@ -493,9 +491,7 @@ pub(super) async fn issue_key_backup_unlock_challenge(
             }
             _ => AppError::internal(error.to_string()),
         })?;
-    json_ok(
-        serde_json::from_value(stored).map_err(|error| AppError::internal(error.to_string()))?,
-    )
+    json_ok(serde_json::from_value(stored).map_err(|error| AppError::internal(error.to_string()))?)
 }
 
 pub(super) fn history_unlock_error(error: coland_services::ServiceError) -> AppError {

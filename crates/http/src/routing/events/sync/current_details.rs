@@ -378,8 +378,11 @@ fn window_entry(
     };
     if whole_coverage && !window.streams_limited {
         detail.member_roster = coland_storage::disclosed_member_roster(&detail);
-        if detail.member_roster.is_some() && !arkret_canonical::canonical_json_bytes(&detail)
-            .is_ok_and(|bytes| bytes.len() <= ACCOUNT_SYNC_MAX_FRAME_BYTES - DETAIL_ENVELOPE_RESERVATION) {
+        if detail.member_roster.is_some()
+            && !arkret_canonical::canonical_json_bytes(&detail).is_ok_and(|bytes| {
+                bytes.len() <= ACCOUNT_SYNC_MAX_FRAME_BYTES - DETAIL_ENVELOPE_RESERVATION
+            })
+        {
             detail.member_roster = None;
         }
     }

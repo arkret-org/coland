@@ -41,10 +41,7 @@ pub(super) async fn commit(
         )
         .await
         .map_err(|e| {
-            ServiceError::protocol(
-                arkret_wire::ErrorCode::FailedPrecondition,
-                e.to_string(),
-            )
+            ServiceError::protocol(arkret_wire::ErrorCode::FailedPrecondition, e.to_string())
         })?;
     let ResolutionMethodHistoryEvidence::WebvhLog {
         log_entries,

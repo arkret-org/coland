@@ -74,7 +74,7 @@ pub fn render_error(res: &mut Response, status: StatusCode, code: &str, message:
         return;
     }
     if !ErrorCode::is_registered(code)
-        && let Some((base, _, _)) = arkret_wire::error_codes::problem_projection(code)
+        && let Some((base, ..)) = arkret_wire::error_codes::problem_projection(code)
     {
         render_error_with_reason_code(res, status, base.as_str(), message, code, None);
         return;
@@ -118,8 +118,9 @@ pub fn render_error_with_reason_code(
         "unregistered reason code `{reason_code}`; internal discriminators belong on the \
          `reason_detail` channel"
     );
-    let diagnostic=arkret_wire::error_codes::problem_projection(reason_code)
-        .filter(|(base,_,_)|base.as_str()==code).map_or(code, |_|reason_code);
+    let diagnostic = arkret_wire::error_codes::problem_projection(reason_code)
+        .filter(|(base, ..)| base.as_str() == code)
+        .map_or(code, |_| reason_code);
     let mut envelope = arkret_wire::problem_details::Problem::from_code(diagnostic, message)
         .with_instance(request_id())
         .with_extension(
@@ -225,10 +226,7 @@ mod tests {
                     .all(|code| ErrorCode::from_wire(code.as_str()) == Some(*code)),
             "every SDK registry entry must round-trip through its wire code",
         );
-        assert_eq!(
-            ErrorCode::from_wire("json_invalid"),
-            None
-        );
+        assert_eq!(ErrorCode::from_wire("json_invalid"), None);
         assert_eq!(
             ErrorCode::from_wire("capability_denied"),
             Some(ErrorCode::CapabilityDenied),
@@ -245,8 +243,8 @@ mod tests {
 
     #[test]
     fn with_wire_code_accepts_registered_top_level_codes() {
-        let error =
-            AppError::new(ErrorCode::FailedPrecondition, "bad").with_wire_code(ErrorCode::CAS_CONFLICT);
+        let error = AppError::new(ErrorCode::FailedPrecondition, "bad")
+            .with_wire_code(ErrorCode::CAS_CONFLICT);
         assert_eq!(error.wire_code(), "cas_conflict");
         assert_eq!(error.code, ErrorCode::CasConflict);
     }
@@ -285,7 +283,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "unregistered top-level error code")]
     fn with_wire_code_rejects_internal_discriminators_in_debug_builds() {
-        let _ = AppError::new(ErrorCode::FailedPrecondition, "bad").with_wire_code("some_internal_state");
+        let _ = AppError::new(ErrorCode::FailedPrecondition, "bad")
+            .with_wire_code("some_internal_state");
     }
 
     #[test]
@@ -479,7 +478,7 @@ impl AppError {
     pub fn with_rejection_code(mut self, value: impl AsRef<str>) -> Self {
         let value = value.as_ref();
         match arkret_wire::error_codes::problem_projection(value) {
-            Some((code, _, _)) => {
+            Some((code, ..)) => {
                 self.code = code;
                 self.reason_code = (value != code.as_str()).then(|| value.into());
             }
@@ -544,10 +543,13 @@ impl AppError {
     /// Resolve the HTTP status from the canonical registry binding.
     pub fn http_status(&self) -> StatusCode {
         let status = self.status_context.map_or_else(
-            || self.reason_code.as_deref()
-                .and_then(arkret_wire::error_codes::problem_projection)
-                .filter(|(code,_,_)| *code==self.code)
-                .map_or_else(||self.code.http_status(),|(_,status,_)|status),
+            || {
+                self.reason_code
+                    .as_deref()
+                    .and_then(arkret_wire::error_codes::problem_projection)
+                    .filter(|(code, ..)| *code == self.code)
+                    .map_or_else(|| self.code.http_status(), |(_, status, _)| status)
+            },
             |context| self.code.http_status_in(context),
         );
         StatusCode::from_u16(status).expect("registry status codes are valid HTTP statuses")
@@ -651,8 +653,15 @@ impl Writer for AppError {
 
         let status = self.http_status();
         let wire = self.wire_code().to_owned();
-        let diagnostic=self.reason_code.as_deref().filter(|reason|
-            arkret_wire::error_codes::problem_projection(reason).is_some_and(|(base,_,_)|base==self.code)).unwrap_or(&wire).to_owned();
+        let diagnostic = self
+            .reason_code
+            .as_deref()
+            .filter(|reason| {
+                arkret_wire::error_codes::problem_projection(reason)
+                    .is_some_and(|(base, ..)| base == self.code)
+            })
+            .unwrap_or(&wire)
+            .to_owned();
         let development_mode = depot
             .get_typed::<ErrorExposure>()
             .map(|exposure| exposure.development_mode)

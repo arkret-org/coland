@@ -735,12 +735,11 @@ async fn check_quorum_members_active(
         for member in distinct {
             // A member with no accepted authorization is simply not active;
             // the status fold is defined only for authorized devices.
-            let authorized =
-                crate::pcr_device_revocations::confirmed_pcr_device_cut_in_connection(
-                    conn, account, member,
-                )
-                .await?
-                .is_some_and(|cut| cut.authorization.is_some());
+            let authorized = crate::pcr_device_revocations::confirmed_pcr_device_cut_in_connection(
+                conn, account, member,
+            )
+            .await?
+            .is_some_and(|cut| cut.authorization.is_some());
             if !authorized {
                 continue;
             }

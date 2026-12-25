@@ -138,8 +138,11 @@ pub(super) fn verify_forwarded_producer(
         &verifier,
     )
     .map_err(wire_refusal)?;
-    let mut retained =
-        ForwardedProducerDeviceEvidence::new(evidence.clone(), producer_service_resolution.clone(), fact)?;
+    let mut retained = ForwardedProducerDeviceEvidence::new(
+        evidence.clone(),
+        producer_service_resolution.clone(),
+        fact,
+    )?;
     retained.endpoint_auth_bundle = Some(entry.clone());
     Ok(Some(retained))
 }
@@ -446,10 +449,9 @@ pub(crate) async fn admit_forwarded_event(
     .await?;
 
     if let Some(succ) = request.successor_device_evidence.as_ref()
-        && let Some(entry) = request
-            .endpoint_auth_bundles
-            .iter()
-            .find(|e| e.endpoint_bundle_ref == succ.endpoint_liveness_attestation.endpoint_bundle_ref)
+        && let Some(entry) = request.endpoint_auth_bundles.iter().find(|e| {
+            e.endpoint_bundle_ref == succ.endpoint_liveness_attestation.endpoint_bundle_ref
+        })
     {
         let recovered = succ
             .endpoint_liveness_attestation
@@ -841,8 +843,12 @@ async fn fresh_device_request_inner(
         super::authority_agent_grant::prepare_owned_forward_scope(state, event, crate::wire::now())
             .await?;
     let resolutions = match request {
-        PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => &mut v.producer_service_resolution,
-        PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => &mut v.producer_service_resolution,
+        PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => {
+            &mut v.producer_service_resolution
+        }
+        PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => {
+            &mut v.producer_service_resolution
+        }
         _ => unreachable!("checked branch"),
     };
     {

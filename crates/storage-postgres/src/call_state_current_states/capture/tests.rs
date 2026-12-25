@@ -638,7 +638,8 @@ async fn ready_result_is_terminal_and_rejects_resigned_or_retention_mutations_wi
     seed_checkpoint(&mut conn, &fixture, 2).await;
 
     let (ready_event, ready_commit) = row(&fixture, 2);
-    let base_payload: CallStatePayload = serde_json::from_value(json!(ready_event.payload)).unwrap();
+    let base_payload: CallStatePayload =
+        serde_json::from_value(json!(ready_event.payload)).unwrap();
     let base_transition = base_payload.recording_transition.as_ref().unwrap().clone();
     let result_key = selector(
         RecordingCaptureKind::Recording,
@@ -657,8 +658,11 @@ async fn ready_result_is_terminal_and_rejects_resigned_or_retention_mutations_wi
         let mut raw_payload = json!(base_payload);
         raw_payload["recording_transition"]["from"] = json!(invalid_from);
         assert!(
-            arkret_event_draft::validate_event_payload(&arkret_wire::EventKind::CallState, &raw_payload)
-                .is_err(),
+            arkret_event_draft::validate_event_payload(
+                &arkret_wire::EventKind::CallState,
+                &raw_payload
+            )
+            .is_err(),
             "from={invalid_from} must be rejected at schema validation"
         );
     }
@@ -683,9 +687,12 @@ async fn ready_result_is_terminal_and_rejects_resigned_or_retention_mutations_wi
         transition.expected_commit_id = Some(ready_commit.commit_id.clone());
         if variant == "ready_to_failed" {
             transition.to = CallRecordingState::Failed;
-            transition.capture_metadata = Some(serde_json::from_value(json!({
-                "failure_code": "capture_upload_failed"
-            })).unwrap());
+            transition.capture_metadata = Some(
+                serde_json::from_value(json!({
+                    "failure_code": "capture_upload_failed"
+                }))
+                .unwrap(),
+            );
         } else {
             let artifact = transition
                 .capture_metadata
@@ -710,11 +717,9 @@ async fn ready_result_is_terminal_and_rejects_resigned_or_retention_mutations_wi
                     let mut token = [0_u8; 33];
                     token[0] = 1;
                     token[1..].copy_from_slice(&[0x5a; 32]);
-                    artifact.blob_ref = BlobRef::new(arkret_identifiers::encode_digest_token(
-                        "ak:blob:",
-                        token,
-                    ))
-                    .unwrap();
+                    artifact.blob_ref =
+                        BlobRef::new(arkret_identifiers::encode_digest_token("ak:blob:", token))
+                            .unwrap();
                 }
                 "clear_consent_confirmed" => {
                     artifact.retention.consent_confirmed = None;
@@ -756,10 +761,12 @@ async fn ready_result_is_terminal_and_rejects_resigned_or_retention_mutations_wi
             .unwrap()
             .unwrap();
         assert_eq!(after.value, before.value, "{variant}");
-        assert_eq!(after.current_commit_id, before.current_commit_id, "{variant}");
         assert_eq!(
-            after.current_stream_position,
-            before.current_stream_position,
+            after.current_commit_id, before.current_commit_id,
+            "{variant}"
+        );
+        assert_eq!(
+            after.current_stream_position, before.current_stream_position,
             "{variant}"
         );
     }

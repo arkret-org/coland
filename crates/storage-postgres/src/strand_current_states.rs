@@ -759,7 +759,16 @@ pub(crate) async fn commit_strand_update_current_state_in_connection(
     next.validate_content_surfaces()
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     validate_calendar_profile(&next)?;
-    store_patched_strand(conn, event, commit, &payload.strand_id, &row, position, &post).await
+    store_patched_strand(
+        conn,
+        event,
+        commit,
+        &payload.strand_id,
+        &row,
+        position,
+        &post,
+    )
+    .await
 }
 
 /// Lock the Strand a patch targets at the accepting cut and require it to be
@@ -1125,7 +1134,16 @@ pub(crate) async fn commit_strand_tracks_update_current_state_in_connection(
             ))
         }
     })?;
-    store_patched_strand(conn, event, commit, &payload.strand_id, &row, position, &post).await
+    store_patched_strand(
+        conn,
+        event,
+        commit,
+        &payload.strand_id,
+        &row,
+        position,
+        &post,
+    )
+    .await
 }
 
 fn validate_calendar_profile(

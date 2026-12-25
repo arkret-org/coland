@@ -158,7 +158,7 @@ pub(crate) fn actor_private_refusal(error: ServiceError) -> AppError {
                 | ConflictCode::TemporarilyUnavailable),
             ) => arkret_wire::error_codes::problem_projection(code.as_str()).map_or_else(
                 || AppError::internal(format!("unregistered refusal code {code}")),
-                |(wire, _, _)| {
+                |(wire, ..)| {
                     AppError::from_rejection(wire, detail.clone())
                         .with_rejection_code(code.as_str())
                 },

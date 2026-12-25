@@ -334,12 +334,9 @@ async fn verify_agent_founding_authority(
     .map_err(PersistenceError::database)?;
     let mut current_authorizations = Vec::new();
     for row in key_rows {
-        let entries = arkret_models_identity::agent_key_witnesses(&row.value)
-            .ok_or_else(|| {
-                PersistenceError::Database(
-                    "stored Agent key current has no authorizations".to_owned(),
-                )
-            })?;
+        let entries = arkret_models_identity::agent_key_witnesses(&row.value).ok_or_else(|| {
+            PersistenceError::Database("stored Agent key current has no authorizations".to_owned())
+        })?;
         for entry in entries {
             let authorization: AgentKeyAuthorizePayload = serde_json::from_value(
                 entry

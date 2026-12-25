@@ -238,8 +238,7 @@ async fn charge_blob_upload(
     if blob.size_bytes < 0
         || blob.redacted
         || blob.legal_hold
-        || reference.content_digest().as_str().strip_prefix("sha256:")
-            != Some(blob.sha256.as_str())
+        || reference.content_digest().as_str().strip_prefix("sha256:") != Some(blob.sha256.as_str())
     {
         return Err(PersistenceError::SchemaViolation(
             "Blob upload differs from verified content metadata".into(),

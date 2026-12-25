@@ -2984,7 +2984,8 @@ fn require_replicated_mls_delivery_cut<'a>(
             let binding = payload.recovery_binding().ok_or_else(denied)?;
             if binding.replacement.actor_id != actor
                 || binding.replacement.endpoint != physical
-                || binding.replacement.authorization_event_ref != endpoint.authorization_ref.event_id
+                || binding.replacement.authorization_event_ref
+                    != endpoint.authorization_ref.event_id
             {
                 return Err(denied());
             }

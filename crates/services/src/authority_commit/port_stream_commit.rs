@@ -1,11 +1,6 @@
 use super::*;
 
 impl AuthorityCommitApplication {
-
-
-
-
-
     pub async fn stream_head(
         &self,
         stream_ref: &StreamRef,

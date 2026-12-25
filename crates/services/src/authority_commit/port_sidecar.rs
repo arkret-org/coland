@@ -290,7 +290,6 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
-
     pub async fn owner_sidecar_visible_heads(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,
@@ -315,7 +314,6 @@ impl AuthorityCommitApplication {
             .owner_sidecar_history_material(reader, stream, issuer)
             .await?)
     }
-
 
     pub async fn private_sidecar_stream_listing(
         &self,

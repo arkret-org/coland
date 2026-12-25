@@ -944,7 +944,9 @@ async fn read_exact_control(
             }
             let outcome: PeerContactSubmitResponseBody =
                 serde_json::from_value(row.response_body).map_err(contact_error)?;
-            outcome.validate_for_request(request).map_err(contact_error)?;
+            outcome
+                .validate_for_request(request)
+                .map_err(contact_error)?;
             Ok(outcome)
         })
         .transpose()
@@ -956,7 +958,9 @@ fn frozen_control_record(
     outcome: &PeerContactSubmitResponseBody,
 ) -> Result<coland_storage::IdempotencyRecord, AppError> {
     let (source_actor, key) = contact_control_identity(requester, wire_key)?;
-    outcome.validate_for_request(request).map_err(contact_error)?;
+    outcome
+        .validate_for_request(request)
+        .map_err(contact_error)?;
     Ok(coland_storage::IdempotencyRecord {
         authenticated_actor: source_actor,
         operation: CONTACT_CONTROL_OPERATION.into(),

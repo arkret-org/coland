@@ -55,7 +55,15 @@ impl ActorControlPort for PgAuthorityCommitStore {
         transaction.validate().map_err(invalid)?;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            crate::realm_actor_creation::admit(conn, transaction, producer, successor, prepared, digest).await
+            crate::realm_actor_creation::admit(
+                conn,
+                transaction,
+                producer,
+                successor,
+                prepared,
+                digest,
+            )
+            .await
         })
         .await
         .map_err(PgTransactionError::into_persistence)?

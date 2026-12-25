@@ -35,14 +35,16 @@ fn admit_origin_current_selector(
                 )
             ) =>
         {
-            let reason = error.conflict_code().expect("matched device refusal").as_str();
-            let (code, _, _) = arkret_wire::error_codes::problem_projection(reason)
+            let reason = error
+                .conflict_code()
+                .expect("matched device refusal")
+                .as_str();
+            let (code, ..) = arkret_wire::error_codes::problem_projection(reason)
                 .expect("registered device refusal");
-            Err(AppError::from_rejection(
-                code,
-                "device is not admitted at the current PCR cut",
+            Err(
+                AppError::from_rejection(code, "device is not admitted at the current PCR cut")
+                    .with_reason_code(reason),
             )
-            .with_reason_code(reason))
         }
         Err(error) => Err(AppError::internal(format!(
             "origin device authorization projection is unavailable: {error}"
@@ -1002,7 +1004,8 @@ mod tests {
                 .expect_err("a native refusal cannot produce a current selector");
             assert_eq!(Some(error.code), decision.error_code());
             assert_eq!(error.reason_code.as_deref(), decision.reason_code());
-            let expected = arkret_wire::Problem::from_code(decision.reason_code().unwrap(), "refusal");
+            let expected =
+                arkret_wire::Problem::from_code(decision.reason_code().unwrap(), "refusal");
             assert_eq!(error.http_status().as_u16(), expected.status);
         }
         assert!(

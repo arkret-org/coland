@@ -2044,7 +2044,10 @@ async fn cursor_issuance_and_revocation_security_boundaries() {
     .await;
     let decoded = arkret_server::cursor::Cursor::decode(&token).unwrap();
     let original = state.sync().cursor(&decoded.h).await.unwrap().unwrap();
-    assert_eq!(original.session_chain_handle.as_deref(), Some("session-one"));
+    assert_eq!(
+        original.session_chain_handle.as_deref(),
+        Some("session-one")
+    );
     let mut changed = original.clone();
     changed.expires_at_ms += 1_000;
     assert!(state.sync().upsert_cursor(&changed).await.is_err());
@@ -2100,7 +2103,10 @@ async fn cursor_issuance_and_revocation_security_boundaries() {
     let ledger = state.sync().active_cursor_revocations(at).await.unwrap();
     assert_eq!(ledger.len(), 1);
     assert_eq!(ledger[0].expires_at, revocation.expires_at);
-    assert_eq!(ledger[0].session_chain_handle.as_deref(), Some("session-one"));
+    assert_eq!(
+        ledger[0].session_chain_handle.as_deref(),
+        Some("session-one")
+    );
     assert!(matches!(
         parse_and_validate_sync_cursor(
             &token,

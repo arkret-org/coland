@@ -318,7 +318,9 @@ async fn submit_recovery_unit(
         .ok_or_else(|| AppError::not_found("recovery session not found"))?;
     // A completed session can only recover an existing immutable outcome.
     if recovery_session.state != coland_storage::RecoverySessionLifecycle::Verified {
-        return Err(AppError::capability_denied("Recovery session has no fresh admission authority"));
+        return Err(AppError::capability_denied(
+            "Recovery session has no fresh admission authority",
+        ));
     }
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     receipt

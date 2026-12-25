@@ -244,8 +244,6 @@ impl SnapshotPort for PgAuthorityCommitStore {
         .await
     }
 
-
-
     async fn issue_realm_state_snapshot_for_applet_device(
         &self,
         endpoint: &coland_storage::AppletManagedDeviceScopeGuard,
@@ -364,8 +362,6 @@ impl SnapshotPort for PgAuthorityCommitStore {
     ) -> PersistenceResult<Option<coland_storage::AccountRealmWindow>> {
         crate::issued_realm_snapshots::freeze_account_realm_window(&self.pool, request, sign).await
     }
-
-
 
     async fn latest_snapshot(
         &self,

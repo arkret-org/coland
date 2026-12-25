@@ -806,14 +806,8 @@ mod tests {
             .await;
         let problem: serde_json::Value = response.take_json().await.unwrap();
         assert!(!response.status_code.unwrap().is_success());
-        assert_ne!(
-            problem["type"],
-            "https://arkret.org/problems/not_found"
-        );
-        assert_ne!(
-            problem["type"],
-            "https://arkret.org/problems/unsupported"
-        );
+        assert_ne!(problem["type"], "https://arkret.org/problems/not_found");
+        assert_ne!(problem["type"], "https://arkret.org/problems/unsupported");
     }
 
     #[test]

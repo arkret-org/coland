@@ -1369,9 +1369,11 @@ async fn commit_state(
             }
         }
         if next.session_focus.as_ref().is_some_and(|id| {
-            media
-                .as_ref()
-                .is_none_or(|m| !m.foci.iter().any(|f| f.focus_handle.as_str() == id.as_str()))
+            media.as_ref().is_none_or(|m| {
+                !m.foci
+                    .iter()
+                    .any(|f| f.focus_handle.as_str() == id.as_str())
+            })
         }) {
             return Err(conflict("focus_mismatch"));
         }

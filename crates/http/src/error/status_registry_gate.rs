@@ -178,10 +178,7 @@ fn base_code(prefix: &str) -> Option<ErrorCode> {
         ("AppError::not_found(", ErrorCode::NotFound),
         ("AppError::conflict(", ErrorCode::FailedPrecondition),
         ("AppError::internal(", ErrorCode::InternalError),
-        (
-            "AppError::unsupported_feature(",
-            ErrorCode::Unsupported,
-        ),
+        ("AppError::unsupported_feature(", ErrorCode::Unsupported),
         (
             "AppError::unsupported_content_encoding(",
             ErrorCode::InvalidRequest,

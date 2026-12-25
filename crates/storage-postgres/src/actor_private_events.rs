@@ -86,11 +86,14 @@ fn bind_effect(submission: &ActorPrivateEventSubmission) -> PersistenceResult<()
                 && &payload.scope().account_id == owner
         }
         ActorPrivateEventEffect::AgentActionRequest(payload, attestation) => {
-            let target_descriptor = serde_json::from_value(serde_json::to_value(&payload.target).map_err(internal)?)
-                .map_err(internal)?;
+            let target_descriptor =
+                serde_json::from_value(serde_json::to_value(&payload.target).map_err(internal)?)
+                    .map_err(internal)?;
             let descriptor = arkret_wire::HomeRequestDescriptor {
-                request_id:payload.request_id.clone(), proposed_action:payload.proposed_action.clone(),
-                request_canonical_digest:payload.request_canonical_digest.clone(),target_descriptor,
+                request_id: payload.request_id.clone(),
+                proposed_action: payload.proposed_action.clone(),
+                request_canonical_digest: payload.request_canonical_digest.clone(),
+                target_descriptor,
             };
             submission.event.kind == EventKind::AgentActionRequest
                 && &payload.controller_account_id == owner

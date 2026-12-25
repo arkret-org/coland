@@ -11,14 +11,13 @@ use arkret_models_collaboration::authority_commit::{
     PeerRegisteredAtomicUnitResponseBody, RegisteredAtomicUnitAdmissionOutcome,
 };
 use arkret_models_kernel::authority_commit::{
-    AccountDeviceHistoricalSignerFact,
-    AuthorityRealmAuthorityHandoffRequestBody, DirectConversationFoundingAcceptanceOutcome,
-    DirectConversationFoundingUnitSubmission, HistoricalProducerSignerFact,
-    OrdinaryRealmBootstrapAcceptanceOutcome, OrdinaryRealmBootstrapUnitSubmission,
-    PeerAuthorityForwardEventRequestBody, PeerAuthorityForwardMlsRequestBody,
-    PeerAuthorityForwardResponseBody, PeerCommittedReplicationRequestBody,
-    PeerCommittedReplicationResponseBody, SelfAuthoritySubmitRequestBody,
-    SelfAuthoritySubmitResponseBody,
+    AccountDeviceHistoricalSignerFact, AuthorityRealmAuthorityHandoffRequestBody,
+    DirectConversationFoundingAcceptanceOutcome, DirectConversationFoundingUnitSubmission,
+    HistoricalProducerSignerFact, OrdinaryRealmBootstrapAcceptanceOutcome,
+    OrdinaryRealmBootstrapUnitSubmission, PeerAuthorityForwardEventRequestBody,
+    PeerAuthorityForwardMlsRequestBody, PeerAuthorityForwardResponseBody,
+    PeerCommittedReplicationRequestBody, PeerCommittedReplicationResponseBody,
+    SelfAuthoritySubmitRequestBody, SelfAuthoritySubmitResponseBody,
 };
 use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_wire::{
@@ -1833,9 +1832,7 @@ pub trait AuthorityProtocolPort: Send + Sync {
                     }
                 };
                 PeerAuthoritySubmitResponseBody::RegisteredAtomicUnit(
-                    PeerRegisteredAtomicUnitResponseBody {
-                        outcome: unit,
-                    },
+                    PeerRegisteredAtomicUnitResponseBody { outcome: unit },
                 )
             }
         };

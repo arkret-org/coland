@@ -163,10 +163,7 @@ async fn unjoined_agent_provision_is_not_limited_by_sidecar_decoder_budget() {
         .unwrap()
         .unwrap();
         assert!(cut.desired_agents.is_empty());
-        assert_eq!(
-            cut.desired_agents,
-            initial_cut.desired_agents
-        );
+        assert_eq!(cut.desired_agents, initial_cut.desired_agents);
         assert_eq!(cut.visible_stream_heads, initial_cut.visible_stream_heads);
     }
     let after = counts(&pool).await;

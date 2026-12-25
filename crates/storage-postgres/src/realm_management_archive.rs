@@ -89,7 +89,10 @@ const TABLES: &[(&str, &str)] = &[
     ("realm_ghost_private_signer_facts", "t.realm_id=$1"),
     ("management_private_handoff_imports", "t.realm_id=$1"),
     ("agent_action_request_terminals", "t.realm_id=$1"),
-    ("policy_current_states", "t.realm_id=$1 AND t.value->>'policy_kind' IN ('agent','applet')"),
+    (
+        "policy_current_states",
+        "t.realm_id=$1 AND t.value->>'policy_kind' IN ('agent','applet')",
+    ),
     ("agent_action_approval_current_states", "t.realm_id=$1"),
     ("realm_actor_operation_outcomes", "t.realm_id=$1"),
     (
@@ -558,8 +561,7 @@ async fn validate_mls_retry_source(
             != realm
         || &actor != event.actual_signer()
         || row["actor_key"] != json!(actor.canonical_key().map_err(invalid)?)
-        || row["operation"]
-            != json!(arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1)
+        || row["operation"] != json!(arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1)
         || row["response_status"] != json!(200)
         || !row["request_hash"].as_str().is_some_and(|value| {
             value.starts_with("sha256:") && Hash::new(value.to_owned()).is_ok()

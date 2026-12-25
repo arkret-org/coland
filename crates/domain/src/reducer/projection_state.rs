@@ -485,14 +485,15 @@ impl ProjectionState {
         refs: &[String],
     ) -> Result<Vec<String>, String> {
         let refs = serde_json::json!(refs);
-        let bindings=arkret_schema::redaction_schema_bindings(target,Some(&refs))
+        let bindings = arkret_schema::redaction_schema_bindings(target, Some(&refs))
             .map_err(|_| "schema_violation".to_owned())?;
         let mut docs = Vec::new();
         for id in bindings.custom_ids() {
             let key = format!("schema:{realm}/{id}");
             docs.push(self.schema_definitions.get(&key).ok_or(key)?.clone());
         }
-        bindings.allowed_paths(&docs)
+        bindings
+            .allowed_paths(&docs)
             .map_err(|_| "schema_violation".to_owned())
     }
 

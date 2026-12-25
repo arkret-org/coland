@@ -254,7 +254,11 @@ pub(super) async fn governor_entry(
         let prior = payload
             .recovery_binding()
             .ok_or_else(|| invalid("missing accepted binding"))?;
-        if &original.event_id != event.as_mls_commit().map_err(invalid)?.base_group_state_ref()
+        if &original.event_id
+            != event
+                .as_mls_commit()
+                .map_err(invalid)?
+                .base_group_state_ref()
             || prior.inventory_digest != r.inventory_digest
             || prior.replacement != r.replacement
         {

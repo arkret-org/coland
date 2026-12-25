@@ -109,8 +109,10 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let expires = at + jiff::SignedDuration::from_secs(240);
         let census_commitment = arkret_models_crypto::ContentRecoveryCensusCommitment::from_arrays(
-            &r.predecessor_authorization_event_refs, &r.superseded_endpoints,
-        ).unwrap();
+            &r.predecessor_authorization_event_refs,
+            &r.superseded_endpoints,
+        )
+        .unwrap();
         let fields = Unsigned {
             replacement: &r.replacement,
             inventory_digest: &request.inventory_digest,
@@ -128,7 +130,8 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
             method.as_str(),
             &key.sign(&bytes).to_bytes(),
         )
-        .unwrap().signature;
+        .unwrap()
+        .signature;
         Ok(Source {
             predecessor_authorization_event_refs: r.predecessor_authorization_event_refs.clone(),
             superseded_endpoints: r.superseded_endpoints.clone(),
@@ -201,7 +204,13 @@ async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qu
     };
     for source in [&first, &retry] {
         let error = store
-            .reconcile_peer_recovery_scope(&arkret_models_kernel::content_history::ContentRecoveryScopeCleanupSource::Inline(source.as_ref().clone()), &home, &governor)
+            .reconcile_peer_recovery_scope(
+                &arkret_models_kernel::content_history::ContentRecoveryScopeCleanupSource::Inline(
+                    source.as_ref().clone(),
+                ),
+                &home,
+                &governor,
+            )
             .await
             .unwrap_err();
         assert_eq!(

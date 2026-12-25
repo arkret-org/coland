@@ -63,13 +63,24 @@ fn invalid(message: impl Into<String>) -> PersistenceError {
 
 /// Called under both locks before inserting a tombstone or replacing the PCR row.
 /// The signed list already passed static record validation.
-fn require_signed_inventory(expected: &[String], signed: &[arkret_wire::BackupSeriesId]) -> PersistenceResult<()> {
+fn require_signed_inventory(
+    expected: &[String],
+    signed: &[arkret_wire::BackupSeriesId],
+) -> PersistenceResult<()> {
     use coland_storage::ConflictCode;
     if expected.len() > 64 {
-        return Err(PersistenceError::Conflict(ConflictCode::SupersededSeriesLimitExceeded.to_string()));
+        return Err(PersistenceError::Conflict(
+            ConflictCode::SupersededSeriesLimitExceeded.to_string(),
+        ));
     }
-    if !signed.iter().map(|id| id.as_str()).eq(expected.iter().map(String::as_str)) {
-        return Err(PersistenceError::Conflict(ConflictCode::BackupRevisionStale.to_string()));
+    if !signed
+        .iter()
+        .map(|id| id.as_str())
+        .eq(expected.iter().map(String::as_str))
+    {
+        return Err(PersistenceError::Conflict(
+            ConflictCode::BackupRevisionStale.to_string(),
+        ));
     }
     Ok(())
 }
@@ -77,14 +88,28 @@ fn require_signed_inventory(expected: &[String], signed: &[arkret_wire::BackupSe
 #[test]
 fn locked_inventory_checks_capacity_before_equality() {
     use coland_storage::ConflictCode;
-    let ids: Vec<_> = (0..65).map(|n| arkret_wire::BackupSeriesId::new(
-        format!("ak:backup_series:01964137-1000-7000-8000-{n:012}")).unwrap()).collect();
+    let ids: Vec<_> = (0..65)
+        .map(|n| {
+            arkret_wire::BackupSeriesId::new(format!(
+                "ak:backup_series:01964137-1000-7000-8000-{n:012}"
+            ))
+            .unwrap()
+        })
+        .collect();
     let expected: Vec<_> = ids.iter().map(ToString::to_string).collect();
-    assert_eq!(require_signed_inventory(&expected, &ids[..64]).unwrap_err().conflict_code(),
-        Some(ConflictCode::SupersededSeriesLimitExceeded));
+    assert_eq!(
+        require_signed_inventory(&expected, &ids[..64])
+            .unwrap_err()
+            .conflict_code(),
+        Some(ConflictCode::SupersededSeriesLimitExceeded)
+    );
     require_signed_inventory(&expected[1..], &ids[1..]).unwrap();
-    assert_eq!(require_signed_inventory(&expected[2..], &ids[1..]).unwrap_err().conflict_code(),
-        Some(ConflictCode::BackupRevisionStale));
+    assert_eq!(
+        require_signed_inventory(&expected[2..], &ids[1..])
+            .unwrap_err()
+            .conflict_code(),
+        Some(ConflictCode::BackupRevisionStale)
+    );
     require_signed_inventory(&expected[2..], &ids[2..]).unwrap();
 }
 
@@ -188,7 +213,10 @@ pub(crate) async fn commit_key_backup_pointer_in_connection(
             .bind::<Text,_>(event_realm_id.as_str()).get_result::<crate::JsonPayloadRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         let mut expected: Vec<String> =
             serde_json::from_value(retained.payload).map_err(PersistenceError::database)?;
-        if let Some(old) = prior.as_ref().filter(|old| old.active_series_id != record.active_series_id) {
+        if let Some(old) = prior
+            .as_ref()
+            .filter(|old| old.active_series_id != record.active_series_id)
+        {
             expected.push(old.active_series_id.to_string());
             expected.sort_unstable();
         }
@@ -497,8 +525,11 @@ pub(crate) async fn commit_key_backup_pointer_unit_in_connection(
         let envelope = serde_json::to_value(event).map_err(PersistenceError::database)?;
         // The Station may have prepared a different successor while another
         // request won the lock. The immutable Event is the replay key.
-        if existing.envelope == envelope && let Some(stored) = existing.commit_json {
-            let accepted: StreamCommit = serde_json::from_value(stored).map_err(PersistenceError::database)?;
+        if existing.envelope == envelope
+            && let Some(stored) = existing.commit_json
+        {
+            let accepted: StreamCommit =
+                serde_json::from_value(stored).map_err(PersistenceError::database)?;
             if accepted.event_ref == event.event_id && accepted.stream_ref == commit.stream_ref {
                 return Ok(Outcome::Duplicate(accepted));
             }
@@ -772,12 +803,15 @@ pub(crate) async fn confirmed_key_backup_pointer_basis_in_connection(
                 .map_err(|_| invalid("stored KeyBackup tail mutation revision is negative"))?;
             let retained_superseded_series_ids: Vec<arkret_wire::BackupSeriesId> =
                 serde_json::from_value(row.retained).map_err(PersistenceError::database)?;
-            if retained_superseded_series_ids.len() > 64 || retained_superseded_series_ids.contains(&record.active_series_id) {
+            if retained_superseded_series_ids.len() > 64
+                || retained_superseded_series_ids.contains(&record.active_series_id)
+            {
                 return Err(invalid("inconsistent superseded backup inventory"));
             }
             BackupActiveSeriesPointer::Active {
                 retained_superseded_series_ids,
-                superseded_retention_revision: u64::try_from(row.retention_revision).map_err(|_|invalid("invalid retention revision"))?,
+                superseded_retention_revision: u64::try_from(row.retention_revision)
+                    .map_err(|_| invalid("invalid retention revision"))?,
                 active_series_id: record.active_series_id,
                 current_commit_id: commit.commit_id,
                 series_pointer_revision: record.series_pointer_revision,

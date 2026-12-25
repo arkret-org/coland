@@ -580,7 +580,10 @@ pub(crate) async fn commit_confirmation(
     }
 
     if let (Some(request_id), Some(req_event_id)) = (
-        payload.request_id.as_ref().map(arkret_wire::RequestId::as_str),
+        payload
+            .request_id
+            .as_ref()
+            .map(arkret_wire::RequestId::as_str),
         resolved_request_event_id,
     ) {
         let decision = AgentActionRequestDecision::Approved {
@@ -637,34 +640,72 @@ pub(crate) async fn commit_confirmation(
 
 /// Re-run when constructing the export and when comparing a restored private
 /// ledger to its signed handoff manifest. No local request row is required.
-pub(crate) fn validate_archived_decision(realm:&RealmId, row:&serde_json::Value) -> PersistenceResult<()> {
-    let malformed=|| invalid("inconsistent archived Agent action request");
-    let decision:AgentActionRequestDecision=serde_json::from_value(row["decision"].clone()).map_err(|_|malformed())?;
-    let (proof,event_id,at) = match decision {
-        AgentActionRequestDecision::Approved {request_event_id,approve_event_id,commit_id,committed_at}=>{
-            let ApprovalProof{attestation,descriptor}=serde_json::from_value(row["attestation"].clone()).map_err(|_|malformed())?;
-            attestation.verify_descriptor(&descriptor).map_err(|_|malformed())?;
-            if row["decision_kind"]!="approved" || row["request_id"].as_str()!=Some(descriptor.request_id.as_str()) ||
-                row["approve_event_id"]!=approve_event_id.as_str() || row["commit_id"]!=commit_id.as_str() ||
-                row["stream_position"].as_u64().is_none() || committed_at > attestation.request_expires_at {
+pub(crate) fn validate_archived_decision(
+    realm: &RealmId,
+    row: &serde_json::Value,
+) -> PersistenceResult<()> {
+    let malformed = || invalid("inconsistent archived Agent action request");
+    let decision: AgentActionRequestDecision =
+        serde_json::from_value(row["decision"].clone()).map_err(|_| malformed())?;
+    let (proof, event_id, at) = match decision {
+        AgentActionRequestDecision::Approved {
+            request_event_id,
+            approve_event_id,
+            commit_id,
+            committed_at,
+        } => {
+            let ApprovalProof {
+                attestation,
+                descriptor,
+            } = serde_json::from_value(row["attestation"].clone()).map_err(|_| malformed())?;
+            attestation
+                .verify_descriptor(&descriptor)
+                .map_err(|_| malformed())?;
+            if row["decision_kind"] != "approved"
+                || row["request_id"].as_str() != Some(descriptor.request_id.as_str())
+                || row["approve_event_id"] != approve_event_id.as_str()
+                || row["commit_id"] != commit_id.as_str()
+                || row["stream_position"].as_u64().is_none()
+                || committed_at > attestation.request_expires_at
+            {
                 return Err(malformed());
             }
-            (attestation,request_event_id,committed_at)
+            (attestation, request_event_id, committed_at)
         }
-        AgentActionRequestDecision::ClosedExpired {request_event_id,committed_at}=>{
-            let attestation:HomeRequestAttestation=serde_json::from_value(row["attestation"].clone()).map_err(|_|malformed())?;
-            if row["decision_kind"]!="closed_expired" || committed_at <= attestation.request_expires_at ||
-                ["request_id","approve_event_id","commit_id","stream_position"].iter().any(|k| !row[*k].is_null()) {
+        AgentActionRequestDecision::ClosedExpired {
+            request_event_id,
+            committed_at,
+        } => {
+            let attestation: HomeRequestAttestation =
+                serde_json::from_value(row["attestation"].clone()).map_err(|_| malformed())?;
+            if row["decision_kind"] != "closed_expired"
+                || committed_at <= attestation.request_expires_at
+                || [
+                    "request_id",
+                    "approve_event_id",
+                    "commit_id",
+                    "stream_position",
+                ]
+                .iter()
+                .any(|k| !row[*k].is_null())
+            {
                 return Err(malformed());
             }
-            (attestation,request_event_id,committed_at)
+            (attestation, request_event_id, committed_at)
         }
     };
-    proof.signing_bytes().map_err(|_|malformed())?;
-    if &proof.target_realm_id!=realm || row["realm_id"]!=realm.as_str() || proof.request_event_id!=event_id ||
-        row["request_event_id"]!=event_id.as_str() || row["agent_id"]!=proof.agent_id.as_str() ||
-        row["controller_actor_key"]!=ActorId::account(proof.controller_account_id).to_string() ||
-        row["committed_at"].as_str().and_then(|t| t.parse::<arkret_canonical::Timestamp>().ok())!=Some(at) {
+    proof.signing_bytes().map_err(|_| malformed())?;
+    if &proof.target_realm_id != realm
+        || row["realm_id"] != realm.as_str()
+        || proof.request_event_id != event_id
+        || row["request_event_id"] != event_id.as_str()
+        || row["agent_id"] != proof.agent_id.as_str()
+        || row["controller_actor_key"] != ActorId::account(proof.controller_account_id).to_string()
+        || row["committed_at"]
+            .as_str()
+            .and_then(|t| t.parse::<arkret_canonical::Timestamp>().ok())
+            != Some(at)
+    {
         return Err(malformed());
     }
     Ok(())
@@ -890,8 +931,10 @@ pub(crate) async fn require_publication(
         let Some(agent) = accepted.actor_id.as_account_id() else {
             continue;
         };
-        if !matches!(source.workflow_state.as_str(), "requested" | "approved" | "rejected")
-            || request.agent_id != agent.principal_id
+        if !matches!(
+            source.workflow_state.as_str(),
+            "requested" | "approved" | "rejected"
+        ) || request.agent_id != agent.principal_id
             || request.request_canonical_digest.as_str() != digest
             || accepted.kind != EventKind::AgentActionRequest
             || accepted.executed_by.is_some()
@@ -961,7 +1004,9 @@ pub(crate) async fn require_publication(
                 continue;
             }
             if confirmation_target_matches(&payload, event)
-                && require_selected_confirmation(conn, &event_realm_id, event, commit, &digest).await? {
+                && require_selected_confirmation(conn, &event_realm_id, event, commit, &digest)
+                    .await?
+            {
                 return Ok(());
             }
         }

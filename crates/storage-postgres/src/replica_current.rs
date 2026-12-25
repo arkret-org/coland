@@ -1530,9 +1530,9 @@ pub(crate) async fn check_scan_redaction(
         // A later cut may omit fields, but cannot repopulate a field that
         // was absent at the previous cut, even when the allow-list permits it.
         if let (Some(before), Some(after)) = (&previous.redacted_message, &current.redacted_message)
-            && ["created_at", "created_by", "updated_at", "updated_by"].iter().any(|key| {
-                after.get(*key).is_some_and(|v| before.get(*key) != Some(v))
-            })
+            && ["created_at", "created_by", "updated_at", "updated_by"]
+                .iter()
+                .any(|key| after.get(*key).is_some_and(|v| before.get(*key) != Some(v)))
         {
             return Err(unavailable());
         }
@@ -2083,9 +2083,14 @@ pub(crate) async fn advance_scanned_in_connection(
         }
         arkret_wire::EventKind::MessageRedact | arkret_wire::EventKind::Redaction
             if check_scan_redaction(
-                conn, &event_realm_id, event, commit, scan_redaction, ScanRedactionPass::Install,
+                conn,
+                &event_realm_id,
+                event,
+                commit,
+                scan_redaction,
+                ScanRedactionPass::Install,
             )
-                .await? => {}
+            .await? => {}
         arkret_wire::EventKind::MessageRedact => {
             let payload: arkret_models_collaboration::events_payloads::message::MessageRedactPayload =
                 serde_json::from_value(payload()?)
@@ -2655,8 +2660,7 @@ mod tests {
         // The historical reducer never re-applies the producer's old CAS.
         let mut rebound = next_value;
         rebound["policy_kind"] = json!("access");
-        rebound["rules"] =
-            json!([{"rule_key":"allow","kind":"action","effect":"allow","actions":["ak.message.create"]}]);
+        rebound["rules"] = json!([{"rule_key":"allow","kind":"action","effect":"allow","actions":["ak.message.create"]}]);
         let event = arkret_wire::test_support::raw_event_for_actor_at(
             "ak.policy.set",
             arkret_wire::ScopeRef::Realm {

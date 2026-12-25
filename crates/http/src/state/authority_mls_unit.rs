@@ -31,9 +31,7 @@ use arkret_mls::{
     MlsPublicEndpointLeaf, MlsPublicGroupTracker, MlsPublicHandshakeTransition,
     MlsVerifiedAddProposalLeaf,
 };
-use arkret_models_crypto::{
-    KeyPackageClaimRecord, KeyPackagesClaimResponseBody, MlsCommitPayload,
-};
+use arkret_models_crypto::{KeyPackageClaimRecord, KeyPackagesClaimResponseBody, MlsCommitPayload};
 use arkret_models_kernel::authority_commit::{MlsAddClaimSource, MlsGroupStateMaterial};
 use arkret_models_kernel::events_payloads::mls::MlsGenesisPayload;
 use arkret_models_kernel::events_payloads::mls_proposal_admission::MlsProposalSenderClass;
@@ -365,7 +363,8 @@ async fn admit_mls_event_inner(
                     ) => {
                         &account.principal_id == agent_id
                             && method == verification_method
-                            && authorization_ref.event_id == recovery.replacement.authorization_event_ref
+                            && authorization_ref.event_id
+                                == recovery.replacement.authorization_event_ref
                     }
                     (EndpointId::Device { device_id }, guard) => {
                         guard.human_device_selector().is_some_and(|selector| {
@@ -389,7 +388,10 @@ async fn admit_mls_event_inner(
                         "recovery differs from the authenticated local replacement",
                     ));
                 }
-                Some(local_recovery_source(state, event, payload.base_group_state_ref(), recovery).await?)
+                Some(
+                    local_recovery_source(state, event, payload.base_group_state_ref(), recovery)
+                        .await?,
+                )
             } else {
                 None
             };
@@ -823,7 +825,7 @@ pub(super) async fn local_recovery_source(
             verification_method: arkret_wire::DidUrl::new(method.clone()).map_err(schema)?,
             attested_at: now,
             expires_at: now + jiff::SignedDuration::from_mins(5),
-                signature: Base64UrlString::new("AA").map_err(schema)?,
+            signature: Base64UrlString::new("AA").map_err(schema)?,
         },
         origin_resolution:
             crate::routing::system::service_resolution::current_authenticated_service_resolution(
@@ -837,7 +839,8 @@ pub(super) async fn local_recovery_source(
         &method,
         &source.signing_payload_bytes().map_err(schema)?,
     )
-    .map_err(schema)?.signature;
+    .map_err(schema)?
+    .signature;
     source.validate_submission_binding(event).map_err(schema)?;
     arkret_identity::content_scope_cleanup::verify_mls_recovery_source(&source).map_err(schema)?;
     Ok(source)

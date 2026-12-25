@@ -710,13 +710,11 @@ pub(super) async fn consume(
 /// original durable delivery. Diagnostic text never decides a wire status.
 fn consume_error(error: coland_services::ServiceError) -> AppError {
     match error.conflict_code() {
-        Some(coland_storage::ConflictCode::DeviceUnauthorized) => {
-            crate::app_error!(
-                EndpointRevokedOrFenced,
-                "native consume current Device is unavailable"
-            )
-            .with_reason_code(arkret_wire::ReasonCode::DEVICE_UNAUTHORIZED)
-        }
+        Some(coland_storage::ConflictCode::DeviceUnauthorized) => crate::app_error!(
+            EndpointRevokedOrFenced,
+            "native consume current Device is unavailable"
+        )
+        .with_reason_code(arkret_wire::ReasonCode::DEVICE_UNAUTHORIZED),
         Some(coland_storage::ConflictCode::CapabilityDenied) => {
             AppError::capability_denied("native consume current Device is unavailable")
         }

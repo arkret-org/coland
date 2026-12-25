@@ -321,10 +321,7 @@ pub(crate) async fn installation_identity(
     if row.value["effective_scope"] != json!(scope)
         || row.value["package"]["registration_epoch"] != json!(registration.registration_epoch)
         || row.value.get("revoked_at").is_some_and(|v| !v.is_null())
-        || !matches!(
-            row.value["status"].as_str(),
-            Some("installed")
-        )
+        || !matches!(row.value["status"].as_str(), Some("installed"))
     {
         return Err(denied("native Applet exact installation is inactive"));
     }

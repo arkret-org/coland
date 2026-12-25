@@ -2099,7 +2099,10 @@ impl AccountContentDeliveryInput {
                     .committed_events
                     .extend(detail.committed_events.iter().flatten().cloned());
                 input.current_views.extend(detail.current.iter().cloned());
-                if detail.state_at_window_start.is_some() || (detail.member_roster.is_some() && detail.member_roster != disclosed_member_roster(detail)) {
+                if detail.state_at_window_start.is_some()
+                    || (detail.member_roster.is_some()
+                        && detail.member_roster != disclosed_member_roster(detail))
+                {
                     input.unresolved_content_realms.push(realm);
                 }
             }
@@ -2445,55 +2448,85 @@ pub fn disclosed_member_roster(
     use arkret_models_collaboration::account_subscribe_projections::{
         MemberRoster, MemberRosterEntry, MemberRosterMembership,
     };
-    use arkret_wire::{CurrentState,CurrentSelector,MembershipState};
+    use arkret_wire::{CurrentSelector, CurrentState, MembershipState};
     let current = detail.current.as_ref()?;
     let mut members = std::collections::BTreeMap::new();
     let mut identities = std::collections::BTreeMap::new();
-    for CurrentState::Value { selector, revision, value } in &current.entries {
+    for CurrentState::Value {
+        selector,
+        revision,
+        value,
+    } in &current.entries
+    {
         match selector {
-            CurrentSelector::MemberState {actor_id} => {
-                let state: arkret_wire::MemberStateValue = serde_json::from_value(value.clone()).ok()?;
+            CurrentSelector::MemberState { actor_id } => {
+                let state: arkret_wire::MemberStateValue =
+                    serde_json::from_value(value.clone()).ok()?;
                 let membership = match state.membership {
                     MembershipState::Join => MemberRosterMembership::Join,
                     MembershipState::Knock => MemberRosterMembership::Knock,
                     MembershipState::Leave | MembershipState::Ban => continue,
                 };
-                if members.insert(actor_id, membership).is_some() || members.len() > MemberRoster::MAX_ENTRIES {
+                if members.insert(actor_id, membership).is_some()
+                    || members.len() > MemberRoster::MAX_ENTRIES
+                {
                     return None;
                 }
             }
-            CurrentSelector::MemberIdentityUpdates {member_id, ..} => {
-                if identities.insert(member_id,revision).is_some() {return None;}
+            CurrentSelector::MemberIdentityUpdates { member_id, .. } => {
+                if identities.insert(member_id, revision).is_some() {
+                    return None;
+                }
             }
             _ => {}
         }
     }
-    if identities.is_empty() {return None;}
+    if identities.is_empty() {
+        return None;
+    }
     let mut entries = Vec::new();
     for (actor, membership) in members {
         let mut entry = MemberRosterEntry {
-            actor_id: actor.clone(), membership,
-            subject_account_id: None, identity_event_ids: Default::default(),
-            member_display_state_digest: None, identity_events: None,
-            handle_claim_digests: None, handle_claims: None, handle_claims_limited: None,
+            actor_id: actor.clone(),
+            membership,
+            subject_account_id: None,
+            identity_event_ids: Default::default(),
+            member_display_state_digest: None,
+            identity_events: None,
+            handle_claim_digests: None,
+            handle_claims: None,
+            handle_claims_limited: None,
         };
         if let (Some(subject), Some(revision)) = (actor.as_account_id(), identities.get(actor)) {
-            let row = detail.committed_events.as_ref()?.iter().find(|e|
-                e.commit().commit_id == revision.commit_id && e.commit().stream_position == revision.stream_position)?;
+            let row = detail.committed_events.as_ref()?.iter().find(|e| {
+                e.commit().commit_id == revision.commit_id
+                    && e.commit().stream_position == revision.stream_position
+            })?;
             let event = row.reducer_input()?;
-            if event.kind.as_str() != "ak.member.identity.update" || &event.actor_id != actor
-                || event.realm_id().as_ref() != Some(&current.realm_id) || event.event_id != row.commit().event_ref {
+            if event.kind.as_str() != "ak.member.identity.update"
+                || &event.actor_id != actor
+                || event.realm_id().as_ref() != Some(&current.realm_id)
+                || event.event_id != row.commit().event_ref
+            {
                 return None;
             }
-            let digest = arkret_models_identity::member_display_state_digest(Some(&event.event_id), &[]).ok()?;
+            let digest =
+                arkret_models_identity::member_display_state_digest(Some(&event.event_id), &[])
+                    .ok()?;
             entry.subject_account_id = Some(subject.clone());
             entry.member_display_state_digest = Some(arkret_wire::Hash::new(digest).ok()?);
             entry.identity_events = Some(vec![event.clone()]);
         }
         entries.push(entry);
     }
-    if !entries.iter().any(|entry| entry.identity_events.is_some()) {return None;}
-    let roster = MemberRoster { entries, next_cursor: None, limited: false };
+    if !entries.iter().any(|entry| entry.identity_events.is_some()) {
+        return None;
+    }
+    let roster = MemberRoster {
+        entries,
+        next_cursor: None,
+        limited: false,
+    };
     roster.validate().ok()?;
     Some(roster)
 }

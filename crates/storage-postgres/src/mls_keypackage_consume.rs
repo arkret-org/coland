@@ -349,7 +349,9 @@ pub(crate) async fn consume(
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(&authority.public_key)
     );
     if method != format!("{key_did}#{}", authority.device_id) {
-        return Err(denied("native consume method differs from the endorsed endpoint"));
+        return Err(denied(
+            "native consume method differs from the endorsed endpoint",
+        ));
     }
     let bytes = receipt
         .canonical_signing_bytes()

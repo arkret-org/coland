@@ -495,7 +495,9 @@ async fn case_archive_restore_fsm_and_accepting_time_replay_do_not_diverge() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let discussion = Box::pin(open_discussion(&pool, "strand-lifecycle-fsm")).await;
-    let initial_commit_id = current(&pool, &discussion.strand_id).await.current_commit_id;
+    let initial_commit_id = current(&pool, &discussion.strand_id)
+        .await
+        .current_commit_id;
     assert_refused(
         &pool,
         &discussion.strand_id,
@@ -846,7 +848,9 @@ async fn case_transition_update_fault_rolls_back_event_commit_and_current_togeth
             ))
             .await
         } else {
-            let expected = current(&pool, &discussion.strand_id).await.current_commit_id;
+            let expected = current(&pool, &discussion.strand_id)
+                .await
+                .current_commit_id;
             Box::pin(ordinary_realm::source_request(
                 &pool,
                 lifecycle(&previous, &discussion.strand_id, &expected, kind, 1),

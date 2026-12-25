@@ -138,7 +138,11 @@ fn strand_stage_set_same_value_leaves_stage_changed_at_untouched() {
     assert!(changed_at.is_some());
 
     let mut missing = strand_stage_set(strand_id, "in_progress");
-    missing.payload.as_object_mut().unwrap().remove("expected_commit_id");
+    missing
+        .payload
+        .as_object_mut()
+        .unwrap()
+        .remove("expected_commit_id");
     assert!(matches!(
         state.apply(&missing, &hlc),
         ProjectionEffect::Rejected { .. }

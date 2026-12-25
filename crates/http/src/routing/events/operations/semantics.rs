@@ -114,9 +114,7 @@ fn validate_typed_payload_shapes(
         // SpaceStateTransitionPayload (space_id, expected_commit_id, reason?, effective_at?).
         arkret_wire::EventKind::SpaceArchive => {
             if operation.payload.get("target_ref").is_some() {
-                return Err(
-                    "ak.space.archive/restore removed `target_ref` form rejected",
-                );
+                return Err("ak.space.archive/restore removed `target_ref` form rejected");
             }
             operation
                 .typed_payload::<arkret_wire::event_spec::SpaceArchive>()
@@ -125,9 +123,7 @@ fn validate_typed_payload_shapes(
         }
         arkret_wire::EventKind::SpaceRestore => {
             if operation.payload.get("target_ref").is_some() {
-                return Err(
-                    "ak.space.archive/restore removed `target_ref` form rejected",
-                );
+                return Err("ak.space.archive/restore removed `target_ref` form rejected");
             }
             operation
                 .typed_payload::<arkret_wire::event_spec::SpaceRestore>()
@@ -136,9 +132,7 @@ fn validate_typed_payload_shapes(
         }
         arkret_wire::EventKind::StrandArchive => {
             if operation.payload.get("target_ref").is_some() {
-                return Err(
-                    "ak.strand.archive/restore removed `target_ref` form rejected",
-                );
+                return Err("ak.strand.archive/restore removed `target_ref` form rejected");
             }
             operation
                 .typed_payload::<arkret_wire::event_spec::StrandArchive>()
@@ -147,9 +141,7 @@ fn validate_typed_payload_shapes(
         }
         arkret_wire::EventKind::StrandRestore => {
             if operation.payload.get("target_ref").is_some() {
-                return Err(
-                    "ak.strand.archive/restore removed `target_ref` form rejected",
-                );
+                return Err("ak.strand.archive/restore removed `target_ref` form rejected");
             }
             operation
                 .typed_payload::<arkret_wire::event_spec::StrandRestore>()
@@ -159,9 +151,7 @@ fn validate_typed_payload_shapes(
         // ak.space.tombstone — same removed-field reject rule and mandatory expected_commit_id.
         arkret_wire::EventKind::SpaceTombstone => {
             if operation.payload.get("target_ref").is_some() {
-                return Err(
-                    "ak.space.tombstone removed `target_ref` form rejected",
-                );
+                return Err("ak.space.tombstone removed `target_ref` form rejected");
             }
             operation
                 .typed_payload::<arkret_wire::event_spec::SpaceTombstone>()

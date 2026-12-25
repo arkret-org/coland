@@ -298,7 +298,9 @@ async fn exact_current_state(req: &mut Request, depot: &Depot, res: &mut Respons
                 .await
                 {
                     Ok(guard) => guard,
-                    Err(error) if error.code == ErrorCode::TemporarilyUnavailable && retries > 0 => {
+                    Err(error)
+                        if error.code == ErrorCode::TemporarilyUnavailable && retries > 0 =>
+                    {
                         retries -= 1;
                         continue;
                     }

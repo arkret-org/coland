@@ -353,8 +353,13 @@ pub fn principal_admission_gate_allows(
         let value = serde_json::to_value(&actor_id).ok();
         return matches!(subject_class, PrincipalAdmissionSubjectClass::RealmManaged)
             && actor_id.as_realm_actor_id().is_some()
-            && !["allowed_did_methods", "allowed_principal_ids", "denied_principal_ids"]
-                .iter().any(|key| gate.contains_key(*key))
+            && ![
+                "allowed_did_methods",
+                "allowed_principal_ids",
+                "denied_principal_ids",
+            ]
+            .iter()
+            .any(|key| gate.contains_key(*key))
             && json_list_contains(gate, "allowed_actor_ids", value.as_ref())
             && !json_list_contains(gate, "denied_actor_ids", value.as_ref());
     };

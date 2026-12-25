@@ -4205,10 +4205,15 @@ async fn mls_native_private_import_preserves_exact_source_results_with_remapped_
     );
     assert_eq!(mls_complete_retry_footprint(&target_pool).await, before);
     let mut conn = target_pool.get().await.unwrap();
-    diesel::sql_query("DELETE FROM idempotency_keys WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3")
-        .bind::<Text,_>(original.authenticated_actor.canonical_key().unwrap())
-        .bind::<Text,_>(&original.operation).bind::<Text,_>(&original.idempotency_key)
-        .execute(&mut *conn).await.unwrap();
+    diesel::sql_query(
+        "DELETE FROM idempotency_keys WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3",
+    )
+    .bind::<Text, _>(original.authenticated_actor.canonical_key().unwrap())
+    .bind::<Text, _>(&original.operation)
+    .bind::<Text, _>(&original.idempotency_key)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
     drop(conn);
     let mut mirror = original.clone();
     mirror.created_at += jiff::SignedDuration::from_secs(1);

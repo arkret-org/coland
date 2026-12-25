@@ -1739,7 +1739,13 @@ async fn store_held_successor(
     }
     crate::realm_lifecycle_current_states::require_replica_live_in_connection(conn, event).await?;
     store_replica_rows(conn, event, commit, key, replica.received_at).await?;
-    crate::replica_current::advance_scanned_in_connection(conn,event,commit,replica.scan_redaction.as_deref()).await?;
+    crate::replica_current::advance_scanned_in_connection(
+        conn,
+        event,
+        commit,
+        replica.scan_redaction.as_deref(),
+    )
+    .await?;
     if crate::account_summary::changes_account_summary_inputs(&event.kind) {
         crate::account_summary::publish_realm_account_summary_in_connection(
             conn,

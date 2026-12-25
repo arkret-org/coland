@@ -67,7 +67,8 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
             return Err(crate::app_error!(
                 SignatureInvalid,
                 format!("MIMI requires one nonempty {name} header")
-            ));
+            )
+            .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID));
         }
     }
     let mut conditional = vec!["content-digest", "provider-id"];
@@ -81,7 +82,10 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
         conditional.push("idempotency-key");
     }
     if crate::routing::federation::FederationTrustHeaders::from_salvo_request(req)
-        .map_err(|error| crate::app_error!(SignatureInvalid, error.message()))?
+        .map_err(|error| {
+            crate::app_error!(SignatureInvalid, error.message())
+                .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID)
+        })?
         .is_some()
     {
         conditional.extend(["source-trust-domain", "destination-trust-domain"]);
@@ -90,7 +94,10 @@ fn mimi_content_preflight(req: &Request, body: &[u8]) -> Result<(), AppError> {
         HttpSignatureScenario::ServiceToServiceV1,
         &conditional,
     )
-    .map_err(|e| crate::app_error!(SignatureInvalid, e.to_string()))?;
+    .map_err(|e| {
+        crate::app_error!(SignatureInvalid, e.to_string())
+            .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID)
+    })?;
     crate::http_signature::preflight(req, body, &policy, true).map(|_| ())
 }
 

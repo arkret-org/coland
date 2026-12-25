@@ -124,7 +124,6 @@ impl SidecarPort for PgAuthorityCommitStore {
         .await
     }
 
-
     async fn owner_sidecar_history_material(
         &self,
         reader: &coland_storage::OwnerSidecarHistoryReader,
@@ -142,7 +141,6 @@ impl SidecarPort for PgAuthorityCommitStore {
     ) -> PersistenceResult<Option<coland_storage::AccountRealmWindow>> {
         crate::issued_realm_snapshots::freeze_window(&self.pool, request, sign, Some(reader)).await
     }
-
 
     async fn private_sidecar_stream_listing(
         &self,

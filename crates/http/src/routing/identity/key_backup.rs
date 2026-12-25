@@ -73,7 +73,9 @@ fn storage_error(error: coland_storage::PersistenceError) -> AppError {
         Some(ConflictCode::FailedPrecondition) => {
             crate::app_error!(FailedPrecondition, error.to_string())
         }
-        Some(ConflictCode::TemporarilyUnavailable) => crate::app_error!(TemporarilyUnavailable, error.to_string()),
+        Some(ConflictCode::TemporarilyUnavailable) => {
+            crate::app_error!(TemporarilyUnavailable, error.to_string())
+        }
         _ => AppError::internal(error.to_string()),
     }
 }

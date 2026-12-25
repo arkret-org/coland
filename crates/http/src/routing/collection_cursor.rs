@@ -234,10 +234,8 @@ mod tests {
                     checks += 1;
                     assert_eq!(owner.session_chain_handle.as_deref(), Some("session"));
                     if revoked {
-                        return Err(
-                            crate::app_error!(StreamResyncRequired, "revoked")
-                                .with_reason_code(arkret_wire::ReasonCode::CURSOR_EXPIRED),
-                        );
+                        return Err(crate::app_error!(StreamResyncRequired, "revoked")
+                            .with_reason_code(arkret_wire::ReasonCode::CURSOR_EXPIRED));
                     }
                     Ok(())
                 },

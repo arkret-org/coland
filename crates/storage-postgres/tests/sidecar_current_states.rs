@@ -120,8 +120,8 @@ async fn sidecar_genesis_reserves_exact_controller_and_current_in_one_commit() {
         &source_strand,
     ))
     .await;
-    let main=unit.main;
-    assert_eq!(unit.genesis.authority_commit.commit.stream_position,2);
+    let main = unit.main;
+    assert_eq!(unit.genesis.authority_commit.commit.stream_position, 2);
     let stored = rows(&pool).await;
     assert_eq!(stored.len(), 1);
     let row = &stored[0];

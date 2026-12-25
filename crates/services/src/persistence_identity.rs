@@ -1387,8 +1387,15 @@ impl crate::identity::SecurityTransactionPort for PersistenceSecurityTransaction
             .human_content_recovery_preparation(reader, authorization)
             .await?)
     }
-    async fn erase_superseded_series(&self, write: crate::identity::SeriesEraseWrite) -> crate::ServiceResult<()> {
-        Ok(self.0.security_transactions().erase_superseded_series(write).await?)
+    async fn erase_superseded_series(
+        &self,
+        write: crate::identity::SeriesEraseWrite,
+    ) -> crate::ServiceResult<()> {
+        Ok(self
+            .0
+            .security_transactions()
+            .erase_superseded_series(write)
+            .await?)
     }
     async fn commit_device_revoke(
         &self,
@@ -1401,22 +1408,12 @@ impl crate::identity::SecurityTransactionPort for PersistenceSecurityTransaction
             .await?)
     }
 
-
     async fn transaction(
         &self,
         transaction_id: &str,
     ) -> crate::ServiceResult<Option<crate::identity::SecurityTransactionRecord>> {
         Ok(self.0.security_transactions().get(transaction_id).await?)
     }
-
-
-
-
-
-
-
-
-
 
     async fn commit_recovery_unit(
         &self,
@@ -1428,10 +1425,6 @@ impl crate::identity::SecurityTransactionPort for PersistenceSecurityTransaction
             .commit_recovery_unit(write)
             .await?)
     }
-
-
-
-
 }
 
 #[async_trait::async_trait]

@@ -1,7 +1,9 @@
 use super::*;
 
 /// Map a guarded unit failure onto the registered top-level wire codes.
-pub(in crate::routing) fn guarded_unit_error(error: coland_services::ServiceError) -> SubmitOneError {
+pub(in crate::routing) fn guarded_unit_error(
+    error: coland_services::ServiceError,
+) -> SubmitOneError {
     use coland_services::ServiceError;
     use coland_storage::ConflictCode;
     let message = error.to_string();
@@ -22,10 +24,22 @@ pub(in crate::routing) fn guarded_unit_error(error: coland_services::ServiceErro
                 arkret_wire::ReasonCode::CALL_ALREADY_ANSWERED,
             ),
             Some(ConflictCode::DuplicateConflict) => (StatusCode::CONFLICT, "duplicate_conflict"),
-            Some(ConflictCode::RedactionProfilePathLocked) => (StatusCode::CONFLICT, arkret_wire::ReasonCode::REDACTION_PRESERVE_INVALID_PATH),
-            Some(ConflictCode::RedactionPreserveInvalidPath) => (StatusCode::UNPROCESSABLE_ENTITY, arkret_wire::ReasonCode::REDACTION_PRESERVE_INVALID_PATH),
-            Some(ConflictCode::BackupRevisionStale) => (StatusCode::CONFLICT, arkret_wire::ReasonCode::BACKUP_REVISION_STALE),
-            Some(ConflictCode::SupersededSeriesLimitExceeded) => (StatusCode::CONFLICT, arkret_wire::ReasonCode::SUPERSEDED_SERIES_LIMIT_EXCEEDED),
+            Some(ConflictCode::RedactionProfilePathLocked) => (
+                StatusCode::CONFLICT,
+                arkret_wire::ReasonCode::REDACTION_PRESERVE_INVALID_PATH,
+            ),
+            Some(ConflictCode::RedactionPreserveInvalidPath) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                arkret_wire::ReasonCode::REDACTION_PRESERVE_INVALID_PATH,
+            ),
+            Some(ConflictCode::BackupRevisionStale) => (
+                StatusCode::CONFLICT,
+                arkret_wire::ReasonCode::BACKUP_REVISION_STALE,
+            ),
+            Some(ConflictCode::SupersededSeriesLimitExceeded) => (
+                StatusCode::CONFLICT,
+                arkret_wire::ReasonCode::SUPERSEDED_SERIES_LIMIT_EXCEEDED,
+            ),
             Some(ConflictCode::StateEntryLimitExceeded) => (
                 StatusCode::CONFLICT,
                 arkret_wire::ReasonCode::STATE_ENTRY_LIMIT_EXCEEDED,

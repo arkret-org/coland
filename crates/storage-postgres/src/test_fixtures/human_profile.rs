@@ -32,8 +32,13 @@ fn retain_signing_material(fixture: &pcr_genesis::PcrGenesisFixture) {
         fixture.history.founding_device_signing_seed,
     );
 }
-pub(super) fn fixture_signing_seed(actor:&ActorId) -> [u8;32] {
-    fixture_signers().lock().unwrap().get(&actor.to_string()).unwrap().1
+pub(super) fn fixture_signing_seed(actor: &ActorId) -> [u8; 32] {
+    fixture_signers()
+        .lock()
+        .unwrap()
+        .get(&actor.to_string())
+        .unwrap()
+        .1
 }
 pub fn sign_fixture_event(event: arkret_wire::Event) -> Option<arkret_wire::Event> {
     let (method, seed) = fixture_signers()

@@ -285,8 +285,11 @@ async fn require_committed_agent_action_approval(
     let payload = serde_json::to_value(&event.payload).map_err(|_| "dependency_missing")?;
     let confirmed: arkret_models_collaboration::events_payloads::agent::AgentActionApprovePayload =
         serde_json::from_value(payload.clone()).map_err(|_| "dependency_missing")?;
-    let request_matches =
-        confirmed.request_id.as_ref().map(arkret_wire::RequestId::as_str) == Some(claim.request_id);
+    let request_matches = confirmed
+        .request_id
+        .as_ref()
+        .map(arkret_wire::RequestId::as_str)
+        == Some(claim.request_id);
     if !request_matches
         || confirmed.approval_nonce != claim.approval_nonce
         || confirmed.approved_event_id != operation.context.event_id

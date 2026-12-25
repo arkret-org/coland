@@ -499,9 +499,7 @@ pub(crate) async fn originals(
         )
         .bind::<Text, _>(private_realm.as_str())
         .bind::<Text, _>(&account)
-        .bind::<crate::BigInt, _>(
-            coland_storage::MAX_ISSUED_SNAPSHOTS_PER_ACCOUNT_COVERAGE,
-        )
+        .bind::<crate::BigInt, _>(coland_storage::MAX_ISSUED_SNAPSHOTS_PER_ACCOUNT_COVERAGE)
         .load::<SnapshotJsonRow>(held.connection())
         .await
         .map_err(PersistenceError::database)?;

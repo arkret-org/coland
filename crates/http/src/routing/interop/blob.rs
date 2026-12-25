@@ -1618,10 +1618,7 @@ async fn blob_presign(
             .await
             .map_err(|_| AppError::not_found("blob not found"))?;
     }
-    json_ok(BlobPresignResponseBody {
-        url,
-        expires_at,
-    })
+    json_ok(BlobPresignResponseBody { url, expires_at })
 }
 
 pub(super) const BLOB_PRESIGN_MAX_TTL_SECONDS: i64 = 300;
@@ -2749,7 +2746,10 @@ mod tests {
             ("soft_logged_out", crate::error::ErrorCode::Unauthenticated),
             ("locked", crate::error::ErrorCode::AccountStateBlocked),
             ("deactivated", crate::error::ErrorCode::AccountStateBlocked),
-            ("erasure_pending", crate::error::ErrorCode::AccountStateBlocked),
+            (
+                "erasure_pending",
+                crate::error::ErrorCode::AccountStateBlocked,
+            ),
         ] {
             let lifecycle = coland_services::identity::AccountLifecycleState {
                 state: status.to_owned(),

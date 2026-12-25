@@ -417,8 +417,7 @@ async fn pending_agent_handshake_reads(
                 token[0] = 1;
                 token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
                 arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token(
-                    "ak:blob:",
-                    token,
+                    "ak:blob:", token,
                 ))
                 .unwrap()
             };
@@ -573,8 +572,7 @@ async fn pending_agent_handshake_reads(
                 token[0] = 1;
                 token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
                 arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token(
-                    "ak:blob:",
-                    token,
+                    "ak:blob:", token,
                 ))
                 .unwrap()
             };

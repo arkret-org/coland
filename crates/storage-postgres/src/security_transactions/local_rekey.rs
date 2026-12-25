@@ -115,13 +115,12 @@ pub(super) async fn replacement_inventory(
             != active.inventory_digest
         || expected_digest.is_some_and(|d| d.as_str() != active.inventory_digest)
         || arkret_canonical::canonical_json_bytes(&inv).map_err(invalid)? != active.canonical_bytes
-        || active.blob_ref
-            != {
-                let mut token = [0_u8; 33];
-                token[0] = 1;
-                token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&active.canonical_bytes));
-                arkret_identifiers::encode_digest_token("ak:blob:", token)
-            }
+        || active.blob_ref != {
+            let mut token = [0_u8; 33];
+            token[0] = 1;
+            token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&active.canonical_bytes));
+            arkret_identifiers::encode_digest_token("ak:blob:", token)
+        }
     {
         return Err(invalid("private inventory original differs"));
     }

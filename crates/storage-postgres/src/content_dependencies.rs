@@ -613,10 +613,7 @@ pub(crate) async fn guard_delete_in_connection(
     backup: &KeyBackup,
 ) -> Result<(), PgTransactionError> {
     if backup.actor_id.as_account_id().is_none() {
-        return Err(invalid(
-            "backup deletion requires an Account custodian",
-        )
-        .into());
+        return Err(invalid("backup deletion requires an Account custodian").into());
     }
     if backup
         .contents

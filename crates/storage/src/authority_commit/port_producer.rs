@@ -83,7 +83,6 @@ pub trait ProducerPort: Send + Sync {
         Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     >;
 
-
     async fn read_realm_actor_material(
         &self,
         request: &arkret_models_applet::RealmActorMaterialRequestBody,
@@ -130,9 +129,6 @@ pub trait ProducerPort: Send + Sync {
         applet: &arkret_wire::AppletId,
         service: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<arkret_models_applet::AppletRegistrationPayload>;
-
-
-
 
     /// Validate every authenticated delivery item at one read-only source cut.
     /// Accepted originals use their retained signer; fresh items use current

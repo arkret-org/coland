@@ -55,7 +55,8 @@ impl ForwardedProducerDeviceEvidence {
         producer_service_resolution: Option<arkret_models_identity::AuthenticatedServiceResolution>,
         producer_signer_fact: arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
     ) -> PersistenceResult<Self> {
-        let evidence_ref = forwarded_producer_device_evidence_ref(&evidence, &producer_service_resolution)?;
+        let evidence_ref =
+            forwarded_producer_device_evidence_ref(&evidence, &producer_service_resolution)?;
         Ok(Self {
             endpoint_auth_bundle: None,
             evidence,
@@ -158,7 +159,9 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
         &self,
         event: &arkret_wire::Event,
         evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
-        producer_service_resolution: &Option<arkret_models_identity::AuthenticatedServiceResolution>,
+        producer_service_resolution: &Option<
+            arkret_models_identity::AuthenticatedServiceResolution,
+        >,
     ) -> PersistenceResult<SignerEvidenceRef>;
 
     async fn retain_current(

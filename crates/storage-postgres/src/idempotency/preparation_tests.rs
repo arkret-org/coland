@@ -61,11 +61,7 @@ async fn one_primary_concurrent_preparations_keep_only_the_first_matching_contex
     let right = right.unwrap();
     assert_eq!(left, right);
     let first_landed = store
-        .get(
-            &first.authenticated_actor,
-            &first.operation,
-            "handle-first",
-        )
+        .get(&first.authenticated_actor, &first.operation, "handle-first")
         .await
         .unwrap();
     let second_landed = store

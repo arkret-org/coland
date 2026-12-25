@@ -2,9 +2,7 @@
 use arkret_canonical::Timestamp;
 use arkret_models_crypto::realm_owner_transfer::RealmOwnerTransferAcceptance;
 use arkret_models_kernel::account_status::{AccountStatusReceipt, AccountStatusRecord};
-use arkret_models_kernel::events_payloads::device_identity::{
-    DeviceAuthorizationScopes,
-};
+use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizationScopes;
 use arkret_wire::ActorId;
 use coland_storage::PreparedEndpointLivenessAttestation;
 
@@ -26,12 +24,12 @@ fn now() -> Timestamp {
 
 fn permits(payload: &DeviceAuthorizePayload) -> bool {
     match &payload.scopes {
-            None => true,
-            Some(DeviceAuthorizationScopes::Ordinary(scopes)) => scopes.iter().any(|scope| {
-                scope.as_str() == arkret_wire::CapabilityActionId::REALM_OWNER_TRANSFER
-            }),
-            Some(DeviceAuthorizationScopes::AppletManaged(_)) => false,
-        }
+        None => true,
+        Some(DeviceAuthorizationScopes::Ordinary(scopes)) => scopes
+            .iter()
+            .any(|scope| scope.as_str() == arkret_wire::CapabilityActionId::REALM_OWNER_TRANSFER),
+        Some(DeviceAuthorizationScopes::AppletManaged(_)) => false,
+    }
 }
 
 #[derive(QueryableByName)]

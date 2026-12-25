@@ -3247,9 +3247,7 @@ impl RealmAuthorizationCut {
         let action = match event.kind {
             EventKind::RealmGhostStatusSet => CapabilityActionId::RealmGhostStatusSet,
             EventKind::RealmGhostProfileUpdate => CapabilityActionId::RealmGhostProfileUpdate,
-            EventKind::RealmActorStatusSet => {
-                CapabilityActionId::RealmActorManage
-            }
+            EventKind::RealmActorStatusSet => CapabilityActionId::RealmActorManage,
             _ => return Err(capability_denied("unknown private governance action")),
         };
         let (_, mut facts) = self.event_operation(event);
@@ -3288,9 +3286,22 @@ impl RealmAuthorizationCut {
         applet: &arkret_wire::AppletId,
         payload: &arkret_models_applet::RealmActorUpdatePayload,
     ) -> PersistenceResult<()> {
-        let arkret_models_applet::RealmActorUpdatePayload::Transfer {bot_id,new_service_id,management_authorization_grant_id,..} = payload else {return Err(capability_denied("missing transfer"));};
-        let realm = event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?;
-        let actor = ActorId::realm(arkret_wire::RealmActorId::new(realm.clone(),bot_id.clone()).map_err(coland_storage::PersistenceError::wire_validation)?);
+        let arkret_models_applet::RealmActorUpdatePayload::Transfer {
+            bot_id,
+            new_service_id,
+            management_authorization_grant_id,
+            ..
+        } = payload
+        else {
+            return Err(capability_denied("missing transfer"));
+        };
+        let realm = event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?;
+        let actor = ActorId::realm(
+            arkret_wire::RealmActorId::new(realm.clone(), bot_id.clone())
+                .map_err(coland_storage::PersistenceError::wire_validation)?,
+        );
         let service = ActorId::service(new_service_id.clone());
         let mut cut = Self::read(
             conn,
@@ -3305,7 +3316,13 @@ impl RealmAuthorizationCut {
         let target = WireResourceSelector::realm_actor(actor)
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
         let (_, mut facts) = cut.event_operation(event);
-        let registration = crate::managed_message_actor::registration_for_scope(conn,&realm,applet,new_service_id).await?;
+        let registration = crate::managed_message_actor::registration_for_scope(
+            conn,
+            &realm,
+            applet,
+            new_service_id,
+        )
+        .await?;
         facts.applet_id = Some(registration.applet_id.to_string());
         facts.executed_by = Some(service);
         facts.registration_epoch = Some(registration.registration_epoch.to_string());
@@ -3756,7 +3773,9 @@ impl RealmAuthorizationCut {
         facts: &OperationFacts,
     ) -> PersistenceResult<Vec<crate::approval_admission::QualifiedApproval>> {
         let action = match event.kind {
-            EventKind::RealmActorUpdate|EventKind::RealmActorStatusSet=>CapabilityActionId::RealmActorUpdate,
+            EventKind::RealmActorUpdate | EventKind::RealmActorStatusSet => {
+                CapabilityActionId::RealmActorUpdate
+            }
             EventKind::RealmActorCreate => CapabilityActionId::AppletBotProvision,
             EventKind::RealmGhostCreate => CapabilityActionId::RealmGhostCreate,
             _ => return Err(capability_denied("expected an Applet actor creation")),
@@ -4503,8 +4522,7 @@ impl RealmAuthorizationCut {
         if matches!(
             event.kind,
             EventKind::StrandArchive | EventKind::StrandRestore | EventKind::StrandStageSet
-        ) && let Some(strand) =
-            payload_id("strand_id").and_then(|id| StrandId::new(id).ok())
+        ) && let Some(strand) = payload_id("strand_id").and_then(|id| StrandId::new(id).ok())
         {
             facts.strand_id = Some(strand.to_string());
             return (

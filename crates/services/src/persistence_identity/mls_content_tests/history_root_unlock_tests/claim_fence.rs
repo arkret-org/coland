@@ -56,7 +56,10 @@ impl PreparedClaim {
         request.requester_actor_id = Some(ActorId::realm(
             RealmActorId::new(
                 request.intended_scope.require_realm_id().unwrap().clone(),
-                arkret_wire::BotId::from_event_id(&EventId::from_digest(arkret_canonical::DigestSuite::Sha256,[171;32])),
+                arkret_wire::BotId::from_event_id(&EventId::from_digest(
+                    arkret_canonical::DigestSuite::Sha256,
+                    [171; 32],
+                )),
             )
             .unwrap(),
         ));

@@ -1,7 +1,6 @@
 use super::{
-    AuthorityCommitTransaction, PersistenceError,
-    PersistenceResult, RecoveryPolicyRecord, RecoverySessionRecord, SecurityTransactionRecord,
-    async_trait,
+    AuthorityCommitTransaction, PersistenceError, PersistenceResult, RecoveryPolicyRecord,
+    RecoverySessionRecord, SecurityTransactionRecord, async_trait,
 };
 
 /// The complete terminal recovery unit admitted under one PCR stream-head and
@@ -46,7 +45,8 @@ impl RecoveryUnitCommitWrite {
             serde_json::from_slice(&self.transaction.canonical_request).map_err(|e| {
                 PersistenceError::SchemaViolation(format!("invalid single Recovery request: {e}"))
             })?;
-        let arkret_models_crypto::SecurityTransactionCreateRequestBody::Recovery(request) = &request;
+        let arkret_models_crypto::SecurityTransactionCreateRequestBody::Recovery(request) =
+            &request;
         completion
             .validate_for_request(request)
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
@@ -258,7 +258,7 @@ pub enum RecoveryScopeCleanupReader<'a> {
 #[derive(Debug)]
 pub struct RecoveryScopeCleanupReservation {
     pub previously_accepted: bool,
-    pub staged_prefix: Option<(u64,usize)>,
+    pub staged_prefix: Option<(u64, usize)>,
     pub replacement: arkret_models_crypto::ContentEndpoint,
     pub inventory_entry: arkret_models_crypto::ContentRecoveryInventoryEntry,
     pub predecessor_authorization_event_refs: Vec<arkret_wire::EventId>,
@@ -288,7 +288,7 @@ pub struct RecoveryScopeCleanupGovernor<'a> {
 
 pub struct RecoveryScopeCleanupDelivery<'a> {
     /// Local delivery checkpoint only. Not a signed business observation.
-    pub staged_prefix: Option<(u64,usize)>,
+    pub staged_prefix: Option<(u64, usize)>,
     pub source: &'a RecoveryScopeCleanupSource,
     pub response: Option<&'a arkret_models_crypto::ContentRecoveryScopeCleanupResponseBody>,
     /// Absent only for private streams governed at their fixed home.

@@ -3352,23 +3352,50 @@ async fn account_scan_withholds_expired_and_redacted_messages_on_their_commits()
             current_state: ExactCurrentState::ObjectRedaction(row),
             carrier_event_ref: None,
             ..
-        }) = store.exact_current_state_for_account(&visible,&creator,&issuer).await.unwrap()
-        else {panic!("committed redaction should be readable without its hidden original")};
-        assert_eq!(row.revision.commit_id,redaction.authority_commit.commit.commit_id);
+        }) = store
+            .exact_current_state_for_account(&visible, &creator, &issuer)
+            .await
+            .unwrap()
+        else {
+            panic!("committed redaction should be readable without its hidden original")
+        };
+        assert_eq!(
+            row.revision.commit_id,
+            redaction.authority_commit.commit.commit_id
+        );
         assert!(after.current_state_entries.iter().any(|entry| matches!(
             entry, arkret_wire::CurrentState::Value {
                 selector:arkret_wire::CurrentSelector::ObjectRedaction { target_ref },revision,value
             } if target_ref==redacted_message.as_str() && revision==&row.revision &&
                 value==&serde_json::to_value(&row.value).unwrap()
         )));
-        let mut outsider=creator.clone();
-        outsider.principal_id=arkret_wire::DidCoreId::new("ak:did_core:web:outsider.example").unwrap();
-        for (query,caller) in [
-            (visible,&outsider),
-            (request(arkret_wire::MessageId::from_event_id(&kept.authority_commit.event.event_id).to_string()),&creator),
-            (request(arkret_wire::MessageId::from_event_id(&strand.authority_commit.event.event_id).to_string()),&creator),
-        ]{
-            assert!(matches!(store.exact_current_state_for_account(&query,caller,&issuer).await.unwrap(),SelfExactCurrentRead::NotFound));
+        let mut outsider = creator.clone();
+        outsider.principal_id =
+            arkret_wire::DidCoreId::new("ak:did_core:web:outsider.example").unwrap();
+        for (query, caller) in [
+            (visible, &outsider),
+            (
+                request(
+                    arkret_wire::MessageId::from_event_id(&kept.authority_commit.event.event_id)
+                        .to_string(),
+                ),
+                &creator,
+            ),
+            (
+                request(
+                    arkret_wire::MessageId::from_event_id(&strand.authority_commit.event.event_id)
+                        .to_string(),
+                ),
+                &creator,
+            ),
+        ] {
+            assert!(matches!(
+                store
+                    .exact_current_state_for_account(&query, caller, &issuer)
+                    .await
+                    .unwrap(),
+                SelfExactCurrentRead::NotFound
+            ));
         }
     }
     assert_no_message_revisions(&safe_before.current_state_entries);
@@ -6818,10 +6845,7 @@ async fn member_identity_snapshot_and_restart_keep_only_latest_complete_payload(
         stale,
     );
     let error = uow.commit_event(request.clone()).await.unwrap_err();
-    assert!(
-        error.to_string().contains("cas_conflict"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("cas_conflict"), "{error}");
     assert_eq!(
         event_row_count(&pool, request.authority_commit.event.event_id.as_str()).await,
         0

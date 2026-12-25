@@ -67,15 +67,17 @@ fn validate_exchange_fields(event: &Event) -> ServiceResult<()> {
     fn misplaced(value: &Value) -> bool {
         match value {
             Value::Object(fields) => fields.iter().any(|(name, child)| {
-                matches!(name.as_str(), "sidecar_exchange_binding" | "exchange_handle")
-                    || (name == "schema"
-                        && matches!(
-                            child.as_str(),
-                            Some(
-                                arkret_wire::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1
-                                    | arkret_wire::SchemaId::SIDECAR_EXCHANGE_CONTROL_V1
-                            )
-                        ))
+                matches!(
+                    name.as_str(),
+                    "sidecar_exchange_binding" | "exchange_handle"
+                ) || (name == "schema"
+                    && matches!(
+                        child.as_str(),
+                        Some(
+                            arkret_wire::SchemaId::SIDECAR_EVENT_EXCHANGE_BINDING_V1
+                                | arkret_wire::SchemaId::SIDECAR_EXCHANGE_CONTROL_V1
+                        )
+                    ))
                     || misplaced(child)
             }),
             Value::Array(values) => values.iter().any(misplaced),
@@ -83,8 +85,10 @@ fn validate_exchange_fields(event: &Event) -> ServiceResult<()> {
         }
     }
     for (name, value) in &event.payload {
-        if matches!(name.as_str(), "exchange_handle" | "sidecar_exchange_binding")
-            || misplaced(value)
+        if matches!(
+            name.as_str(),
+            "exchange_handle" | "sidecar_exchange_binding"
+        ) || misplaced(value)
         {
             return Err(ServiceError::SchemaViolation(
                 "private exchange material requires its registered Sidecar carrier".into(),
@@ -537,10 +541,11 @@ pub(crate) async fn commit_applet_revoke(
         previous = Some(commit.clone());
         commands.push(*prepared.command);
         projections.push(prepared.projection);
-        unit.approvals.push(prepared.event_approvals.map(|mut approval| {
-            approval.carrier = arkret_wire::ServiceOperationId::SELF_APPLET_COMMAND_REVOKE_V1;
-            approval
-        }));
+        unit.approvals
+            .push(prepared.event_approvals.map(|mut approval| {
+                approval.carrier = arkret_wire::ServiceOperationId::SELF_APPLET_COMMAND_REVOKE_V1;
+                approval
+            }));
         unit.budgets.push(
             coland_storage::session_budget::SessionBudgetAdmission::bound(
                 &submission.event,

@@ -70,7 +70,9 @@ pub(crate) async fn bound_paths(
         .await
         .optional()
         .map_err(PersistenceError::database)?
-        .ok_or_else(|| PersistenceError::Conflict("dependency_missing: uncommitted schema_ref".into()))?;
+        .ok_or_else(|| {
+            PersistenceError::Conflict("dependency_missing: uncommitted schema_ref".into())
+        })?;
         documents.push(row.payload);
     }
     bindings.allowed_paths(&documents).map_err(schema_violation)

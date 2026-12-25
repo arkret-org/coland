@@ -32,7 +32,8 @@ pub fn signed_action_request(
         target_realm_id: descriptor.target_descriptor.realm_id.clone().unwrap(),
         request_event_id: event.event_id.clone(),
         request_expires_at: payload.expires_at,
-        verification_method: arkret_wire::DidUrl::new("did:web:fixture.example#station".to_owned()).unwrap(),
+        verification_method: arkret_wire::DidUrl::new("did:web:fixture.example#station".to_owned())
+            .unwrap(),
         descriptor_digest: descriptor.digest().unwrap(),
         signature: String::new(),
     };

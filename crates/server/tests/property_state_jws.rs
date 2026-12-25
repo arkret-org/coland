@@ -25,7 +25,8 @@ fn development_mode_rejects_mutated_native_signature() {
             let signed = arkret_signatures::sign_native_ed25519(&signing_key, &payload);
             coland_http::jws_verify::verify_did_controlled_signature(
                 &payload, &signed, &method, &issuer, &state,
-            ).expect("native signature");
+            )
+            .expect("native signature");
             let mut signature = arkret_canonical::base64url_decode(&signed).unwrap();
             signature[0] ^= 1;
             let mutated = arkret_canonical::base64url_encode(signature);

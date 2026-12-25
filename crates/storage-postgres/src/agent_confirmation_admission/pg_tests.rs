@@ -295,9 +295,10 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
     request(&f, &pool, &target).await;
     assert_required(require_publication(&mut conn, &target, &covering).await);
     let mut wrong = approval(&f, &target, "approval-wrong", "BBBBBBBBBBBBBBBBBBBBBB");
-    wrong
-        .payload
-        .insert("request_id".into(), json!("ak:request:0198ff00-0000-7000-8000-000000000002"));
+    wrong.payload.insert(
+        "request_id".into(),
+        json!("ak:request:0198ff00-0000-7000-8000-000000000002"),
+    );
     let wrong = signed(
         &f,
         wrong,
@@ -377,7 +378,9 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
     );
     sql_query("UPDATE agent_action_requests SET workflow_state='rejected',rejection_handle='rejection-1' WHERE request_id='ak:request:0198ff00-0000-7000-8000-000000000001'").execute(&mut conn).await.unwrap();
     // A local rejection cannot undo a durable governor approval.
-    require_publication(&mut conn,&target,&covering).await.unwrap();
+    require_publication(&mut conn, &target, &covering)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -477,7 +480,9 @@ async fn private_request_selection_holds_its_workflow_lock_until_transaction_end
             .unwrap(),
         1
     );
-    require_publication(&mut conn,&target,&commit(&f,&target,2)).await.unwrap();
+    require_publication(&mut conn, &target, &commit(&f, &target, 2))
+        .await
+        .unwrap();
 }
 
 // This test exercises audit transaction semantics using imported accepted

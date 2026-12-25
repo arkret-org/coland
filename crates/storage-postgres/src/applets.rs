@@ -804,8 +804,7 @@ fn validate_delivery_binding(record: &AppletTransactionReplayRecord) -> Persiste
     if digest.as_str() != record.delivery_authentication_record_digest
         || typed.source_id.as_str() != record.source_id
         || typed.idempotency_key != record.idempotency_key
-        || typed.operation
-            != arkret_wire::ServiceOperationId::EdgeAppletTransactionCommandSubmitV1
+        || typed.operation != arkret_wire::ServiceOperationId::EdgeAppletTransactionCommandSubmitV1
         || typed.direction != arkret_models_applet::AppletDeliveryDirection::AppletToArkretInbound
     {
         return Err(PersistenceError::Conflict(

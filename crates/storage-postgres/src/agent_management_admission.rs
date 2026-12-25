@@ -1560,15 +1560,11 @@ mod key_scope_content_tests {
                 "ak:policy:0198ff00-0000-7000-8000-000000000001".into(),
             ),
             ("invite", "invite_id", format!("ak:invite:{suffix}")),
-            (
-                "blob",
-                "blob_ref",
-                {
-                    let mut token = [0xaa_u8; 33];
-                    token[0] = 1;
-                    arkret_identifiers::encode_digest_token("ak:blob:", token)
-                },
-            ),
+            ("blob", "blob_ref", {
+                let mut token = [0xaa_u8; 33];
+                token[0] = 1;
+                arkret_identifiers::encode_digest_token("ak:blob:", token)
+            }),
         ] {
             let resource: AgentKeyScopeResource = serde_json::from_value(
                 json!({"kind":kind,"realm_id":REALM,"resource_ref":reference}),

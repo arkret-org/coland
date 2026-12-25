@@ -1138,8 +1138,7 @@ pub(crate) async fn require_target(
 ) -> PersistenceResult<()> {
     if row.effective_scope.as_ref() != Some(&guard.effective_scope)
         || row.owner_actor_id != guard.authority.actor_id
-        || row.actor_id
-            != crate::mls::actor_index(&guard.authority.actor_id)?
+        || row.actor_id != crate::mls::actor_index(&guard.authority.actor_id)?
         || row.device_id.as_deref() != Some(guard.authority.device_id.as_str())
         || row.device_authorize_event_id.as_deref()
             != Some(guard.authority.authorization_ref.event_id.as_str())

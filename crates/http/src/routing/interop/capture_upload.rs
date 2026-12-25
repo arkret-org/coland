@@ -46,9 +46,11 @@ fn persistence(e: PersistenceError) -> Failure {
         PersistenceError::Conflict(s) if s.starts_with("blob_quota_exceeded:") => LIMIT,
         PersistenceError::Conflict(s) if s.starts_with("blob_digest_mismatch:") => MISMATCH,
         PersistenceError::Conflict(s) if s.starts_with("media_permission_denied:") => DENIED,
-        PersistenceError::Database(_) | PersistenceError::Internal(_) => {
-            (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable", None)
-        }
+        PersistenceError::Database(_) | PersistenceError::Internal(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+            None,
+        ),
         PersistenceError::SchemaViolation(_) => BAD,
         PersistenceError::Conflict(s) if s.starts_with("stale_authority:") => DENIED,
         _ => (StatusCode::CONFLICT, "failed_precondition", None),
@@ -375,16 +377,14 @@ pub(in crate::routing) async fn upload(depot: &mut Depot, req: &mut Request, res
     let state = depot.get_typed::<AppState>().expect("state injected");
     match tokio::time::timeout(std::time::Duration::from_secs(120), receive(state, req)).await {
         Ok(Ok(response)) => res.render(Json(response)),
-        Ok(Err((status, code, Some(reason_code)))) => {
-            crate::error::render_error_with_reason_code(
-                res,
-                status,
-                code,
-                "Capture upload rejected",
-                reason_code,
-                None,
-            )
-        }
+        Ok(Err((status, code, Some(reason_code)))) => crate::error::render_error_with_reason_code(
+            res,
+            status,
+            code,
+            "Capture upload rejected",
+            reason_code,
+            None,
+        ),
         Ok(Err((status, code, None))) => render_error(res, status, code, "Capture upload rejected"),
         Err(_) => render_error(
             res,

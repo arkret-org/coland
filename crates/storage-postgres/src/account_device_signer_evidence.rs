@@ -261,8 +261,10 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         )
         .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?
         .into_fact();
-        let reference =
-            coland_storage::forwarded_producer_device_evidence_ref(evidence, producer_service_resolution)?;
+        let reference = coland_storage::forwarded_producer_device_evidence_ref(
+            evidence,
+            producer_service_resolution,
+        )?;
         let body = serde_json::to_value(coland_storage::ForwardEvidenceArchive {
             evidence: evidence.clone(),
             producer_service_resolution: producer_service_resolution.clone(),
@@ -361,7 +363,8 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
                 continue;
             }
             let Ok(entry) =
-                crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_ref).await
+                crate::endpoint_authority::by_id(&self.pool, &attestation.endpoint_bundle_ref)
+                    .await
             else {
                 continue;
             };
@@ -432,7 +435,9 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
         &self,
         event: &arkret_wire::Event,
         evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
-        producer_service_resolution: &Option<arkret_models_identity::AuthenticatedServiceResolution>,
+        producer_service_resolution: &Option<
+            arkret_models_identity::AuthenticatedServiceResolution,
+        >,
     ) -> PersistenceResult<SignerEvidenceRef> {
         let producer = event
             .account_device_producer()
@@ -463,8 +468,10 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             )
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
         let fact = verified.into_fact();
-        let reference =
-            coland_storage::forwarded_producer_device_evidence_ref(evidence, producer_service_resolution)?;
+        let reference = coland_storage::forwarded_producer_device_evidence_ref(
+            evidence,
+            producer_service_resolution,
+        )?;
         let body = serde_json::to_value(coland_storage::ForwardEvidenceArchive {
             evidence: evidence.clone(),
             producer_service_resolution: producer_service_resolution.clone(),
@@ -522,7 +529,10 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
             }
             Ok(())
         }).await.map_err(retention_transaction_error)?;
-        coland_storage::forwarded_producer_device_evidence_ref(evidence, producer_service_resolution)
+        coland_storage::forwarded_producer_device_evidence_ref(
+            evidence,
+            producer_service_resolution,
+        )
     }
 
     async fn retain_current(

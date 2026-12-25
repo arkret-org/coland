@@ -1169,17 +1169,20 @@ fn control_transcript_bytes(
     log_head_digest: &Hash,
     proof: &PayloadProof,
 ) -> Result<Vec<u8>, OrganizationRegistrationError> {
-    arkret_wire::native_signing_bytes(ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1, &json!({
-        "context": ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1,
-        "challenge_id": challenge_id,
-        "organization_id": organization_id,
-        "organization_did": organization_did,
-        "local_admin_subject_id": local_admin_subject_id,
-        "version_id": version_id,
-        "log_head_digest": log_head_digest,
-        "verification_method": proof.verification_method,
-        "created_at": proof.created_at,
-    }))
+    arkret_wire::native_signing_bytes(
+        ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1,
+        &json!({
+            "context": ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1,
+            "challenge_id": challenge_id,
+            "organization_id": organization_id,
+            "organization_did": organization_did,
+            "local_admin_subject_id": local_admin_subject_id,
+            "version_id": version_id,
+            "log_head_digest": log_head_digest,
+            "verification_method": proof.verification_method,
+            "created_at": proof.created_at,
+        }),
+    )
     .map_err(|error| internal(error.to_string()))
 }
 
@@ -1591,8 +1594,12 @@ mod tests {
                 &proof,
             )
             .unwrap();
-            proof.payload_digest =
-                Some(Hash::new(arkret_canonical::sha256_digest(&bytes[ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1.len() + 1..])).unwrap());
+            proof.payload_digest = Some(
+                Hash::new(arkret_canonical::sha256_digest(
+                    &bytes[ProofContextId::ORGANIZATION_REGISTRATION_CONTROL_PROOF_V1.len() + 1..],
+                ))
+                .unwrap(),
+            );
             let raw_signature = signer.sign_raw_base64url(&bytes);
             let proof = proof.unsigned().finalize(raw_signature).unwrap();
             proofs.push(proof);

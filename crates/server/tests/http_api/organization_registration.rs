@@ -105,7 +105,10 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
         unsupported_scope_body["type"],
         "https://arkret.org/problems/unsupported"
     );
-        assert_eq!(unsupported_scope_body["reason_code"],"unsupported_organization_registration_scope");
+    assert_eq!(
+        unsupported_scope_body["reason_code"],
+        "unsupported_organization_registration_scope"
+    );
 
     let mut challenge_response =
         TestClient::post("http://server/_arkret/root/identity/organization-registrations/prepare")
@@ -207,7 +210,7 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
         unauthorized_body["type"],
         "https://arkret.org/problems/not_found"
     );
-        assert_eq!(unauthorized_body["reason_code"],"did_not_found");
+    assert_eq!(unauthorized_body["reason_code"], "did_not_found");
     assert_eq!(unauthorized_body["type"], absent_body["type"]);
     assert_eq!(unauthorized_body["detail"], absent_body["detail"]);
 }

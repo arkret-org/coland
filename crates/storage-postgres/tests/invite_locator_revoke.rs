@@ -429,10 +429,10 @@ async fn issuance_replays_only_while_the_exact_credential_is_live() {
 
 #[tokio::test]
 async fn manageable_page_rechecks_live_owner_expiry_and_first_binding_after_a_deleted_boundary() {
-    use arkret_models_kernel::governance::invite_addressing::{
-        InviteLocatorListState::{Active, ConsumedRevocable},
-        PrincipalLocatorDisplayHint,
+    use arkret_models_kernel::governance::invite_addressing::InviteLocatorListState::{
+        Active, ConsumedRevocable,
     };
+    use arkret_models_kernel::governance::invite_addressing::PrincipalLocatorDisplayHint;
     let db = TestDatabase::lease().await;
     let owner = account("home");
     let other = account("other");

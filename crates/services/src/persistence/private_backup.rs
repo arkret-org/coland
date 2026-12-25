@@ -44,5 +44,4 @@ impl PrivateBackup<'_> {
             .put_agent_root_backup(writer, backup, idempotency_key)
             .await
     }
-
 }

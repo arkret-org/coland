@@ -529,10 +529,7 @@ async fn finite_service_successor_authenticates_the_actual_service_source_not_th
         let submission = live_change(&fixture, &genesis);
         let request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
             arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody::new(
-                submission,
-                None,
-                None,
-                None,
+                submission, None, None, None,
             )
             .unwrap(),
         );

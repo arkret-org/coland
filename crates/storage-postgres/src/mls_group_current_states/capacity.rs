@@ -43,7 +43,9 @@ fn cut(group: &MlsPublicGroupTracker) -> PersistenceResult<MlsCleanupCut> {
         embeds_tree: true,
         event,
         self_outer: MlsRouteBound::Bytes(mib),
-        peer_outer: MlsRouteBound::Bytes(arkret_models_kernel::authority_commit::MLS_CLEANUP_OUTER_MAX_BYTES as u64),
+        peer_outer: MlsRouteBound::Bytes(
+            arkret_models_kernel::authority_commit::MLS_CLEANUP_OUTER_MAX_BYTES as u64,
+        ),
     };
     group.cleanup_cut(skeleton).map_err(failed_precondition)
 }

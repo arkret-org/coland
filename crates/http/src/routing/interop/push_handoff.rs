@@ -49,8 +49,7 @@ pub(super) async fn register(
 ) -> Result<PushRegisterDeviceResponseBody, AppError> {
     let origin = canonical_gateway_origin(&input.body.push_gateway_url)?;
     let gateway = trusted_gateway_for_origin(state, &origin)?;
-    let push_route =
-        super::push::push_route_for_registration(gateway.service_id(), &input.body)?;
+    let push_route = super::push::push_route_for_registration(gateway.service_id(), &input.body)?;
     let coland_storage::ActorPrivateEventEffect::DevicePushRoute(
         arkret_models_identity::device_push_route::DevicePushRoutePayload::Active(payload),
     ) = &input.submission.effect
@@ -224,13 +223,8 @@ pub(super) async fn register(
     let (request, receipt) =
         send_and_verify_handoff_intent(state, &origin, &gateway, &intent).await?;
 
-    let registration = local_registration(
-        &intent,
-        &request,
-        &input.account_id,
-        &push_route,
-        &origin,
-    )?;
+    let registration =
+        local_registration(&intent, &request, &input.account_id, &push_route, &origin)?;
     let committed = state
         .push_handoffs()
         .commit_verified_push_registration_handoff(

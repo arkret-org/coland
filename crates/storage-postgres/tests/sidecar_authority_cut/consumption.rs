@@ -155,7 +155,8 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
     let controller = &principal.history.account;
     let realm_id = &ordinary_realm::source_realm(&create);
     let sidecar = RealmId::from_event_id(&create.authority_commit.event.event_id);
-    let initial_strand_id=arkret_wire::StrandId::from_event_id(&initial_main.main.authority_commit.event.event_id);
+    let initial_strand_id =
+        arkret_wire::StrandId::from_event_id(&initial_main.main.authority_commit.event.event_id);
     let (head, mut group, mut tracker) = fixture_future(|| {
         pending_agent_handshake_reads(
             &pool,

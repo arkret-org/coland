@@ -477,9 +477,8 @@ pub enum ContactCompletionEvidence {
 impl ContactCompletionEvidence {
     pub fn response(
         &self,
-    ) -> PersistenceResult<
-        arkret_models_collaboration::contact_operations::ContactAcceptedProjection,
-    > {
+    ) -> PersistenceResult<arkret_models_collaboration::contact_operations::ContactAcceptedProjection>
+    {
         use arkret_models_collaboration::contact_operations::ContactAcceptedProjection as Answer;
         fn digest(value: &impl serde::Serialize) -> PersistenceResult<arkret_wire::Hash> {
             arkret_wire::Hash::new(

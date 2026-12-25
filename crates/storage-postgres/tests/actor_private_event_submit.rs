@@ -636,7 +636,8 @@ async fn terminal_private_owner_refuses_both_new_effects_and_old_private_ledger_
         );
         // The signer is an active Agent Account, but the private owner is the
         // terminal controller Account. Signer activity cannot grant ownership.
-        let agent_request = action_request("ak:request:0198ff00-0000-7000-8000-000000000003", 60_000, 3);
+        let agent_request =
+            action_request("ak:request:0198ff00-0000-7000-8000-000000000003", 60_000, 3);
         assert_ne!(
             agent_request.event.actor_id.as_account_id(),
             Some(&agent_request.owner)
@@ -674,7 +675,11 @@ async fn private_owner_gate_keeps_the_full_account_pair_and_does_not_reclassify_
     // Account pair is active. A Realm-shaped pending target is not its owner.
     accepted(
         store
-            .submit(&action_request("ak:request:0198ff00-0000-7000-8000-000000000004", 60_000, 1))
+            .submit(&action_request(
+                "ak:request:0198ff00-0000-7000-8000-000000000004",
+                60_000,
+                1,
+            ))
             .await
             .unwrap(),
     );

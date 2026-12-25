@@ -61,7 +61,13 @@ pub fn verify_did_controlled_signature(
         verification_method,
         Some(&state.config().trust_domain),
     )?;
-    verify_native_with_historical_document(canonical_bytes, signature, verification_method, issuer, &document)
+    verify_native_with_historical_document(
+        canonical_bytes,
+        signature,
+        verification_method,
+        issuer,
+        &document,
+    )
 }
 
 /// Async-native production Ed25519 detached-JWS verifier.
@@ -1346,12 +1352,19 @@ mod did_binding_tests {
         let document = arkret_identity::DidKeyResolver::new()
             .resolve_did_document(&did)
             .unwrap();
-        verify_native_with_historical_document(payload, &proof, &method, did.as_str(), &document).unwrap();
+        verify_native_with_historical_document(payload, &proof, &method, did.as_str(), &document)
+            .unwrap();
         assert!(state.did_bindings().snapshot().is_empty());
         let wrong = format!("{did}#wrong");
         assert!(
-            verify_native_with_historical_document(payload, &proof, &wrong, did.as_str(), &document)
-                .is_err()
+            verify_native_with_historical_document(
+                payload,
+                &proof,
+                &wrong,
+                did.as_str(),
+                &document
+            )
+            .is_err()
         );
         assert!(resolve_ed25519_pubkey_async(&state, &wrong).await.is_err());
         assert!(principal_binding_acceptance(&state, &did, &wrong, &document).is_err());
@@ -1376,8 +1389,14 @@ mod did_binding_tests {
 
         let payload = b"historical-event";
         let jws = signed(&old_key, payload);
-        verify_native_with_historical_document(payload, &jws, &verification_method, did.as_str(), &pinned)
-            .expect("the pinned historical document still authenticates the old Event");
+        verify_native_with_historical_document(
+            payload,
+            &jws,
+            &verification_method,
+            did.as_str(),
+            &pinned,
+        )
+        .expect("the pinned historical document still authenticates the old Event");
         verify_native_with_historical_document(
             payload,
             &jws,

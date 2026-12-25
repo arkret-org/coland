@@ -9,7 +9,6 @@ impl AuthorityCommitApplication {
         Ok(())
     }
 
-
     pub async fn retain_forwarded_submission(
         &self,
         event: &Event,

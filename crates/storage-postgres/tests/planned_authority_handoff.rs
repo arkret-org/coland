@@ -1088,7 +1088,12 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
     seal_handoff(&mut missing);
     assert!(
         store
-            .install_handoff_with_private_state(&missing, &heads, &snapshot.manifest().unwrap(), &management)
+            .install_handoff_with_private_state(
+                &missing,
+                &heads,
+                &snapshot.manifest().unwrap(),
+                &management
+            )
             .await
             .is_err()
     );
@@ -1114,12 +1119,22 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
         Some(tail.expected_authority.clone())
     );
     store
-        .install_handoff_with_private_state(&handoff, &heads, &snapshot.manifest().unwrap(), &management)
+        .install_handoff_with_private_state(
+            &handoff,
+            &heads,
+            &snapshot.manifest().unwrap(),
+            &management,
+        )
         .await
         .unwrap();
     eprintln!("[2133-handoff] activated complete handoff");
     store
-        .install_handoff_with_private_state(&handoff, &heads, &snapshot.manifest().unwrap(), &management)
+        .install_handoff_with_private_state(
+            &handoff,
+            &heads,
+            &snapshot.manifest().unwrap(),
+            &management,
+        )
         .await
         .unwrap();
     eprintln!("[2133-handoff] replayed complete handoff");
@@ -1286,7 +1301,12 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
         arkret_wire::Base64UrlString::new("YmFk").unwrap();
     assert!(
         store
-            .install_handoff_with_private_state(&replay, &heads, &snapshot.manifest().unwrap(), &management)
+            .install_handoff_with_private_state(
+                &replay,
+                &heads,
+                &snapshot.manifest().unwrap(),
+                &management
+            )
             .await
             .is_err()
     );
@@ -1380,7 +1400,12 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
         Some(change.authority_commit.commit.commit_id)
     );
     store
-        .install_handoff_with_private_state(&handoff, &heads, &snapshot.manifest().unwrap(), &management)
+        .install_handoff_with_private_state(
+            &handoff,
+            &heads,
+            &snapshot.manifest().unwrap(),
+            &management,
+        )
         .await
         .unwrap();
     let application = coland_services::authority_commit::AuthorityCommitApplication::new(

@@ -493,7 +493,11 @@ async fn prepare_or_replicate_one(
             .producer_signer_fact
             .as_ref()
             .and_then(|fact| fact.user_bundle_ref())
-            .and_then(|id| bundles.iter().find(|entry| &entry.endpoint_bundle_ref == id))
+            .and_then(|id| {
+                bundles
+                    .iter()
+                    .find(|entry| &entry.endpoint_bundle_ref == id)
+            })
             .cloned(),
         join_grant: item.join_grant.clone(),
         local_service_id: state.service_core_id(),

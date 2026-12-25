@@ -209,8 +209,6 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
-
-
     pub async fn historical_self_pcr_producer_signer_key(
         &self,
         realm_id: &arkret_wire::RealmId,

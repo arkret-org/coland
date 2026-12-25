@@ -45,8 +45,12 @@ pub(super) fn resolutions(
     request: &PeerAuthoritySubmitRequestBody,
 ) -> PersistenceResult<&Option<arkret_models_identity::AuthenticatedServiceResolution>> {
     match request {
-        PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => Ok(&v.producer_service_resolution),
-        PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => Ok(&v.producer_service_resolution),
+        PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(v) => {
+            Ok(&v.producer_service_resolution)
+        }
+        PeerAuthoritySubmitRequestBody::AuthorityForwardMls(v) => {
+            Ok(&v.producer_service_resolution)
+        }
         _ => Err(invalid("non-forward resolution table")),
     }
 }

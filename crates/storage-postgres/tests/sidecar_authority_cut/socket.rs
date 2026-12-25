@@ -429,7 +429,9 @@ pub(super) async fn owned_consumer_websocket_scenario(policy_deny: bool) {
                 payload: WebSocketChannelControlPayload::Events(frame),
                 ..
             } if frame.kind == Kind::Heartbeat => {
-                assert!(channel_key == channel && frame.cursor.is_none() && frame.payload.is_none());
+                assert!(
+                    channel_key == channel && frame.cursor.is_none() && frame.payload.is_none()
+                );
             }
             WebSocketServerFrame::Data {
                 channel_key,
@@ -509,7 +511,9 @@ pub(super) async fn owned_consumer_websocket_scenario(policy_deny: bool) {
                 payload: WebSocketChannelControlPayload::Events(frame),
                 ..
             } if frame.kind == Kind::Heartbeat => {
-                assert!(channel_key == channel && frame.cursor.is_none() && frame.payload.is_none());
+                assert!(
+                    channel_key == channel && frame.cursor.is_none() && frame.payload.is_none()
+                );
             }
             WebSocketServerFrame::ChannelControl {
                 channel_key,
@@ -523,9 +527,14 @@ pub(super) async fn owned_consumer_websocket_scenario(policy_deny: bool) {
                 assert!(frame.payload.is_none() && frame.cursor.is_none());
                 terminal = true;
             }
-            WebSocketServerFrame::Closed { channel_key, reason } => {
+            WebSocketServerFrame::Closed {
+                channel_key,
+                reason,
+            } => {
                 assert!(
-                    channel_key == channel && terminal && reason == WebSocketClosedReason::Completed
+                    channel_key == channel
+                        && terminal
+                        && reason == WebSocketClosedReason::Completed
                 );
                 break;
             }

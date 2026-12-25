@@ -828,11 +828,10 @@ pub(super) async fn sidecar_post_tree_rejects_superseded_and_paused_endpoints(
                 token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(&bytes));
                 coland_storage::MlsPublicBlob {
                     blob_ref: arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token(
-                        "ak:blob:",
-                        token,
+                        "ak:blob:", token,
                     ))
                     .unwrap(),
-                    bytes: bytes,
+                    bytes,
                 }
             })
             .collect();
@@ -910,8 +909,13 @@ pub(super) async fn sidecar_post_tree_rejects_superseded_and_paused_endpoints(
     );
     let request = ordinary_realm::source_pcr_request(pool, request).await;
     let footprint = counts(pool).await;
-    let error = Box::pin(try_submit_sidecar_mls(pool, &request)).await.unwrap_err();
-    assert!(matches!(error, coland_storage::PersistenceError::Conflict(_)), "{error}");
+    let error = Box::pin(try_submit_sidecar_mls(pool, &request))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, coland_storage::PersistenceError::Conflict(_)),
+        "{error}"
+    );
     assert_eq!(counts(pool).await, footprint);
     let unchanged = groups.current(&scope).await.unwrap().unwrap();
     assert_eq!(unchanged.value, before.value);

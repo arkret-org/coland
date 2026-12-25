@@ -148,8 +148,7 @@ pub(crate) async fn endpoint_current_in_connection(
             let tag = format!("{}:1", authorization);
             let mut authorized = false;
             for key in keys {
-                let Some(entries) = arkret_models_identity::agent_key_witnesses(&key.value)
-                else {
+                let Some(entries) = arkret_models_identity::agent_key_witnesses(&key.value) else {
                     return Ok(false);
                 };
                 for entry in entries {

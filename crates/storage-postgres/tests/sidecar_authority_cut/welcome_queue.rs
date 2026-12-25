@@ -9,8 +9,7 @@ pub(super) fn welcome_public_blobs(info: &[u8], tree: &[u8]) -> Vec<coland_stora
             token[1..].copy_from_slice(&arkret_canonical::sha256_bytes(bytes));
             coland_storage::MlsPublicBlob {
                 blob_ref: arkret_wire::BlobRef::new(arkret_identifiers::encode_digest_token(
-                    "ak:blob:",
-                    token,
+                    "ak:blob:", token,
                 ))
                 .unwrap(),
                 bytes: bytes.to_vec(),

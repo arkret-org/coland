@@ -147,8 +147,8 @@ use submit::RealmBootstrapBatchContext;
 pub(in crate::routing) use submit::ValidatedEventEnvelope;
 use submit::event_validation_error;
 pub(in crate::routing) use submit::{
-    EventValidationError, applet_committed_ref, submit_applet_authoring_unit,
-    guarded_unit_error, submit_one_error_to_app_error, submit_peer_pcr_genesis,
+    EventValidationError, applet_committed_ref, guarded_unit_error, submit_applet_authoring_unit,
+    submit_one_error_to_app_error, submit_peer_pcr_genesis,
 };
 
 #[cfg(test)]

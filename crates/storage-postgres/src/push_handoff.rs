@@ -611,13 +611,18 @@ async fn terminalize_public_push_registration(
             .execute(&mut *conn)
             .await?;
 
-        let stored = load_intent(conn, &source_station_id, &snapshot.push_registration_handle, true)
-            .await?
-            .ok_or_else(|| {
-                PersistenceError::Conflict(
-                    "cas_conflict: expiring public push handoff disappeared".to_owned(),
-                )
-            })?;
+        let stored = load_intent(
+            conn,
+            &source_station_id,
+            &snapshot.push_registration_handle,
+            true,
+        )
+        .await?
+        .ok_or_else(|| {
+            PersistenceError::Conflict(
+                "cas_conflict: expiring public push handoff disappeared".to_owned(),
+            )
+        })?;
         if stored.device_authorization != snapshot.device_authorization
             || stored.local_route != snapshot.local_route
         {
@@ -841,7 +846,10 @@ pub(crate) async fn revoke_public_push_routes_for_device_in_connection(
         }
         let stored = handoffs
             .iter()
-            .find(|record| record.push_registration_handle.as_str() == registration.push_registration_handle.as_str())
+            .find(|record| {
+                record.push_registration_handle.as_str()
+                    == registration.push_registration_handle.as_str()
+            })
             .ok_or_else(|| {
                 PersistenceError::Conflict(
                     "cas_conflict: public push route has no durable handoff".to_owned(),
@@ -1311,7 +1319,13 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         push_registration_handle: &PushRegistrationId,
     ) -> PersistenceResult<Option<PushRegistrationHandoffIntentRecord>> {
         let mut conn = pg_conn(&self.pool).await?;
-        load_intent(&mut conn, source_station_id, push_registration_handle, false).await
+        load_intent(
+            &mut conn,
+            source_station_id,
+            push_registration_handle,
+            false,
+        )
+        .await
     }
 
     async fn lookup_local_route_intent(
@@ -2207,7 +2221,10 @@ mod tests {
             panic!("test registration request must be active")
         };
         PushRegistrationRecord {
-            push_registration_handle: arkret_wire::OpaqueLocalId::new(push_registration_handle.as_str()).unwrap(),
+            push_registration_handle: arkret_wire::OpaqueLocalId::new(
+                push_registration_handle.as_str(),
+            )
+            .unwrap(),
             account_id: account_id.clone(),
             device_id: device_id.clone(),
             push_gateway: "https://push.example/".to_owned(),
@@ -3066,7 +3083,10 @@ mod tests {
                 panic!("active retry advanced to revoked")
             }
         });
-        assert_eq!(records[0].push_registration_handle, records[1].push_registration_handle);
+        assert_eq!(
+            records[0].push_registration_handle,
+            records[1].push_registration_handle
+        );
         assert_eq!(records[0].canonical_request, records[1].canonical_request);
         assert_eq!(records[0].client_input_digest, same_client_input);
 
@@ -3075,7 +3095,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(pending.push_registration_handle, records[0].push_registration_handle);
+        assert_eq!(
+            pending.push_registration_handle,
+            records[0].push_registration_handle
+        );
         assert_eq!(
             pending.status,
             PushRegistrationHandoffIntentStatus::AwaitingReceipt
@@ -3123,7 +3146,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(predecessor.push_registration_handle, pending.push_registration_handle);
+        assert_eq!(
+            predecessor.push_registration_handle,
+            pending.push_registration_handle
+        );
         assert_eq!(
             predecessor.status,
             PushRegistrationHandoffIntentStatus::ReceiptVerified
@@ -3149,7 +3175,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(&current.push_registration_handle, successor.push_registration_handle());
+        assert_eq!(
+            &current.push_registration_handle,
+            successor.push_registration_handle()
+        );
         assert_eq!(
             current.status,
             PushRegistrationHandoffIntentStatus::AwaitingReceipt
@@ -3314,7 +3343,11 @@ mod tests {
 
         assert_eq!(
             store
-                .frozen_registration(&station_id, request.push_registration_handle(), &client_digest)
+                .frozen_registration(
+                    &station_id,
+                    request.push_registration_handle(),
+                    &client_digest
+                )
                 .await
                 .unwrap(),
             None
@@ -3339,7 +3372,11 @@ mod tests {
             PushRegistrationHandoffReceiptWrite::Stored(_)
         ));
         let frozen = store
-            .frozen_registration(&station_id, request.push_registration_handle(), &client_digest)
+            .frozen_registration(
+                &station_id,
+                request.push_registration_handle(),
+                &client_digest,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -3348,7 +3385,11 @@ mod tests {
         );
         assert!(matches!(
             store
-                .frozen_registration(&station_id, request.push_registration_handle(), &stale_digest)
+                .frozen_registration(
+                    &station_id,
+                    request.push_registration_handle(),
+                    &stale_digest
+                )
                 .await,
             Err(PersistenceError::Conflict(_))
         ));
@@ -3428,7 +3469,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .frozen_registration(&station_id, request.push_registration_handle(), &client_digest)
+                .frozen_registration(
+                    &station_id,
+                    request.push_registration_handle(),
+                    &client_digest
+                )
                 .await
                 .unwrap(),
             frozen
@@ -3916,7 +3961,10 @@ mod tests {
         let second = tasks.remove(0).await.unwrap().unwrap();
         assert_eq!(first.len(), 1);
         assert_eq!(second.len(), 1);
-        assert_eq!(first[0].push_registration_handle, second[0].push_registration_handle);
+        assert_eq!(
+            first[0].push_registration_handle,
+            second[0].push_registration_handle
+        );
         assert_eq!(first[0].canonical_request, second[0].canonical_request);
         assert!(stored_push_route(&pool, &route).await.is_none());
         let due = store
@@ -3924,7 +3972,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(due.len(), 1);
-        assert_eq!(due[0].push_registration_handle, *request.push_registration_handle());
+        assert_eq!(
+            due[0].push_registration_handle,
+            *request.push_registration_handle()
+        );
         assert_eq!(
             due[0].request().unwrap().state(),
             PushRegistrationHandoffState::Revoked

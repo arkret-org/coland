@@ -110,15 +110,27 @@ pub(crate) async fn retain(
         "reason_code",
         serde_json::json!(ReasonCode::APPROVAL_REQUIRED),
     );
-    sql_query("INSERT INTO mls_approval_shortfalls
+    sql_query(
+        "INSERT INTO mls_approval_shortfalls
         (realm_id,event_id,actor_key,operation,idempotency_key,request_hash,comparison_hash,problem)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
-        .bind::<Text,_>(event.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()).bind::<Text,_>(event.event_id.as_str())
-        .bind::<Text,_>(crate::idempotency::actor_key(event.actual_signer())?)
-        .bind::<Text,_>(&attempt.operation).bind::<Text,_>(&attempt.idempotency_key)
-        .bind::<Text,_>(&attempt.request_hash).bind::<Text,_>(&attempt.comparison_hash)
-        .bind::<Jsonb,_>(serde_json::to_value(&problem).map_err(PersistenceError::database)?)
-        .execute(conn).await.map_err(PersistenceError::database)?;
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind::<Text, _>(
+        event
+            .require_realm_id()
+            .map_err(coland_storage::PersistenceError::wire_validation)?
+            .as_str(),
+    )
+    .bind::<Text, _>(event.event_id.as_str())
+    .bind::<Text, _>(crate::idempotency::actor_key(event.actual_signer())?)
+    .bind::<Text, _>(&attempt.operation)
+    .bind::<Text, _>(&attempt.idempotency_key)
+    .bind::<Text, _>(&attempt.request_hash)
+    .bind::<Text, _>(&attempt.comparison_hash)
+    .bind::<Jsonb, _>(serde_json::to_value(&problem).map_err(PersistenceError::database)?)
+    .execute(conn)
+    .await
+    .map_err(PersistenceError::database)?;
     Ok(problem)
 }
 

@@ -421,7 +421,7 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
     {
         let mut conn = pool.get().await.unwrap();
         diesel::sql_query(
-            "INSERT INTO endpoint_authority_bundles(bundle_id, original, source_event_id) VALUES($1, $2, $3)",
+            "INSERT INTO endpoint_authority_bundles(endpoint_bundle_ref, original, source_event_id) VALUES($1, $2, $3)",
         )
         .bind::<Text, _>(wrong_bundle.endpoint_bundle_ref.as_str())
         .bind::<diesel::sql_types::Jsonb, _>(serde_json::to_value(&wrong_bundle).unwrap())

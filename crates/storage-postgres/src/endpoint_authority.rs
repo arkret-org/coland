@@ -675,9 +675,9 @@ pub(crate) async fn by_id_in_connection(
 ) -> PersistenceResult<EndpointAuthBundleEntry> {
     let row = sql_query(
         "SELECT original FROM endpoint_authority_bundles
-         WHERE bundle_id=$1
+         WHERE endpoint_bundle_ref=$1
          UNION SELECT original FROM endpoint_remote_bundles
-         WHERE bundle_id=$1",
+         WHERE endpoint_bundle_ref=$1",
     )
     .bind::<Text, _>(id.as_str())
     .get_result::<Original>(conn)
@@ -765,9 +765,9 @@ impl Ledger {
             let entry = self.verified_entry(grant, at)?;
             let original = serde_json::to_value(&entry).map_err(invalid)?;
             let written = sql_query(
-                "INSERT INTO endpoint_authority_bundles(bundle_id, original, source_event_id)
+                "INSERT INTO endpoint_authority_bundles(endpoint_bundle_ref, original, source_event_id)
          VALUES($1,$2,$3)
-         ON CONFLICT(bundle_id)
+         ON CONFLICT(endpoint_bundle_ref)
          DO UPDATE SET original=EXCLUDED.original
          WHERE endpoint_authority_bundles.original=EXCLUDED.original",
             )
@@ -1442,9 +1442,9 @@ pub(crate) async fn cache_remote(
     .map_err(PgTransactionError::into_persistence)
 }
 const RETAIN_REMOTE: &str = "
-    INSERT INTO endpoint_remote_bundles(bundle_id, account_key, authorization_ref, original, observed_at)
+    INSERT INTO endpoint_remote_bundles(endpoint_bundle_ref, account_key, authorization_ref, original, observed_at)
     VALUES($1,$2,$3,$4,$5)
-    ON CONFLICT(bundle_id)
+    ON CONFLICT(endpoint_bundle_ref)
     DO UPDATE SET observed_at=GREATEST(endpoint_remote_bundles.observed_at,EXCLUDED.observed_at)
     WHERE endpoint_remote_bundles.original=EXCLUDED.original
     AND endpoint_remote_bundles.authorization_ref=EXCLUDED.authorization_ref";
@@ -1638,9 +1638,9 @@ pub(crate) async fn stream_bundles(
 /// Verify the certificate at the covering Commit, independent of current
 /// account status. A previously seen later authorization remains the fence.
 const RETAIN_REPLICA: &str = "
-    INSERT INTO endpoint_remote_bundles(bundle_id, account_key, authorization_ref, original, observed_at)
+    INSERT INTO endpoint_remote_bundles(endpoint_bundle_ref, account_key, authorization_ref, original, observed_at)
     VALUES($1,$2,$3,$4,$5)
-    ON CONFLICT(bundle_id)
+    ON CONFLICT(endpoint_bundle_ref)
     DO UPDATE SET original=EXCLUDED.original
     WHERE endpoint_remote_bundles.original=EXCLUDED.original
     AND endpoint_remote_bundles.authorization_ref=EXCLUDED.authorization_ref";

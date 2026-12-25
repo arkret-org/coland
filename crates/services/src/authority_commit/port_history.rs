@@ -295,6 +295,10 @@ impl AuthorityCommitApplication {
                     governance_generation,
                     ..
                 }
+                | ExactCurrentStateReadResponseBody::AppletPublicBotSurface {
+                    governance_generation,
+                    ..
+                }
                 | ExactCurrentStateReadResponseBody::Present {
                     governance_generation,
                     ..
@@ -334,6 +338,10 @@ impl AuthorityCommitApplication {
         if let coland_storage::SelfExactCurrentRead::Answer(outcome) = &read {
             let generation = match outcome {
                 ExactCurrentStateReadResponseBody::MemberCleanupBasis {
+                    governance_generation,
+                    ..
+                }
+                | ExactCurrentStateReadResponseBody::AppletPublicBotSurface {
                     governance_generation,
                     ..
                 }

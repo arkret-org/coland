@@ -265,6 +265,23 @@ pub(crate) async fn admit_creation(
             "creation registration instance is no longer current",
         ));
     }
+    if candidate
+        .profile
+        .applet_interaction
+        .as_ref()
+        .is_some_and(|intent| intent.mode == arkret_models_identity::AppletInteractionMode::Public)
+    {
+        crate::applet_public_bot_surface::require_public_bot_publish_policy(
+            conn,
+            &event_realm_id,
+            &candidate.applet_id,
+            &candidate.service_id,
+            &candidate.actor_id,
+            commit.committed_at,
+            false,
+        )
+        .await?;
+    }
     Ok(())
 }
 

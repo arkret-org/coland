@@ -62,6 +62,24 @@ pub(crate) async fn search_realm_content(
                 )
                 .with_reason_code(ReasonCode::ENCRYPTED_SCOPE_SERVER_SEARCH_FORBIDDEN)
             }
+            coland_storage::PersistenceError::Conflict(ref message)
+                if message.starts_with(ReasonCode::CURSOR_INVALID) =>
+            {
+                AppError::param_invalid("invalid search continuation cursor")
+                    .with_reason_code(ReasonCode::CURSOR_INVALID)
+            }
+            coland_storage::PersistenceError::Conflict(ref message)
+                if message.starts_with(ReasonCode::CURSOR_INTEGRITY_INVALID) =>
+            {
+                crate::app_error!(StreamResyncRequired, "search cursor does not bind this query")
+                    .with_reason_code(ReasonCode::CURSOR_INTEGRITY_INVALID)
+            }
+            coland_storage::PersistenceError::Conflict(ref message)
+                if message.starts_with(ReasonCode::CURSOR_EXPIRED) =>
+            {
+                crate::app_error!(StreamResyncRequired, "search cursor has expired")
+                    .with_reason_code(ReasonCode::CURSOR_EXPIRED)
+            }
             coland_storage::PersistenceError::SchemaViolation(message) => {
                 AppError::schema_violation(message)
             }

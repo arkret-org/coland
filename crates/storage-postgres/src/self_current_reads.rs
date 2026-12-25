@@ -988,6 +988,17 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
         ExactCurrentStateSelector::MemberCleanupBasis(_) => {
             unreachable!("handled before requiring membership")
         }
+        ExactCurrentStateSelector::AppletPublicBotSurface(selector) => {
+            return Ok(Box::pin(crate::applet_public_bot_surface::exact(
+                conn,
+                &request_realm_id,
+                &caller,
+                selector,
+                generation,
+                head,
+            ))
+            .await?);
+        }
         ExactCurrentStateSelector::Sidecar(_) => return Ok(SelfExactCurrentRead::NotFound),
         ExactCurrentStateSelector::AppletRegistration(selector) => {
             use arkret_models_applet::exact_current_state::{

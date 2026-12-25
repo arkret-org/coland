@@ -85,8 +85,10 @@ pub(super) async fn prepare(
         return Err(refused("native exact current is not currently disclosed"));
     };
     let generation = match &fresh {
-        Outcome::MemberCleanupBasis { .. } => {
-            return Err(refused("member cleanup requires a Human device"));
+        Outcome::MemberCleanupBasis { .. } | Outcome::AppletPublicBotSurface { .. } => {
+            return Err(refused(
+                "member cleanup and public Bot surface require an Account reader",
+            ));
         }
         Outcome::Present {
             governance_generation,
@@ -106,8 +108,10 @@ pub(super) async fn prepare(
         return Err(refused("native exact current changed before handoff"));
     }
     let stream = match outcome {
-        Outcome::MemberCleanupBasis { .. } => {
-            return Err(refused("member cleanup requires a Human device"));
+        Outcome::MemberCleanupBasis { .. } | Outcome::AppletPublicBotSurface { .. } => {
+            return Err(refused(
+                "member cleanup and public Bot surface require an Account reader",
+            ));
         }
         Outcome::Present {
             current_state: entry,
@@ -127,8 +131,10 @@ pub(super) async fn prepare(
         crate::boxed_future(|| super::mls_scope_read_proof(conn, endpoint, expiry, None)).await?;
     let mut resources = Vec::new();
     match outcome {
-        Outcome::MemberCleanupBasis { .. } => {
-            return Err(refused("member cleanup requires a Human device"));
+        Outcome::MemberCleanupBasis { .. } | Outcome::AppletPublicBotSurface { .. } => {
+            return Err(refused(
+                "member cleanup and public Bot surface require an Account reader",
+            ));
         }
         Outcome::Present {
             current_state: entry,

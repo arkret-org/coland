@@ -56,7 +56,8 @@ fn operations(
         Selector::MlsGroup(_)
         | Selector::StrandWatch(_)
         | Selector::MemberJoinOrigin(_)
-        | Selector::MemberCleanupBasis(_) => {
+        | Selector::MemberCleanupBasis(_)
+        | Selector::AppletPublicBotSurface(_) => {
             vec![WireResourceSelector::realm(realm.clone())]
         }
         Selector::Sidecar(_) => {

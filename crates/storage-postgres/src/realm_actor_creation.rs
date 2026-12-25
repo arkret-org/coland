@@ -542,6 +542,30 @@ async fn admit_service_update(
                 arkret_identity::verify_realm_actor_update_keys(&event.scope_ref, &update)
                     .map_err(invalid)?;
                 if let Some(profile) = profile {
+                    profile.validate_for_realm(&realm).map_err(invalid)?;
+                    let was_public =
+                        state
+                            .profile
+                            .applet_interaction
+                            .as_ref()
+                            .is_some_and(|intent| {
+                                intent.mode == arkret_models_identity::AppletInteractionMode::Public
+                            });
+                    let now_public = profile.applet_interaction.as_ref().is_some_and(|intent| {
+                        intent.mode == arkret_models_identity::AppletInteractionMode::Public
+                    });
+                    if !was_public && now_public {
+                        crate::applet_public_bot_surface::require_public_bot_publish_policy(
+                            conn,
+                            &realm,
+                            &state.applet_id,
+                            &state.service_id,
+                            &actor,
+                            commit.committed_at,
+                            false,
+                        )
+                        .await?;
+                    }
                     state.profile = profile.clone();
                 }
                 if let Some(keys) = active_endpoint_keys {

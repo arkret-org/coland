@@ -119,6 +119,9 @@ fn conflict(detail: impl Into<String>) -> PersistenceError {
 
 fn authority_error(error: arkret_policy::grant_authority::AuthorityError) -> PersistenceError {
     use arkret_policy::grant_authority::AuthorityError;
+    if matches!(error, AuthorityError::Closed) {
+        return conflict("grant_exceeds_issuer_authority");
+    }
     if matches!(
         error,
         AuthorityError::ScopeMismatch | AuthorityError::UnsupportedScope
@@ -489,7 +492,9 @@ pub(crate) fn require_current_grant_lineage(
     if accepted_grant_is_current(grant_id, rows, root, realm_id, accepted_at)? {
         Ok(())
     } else {
-        Err(conflict("grant_revoked_upstream"))
+        Err(PersistenceError::Conflict(
+            "capability_denied: ancestor or installation Capability Grant is closed".to_owned(),
+        ))
     }
 }
 

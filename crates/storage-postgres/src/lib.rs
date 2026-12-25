@@ -60,6 +60,7 @@ mod applet_authority_material;
 mod applet_completion;
 mod applet_configuration;
 mod applet_current_states;
+mod applet_public_bot_surface;
 mod applet_widget_tokens;
 mod applets;
 mod audit;
@@ -387,6 +388,7 @@ pub(crate) fn persistence_query_error(error: impl Into<horme::Error>) -> Persist
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum PgTransactionError {
     /// All other gates passed. The business writes must roll back before the
     /// governing station can retain this private, supplementable attempt.

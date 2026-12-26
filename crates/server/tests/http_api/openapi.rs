@@ -271,43 +271,6 @@ async fn document_endpoints_and_discovery_follow_the_build_feature_body() {
     }
 }
 
-#[test]
-fn route_dispatch_and_typed_json_rejections_do_not_depend_on_the_document() {
-    run_on_test_runtime(
-        "route_dispatch_and_typed_json_rejections_do_not_depend_on_the_document",
-        route_dispatch_and_typed_json_rejections_do_not_depend_on_the_document_body,
-    );
-}
-
-async fn route_dispatch_and_typed_json_rejections_do_not_depend_on_the_document_body() {
-    let app = app();
-    // AuthArgs is a marker; body extraction runs before asking for a session.
-    let url =
-        "http://server/_arkret/root/identity/organization-registrations/{organization_id}/refresh";
-    for (raw, status, code) in [
-        ("{", StatusCode::BAD_REQUEST, "json_invalid"),
-        ("{}", StatusCode::UNPROCESSABLE_ENTITY, "schema_violation"),
-    ] {
-        let mut response = TestClient::post(url)
-            .add_header("content-type", "application/json", true)
-            .body(raw)
-            .send(&app)
-            .await;
-        assert_eq!(response.status_code, Some(status));
-        let problem: Value = response.take_json().await.unwrap();
-        assert_eq!(problem_code(&problem), code);
-    }
-
-    let mut response = TestClient::get(
-        "http://server/_arkret/root/identity/organization-registrations/{organization_id}",
-    )
-    .send(&app)
-    .await;
-    assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
-    let problem: Value = response.take_json().await.unwrap();
-    assert_eq!(problem_code(&problem), "param_invalid");
-}
-
 /// A path that exists only in the canonical spec artifact (never registered as
 /// a live route) must be treated as unknown by the 404/405 disambiguator,
 /// which is now driven by the router walk rather than the OpenAPI document.

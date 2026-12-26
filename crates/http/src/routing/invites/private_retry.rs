@@ -113,7 +113,7 @@ pub(crate) fn delivery(
         .map_or(stored.as_bytes(), |(_, bytes)| bytes.as_slice());
     let request: InviteDeliveryRequestBody =
         serde_json::from_slice(bytes).map_err(|_| refused())?;
-    request.validate_minimal().map_err(|_| refused())?;
+    request.validate_for_submission().map_err(|_| refused())?;
     if peer != request.invite_address.account_id.station_id.as_str()
         || matches!(
             request.introduction_evidence,

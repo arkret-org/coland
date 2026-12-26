@@ -1227,7 +1227,7 @@ fn is_embedded_webvh_document(
             .method_evidence
             .get("mode")
             .and_then(serde_json::Value::as_str)
-            == Some("embedded_webvh_provider")
+            == Some("self_hosted_personal")
 }
 
 async fn refresh_embedded_webvh_document_for_high_risk(
@@ -1247,6 +1247,22 @@ async fn refresh_embedded_webvh_document_for_high_risk(
     let Some(last_event) = events.last() else {
         return Err("embedded did:webvh log is empty".to_owned());
     };
+    let (anchor, _) = state
+        .station_directory()
+        .hosted_registration(did.as_str())
+        .await
+        .map_err(|error| format!("local registration lookup failed: {error}"))?
+        .ok_or_else(|| "missing local WebVH inception".to_owned())?;
+    let verified = arkret_identity::validate_principal_registration_anchor(&anchor)
+        .map_err(|error| error.to_string())?;
+    if &verified.did != did
+        || events
+            .first()
+            .is_none_or(|first| first.event_digest != verified.method_history_head.to_string())
+        || last_event.operation.get("state") != Some(&record.did_document)
+    {
+        return Err("local WebVH history does not match hosted evidence".to_owned());
+    }
     if record.sequence != last_event.sequence {
         return Err(format!(
             "embedded did:webvh document sequence {} does not match log tail sequence {}",

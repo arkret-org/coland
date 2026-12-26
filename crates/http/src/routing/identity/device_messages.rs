@@ -30,7 +30,7 @@ use salvo::extract::{JsonBody, QueryParam};
 use salvo::prelude::*;
 use serde_json::{Value, json};
 
-use super::{SyncCursorError, now};
+use super::now;
 use crate::routing::events::sync::{device_messages_cursor, parse_device_messages_cursor};
 use crate::routing::system::extract::AuthArgs;
 use crate::state::AppState;
@@ -904,40 +904,14 @@ async fn get_device_messages(
     let session = aa.authenticated_session(state, req).await?;
     let cursor = cursor.into_inner();
     let cursor_position = match cursor {
-        Some(cursor) => match parse_device_messages_cursor(
+        Some(cursor) => parse_device_messages_cursor(
             &cursor,
             state,
             &session,
             arkret_canonical::Timestamp::now().as_millisecond(),
         )
         .await
-        {
-            Ok(position) => position,
-            Err(SyncCursorError::Unavailable(message)) => {
-                return Err(crate::app_error!(TemporarilyUnavailable, message));
-            }
-            Err(SyncCursorError::Expired) => {
-                return Err(crate::app_error!(
-                    StreamResyncRequired,
-                    "cursor has expired",
-                ));
-            }
-            Err(SyncCursorError::Invalid(message)) => {
-                return Err(crate::app_error!(InvalidRequest, message));
-            }
-            Err(SyncCursorError::Mismatch(message)) => {
-                return Err(crate::app_error!(StreamResyncRequired, message));
-            }
-            Err(SyncCursorError::Integrity(message)) => {
-                return Err(crate::app_error!(StreamResyncRequired, message));
-            }
-            Err(SyncCursorError::Revoked) => {
-                return Err(crate::app_error!(
-                    StreamResyncRequired,
-                    "cursor has expired",
-                ));
-            }
-        },
+        .map_err(crate::routing::events::sync::cursor_revoke_error)?,
         None => 0,
     };
     let page_limit = delivery_page_limit(limit.into_inner())?;

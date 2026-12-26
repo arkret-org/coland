@@ -726,9 +726,7 @@ mod tests {
         use arkret_identity::service_identity::{
             DidCoreIdentityKeyRef, DidCoreIdentityState, LocalDidCoreIdentity,
         };
-        use arkret_models_identity::service_identity::{
-            CanonicalServiceUrl, ServiceRegistrationKey,
-        };
+        use arkret_models_identity::service_identity::CanonicalServiceUrl;
         let config = crate::config::AppConfig {
             public_base_url: "https://origin.example/".into(),
             ..crate::config::AppConfig::test_default()
@@ -738,12 +736,12 @@ mod tests {
             identity: LocalDidCoreIdentity {
                 service_id: fixture.station.clone(),
                 did: fixture.station_did.clone(),
-                registration_key: ServiceRegistrationKey::new(
-                    arkret_wire::ServiceKind::Station,
-                    CanonicalServiceUrl::new("https://origin.example/").unwrap(),
+                service_kind: arkret_wire::ServiceKind::Station,
+                public_base_url: CanonicalServiceUrl::new("https://origin.example/").unwrap(),
+                log_head_digest: arkret_wire::Hash::new(
+                    arkret_canonical::canonical_sha256(&fixture.inception_log).unwrap(),
                 )
                 .unwrap(),
-                provider: None,
                 signing_key_refs: vec![key_ref.clone()],
                 active_signing_key_ref: key_ref,
                 control_key_ref: DidCoreIdentityKeyRef::new("fixture:coland:webvh-control-key")

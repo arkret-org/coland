@@ -104,14 +104,6 @@ COLAND_KEYSTORE_BACKEND=encrypted_file
 COLAND_KEYSTORE_PATH=/var/lib/coland/keystore/coland.v1
 COLAND_KEYSTORE_MASTER_KEY_FILE=/run/secrets/coland-keystore-master-key
 COLAND_SERVICE_IDENTITY_BUNDLE_DIR=/var/lib/coland/identity-bundle
-COLAND_EMBEDDED_WEBVH_PROVIDER_ENABLED=true
-COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER=<shared-secret-configured-in-coauth>
-# Optional: use a standalone webvh provider instead of, or alongside, the embedded provider.
-# COLAND_EXTERNAL_WEBVH_PROVIDER_URL=https://webvh.example
-# COLAND_EXTERNAL_WEBVH_REGISTRATION_BEARER=<provider-registration-secret>
-# With both values set, Coland's own identity is Provider-backed (class A), so
-# COLAND_FIRST_PROVISIONING is not required.
-# COLAND_DEFAULT_WEBVH_PROVIDER_ID=coland.embedded
 COLAND_ACCOUNT_AUTHORITY_URL=https://coauth.example
 COLAND_ACCOUNT_AUTHORITY_TRUST_DOMAIN=ak:trust_domain:coauth.example
 COLAND_INTERNAL_AUTHORITY_SHARED_SECRET=<shared-secret-configured-in-coauth>
@@ -139,51 +131,26 @@ RUST_LOG=coland=info,salvo=info,warn
 16 MiB body cap; requests above the cap return `413 Payload Too Large` before
 the route handler reads JSON or form data.
 
-### Embedded webvh provider: deployment-profile gate
+### Self-hosted WebVH and disaster recovery
 
-The embedded webvh provider (`COLAND_EMBEDDED_WEBVH_PROVIDER_ENABLED=true`)
-is only suitable for `ak.profile.personal_node.v1` and
-`ak.profile.small_team.v1` deployments. Those profiles accept a single
-witness proof with no distinct-controlling-organization requirement, so a
-self-hosted provider is a conformant — though explicitly degraded —
-identity bootstrap for them.
+Allow `COLAND_FIRST_PROVISIONING=true` once on a new production deployment.
+Keep the current and precommitted control keys, the active assertion key, and
+the complete verified identity bundle in durable storage. If the next control
+key alone is lost, `rotation_material_lost` appears on the health endpoint.
+Ordinary traffic can continue. Recover the matching key from backup and
+restart before rotating keys or changing the public base URL.
 
-`ak.profile.organization.v1` and every higher profile MUST NOT bootstrap the
-service identity from the embedded (local) provider. The spec witness
-baseline (arkret `spec/v1/zh/identity/identity-did.md` §3.4.2) requires
-at least 2 valid witness proofs from at least 2 distinct controlling
-organizations for those profiles, and forbids host self-witnessing as the
-sole basis for high-risk control decisions. coland's local/embedded provider
-path performs no witness verification at all (see the trust-root layering
-note below), so it can never satisfy that baseline. For `organization` and
-above, provision the service identity through an external webvh provider
-(`COLAND_EXTERNAL_WEBVH_PROVIDER_URL` +
-`COLAND_EXTERNAL_WEBVH_REGISTRATION_BEARER`) whose DID log carries the
-required independent witness proofs.
+Serve the native `/webvh/{local_id}/did.jsonl`, `/.well-known/did.jsonl`
+and `/u/{scid}/did.jsonl` paths over HTTPS, along with each matching
+`did-witness.json`. The Station verifies the signed history and applicable
+witness proofs. This alone cannot establish independent organizational
+control over witnesses. Check the deployment profile's witness requirements
+separately before claiming conformance.
 
-### Witness verification is layered by trust root
-
-The describe payload advertises `"webvh_witness_quorum": "unsupported"` only
-under the `coland.local_identity_store` trust root
-(`crates/http/src/routing/identity/did/webvh.rs`). The flag is scoped, not
-global — coland has two distinct did:webvh paths:
-
-- **Local / embedded provider path — always rejects (fail-closed).** DID
-  logs handled through the local identity store are validated by
-  `webvh_validation::validate_witness_policy_for_log`
-  (`crates/http/src/routing/identity/webvh_validation.rs`), which rejects
-  any log entry that declares a witness policy with `WitnessQuorumNotMet`.
-  No witness proof is ever evaluated on this path. The rejection is
-  intentional fail-closed behavior matching the advertised `"unsupported"`;
-  it must not be relaxed into unconditional acceptance.
-- **External resolution path — real witness verification.**
-  Pinned/historical did:webvh resolution
-  (`crates/http/src/state/did_resolver_chain.rs`, `fetch_verified_webvh_history`)
-  fetches `did-witness.json` whenever the log declares a witness policy and
-  calls the SDK `verify_did_webvh_v1_chain_and_witness_bytes`, performing
-  full chain + witness verification. The spec §3.4 requirement that every
-  v1 core station MUST support did:webvh witness verification is
-  satisfied by this external resolution path, not by the local store.
+Restrict `/_coland/account-authority/webvh/admit`, `/_coland/account-authority/webvh/read`
+and `/_coland/account-authority/agent-runtime-key/read` to Coauth through
+the configured internal channel. Both processes must share the credential
+configured as `COLAND_INTERNAL_AUTHORITY_SHARED_SECRET` in Coland.
 
 ### Advanced environment reference
 
@@ -212,7 +179,6 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_EGRESS_ALLOW_PRIVATE_NETWORKS` | development mode | Authoritative override for private/link-local outbound destinations. Keep `false` in production unless the network path has been explicitly reviewed. |
 | `COLAND_EGRESS_ALLOWED_HOSTS` | empty | Optional comma-separated exact/wildcard outbound host allowlist. |
 | `COLAND_EGRESS_DENYLIST` | empty | Comma-separated outbound host denylist; evaluated in addition to the private-network guard. |
-| `COLAND_EXTERNAL_WEBVH_PROVIDER_TRUST_DOMAIN` | derived trust domain | Expected trust domain for the external webvh provider probe. |
 | `COLAND_FEDERATION_DENYLIST` | empty | Comma-separated federation host/service denylist. |
 | `COLAND_FEDERATION_FANOUT_TOPOLOGY` | `mesh` | Federation fanout topology (`mesh` or `hub`). |
 | `COLAND_HEALTHCHECK_URL` | derived from `COLAND_BIND` | URL used by the built-in healthcheck command. |
@@ -364,8 +330,6 @@ file path. Startup rejects conflicting sources and empty secret files.
 The signing, registration, media and storage inputs also support these paths.
 
 - `COLAND_STATION_SIGNING_KEY_FILE`
-- `COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER_FILE`
-- `COLAND_EXTERNAL_WEBVH_REGISTRATION_BEARER_FILE`
 - `COLAND_LIVEKIT_API_SECRET_FILE`
 - `COLAND_OBJECT_STORAGE_S3_SECRET_ACCESS_KEY_FILE`
 - `COLAND_OBJECT_STORAGE_S3_SESSION_TOKEN_FILE`
@@ -521,8 +485,8 @@ readinessProbe:
 ```
 
 `/readyz` returns `503` until the database probe succeeds, boot migrations have
-completed, configured introspection bearers are present, and any configured
-external webvh provider has passed the startup `/describe` probe. Once a
+completed, configured introspection bearers are present, and the local Station
+identity is ready. Once a
 shutdown signal arrives, `/readyz` immediately flips to `503` (`reason:
 "shutting_down"`, `checks.draining.draining: true`), while `/health` remains
 `200` for liveness until the process exits. Size Kubernetes

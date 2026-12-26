@@ -9,7 +9,7 @@ use arkret_identity::service_identity::DidCoreIdentityState;
 use arkret_identity::service_identity::{DidCoreIdentityKeyRef, LocalDidCoreIdentity};
 use arkret_models_identity::ResolutionCommitment;
 #[cfg(test)]
-use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
+use arkret_models_identity::service_identity::CanonicalServiceUrl;
 use arkret_models_kernel::objects::account_status::AccountStatus;
 #[cfg(test)]
 use arkret_wire::ServiceKind;
@@ -31,7 +31,6 @@ use coland_services::identity::{
     RecoverySessionService, SecurityTransactionService, SessionService,
 };
 use coland_services::jobs::{JobsService, RuntimeHealthPort};
-use coland_services::organization_registration::OrganizationRegistrationService;
 use coland_services::persistence::PersistenceHandle;
 use coland_services::persistence_events::PersistenceEventServices;
 use coland_services::persistence_identity::PersistenceIdentityServices;
@@ -135,7 +134,6 @@ pub struct AppState {
     /// touching the authority path, so a second Event signed by the same
     /// accepted key resolves nothing.
     did_bindings: Arc<dyn arkret_identity::VerifiedDidBindingStore>,
-    organization_registrations: OrganizationRegistrationService,
     federation: FederationService,
     governance: GovernanceService,
     sync: SyncService,
@@ -382,12 +380,6 @@ pub fn build_realm_directory(
 
 #[cfg(test)]
 fn development_fixture_service_identity(config: &AppConfig) -> DidCoreIdentityState {
-    let registration_key = ServiceRegistrationKey::new(
-        ServiceKind::Station,
-        CanonicalServiceUrl::canonicalize(&config.public_base_url)
-            .expect("test/development public base must be canonicalizable"),
-    )
-    .expect("station registration key");
     let signing_key_ref =
         DidCoreIdentityKeyRef::new("fixture:coland:service-signing-key").expect("fixture key ref");
     DidCoreIdentityState::Ready {
@@ -403,8 +395,9 @@ fn development_fixture_service_identity(config: &AppConfig) -> DidCoreIdentitySt
                     .expect("fixture service DID"),
                 )
                 .expect("fixture service projection"),
-            registration_key,
-            provider: None,
+            service_kind: ServiceKind::Station,
+            public_base_url: CanonicalServiceUrl::canonicalize(&config.public_base_url).unwrap(),
+            log_head_digest: arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"fixture-v1")).unwrap(),
             signing_key_refs: vec![signing_key_ref.clone()],
             active_signing_key_ref: signing_key_ref,
             control_key_ref: DidCoreIdentityKeyRef::new("fixture:coland:webvh-control-key")
@@ -1201,7 +1194,6 @@ impl AppState {
             recovery_session: recovery_sessions,
             security_transaction: security_transactions,
             did: dids,
-            organization_registration: organization_registrations,
         } = persistence.identity_services(did_resolver.clone());
         let PersistenceOperationalServices {
             federation,
@@ -1259,7 +1251,6 @@ impl AppState {
             service_route_resolver: Arc::new(Mutex::new(Some(service_route_resolver))),
             trusted_push_gateways,
             did_bindings,
-            organization_registrations,
             federation,
             governance,
             sync,
@@ -1520,19 +1511,6 @@ impl AppState {
     /// key expects.
     pub fn did_binding_trust_domain(&self) -> Result<arkret_identifiers::TrustDomainId, String> {
         Ok(self.config().trust_domain.clone())
-    }
-
-    pub(crate) fn organization_registrations(&self) -> &OrganizationRegistrationService {
-        &self.organization_registrations
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn test_set_organization_registration_service(
-        &mut self,
-        service: OrganizationRegistrationService,
-    ) {
-        self.organization_registrations = service;
     }
 
     pub(crate) fn agent_principals(&self) -> &AgentPrincipalService {

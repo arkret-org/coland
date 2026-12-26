@@ -93,19 +93,6 @@ impl Handler for OperationBindingMiddleware {
                 ctrl.skip_rest();
                 return;
             }
-            // On registry calls the authenticated service forwards the request.
-            // Operation-specific proofs and permissions are checked separately.
-            if operation.as_str().starts_with("ak.root.identity.")
-                && operation != arkret_wire::ServiceOperationId::RootIdentityReadDescribeV1
-                && let Err(error) = crate::routing::federation::verify_inbound_peer_http_signature(
-                    state, req, has_body,
-                )
-                .await
-            {
-                error.write(req, depot, res).await;
-                ctrl.skip_rest();
-                return;
-            }
         }
         ctrl.call_next(req, depot, res).await;
         if res.status_code == Some(StatusCode::CONFLICT)
@@ -151,7 +138,6 @@ fn locally_advertises(
     }
     crate::routing::spaces::directory::DIRECTORY_OPERATION_BUNDLES
         .iter()
-        .chain(crate::routing::identity::did::IDENTITY_REGISTRY_OPERATION_BUNDLES.iter())
         .any(|bundle_id| {
             arkret_wire::operation_bundle_descriptor(bundle_id).is_some_and(|bundle| {
                 bundle.members.iter().any(|member| {
@@ -382,7 +368,7 @@ fn arkret_protocol_router(conformance_harness_enabled: bool, capture_upload: boo
         // `/_arkret/describe` (root meta). Integration describe is mounted
         // under `/_coland/self/integration/describe`.
         .push(system::router())
-        // root/identity/*, self/account*, self/keys*, gate/account/*, etc.
+        // self/account*, self/keys*, gate/account/*, etc.
         // (`identity::router()` declares its own trust segments.)
         .push(identity::router())
         .push(identity::reconfirmation::gate_router())
@@ -857,12 +843,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn did_operations_reject_bearers_and_forged_service_headers_before_decoding() {
+    async fn retired_identity_platform_routes_are_not_mounted() {
         use salvo::test::TestClient;
         let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let id = state.service_core_id();
         let service = crate::service(state);
         for path in [
+            "describe",
             "did-operations",
             "resolve",
             "service-registrations/resolve",
@@ -877,7 +864,8 @@ mod tests {
         ] {
             let url = format!("http://server/_arkret/root/identity/{path}");
             let request = || match path {
-                "documents/resolve"
+                "describe"
+                | "documents/resolve"
                 | "logs"
                 | "receipts"
                 | "organization-registrations/ak:did_core:web:organization.example" => {
@@ -894,11 +882,7 @@ mod tests {
                     .add_header("Signature-Input", "invalid", true),
             ] {
                 let response = builder.send(&service).await;
-                assert_eq!(
-                    response.status_code,
-                    Some(StatusCode::UNAUTHORIZED),
-                    "{path}"
-                );
+                assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND), "{path}");
             }
         }
     }

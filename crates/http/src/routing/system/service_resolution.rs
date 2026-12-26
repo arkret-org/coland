@@ -88,7 +88,7 @@ pub(crate) async fn current_authenticated_service_resolution(
     let terminal = events
         .iter()
         .position(|event| {
-            event.event_digest == stored.registration_receipt.log_head_digest
+            event.event_digest == stored.identity.log_head_digest.as_str()
                 && event
                     .operation
                     .get("versionId")

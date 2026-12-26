@@ -7,10 +7,8 @@ use arkret_models_crypto::{
     ContentRecoveryScopeCleanupAuthorizationUnsigned as Unsigned,
     ContentRecoveryScopeCleanupRequestBody,
 };
-use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
-use arkret_signatures::webvh::{
-    ServiceRegistrationInceptionInput, prepare_service_registration_inception,
-};
+use arkret_models_identity::service_identity::CanonicalServiceUrl;
+use arkret_signatures::webvh::{ServiceInceptionInput, prepare_service_inception};
 use coland_storage::RecoveryScopeCleanupReader::Human;
 use coland_storage::{
     ConflictCode, DeliveryPolicyStoreRegistry as _, HumanPcrHistoryRead, PersistenceStore as _,
@@ -24,16 +22,12 @@ use super::{RootFixture, identity_recovery, pcr_history_tests};
 
 #[tokio::test]
 async fn cleanup_origin_retries_reuse_original_signature_and_governor_retains_qualified_refusal() {
-    let registration = ServiceRegistrationKey::new(
-        arkret_wire::ServiceKind::Station,
-        CanonicalServiceUrl::new("https://recovery-holder.example/").unwrap(),
-    )
-    .unwrap();
-    let inception = prepare_service_registration_inception(
+    let registration = CanonicalServiceUrl::new("https://recovery-holder.example/").unwrap();
+    let inception = prepare_service_inception(
         &mut rand::rng(),
-        &ServiceRegistrationInceptionInput {
-            provider_endpoint: &"https://history.example/".parse().unwrap(),
-            registration_key: &registration,
+        &ServiceInceptionInput {
+            principal_endpoint: &registration.as_url(),
+            local_id: "service",
             also_known_as: &[],
             version_created_at: "2026-09-01T00:00:00Z".parse().unwrap(),
             did_key_fragment: None,

@@ -84,7 +84,7 @@ impl OrganizationFixture {
         );
         let org =
             arkret_signatures::webvh::prepare_organization_inception(&OrganizationInceptionInput {
-                provider_endpoint: &organization_origin.parse().unwrap(),
+                principal_endpoint: &organization_origin.parse().unwrap(),
                 local_id: &format!("organization-{}", uuid::Uuid::now_v7().simple()),
                 version_created_at: at,
                 root_seed: &[31; 32],

@@ -39,7 +39,6 @@ pub struct PgPersistenceStore {
     federation_outbox: PgFederationOutboxStore,
     handle_releases: PgHandleReleaseStore,
     retention_tombstones: PgRetentionTombstoneStore,
-    organization_registrations: PgOrganizationRegistrationStore,
     realm_organization_statements: PgRealmOrganizationStatementStore,
     audit: PgAuditStore,
     push_devices: PgPushDeviceStore,
@@ -116,7 +115,6 @@ impl PgPersistenceStore {
             federation_outbox: PgFederationOutboxStore { pool: pool.clone() },
             handle_releases: PgHandleReleaseStore { pool: pool.clone() },
             retention_tombstones: PgRetentionTombstoneStore { pool: pool.clone() },
-            organization_registrations: PgOrganizationRegistrationStore::new(pool.clone()),
             realm_organization_statements: PgRealmOrganizationStatementStore { pool: pool.clone() },
             audit: PgAuditStore { pool: pool.clone() },
             push_devices: PgPushDeviceStore { pool: pool.clone() },
@@ -294,10 +292,6 @@ impl FederationGovernanceStoreRegistry for PgPersistenceStore {
 
     fn retention_tombstones(&self) -> &dyn RetentionTombstoneStore {
         &self.retention_tombstones
-    }
-
-    fn organization_registrations(&self) -> &dyn OrganizationRegistrationStore {
-        &self.organization_registrations
     }
 
     fn realm_organization_statements(&self) -> &dyn RealmOrganizationStatementStore {

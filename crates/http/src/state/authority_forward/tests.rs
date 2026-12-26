@@ -6,25 +6,19 @@ use crate::routing::federation::outbox::PeerSubmitResponse;
 
 pub(super) fn forwarded_request(seed: u8) -> PeerAuthoritySubmitRequestBody {
     use arkret_models_identity::AccountDeviceEventAuthorization;
-    use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
-    use arkret_signatures::webvh::{
-        ServiceRegistrationInceptionInput, prepare_service_registration_inception,
-    };
+    use arkret_models_identity::service_identity::CanonicalServiceUrl;
+    use arkret_signatures::webvh::{ServiceInceptionInput, prepare_service_inception};
     use arkret_wire::{DeviceId, Did, DidUrl, EventId, ServiceKind};
 
     let at = "2026-09-25T09:59:00.000Z"
         .parse::<arkret_canonical::Timestamp>()
         .unwrap();
-    let registration = ServiceRegistrationKey::new(
-        ServiceKind::Station,
-        CanonicalServiceUrl::new("https://relay-forwarder.example/").unwrap(),
-    )
-    .unwrap();
-    let prepared = prepare_service_registration_inception(
+    let registration = CanonicalServiceUrl::new("https://relay-forwarder.example/").unwrap();
+    let prepared = prepare_service_inception(
         &mut rand::rng(),
-        &ServiceRegistrationInceptionInput {
-            provider_endpoint: &"https://identity.example/".parse().unwrap(),
-            registration_key: &registration,
+        &ServiceInceptionInput {
+            principal_endpoint: &registration.as_url(),
+            local_id: "service",
             also_known_as: &[],
             version_created_at: at - jiff::SignedDuration::from_hours((1) * 24),
             did_key_fragment: None,

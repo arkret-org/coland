@@ -133,17 +133,8 @@ pub(super) async fn admit_private_principal_genesis(
             "configured Account Authority origin is invalid: {error}"
         ))
     })?;
-    let registration_domain = request
-        .identity_creation_control_proof
-        .as_ref()
-        .map(|p| (&p.origin, &p.trust_domain))
-        .or_else(|| {
-            request
-                .account_registration_control_proof
-                .as_ref()
-                .map(|p| (&p.origin, &p.trust_domain))
-        });
-    if registration_domain != Some((&authority_origin, &state.config().trust_domain)) {
+    let proof = &request.identity_creation_control_proof;
+    if proof.origin != authority_origin || proof.trust_domain != state.config().trust_domain {
         return Err(cross_domain_replay(
             "principal genesis proof origin or trust domain does not match this deployment",
         ));

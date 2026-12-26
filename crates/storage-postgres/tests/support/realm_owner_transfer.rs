@@ -9,12 +9,10 @@ use arkret_models_crypto::realm_owner_transfer::{
     RealmOwnerTransferUnsignedPayload,
 };
 use arkret_models_identity::AccountDeviceSignerEvidence;
-use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
+use arkret_models_identity::service_identity::CanonicalServiceUrl;
 use arkret_signatures::device_projection::sign_endpoint_liveness_attestation;
 use arkret_signatures::realm_owner_transfer::sign_realm_owner_transfer_acceptance;
-use arkret_signatures::webvh::{
-    ServiceRegistrationInceptionInput, prepare_service_registration_inception,
-};
+use arkret_signatures::webvh::{ServiceInceptionInput, prepare_service_inception};
 use arkret_wire::{
     AccountId, ActorId, Did, DidCoreId, DidUrl, Event, EventKind, Hash, RealmId, ScopeRef,
     ServiceKind, StreamCommit,
@@ -331,16 +329,12 @@ async fn request(
 pub async fn prepared(pool: &PgPool, label: &str) -> NativeOwnerTransfer {
     let inception_at: Timestamp = "2026-09-11T00:00:00Z".parse().unwrap();
     let mut rng = ChaCha20Rng::from_seed(arkret_canonical::sha256_bytes(label.as_bytes()));
-    let registration = ServiceRegistrationKey::new(
-        ServiceKind::Station,
-        CanonicalServiceUrl::new("https://owner-station.example/").unwrap(),
-    )
-    .unwrap();
-    let inception = prepare_service_registration_inception(
+    let registration = CanonicalServiceUrl::new("https://owner-station.example/").unwrap();
+    let inception = prepare_service_inception(
         &mut rng,
-        &ServiceRegistrationInceptionInput {
-            provider_endpoint: &"https://identity.example/".parse().unwrap(),
-            registration_key: &registration,
+        &ServiceInceptionInput {
+            principal_endpoint: &registration.as_url(),
+            local_id: "service",
             also_known_as: &[],
             version_created_at: inception_at,
             did_key_fragment: None,

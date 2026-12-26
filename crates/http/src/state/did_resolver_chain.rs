@@ -5,11 +5,7 @@
 //! Priority order (first resolver that `supports()` a DID wins):
 //!
 //! 1. [`LocalIdentityResolver`] — resolves DID documents stored in coland's durable identity store.
-//!    This is what makes the embedded `did:webvh` provider usable without an external `did:webvh`
-//!    provider service.
-//! 2. [`DidWebvhResolver`] — inserted when the external provider boot probe succeeds. The SDK
-//!    resolver is cache-oriented; actual external fetching still belongs to a provider-specific
-//!    client.
+//! 2. DidWebvhResolver resolves native WebVH history allowed by local policy.
 //! 3. [`DidWebResolver`] — generic `did:web:` fallback. Placed AFTER `DidWebvhResolver` so a
 //!    `did:webvh:...` DID never falls through here (DidWebResolver does not support webvh, but
 //!    ordering keeps intent clear and makes future `did:web` ↔ `did:webvh` migration semantics
@@ -64,7 +60,7 @@ pub fn did_resolver_policy(config: &AppConfig) -> ResolverPolicy {
 
 fn build_fallback_did_resolver_chain(config: &AppConfig) -> CompositeDidResolver {
     let mut resolver = CompositeDidResolver::new();
-    if method_allowed(config, "webvh") && config.external_webvh_provider_active {
+    if method_allowed(config, "webvh") {
         resolver.push(DidWebvhResolver::new());
     }
     if method_allowed(config, "web") {
@@ -710,103 +706,6 @@ fn method_allowed(config: &AppConfig, method: &str) -> bool {
         .any(|allowed| allowed.eq_ignore_ascii_case(method))
 }
 
-/// STA-07-002 — the canonical generic server-describe path. The resolver
-/// freshness probe targets this endpoint (operation_id
-/// `ak.server.read.describe.v1`, schema `service-describe.schema.json`).
-pub const CANONICAL_DESCRIBE_PATH: &str = "/_arkret/describe";
-
-/// Probe an external webvh provider's canonical describe endpoint
-/// (`<URL>/_arkret/describe`) and validate the trust-root handshake before
-/// marking it active. The configured URL records admin intent and is still
-/// advertised when the probe fails; this function only controls runtime
-/// liveness.
-pub async fn probe_webvh_provider_describe(
-    url: &str,
-    timeout: Duration,
-    expected_service_id: Option<&str>,
-    expected_trust_domain: Option<&str>,
-    development_mode: bool,
-) -> Result<(), String> {
-    let trimmed = url.trim_end_matches('/');
-    let describe_url = format!("{trimmed}{CANONICAL_DESCRIBE_PATH}");
-    // SOL-03-002: pin validated IPs into the client to close the DNS-rebinding
-    // TOCTOU window between the egress check and the connection.
-    let (describe_url, client) = crate::security::validate_http_url_for_egress_with_pinned_client(
-        &describe_url,
-        "external webvh provider describe",
-        development_mode,
-        timeout,
-    )?;
-    let resp = client
-        .get(describe_url)
-        .send()
-        .await
-        .map_err(|e| format!("webvh provider describe request failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "webvh provider describe returned non-2xx status {}",
-            resp.status()
-        ));
-    }
-    let body = resp
-        .json::<Value>()
-        .await
-        .map_err(|e| format!("webvh provider describe JSON decode failed: {e}"))?;
-    validate_webvh_provider_describe(&body, expected_service_id, expected_trust_domain)?;
-    Ok(())
-}
-
-/// Validate a canonical ServiceDescribe body for use as a webvh resolver trust
-/// root. Decode and validate the complete current-v1 typed description before
-/// using any role or operation claim.
-fn validate_webvh_provider_describe(
-    body: &Value,
-    expected_service_id: Option<&str>,
-    expected_trust_domain: Option<&str>,
-) -> Result<(), String> {
-    let description: arkret_models_discovery::ServiceDescribe =
-        serde_json::from_value(body.clone())
-            .map_err(|error| format!("webvh provider ServiceDescribe is invalid: {error}"))?;
-    description
-        .validate()
-        .map_err(|error| format!("webvh provider ServiceDescribe is invalid: {error}"))?;
-    if !matches!(
-        description.service_kind,
-        arkret_wire::ServiceKind::IdentityRegistry | arkret_wire::ServiceKind::Station
-    ) {
-        return Err(format!(
-            "webvh provider service_kind must be an identity registry, got {:?}",
-            description.service_kind
-        ));
-    }
-    let service_id = description.service_id.as_str();
-    if let Some(expected) = expected_service_id
-        && service_id != expected
-    {
-        return Err(format!(
-            "webvh provider service_id mismatch: expected {expected}, got {service_id}"
-        ));
-    }
-    let trust_domain = description.trust_domain.as_str();
-    if let Some(expected) = expected_trust_domain
-        && trust_domain != expected
-    {
-        return Err(format!(
-            "webvh provider trust_domain mismatch: expected {expected}, got {trust_domain}"
-        ));
-    }
-    if description.development_mode {
-        return Err("webvh provider is in development_mode".to_owned());
-    }
-    let operation_id = arkret_wire::ServiceOperationId::ServerReadDescribeV1;
-    if !description.supports_operation_binding(operation_id, arkret_wire::BindingKind::HttpJson) {
-        return Err(
-            "webvh provider describe does not advertise ak.server.read.describe.v1".to_owned(),
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -1023,10 +922,8 @@ mod tests {
     }
 
     #[test]
-    fn chain_includes_webvh_resolver_when_active() {
+    fn chain_includes_webvh_resolver_when_allowed() {
         let mut config = base_config();
-        config.external_webvh_provider_url = Some("https://webvh.example".to_owned());
-        config.external_webvh_provider_active = true;
         let chain = build_fallback_did_resolver_chain(&config);
 
         // The webvh resolver claims `supports()` purely on DID method +
@@ -1035,42 +932,8 @@ mod tests {
         // a webvh resolver is in the chain.
         assert!(
             chain.supports(&sample_webvh_did()),
-            "chain should support did:webvh when external provider resolver is active"
+            "chain should support did:webvh when allowed by policy"
         );
-    }
-
-    #[test]
-    fn chain_omits_webvh_resolver_when_inactive_even_if_url_set() {
-        // C36.2 — admin set the URL (intent) but the boot probe failed,
-        // so `active` stays false. The chain MUST NOT mount the resolver,
-        // but `/identity/describe` keeps advertising the profile (tested
-        // separately in `routing/identity.rs`).
-        let mut config = base_config();
-        config.external_webvh_provider_url = Some("https://webvh.example".to_owned());
-        config.external_webvh_provider_active = false;
-        let chain = build_fallback_did_resolver_chain(&config);
-
-        assert!(
-            !chain.supports(&sample_webvh_did()),
-            "chain must NOT support did:webvh when active flag is false"
-        );
-        // The other methods should still be reachable.
-        assert!(chain.supports(&sample_web_did()));
-    }
-
-    #[test]
-    fn chain_omits_webvh_resolver_when_url_absent() {
-        let mut config = base_config();
-        config.external_webvh_provider_url = None;
-        config.external_webvh_provider_active = false;
-        let chain = build_fallback_did_resolver_chain(&config);
-
-        assert!(
-            !chain.supports(&sample_webvh_did()),
-            "chain must NOT support did:webvh when external provider url is absent"
-        );
-        // The other methods should still be reachable.
-        assert!(chain.supports(&sample_web_did()));
     }
 
     #[test]
@@ -1082,8 +945,6 @@ mod tests {
         // `did:webvh:` (method != "web"), but ordering still encodes
         // intent and protects against future fallback-style behavior.
         let mut config = base_config();
-        config.external_webvh_provider_url = Some("https://webvh.example".to_owned());
-        config.external_webvh_provider_active = true;
         let chain = build_fallback_did_resolver_chain(&config);
 
         // Resolver returns `Err("did:webvh document not cached")` from
@@ -1105,8 +966,6 @@ mod tests {
         let mut config = base_config();
         config.did_resolver_allow_methods =
             vec!["web".to_owned(), "key".to_owned(), "uuid".to_owned()];
-        config.external_webvh_provider_url = Some("https://webvh.example".to_owned());
-        config.external_webvh_provider_active = true;
         let chain = build_fallback_did_resolver_chain(&config);
         assert!(
             !chain.supports(&sample_webvh_did()),
@@ -1118,8 +977,6 @@ mod tests {
     fn empty_allow_methods_resolves_nothing() {
         let mut config = base_config();
         config.did_resolver_allow_methods.clear();
-        config.external_webvh_provider_url = Some("https://webvh.example".to_owned());
-        config.external_webvh_provider_active = true;
         let chain = build_fallback_did_resolver_chain(&config);
         assert!(!chain.supports(&sample_webvh_did()));
         assert!(!chain.supports(&sample_web_did()));
@@ -1314,52 +1171,5 @@ mod tests {
             resolver.local_snapshot.read().len(),
             LOCAL_DID_SNAPSHOT_CAPACITY
         );
-    }
-
-    #[test]
-    fn provider_describe_trust_handshake_accepts_canonical_identity_registry() {
-        let describe = provider_describe_fixture();
-        validate_webvh_provider_describe(
-            &describe,
-            Some("ak:did_core:web:webvh-provider.example"),
-            Some("ak:trust_domain:example.net"),
-        )
-        .expect("valid canonical identity_registry describe should pass");
-    }
-
-    #[test]
-    fn provider_describe_trust_handshake_rejects_mismatch_and_dev() {
-        let mut describe = provider_describe_fixture();
-        let err = validate_webvh_provider_describe(
-            &describe,
-            Some("ak:did_core:web:webvh-provider.example"),
-            Some("ak:trust_domain:other.example"),
-        )
-        .expect_err("trust-domain mismatch must fail closed");
-        assert!(err.contains("trust_domain mismatch"), "{err}");
-
-        describe["development_only"] = json!(true);
-        let err = validate_webvh_provider_describe(
-            &describe,
-            Some("ak:did_core:web:webvh-provider.example"),
-            Some("ak:trust_domain:example.net"),
-        )
-        .expect_err("development-mode provider must fail closed");
-        assert!(err.contains("development_mode"), "{err}");
-    }
-
-    fn provider_describe_fixture() -> Value {
-        let mut description = arkret_models_discovery::ServiceDescribe::development(
-            arkret_wire::Did::new("did:web:webvh-provider.example").unwrap(),
-            arkret_wire::TrustDomainId::new("ak:trust_domain:example.net").unwrap(),
-            arkret_wire::ServiceKind::IdentityRegistry,
-            Vec::new(),
-            vec![arkret_models_discovery::TransportBinding::HttpJson {
-                base_url: "https://webvh-provider.example/".to_owned(),
-                extension_profile_required: (),
-            }],
-        );
-        description.development_mode = false;
-        serde_json::to_value(description).unwrap()
     }
 }

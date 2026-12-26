@@ -1,5 +1,8 @@
 //! Realm Device Welcome queue access without constructing a bearer Session.
+use arkret_server::CursorAuthorityError;
+
 use super::*;
+use crate::routing::collection_cursor::cursor_error;
 use crate::routing::identity::applet_managed_device::{self, VerifiedAppletManagedDevice};
 
 fn unavailable(error: coland_services::ServiceError) -> AppError {
@@ -18,22 +21,21 @@ fn unavailable(error: coland_services::ServiceError) -> AppError {
                 .with_reason_code(arkret_wire::ReasonCode::INVALID_ACK_TOKEN)
         }
         coland_services::ServiceError::Conflict(detail)
-            if detail.starts_with("cursor_expired:") =>
+            if detail.starts_with("cursor_invalid:") =>
         {
-            crate::app_error!(StreamResyncRequired, "native queue cursor expired")
+            cursor_error(CursorAuthorityError::ParamInvalid(
+                "invalid native queue cursor".into(),
+            ))
         }
         coland_services::ServiceError::Conflict(detail)
-            if detail.starts_with("cursor_revoked:") =>
+            if detail.starts_with("cursor_expired:") || detail.starts_with("cursor_revoked:") =>
         {
-            crate::app_error!(StreamResyncRequired, "native queue cursor expired")
+            cursor_error(CursorAuthorityError::Expired)
         }
         coland_services::ServiceError::Conflict(detail)
             if detail.starts_with("cursor_integrity_invalid:") =>
         {
-            crate::app_error!(
-                StreamResyncRequired,
-                "native queue cursor does not match this endpoint and scope"
-            )
+            cursor_error(CursorAuthorityError::IntegrityInvalid)
         }
         coland_services::ServiceError::Conflict(_) | coland_services::ServiceError::NotFound(_) => {
             AppError::not_found("native recipient queue is unavailable")
@@ -133,12 +135,39 @@ mod queue_error_tests {
             let error = unavailable(error.into());
             assert_eq!(error.http_status(), StatusCode::NOT_FOUND);
         }
-        let expired = unavailable(
-            coland_storage::PersistenceError::Conflict(
-                "cursor_expired: original expiry ended".into(),
-            )
-            .into(),
-        );
-        assert_eq!(expired.code, arkret_wire::ErrorCode::StreamResyncRequired);
+    }
+
+    #[test]
+    fn native_cursor_rejections_use_the_registered_status_and_reason() {
+        use arkret_wire::ErrorCode::{InvalidRequest, StreamResyncRequired};
+        for (tag, code, status, reason) in [
+            ("cursor_invalid", InvalidRequest, 400, "cursor_invalid"),
+            (
+                "cursor_integrity_invalid",
+                StreamResyncRequired,
+                400,
+                "cursor_integrity_invalid",
+            ),
+            (
+                "cursor_expired",
+                StreamResyncRequired,
+                409,
+                "cursor_expired",
+            ),
+            (
+                "cursor_revoked",
+                StreamResyncRequired,
+                409,
+                "cursor_expired",
+            ),
+        ] {
+            let error = unavailable(
+                coland_storage::PersistenceError::Conflict(format!("{tag}: queue cursor rejected"))
+                    .into(),
+            );
+            assert_eq!(error.code, code);
+            assert_eq!(error.http_status().as_u16(), status);
+            assert_eq!(error.reason_code.as_deref(), Some(reason));
+        }
     }
 }

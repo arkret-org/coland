@@ -1454,14 +1454,12 @@ mod consent_proof_tests {
     ) {
         use coland_test_support::AppStateTestExt as _;
         let mut fixture_config = coland_test_support::app_config();
-        fixture_config.embedded_webvh_provider_enabled = true;
         fixture_config.station_signing_key_seed =
             Some(coland_test_support::device_authorization_history::STATION_AUTHORITY_SEED);
         let (external, pool) = coland_test_support::app_state_with_pool(fixture_config);
         let persistence = external.test_persistence();
         let mut config = crate::config::AppConfig::test_default();
         config.development_mode = true;
-        config.embedded_webvh_provider_enabled = true;
         config.public_base_url = external.config().public_base_url.clone();
         config.did_resolver_allow_methods.push("webvh".to_owned());
         let state = AppState::new_with_service_identity(

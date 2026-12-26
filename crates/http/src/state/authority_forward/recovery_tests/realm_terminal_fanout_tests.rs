@@ -67,7 +67,7 @@ impl LiveStation {
             "https://{}/",
             acceptor.holdings()[0].local_addr.as_ipv4().unwrap()
         );
-        let (state, pool, lease) = station_with_webvh_provider(url, true);
+        let (state, pool, lease) = station_with_webvh(url);
         let mut service = crate::service(state.clone());
         if let Some(fault) = fault {
             service = service.hoop(erasure_receipt_tests::ReceiptAckFault(fault));

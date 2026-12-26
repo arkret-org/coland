@@ -106,7 +106,7 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                     for origin in [Some("http://principal.example"), Some("https://other.example"), Some("https://principal.example:8443"), None] {
                         let mut substituted = request.clone();
                         let target = if let Some(origin) = origin {
-                            substituted.identity_creation_control_proof.as_mut().unwrap().origin = arkret_wire::WebOrigin::new(origin).unwrap();
+                            substituted.identity_creation_control_proof.origin = arkret_wire::WebOrigin::new(origin).unwrap();
                             &app
                         } else {
                             &other_domain
@@ -182,7 +182,7 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                             // rejected by canonical JSON decoding before replay lookup.
                             let evidence = &request.registration_did_evidence;
                             retry.registration_did_evidence = evidence.draft()
-                                .accept(evidence.accepted_at().unwrap() + jiff::SignedDuration::from_secs(1))
+                                .accept(evidence.accepted_at + jiff::SignedDuration::from_secs(1))
                                 .unwrap();
                         }
                         let bytes = arkret_canonical::canonical_json_bytes(&retry).unwrap();

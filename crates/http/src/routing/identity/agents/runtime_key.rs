@@ -1,7 +1,8 @@
 //! Bind issuer reads to the accepted authorization instance, including a retired key.
 use arkret_canonical::Timestamp;
-use arkret_models_collaboration::agent_operations::{
-    AgentIssuerAuthorizationStatus as Status, AgentIssuerEvaluatedAuthorization as Evaluation,
+use arkret_deployment_contracts::agent_runtime_key::{
+    AgentBirthAnchors, AgentRuntimeKeyRequest, AgentRuntimeKeySnapshot,
+    RuntimeKeyEvaluation as Evaluation, RuntimeKeyStatus as Status,
 };
 use arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload;
 
@@ -13,22 +14,6 @@ pub(super) fn unavailable() -> AppError {
         "Agent authorization revision unavailable"
     )
     .with_reason_code("revision_unavailable")
-}
-
-pub(super) fn selector(query: Option<&str>, issuer: bool) -> Result<Option<EventId>, AppError> {
-    let mut selected = None;
-    for (name, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
-        if name != "authorization_event_id" || !issuer || selected.is_some() {
-            return Err(AppError::param_invalid(
-                "invalid issuer authorization selector",
-            ));
-        }
-        selected = Some(
-            EventId::new(value.into_owned())
-                .map_err(|_| AppError::param_invalid("invalid authorization_event_id"))?,
-        );
-    }
-    Ok(selected)
 }
 
 fn classify(revoked: bool, fenced: bool, replaced: bool, expired: bool) -> Status {
@@ -47,7 +32,7 @@ fn classify(revoked: bool, fenced: bool, replaced: bool, expired: bool) -> Statu
 
 async fn evaluate(
     state: &AppState,
-    view: &AgentIssuerView,
+    view: &AgentRuntimeKeySnapshot,
     id: &EventId,
     now: Timestamp,
 ) -> Result<Evaluation, AppError> {
@@ -204,9 +189,9 @@ async fn evaluate(
 
 pub(super) async fn project(
     state: &AppState,
-    mut view: AgentIssuerView,
+    mut view: AgentRuntimeKeySnapshot,
     requested: Option<&EventId>,
-) -> Result<AgentIssuerView, AppError> {
+) -> Result<AgentRuntimeKeySnapshot, AppError> {
     let now = Timestamp::now();
     if let Some(id) = requested {
         view.evaluated_authorization = Some(evaluate(state, &view, id, now).await?);
@@ -242,21 +227,14 @@ pub(super) async fn project(
     Ok(view)
 }
 
-/// The transport gate proves possession of the registered AA signing key.
-/// Neither that fact nor a shared Station ID is an Account binding.
-pub(super) async fn verify_issuer_binding(
+/// Check both durable Account anchors even on the deployment-private channel.
+async fn verify_issuer_binding(
     state: &AppState,
-    req: &mut Request,
+    source: DidCoreId,
     principal: &AgentPrincipalRecord,
-    view: &AgentIssuerView,
+    view: &AgentRuntimeKeySnapshot,
 ) -> Result<(), AppError> {
     let hidden = || AppError::not_found("agent not found");
-    let source = req
-        .extensions()
-        .get::<VerifiedAgentServiceOperation>()
-        .filter(|verified| verified.0 == GET_AGENT_SERVICE_OPERATION)
-        .map(|verified| verified.1.clone())
-        .ok_or_else(hidden)?;
     let local = state.service_core_id();
     if view.agent_account_id.station_id != local
         || view.controller_account_id.station_id != local
@@ -357,20 +335,79 @@ pub(super) async fn verify_issuer_binding(
     Ok(())
 }
 
+#[handler]
+pub(in crate::routing) async fn read_runtime_key(
+    depot: &mut Depot,
+    req: &mut Request,
+) -> JsonResult<AgentRuntimeKeySnapshot> {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    crate::routing::events::peer::authenticate_account_authority_private_request(state, req)?;
+    let request = req
+        .parse_json::<AgentRuntimeKeyRequest>()
+        .await
+        .map_err(|_| AppError::json_invalid("invalid private runtime key request"))?;
+    let hidden = || AppError::not_found("agent not found");
+    if request.account_authority_id
+        != crate::routing::events::peer::trusted_account_authority_id(state).await?
+        || request.agent_account_id.station_id != state.service_core_id()
+    {
+        return Err(hidden());
+    }
+    let agent_account_id = request.agent_account_id;
+    let record = state
+        .agent_principals()
+        .agent(agent_account_id.principal_id.as_str())
+        .await
+        .map_err(|_| unavailable())?
+        .filter(agent_record_is_materialized)
+        .ok_or_else(hidden)?;
+    crate::routing::identity::agent_pcr::validate_agent_controller_binding(
+        state,
+        &record,
+        Timestamp::now(),
+    )
+    .await?;
+    let (view, lifecycle) = agent_controller_view_from_record(state, &record).await?;
+    let provision_event_ref_str = record
+        .provision_event_refs
+        .as_ref()
+        .and_then(|refs| refs.get("provision_event_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| AppError::internal("Agent provision_event_id is unavailable"))?;
+    let provision_event_ref = EventId::new(provision_event_ref_str)
+        .map_err(|error| AppError::internal(format!("invalid provision_event_id: {error}")))?;
+    let resolution = state
+        .principal_directory()
+        .principal_resolution_by_account_id(&agent_account_id)
+        .await
+        .map_err(|error| AppError::internal(format!("Agent PCR lookup failed: {error}")))?
+        .ok_or_else(|| AppError::internal("Agent PCR genesis resolution is unavailable"))?;
+    let requested_scope_digest =
+        crate::routing::identity::agent_pcr::requested_scope_digest_for_record(&record)?;
+    let evidence = AgentRuntimeKeySnapshot {
+        agent_account_id,
+        controller_account_id: view.key_state.controller_account_id,
+        principal_control_realm_id: view.key_state.principal_control_realm_id,
+        control_commit_id: view.key_state.control_commit_id,
+        lifecycle,
+        current_key_authorization: view.key_state.current_key_authorization,
+        current_signer_evidence: view.key_state.current_signer_evidence,
+        current_effective_expires_at: None,
+        evaluated_authorization: None,
+        verified_birth: AgentBirthAnchors {
+            provision_event_ref,
+            genesis_event_ref: resolution.genesis_event.event_id,
+            requested_scope_digest,
+        },
+    };
+
+    verify_issuer_binding(state, request.account_authority_id, &record, &evidence).await?;
+    json_ok(project(state, evidence, request.authorization_event_id.as_ref()).await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn issuer_selector_requires_service_and_a_single_canonical_event() {
-        let event = EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [5; 32]);
-        let query = format!("authorization_event_id={event}");
-        assert_eq!(selector(Some(&query), true).unwrap(), Some(event));
-        assert!(selector(Some(&query), false).is_err());
-        assert!(selector(Some(&format!("{query}&{query}")), true).is_err());
-        assert!(selector(Some("authorization_event_id="), true).is_err());
-        assert!(selector(None, true).unwrap().is_none());
-    }
 
     #[test]
     fn revocation_fencing_and_replacement_take_precedence_over_expiry() {

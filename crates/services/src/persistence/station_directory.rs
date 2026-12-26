@@ -69,41 +69,16 @@ impl StationDirectory<'_> {
         Ok(())
     }
 
-    pub async fn service_registration(
+    pub async fn hosted_registration(
         &self,
-        key: &arkret_models_identity::service_identity::ServiceRegistrationKey,
+        did: &str,
     ) -> crate::ServiceResult<
-        Option<arkret_models_identity::service_identity::ServiceRegistrationResponseBody>,
+        Option<(
+            arkret_models_identity::PrincipalRegistrationAnchor,
+            arkret_canonical::Timestamp,
+        )>,
     > {
-        Ok(self
-            .persistence
-            .webvh()
-            .get_service_registration(key)
-            .await?)
-    }
-
-    pub async fn service_registration_receipts(
-        &self,
-        service_id: &arkret_wire::DidCoreId,
-    ) -> crate::ServiceResult<
-        Vec<arkret_models_identity::service_identity::ServiceRegistrationReceipt>,
-    > {
-        Ok(self
-            .persistence
-            .webvh()
-            .service_registration_receipts(service_id)
-            .await?)
-    }
-
-    pub async fn retain_service_registration_receipts(
-        &self,
-        receipts: Vec<arkret_models_identity::service_identity::ServiceRegistrationReceipt>,
-    ) -> crate::ServiceResult<()> {
-        Ok(self
-            .persistence
-            .webvh()
-            .retain_service_registration_receipts(receipts)
-            .await?)
+        Ok(self.persistence.webvh().hosted_registration(did).await?)
     }
 
     pub async fn webvh_history(&self, did: &str) -> crate::ServiceResult<Vec<DidLogEvent>> {
@@ -123,12 +98,6 @@ impl StationDirectory<'_> {
             .collect())
     }
 
-    /// Append one successor entry to a DID this deployment hosts, comparing the
-    /// current head so a concurrent writer cannot be overwritten.
-    ///
-    /// `commit_service_registration` is inception-only. Everything after it -
-    /// authorizing a delegated assertion key, retiring one, moving an endpoint -
-    /// arrives here.
     pub async fn commit_webvh_log_operation(
         &self,
         expected_current_head: Option<String>,
@@ -158,49 +127,5 @@ impl StationDirectory<'_> {
             .webvh()
             .commit_log_operation(expected_current_head, document, event, service_identity)
             .await?)
-    }
-
-    pub async fn commit_service_registration(
-        &self,
-        key: arkret_models_identity::service_identity::ServiceRegistrationKey,
-        outcome: arkret_models_identity::service_identity::ServiceRegistrationResponseBody,
-        document: DidDocumentState,
-        event: DidLogEvent,
-    ) -> crate::ServiceResult<ServiceRegistrationCommitResult> {
-        let document = coland_storage::WebvhDocumentRecord {
-            did: document.did,
-            did_document: document.did_document,
-            key_log_head: document.key_log_head,
-            sequence: document.sequence,
-            method_evidence: document.method_evidence,
-            fetched_at: document.fetched_at,
-            expires_at: document.expires_at,
-            updated_at: document.updated_at,
-        };
-        let event = coland_storage::WebvhLogRecord {
-            event_digest: event.event_digest,
-            did: event.did,
-            sequence: event.sequence,
-            operation: event.operation,
-            created_at: event.created_at,
-        };
-        Ok(
-            match self
-                .persistence
-                .webvh()
-                .commit_service_registration(key, outcome, document, event)
-                .await?
-            {
-                coland_storage::ServiceRegistrationCommitOutcome::Created(outcome) => {
-                    ServiceRegistrationCommitResult::Created(outcome)
-                }
-                coland_storage::ServiceRegistrationCommitOutcome::Existing(outcome) => {
-                    ServiceRegistrationCommitResult::Existing(outcome)
-                }
-                coland_storage::ServiceRegistrationCommitOutcome::Conflict => {
-                    ServiceRegistrationCommitResult::Conflict
-                }
-            },
-        )
     }
 }

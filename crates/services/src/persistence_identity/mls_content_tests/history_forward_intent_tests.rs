@@ -94,20 +94,14 @@ async fn registered_request(
     database: &TestDatabase,
     label: &str,
 ) -> PeerAuthorityForwardEventRequestBody {
-    use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
-    use arkret_signatures::webvh::{
-        ServiceRegistrationInceptionInput, prepare_service_registration_inception,
-    };
-    let registration = ServiceRegistrationKey::new(
-        arkret_wire::ServiceKind::Station,
-        CanonicalServiceUrl::new("https://forward-intent.example/").unwrap(),
-    )
-    .unwrap();
-    let inception = prepare_service_registration_inception(
+    use arkret_models_identity::service_identity::CanonicalServiceUrl;
+    use arkret_signatures::webvh::{ServiceInceptionInput, prepare_service_inception};
+    let registration = CanonicalServiceUrl::new("https://forward-intent.example/").unwrap();
+    let inception = prepare_service_inception(
         &mut rand::rng(),
-        &ServiceRegistrationInceptionInput {
-            provider_endpoint: &"https://identity.example/".parse().unwrap(),
-            registration_key: &registration,
+        &ServiceInceptionInput {
+            principal_endpoint: &registration.as_url(),
+            local_id: "service",
             also_known_as: &[],
             version_created_at: "2026-09-01T00:00:00Z".parse().unwrap(),
             did_key_fragment: None,

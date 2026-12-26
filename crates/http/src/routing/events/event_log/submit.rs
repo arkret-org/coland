@@ -680,17 +680,7 @@ fn validate_registration_audience(
     state: &AppState,
     request: &arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput,
 ) -> Result<(), SubmitOneError> {
-    let audience = request
-        .identity_creation_control_proof
-        .as_ref()
-        .map(|p| &p.audience_id)
-        .or_else(|| {
-            request
-                .account_registration_control_proof
-                .as_ref()
-                .map(|p| &p.audience_id)
-        });
-    if audience.is_none_or(|id| id.as_str() != state.service_id().as_str()) {
+    if request.identity_creation_control_proof.audience_id.as_str() != state.service_id().as_str() {
         return Err(SubmitOneError::new(
             StatusCode::UNAUTHORIZED,
             "signature_invalid",

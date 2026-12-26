@@ -355,17 +355,24 @@ mod tests {
         )
         .unwrap();
         config.seed_demo_data = false;
+        config.public_base_url = "https://coland.example/".into();
         AppState::new(config, None)
     }
 
     #[tokio::test]
-    async fn private_erasure_rejects_untrusted_callers_before_decoding() {
+    async fn private_authority_routes_reject_untrusted_callers_before_decoding() {
         let service = salvo::Service::new(
             salvo::Router::new()
                 .hoop(salvo::affix_state::inject(private_channel_state()))
                 .push(crate::routing::events::account_authority_private_router()),
         );
-        for route in ["account-status/admit", "erasure-receipts/read"] {
+        for route in [
+            "account-status/admit",
+            "erasure-receipts/read",
+            "agent-runtime-key/read",
+            "webvh/admit",
+            "webvh/read",
+        ] {
             let endpoint = format!("http://server/account-authority/{route}");
             for token in ["Bearer incorrect", "Bearer "] {
                 let response = salvo::test::TestClient::post(&endpoint)
@@ -389,6 +396,128 @@ mod tests {
             assert_eq!(
                 response.status_code,
                 Some(salvo::http::StatusCode::BAD_REQUEST)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn private_webvh_admission_preserves_exact_original_and_blocks_locator_takeover() {
+        use arkret_deployment_contracts::webvh::{
+            WebvhAdmitRequest, WebvhReadRequest, WebvhReceipt,
+        };
+        use arkret_models_identity::{
+            IdentityCreationOperationStatus, PrincipalRegistrationAnchor,
+        };
+        use arkret_signatures::webvh::{PrincipalInceptionInput, prepare_principal_inception};
+        use salvo::test::{ResponseExt, TestClient};
+        let state = private_channel_state();
+        let service = salvo::Service::new(
+            salvo::Router::new()
+                .hoop(salvo::affix_state::inject(state.clone()))
+                .push(crate::routing::events::account_authority_private_router())
+                .push(crate::routing::identity::embedded_webvh_public_router()),
+        );
+        let build = |seed: u8, local_id: &str| {
+            let next = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
+                &ed25519_dalek::SigningKey::from_bytes(&[seed + 1; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            );
+            let prepared = prepare_principal_inception(&PrincipalInceptionInput {
+                principal_endpoint: &"https://coland.example/".parse().unwrap(),
+                local_id,
+                also_known_as: &[],
+                version_created_at: arkret_canonical::normalize_timestamp_canonical(
+                    arkret_canonical::Timestamp::now(),
+                ),
+                root_seed: &[seed; 32],
+                next_root_public_key_multibase: &next,
+                witness_policy: None,
+            })
+            .unwrap();
+            let anchor = PrincipalRegistrationAnchor::WebvhRegistration {
+                registration_did_operation: Box::new(prepared.webvh_operation),
+                log_entries: vec![serde_json::from_value(prepared.log_entry.clone()).unwrap()],
+                witness_records: Vec::new(),
+                normalized_did_document: serde_json::from_value::<arkret_identity::W3cDidDocument>(
+                    prepared.log_entry["state"].clone(),
+                )
+                .unwrap()
+                .try_into()
+                .unwrap(),
+            };
+            WebvhAdmitRequest {
+                account_authority_id: state.service_core_id(),
+                anchor: serde_json::from_value(serde_json::to_value(anchor).unwrap()).unwrap(),
+            }
+        };
+        let post = |action: &str| {
+            TestClient::post(format!(
+                "https://coland.example/account-authority/webvh/{action}"
+            ))
+            .add_header("Authorization", format!("Bearer {CREDENTIAL}"), true)
+        };
+        let request = build(77, "alice");
+        let mut response = post("admit").json(&request).send(&service).await;
+        assert_eq!(response.status_code, Some(StatusCode::OK));
+        let original = response.take_json::<WebvhReceipt>().await.unwrap();
+        original.validate_for_request(&request).unwrap();
+        assert_eq!(original.status, IdentityCreationOperationStatus::Accepted);
+        let read = WebvhReadRequest {
+            account_authority_id: state.service_core_id(),
+            did: request.anchor.did().clone(),
+        };
+        for mut replay in [
+            post("admit").json(&request).send(&service).await,
+            post("read").json(&read).send(&service).await,
+        ] {
+            assert_eq!(replay.status_code, Some(StatusCode::OK));
+            let receipt = replay.take_json::<WebvhReceipt>().await.unwrap();
+            receipt.validate_for_read(&read).unwrap();
+            assert_eq!(receipt.anchor, original.anchor);
+            assert_eq!(receipt.accepted_at, original.accepted_at);
+        }
+        for (name, status) in [
+            ("alice", StatusCode::CONFLICT),
+            ("service", StatusCode::FORBIDDEN),
+        ] {
+            let other = build(89, name);
+            assert_eq!(
+                post("admit").json(&other).send(&service).await.status_code,
+                Some(status)
+            );
+            assert!(
+                state
+                    .dids()
+                    .log_events(other.anchor.did().as_str())
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let events = state.dids().log_events(read.did.as_str()).await.unwrap();
+        assert_eq!(events.len(), 1);
+        let scid = read.did.as_str().split(':').nth(2).unwrap();
+        for path in ["webvh/alice".to_owned(), format!("u/{scid}")] {
+            let mut log = TestClient::get(format!("https://coland.example/{path}/did.jsonl"))
+                .send(&service)
+                .await;
+            assert_eq!(log.status_code, Some(StatusCode::OK));
+            let mut expected =
+                arkret_canonical::canonical_json_bytes(&events[0].operation).unwrap();
+            expected.push(b'\n');
+            assert_eq!(
+                log.take_bytes(None).await.unwrap().as_ref(),
+                expected.as_slice()
+            );
+            let mut witness =
+                TestClient::get(format!("https://coland.example/{path}/did-witness.json"))
+                    .send(&service)
+                    .await;
+            assert_eq!(witness.status_code, Some(StatusCode::OK));
+            assert_eq!(
+                witness.take_json::<serde_json::Value>().await.unwrap(),
+                serde_json::json!([])
             );
         }
     }

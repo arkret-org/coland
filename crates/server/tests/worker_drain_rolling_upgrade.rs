@@ -207,7 +207,6 @@ fn spawn_coland_binary(cfg: &BinaryConfig<'_>) -> ChildGuard {
         .env("COLAND_FIRST_PROVISIONING", "true")
         .env("COLAND_EGRESS_ALLOW_PRIVATE_NETWORKS", "true")
         .env("COLAND_FEDERATION_OUTBOUND", "true")
-        .env("COLAND_EMBEDDED_WEBVH_PROVIDER_ENABLED", "true")
         .env("COLAND_KEYSTORE_BACKEND", "encrypted_file")
         .env("COLAND_KEYSTORE_PATH", cfg.keystore_path)
         .env("COLAND_KEYSTORE_MASTER_KEY", master_key)
@@ -1114,7 +1113,6 @@ async fn long_lived_streams_emit_canonical_drain_frames_on_connection_drain() {
         resumable_upload_dir: temp.path().join("uploads"),
         ..coland_test_support::app_config()
     };
-    config.external_webvh_provider_active = false;
     let (state, pool) = coland_test_support::app_state_with_pool(config);
 
     // Prepare an authenticated human account, PCR device, committed Realm, and bearer session.

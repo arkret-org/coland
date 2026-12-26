@@ -351,44 +351,6 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         .context("cannot initialize COLAND_RESUMABLE_UPLOAD_DIR shared volume marker")?;
     db.bind_tus_staging_volume(volume_id).await?;
     let bootstrap = crate::bootstrap::resolve_and_build_persistence(&config, &db).await?;
-    let bootstrap = if matches!(
-        bootstrap.state,
-        arkret_identity::service_identity::DidCoreIdentityState::WaitingProvider { .. }
-    ) {
-        tracing::warn!(
-            retry_seconds = 5,
-            "service identity Provider is unavailable; serving fail-closed health endpoints while retrying"
-        );
-        if config.tls_enabled() {
-            let keycert = Keycert::new()
-                .cert_from_path(
-                    config
-                        .tls_cert_path
-                        .as_ref()
-                        .expect("tls_enabled guarantees cert path"),
-                )
-                .context("failed to read COLAND_TLS_CERT_PATH")?
-                .key_from_path(
-                    config
-                        .tls_key_path
-                        .as_ref()
-                        .expect("tls_enabled guarantees key path"),
-                )
-                .context("failed to read COLAND_TLS_KEY_PATH")?;
-            let acceptor = low_latency_tcp_listener(config.bind.to_string())
-                .rustls(RustlsConfig::new(keycert))
-                .bind()
-                .await;
-            wait_for_service_identity(acceptor, config.clone(), bootstrap).await?
-        } else {
-            let acceptor = low_latency_tcp_listener(config.bind.to_string())
-                .bind()
-                .await;
-            wait_for_service_identity(acceptor, config.clone(), bootstrap).await?
-        }
-    } else {
-        bootstrap
-    };
     crate::bootstrap::bind_introspection_key(&mut config, &bootstrap).await?;
     let _service_id = bootstrap
         .state
@@ -401,42 +363,8 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         })?
         .service_id
         .to_string();
-    // Probe the optional external webvh provider before advertising it as
-    // active. The configured URL remains visible in `/identity/describe` even
-    // when the probe fails so coauth can show the operator's intended setup.
-    if let Some(url) = config.external_webvh_provider_url.clone() {
-        let expected_trust_domain = config
-            .external_webvh_provider_trust_domain
-            .clone()
-            .unwrap_or_else(|| config.trust_domain.to_string());
-        match coland_http::state::did_resolver_chain::probe_webvh_provider_describe(
-            &url,
-            std::time::Duration::from_secs(3),
-            None,
-            Some(expected_trust_domain.as_str()),
-            config.development_mode,
-        )
-        .await
-        {
-            Ok(()) => {
-                tracing::info!(
-                    webvh_provider_url = %url,
-                    "external webvh provider /describe probe succeeded"
-                );
-                config.external_webvh_provider_active = true;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    webvh_provider_url = %url,
-                    %error,
-                    "external webvh provider /describe probe failed"
-                );
-            }
-        }
-    }
-    let supervisor_persistence = bootstrap.persistence.clone();
-    let supervisor_key_store = bootstrap.key_store.clone();
-    if let Some(store) = supervisor_key_store.as_ref() {
+    let local_key_store = bootstrap.key_store.clone();
+    if let Some(store) = local_key_store.as_ref() {
         let mut candidate = [0_u8; 32];
         getrandom::fill(&mut candidate)?;
         let key = store.create_if_absent("coland.push.storage.v1", &candidate)?;
@@ -456,17 +384,9 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
     )?;
     let mut workers = crate::workers::WorkerRegistry::new();
     workers.register_all(pg_relay_tasks);
-    if let Some(store) = supervisor_key_store.clone() {
+    if let Some(store) = local_key_store.clone() {
         state = state.with_verifier_private_keystore(store);
     }
-    workers.register_opt(
-        "service_identity_supervisor",
-        spawn_service_identity_supervisor(
-            state.clone(),
-            supervisor_persistence,
-            supervisor_key_store,
-        ),
-    );
     // Finish boot: seed demo data + hydrate the Realm directory and
     // projections from the (now async) persistence store.
     state.hydrate().await?;
@@ -628,8 +548,6 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
             tls_enabled = config.tls_enabled(),
             tls_cert_path = ?config.tls_cert_path,
             tls_key_path = ?config.tls_key_path,
-            embedded_webvh_provider_enabled = config.embedded_webvh_provider_enabled,
-            external_webvh_provider_url = ?config.external_webvh_provider_url,
             object_storage_backend = %config.object_storage.backend_name(),
             object_storage_target = %config.object_storage.log_target(),
             development_mode = config.development_mode,
@@ -824,156 +742,6 @@ where
     server.serve(service(state)).await;
 }
 
-async fn wait_for_service_identity<A>(
-    acceptor: A,
-    config: AppConfig,
-    bootstrap: crate::bootstrap::ServiceIdentityBootstrap,
-) -> anyhow::Result<crate::bootstrap::ServiceIdentityBootstrap>
-where
-    A: Acceptor + Send + 'static,
-{
-    let persistence = bootstrap.persistence;
-    let key_store = bootstrap.key_store;
-    let server = Server::new(acceptor);
-    let handle = server.handle();
-    let server_task = tokio::spawn(async move {
-        server.serve(waiting_service()).await;
-    });
-    let resolve = async {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            match crate::bootstrap::retry_service_identity(
-                &config,
-                persistence.clone(),
-                key_store.clone(),
-            )
-            .await
-            {
-                Ok(bootstrap) if bootstrap.state.identity().is_some() => break Ok(bootstrap),
-                Ok(bootstrap)
-                    if matches!(
-                        bootstrap.state,
-                        arkret_identity::service_identity::DidCoreIdentityState::WaitingProvider { .. }
-                    ) =>
-                {
-                    tracing::warn!("service identity Provider remains unavailable; retrying");
-                }
-                Ok(bootstrap) => {
-                    break Err(anyhow::anyhow!(
-                        "service identity cannot become ready: {:?}",
-                        bootstrap.state
-                    ));
-                }
-                Err(error) => {
-                    tracing::error!(%error, "service identity retry failed; retaining waiting state");
-                }
-            }
-        }
-    };
-    let result = tokio::select! {
-        result = resolve => result,
-        _ = shutdown_signal() => Err(anyhow::anyhow!("shutdown requested while waiting for service identity Provider")),
-    };
-    handle.stop_graceful(Some(std::time::Duration::from_secs(2)));
-    let _ = server_task.await;
-    result
-}
-
-fn waiting_service() -> Service {
-    Service::new(
-        Router::new()
-            .push(Router::with_path("health").get(service_identity_waiting))
-            .push(Router::with_path("readyz").get(service_identity_waiting))
-            .push(Router::with_path("_arkret/describe").get(service_identity_waiting)),
-    )
-}
-
-#[handler]
-async fn service_identity_waiting(res: &mut Response) {
-    res.status_code(StatusCode::SERVICE_UNAVAILABLE);
-    res.headers_mut().insert(
-        salvo::http::header::RETRY_AFTER,
-        salvo::http::HeaderValue::from_static("5"),
-    );
-    res.render(Json(serde_json::json!({
-        "ok": false,
-        "errcode": "service_identity_unavailable",
-        "error": "service identity Provider is temporarily unavailable",
-        "service_identity": {
-            "state": "waiting_provider",
-            "service_id": null,
-            "retry_after_seconds": 5
-        }
-    })));
-}
-
-fn spawn_service_identity_supervisor(
-    state: AppState,
-    persistence: coland_services::persistence::PersistenceHandle,
-    key_store: Option<std::sync::Arc<dyn arkret_keystore::KeyStore>>,
-) -> Option<tokio::task::JoinHandle<()>> {
-    if !matches!(
-        state.service_identity_state().as_ref(),
-        arkret_identity::service_identity::DidCoreIdentityState::DegradedStored { .. }
-    ) {
-        return None;
-    }
-    Some(tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut drain = state.subscribe_connection_drain();
-        loop {
-            tokio::select! {
-                _ = interval.tick() => {}
-                changed = drain.changed() => {
-                    if changed.is_err() || drain.borrow().is_some() {
-                        break;
-                    }
-                    continue;
-                }
-            }
-            if state.is_draining() {
-                break;
-            }
-            match crate::bootstrap::retry_service_identity(
-                state.config(),
-                persistence.clone(),
-                key_store.clone(),
-            )
-            .await
-            {
-                Ok(bootstrap) => {
-                    let keep_retrying = matches!(
-                        bootstrap.state,
-                        arkret_identity::service_identity::DidCoreIdentityState::DegradedStored { .. }
-                            | arkret_identity::service_identity::DidCoreIdentityState::WaitingProvider { .. }
-                    );
-                    if let Some(identity) = bootstrap.state.identity()
-                        && identity.service_id.as_str() != state.service_id()
-                    {
-                        tracing::error!(
-                            runtime_service_id = %state.service_id(),
-                            provider_id = %identity.service_id,
-                            "service identity supervisor rejected a runtime identity switch"
-                        );
-                        break;
-                    }
-                    if let Some(commitment) = bootstrap.resolution_commitment {
-                        state.replace_service_resolution_commitment(commitment);
-                    }
-                    state.replace_service_identity_state(bootstrap.state);
-                    if !keep_retrying {
-                        break;
-                    }
-                }
-                Err(error) => {
-                    tracing::error!(%error, "service identity supervisor retry failed");
-                }
-            }
-        }
-    }))
-}
-
 /// Resolve federation peers through the standard service describe and DID
 /// document operations. Runtime settings retain the discovered DID and the
 /// in-memory verifier retains its endpoint-bound assertion key; boot
@@ -1132,16 +900,6 @@ fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<(
                                 continue;
                             }
                         };
-                        let registration_key = match arkret_models_identity::service_identity::ServiceRegistrationKey::new(
-                            arkret_wire::ServiceKind::Station,
-                            public_base_url,
-                        ) {
-                            Ok(key) => key,
-                            Err(error) => {
-                                tracing::warn!(%endpoint, %error, "invalid federation peer registration key");
-                                continue;
-                            }
-                        };
                         let expected_verification_method =
                             coland_http::routing::federation::federation_service_signature_key_id(
                                 description.service_resolution.did.as_str(),
@@ -1149,7 +907,7 @@ fn spawn_federation_peer_discovery(state: AppState) -> tokio::task::JoinHandle<(
                         let receipt_verification_method =
                             format!("{}#station-signing", description.service_resolution.did);
                         if document.id != description.service_resolution.did
-                            || document.validate_for(&registration_key).is_err()
+                            || document.validate_for(&public_base_url).is_err()
                             || !document
                                 .assertion_method
                                 .iter()
@@ -1445,10 +1203,8 @@ async fn run_healthcheck(args: &[String]) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod federation_discovery_tests {
-    use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
-    use arkret_signatures::webvh::{
-        ServiceRegistrationInceptionInput, prepare_service_registration_inception,
-    };
+    use arkret_models_identity::service_identity::CanonicalServiceUrl;
+    use arkret_signatures::webvh::{ServiceInceptionInput, prepare_service_inception};
     use rand::SeedableRng as _;
 
     use super::*;
@@ -1458,17 +1214,13 @@ mod federation_discovery_tests {
         // Component evidence only: the native HTTP contracts separately prove
         // real service registration, admitted identities and peer delivery.
         let at = "2026-10-26T00:00:00.000Z".parse().unwrap();
-        let registration = ServiceRegistrationKey::new(
-            arkret_wire::ServiceKind::Station,
-            CanonicalServiceUrl::new("https://station.example/").unwrap(),
-        )
-        .unwrap();
-        let endpoint = "https://identity.example/".parse().unwrap();
-        let prepared = prepare_service_registration_inception(
+        let registration = CanonicalServiceUrl::new("https://station.example/").unwrap();
+
+        let prepared = prepare_service_inception(
             &mut rand::rngs::StdRng::from_seed([91; 32]),
-            &ServiceRegistrationInceptionInput {
-                provider_endpoint: &endpoint,
-                registration_key: &registration,
+            &ServiceInceptionInput {
+                principal_endpoint: &registration.as_url(),
+                local_id: "service",
                 also_known_as: &[],
                 version_created_at: at,
                 did_key_fragment: None,

@@ -1,18 +1,17 @@
-use super::{
-    PersistenceError, PersistenceResult, Value, WebvhDocumentRecord, WebvhLogRecord, async_trait,
-};
+use super::{PersistenceResult, WebvhDocumentRecord, WebvhLogRecord, async_trait};
 /// DID documents + their key-log events. The two are coupled: every accepted
-/// `submit_did_operation` writes a document and appends a log entry.
+/// local operation writes a document and appends a log entry.
 #[async_trait]
 pub trait WebvhStore: Send + Sync {
-    async fn retain_service_registration_receipts(
+    async fn hosted_registration(
         &self,
-        _receipts: Vec<arkret_models_identity::service_identity::ServiceRegistrationReceipt>,
-    ) -> PersistenceResult<()>;
-    async fn service_registration_receipts(
-        &self,
-        _service_id: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<arkret_models_identity::service_identity::ServiceRegistrationReceipt>>;
+        did: &str,
+    ) -> PersistenceResult<
+        Option<(
+            arkret_models_identity::PrincipalRegistrationAnchor,
+            arkret_canonical::Timestamp,
+        )>,
+    >;
     async fn get_document(&self, did: &str) -> PersistenceResult<Option<WebvhDocumentRecord>>;
     async fn get_witness_bytes(&self, did: &str) -> PersistenceResult<Option<Vec<u8>>>;
     async fn get_embedded_webvh_document_by_local_id(
@@ -45,26 +44,14 @@ pub trait WebvhStore: Send + Sync {
         event: WebvhLogRecord,
         service_identity: Option<ServiceIdentitySuccessor>,
     ) -> PersistenceResult<WebvhLogCommitOutcome>;
-    async fn get_service_registration(
-        &self,
-        key: &arkret_models_identity::service_identity::ServiceRegistrationKey,
-    ) -> PersistenceResult<
-        Option<arkret_models_identity::service_identity::ServiceRegistrationResponseBody>,
-    >;
-    async fn commit_service_registration(
-        &self,
-        key: arkret_models_identity::service_identity::ServiceRegistrationKey,
-        outcome: arkret_models_identity::service_identity::ServiceRegistrationResponseBody,
-        document: WebvhDocumentRecord,
-        event: WebvhLogRecord,
-    ) -> PersistenceResult<ServiceRegistrationCommitOutcome>;
 }
 
 /// The deployment's own service DID successor, committed with its public
 /// WebVH log and document. Secrets remain in KeyStore under these opaque refs.
 #[derive(Clone, Debug)]
 pub struct ServiceIdentitySuccessor {
-    pub expected: arkret_identity::service_identity::StoredDidCoreIdentity,
+    /// None requires an empty singleton and a native sequence-one inception.
+    pub expected: Option<arkret_identity::service_identity::StoredDidCoreIdentity>,
     pub next: arkret_identity::service_identity::StoredDidCoreIdentity,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,51 +59,4 @@ pub enum WebvhLogCommitOutcome {
     Accepted,
     Duplicate,
     Conflict,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ServiceRegistrationCommitOutcome {
-    Created(arkret_models_identity::service_identity::ServiceRegistrationResponseBody),
-    Existing(arkret_models_identity::service_identity::ServiceRegistrationResponseBody),
-    Conflict,
-}
-#[doc(hidden)]
-pub fn decode_registration_outcome(
-    value: Value,
-) -> PersistenceResult<arkret_models_identity::service_identity::ServiceRegistrationResponseBody> {
-    serde_json::from_value(value).map_err(|error| {
-        PersistenceError::Internal(format!(
-            "stored service registration outcome is invalid: {error}"
-        ))
-    })
-}
-#[doc(hidden)]
-pub fn registration_as_existing(
-    mut outcome: arkret_models_identity::service_identity::ServiceRegistrationResponseBody,
-) -> arkret_models_identity::service_identity::ServiceRegistrationResponseBody {
-    outcome.created = false;
-    outcome
-}
-#[doc(hidden)]
-pub fn registrations_match(
-    left: &arkret_models_identity::service_identity::ServiceRegistrationResponseBody,
-    right: &arkret_models_identity::service_identity::ServiceRegistrationResponseBody,
-) -> bool {
-    left.registration_receipt.service_id == right.registration_receipt.service_id
-        && left.registration_receipt.version_id == right.registration_receipt.version_id
-        && left.registration_receipt.log_head_digest == right.registration_receipt.log_head_digest
-        && left.registration_receipt.control_key_digest
-            == right.registration_receipt.control_key_digest
-}
-#[doc(hidden)]
-pub fn valid_new_service_registration_records(
-    outcome: &arkret_models_identity::service_identity::ServiceRegistrationResponseBody,
-    document: &WebvhDocumentRecord,
-    event: &WebvhLogRecord,
-) -> bool {
-    document.did == outcome.registration_receipt.did.as_str()
-        && event.did == outcome.registration_receipt.did.as_str()
-        && document.sequence == 1
-        && event.sequence == 1
-        && document.key_log_head.as_deref() == Some(event.event_digest.as_str())
-        && outcome.registration_receipt.log_head_digest == event.event_digest
 }

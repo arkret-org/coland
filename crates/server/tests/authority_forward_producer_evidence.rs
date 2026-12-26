@@ -9,7 +9,7 @@
 
 use arkret_canonical::Timestamp;
 use arkret_models_crypto::EndpointLivenessAttestation;
-use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
+use arkret_models_identity::service_identity::CanonicalServiceUrl;
 use arkret_models_identity::{
     AccountDeviceEventAuthorization, AuthenticatedServiceResolution,
     ForwardAccountDeviceSignerEvidence,
@@ -17,9 +17,7 @@ use arkret_models_identity::{
 use arkret_models_kernel::authority_commit::{
     AuthorityForwardBranch, MlsGroupStateMaterial, PeerAuthorityForwardEventRequestBody,
 };
-use arkret_signatures::webvh::{
-    ServiceRegistrationInceptionInput, prepare_service_registration_inception,
-};
+use arkret_signatures::webvh::{ServiceInceptionInput, prepare_service_inception};
 use arkret_wire::{
     AccountId, AuthorityCommitStatus, AuthoritySubmitResponseBody, Base64UrlString, DeviceId, Did,
     DidCoreId, DidUrl, EndpointAuthBundleEntry, EndpointCapabilityCert, EndpointSubject, Event,
@@ -76,16 +74,12 @@ struct Station {
 impl Station {
     fn new(seed: u8, host: &str, registered_at: Timestamp) -> Self {
         let mut rng = ChaCha20Rng::from_seed([seed; 32]);
-        let registration = ServiceRegistrationKey::new(
-            ServiceKind::Station,
-            CanonicalServiceUrl::new(format!("https://{host}/")).unwrap(),
-        )
-        .unwrap();
-        let inception = prepare_service_registration_inception(
+        let registration = CanonicalServiceUrl::new(format!("https://{host}/")).unwrap();
+        let inception = prepare_service_inception(
             &mut rng,
-            &ServiceRegistrationInceptionInput {
-                provider_endpoint: &"https://identity.example/".parse().unwrap(),
-                registration_key: &registration,
+            &ServiceInceptionInput {
+                principal_endpoint: &registration.as_url(),
+                local_id: "service",
                 also_known_as: &[],
                 version_created_at: registered_at,
                 did_key_fragment: None,
@@ -1305,25 +1299,20 @@ async fn setup_agent_origin_with_gate() -> (
     let aa_key = SigningKey::from_bytes(&[0x74; 32]);
     let aa_public =
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(aa_key.verifying_key().as_bytes());
-    let registration = ServiceRegistrationKey::new(
-        ServiceKind::Station,
-        CanonicalServiceUrl::new(endpoint.as_str()).unwrap(),
+    let registration = CanonicalServiceUrl::new(endpoint.as_str()).unwrap();
+    let inception = arkret_signatures::webvh::prepare_service_inception_with_assertion_keys(
+        &mut rng,
+        &ServiceInceptionInput {
+            principal_endpoint: &registration.as_url(),
+            local_id: "service",
+            also_known_as: &[],
+            version_created_at: controller_at - SignedDuration::from_hours(1),
+            did_key_fragment: Some("station-signing"),
+        },
+        &[0x52; 32],
+        &[("account-authority", aa_public.as_str())],
     )
     .unwrap();
-    let inception =
-        arkret_signatures::webvh::prepare_service_registration_inception_with_assertion_keys(
-            &mut rng,
-            &ServiceRegistrationInceptionInput {
-                provider_endpoint: &"https://identity.example/".parse().unwrap(),
-                registration_key: &registration,
-                also_known_as: &[],
-                version_created_at: controller_at - SignedDuration::from_hours(1),
-                did_key_fragment: Some("station-signing"),
-            },
-            &[0x52; 32],
-            &[("account-authority", aa_public.as_str())],
-        )
-        .unwrap();
     let fixture = coland_test_support::agent_origin::OriginFixture::with_controller_history(
         inception,
         DeviceHistoryFixtureOptions {

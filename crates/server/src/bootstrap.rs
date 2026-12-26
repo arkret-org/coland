@@ -1,6 +1,6 @@
 //! Durable service-identity bootstrap (identity-did.md §3.7).
 //!
-//! Coland is a class-B Service Identity Provider for its own identity. The
+//! The Station hosts its native DID log and signing-key references locally.
 //! database stores the SDK `StoredDidCoreIdentity` plus public WebVH evidence;
 //! signing and control secrets remain in a durable SDK `KeyStore`. Configuration
 //! never supplies or pins the resulting DID.
@@ -22,21 +22,17 @@ pub mod public_base;
 
 use std::sync::Arc;
 
-use arkret_http_client::{Auth, Client, ClientBuilder};
 use arkret_identifiers::Did;
 use arkret_identity::service_identity::{
-    DidCoreIdentityBundle, DidCoreIdentityDiagnostic, DidCoreIdentityKeyRef,
-    DidCoreIdentityProviderRef, DidCoreIdentityState, FileIdentityBundleBackend,
+    DidCoreIdentityBundle, DidCoreIdentityKeyRef, DidCoreIdentityState, FileIdentityBundleBackend,
     IdentityBundleBackend, IdentityBundleBackendAvailability, LocalDidCoreIdentity,
     StoredDidCoreIdentity,
 };
 use arkret_keystore::KeyStore;
 use arkret_models_identity::service_identity::{
     ACCOUNT_AUTHORITY_ASSERTION_METHOD_FRAGMENT, CanonicalServiceUrl,
-    ServiceRegistrationEnsureRequestBody, ServiceRegistrationKey, ServiceRegistrationReceipt,
-    ServiceRegistrationResponseBody,
 };
-use arkret_wire::{PayloadProof, ServiceKind, project_did_to_core_id};
+use arkret_wire::{ServiceKind, project_did_to_core_id};
 use coland_http::config::{AppConfig, CONFIGURED_SIGNING_KEY_REF, SERVICE_IDENTITY_KEYSTORE_APP};
 use coland_http::webvh_validation::{
     WebvhLogEntry, validate_log_chain, validate_rotation_authorization_for_log,
@@ -45,7 +41,6 @@ use coland_http::webvh_validation::{
 };
 use coland_services::identity::{
     DidDocumentState as WebvhDocumentRecord, DidLogEvent as WebvhLogRecord,
-    ServiceRegistrationCommitResult as ServiceRegistrationCommitOutcome,
 };
 use coland_services::persistence::PersistenceHandle;
 use coland_storage_postgres::{Db, PgPersistenceStore};
@@ -59,8 +54,6 @@ use sha2::{Digest, Sha256};
 pub struct ServiceIdentityBootstrap {
     pub persistence: PersistenceHandle,
     /// The exact KeyStore instance used to prepare or recover this identity.
-    /// Waiting/degraded retries must retain it so a timed-out ensure cannot
-    /// silently prepare a second control root.
     pub key_store: Option<Arc<dyn KeyStore>>,
     pub state: DidCoreIdentityState,
     /// Stable DID plus the exact current method-history coordinates that
@@ -86,13 +79,11 @@ pub async fn resolve_and_build_persistence(
         .map_err(|error| anyhow::anyhow!("opening service identity KeyStore failed: {error}"))?
         .map(Arc::from);
 
-    retry_service_identity(config, persistence, key_store).await
+    bootstrap_station_identity(config, persistence, key_store).await
 }
 
-/// Resolve the service identity again while retaining the original storage
-/// and key-custody context. This is the only safe retry path after an
-/// indeterminate Provider response.
-pub async fn retry_service_identity(
+/// Resolve the local service identity from authoritative storage and its key backend.
+async fn bootstrap_station_identity(
     config: &AppConfig,
     persistence: PersistenceHandle,
     key_store: Option<Arc<dyn KeyStore>>,
@@ -119,18 +110,6 @@ pub async fn retry_service_identity(
             key_store.as_deref(),
             &identity.active_signing_key_ref,
         )?
-    } else if config.external_webvh_registration_bearer.is_some() {
-        let registration_key = registration_key(config)?;
-        let provider = external_provider(config)?;
-        external_identity_material(
-            config,
-            key_store.as_deref(),
-            &provider,
-            &registration_key,
-            false,
-            None,
-        )?
-        .signing_seed
     } else {
         anyhow::bail!("service identity bootstrap produced no serving identity")
     };
@@ -141,7 +120,7 @@ pub async fn retry_service_identity(
         .map_err(|error| anyhow::anyhow!("reading service resolution commitment failed: {error}"))?
         .map(|stored| arkret_models_identity::ResolutionCommitment {
             did: stored.identity.did.clone(),
-            method_history_head: stored.registration_receipt.log_head_digest.clone(),
+            method_history_head: stored.identity.log_head_digest.to_string(),
             version_id: stored.identity.version_id.clone(),
         });
     Ok(ServiceIdentityBootstrap {
@@ -160,22 +139,12 @@ async fn resolve_service_identity(
     bundle_backend: Option<&dyn IdentityBundleBackend>,
     first_provisioning: bool,
 ) -> anyhow::Result<DidCoreIdentityState> {
-    let configured_key = registration_key(config)?;
+    let configured_key = station_base(config)?;
     // A configured Account Authority is a hard startup dependency. Resolve
     // its published signing key before considering any stored identity so a
     // restart cannot silently serve with stale trust merely because the DID
     // was provisioned on an earlier boot.
     let account_authority_key = account_authority_assertion_key(config).await?;
-    if config.external_webvh_registration_bearer.is_some() {
-        return resolve_external_service_identity(
-            persistence,
-            config,
-            key_store,
-            configured_key,
-            account_authority_key.as_deref(),
-        )
-        .await;
-    }
     let existing = persistence
         .station_directory()
         .stored_service_identity()
@@ -185,39 +154,45 @@ async fn resolve_service_identity(
     let stored = if let Some(stored) = existing {
         let stored =
             reconcile_pending_local_rotation(persistence, config, key_store, stored).await?;
-        // Detect drift BEFORE validating. The stored identity's signing and
-        // control keys are bound to the registration key it was minted under,
-        // so a deployment pointed at a database from a different public base
-        // fails inside validation with a bare "key not found" that reads like a
-        // keystore fault. Name the actual cause instead.
-        let drifted = stored.identity.registration_key != configured_key;
-        validate_stored_service_identity(persistence, config, key_store, &stored)
-            .await
-            .map_err(|error| {
-                if !drifted {
-                    return error;
-                }
-                anyhow::anyhow!(
-                    "service_identity_registration_key_drift: the persisted service identity {} was \
-                     minted for public base {}, but this process is configured for {}. Its identity \
-                     keys are bound to the original registration key, so validation failed with: \
-                     {error}. Point this deployment back at its original public base URL, or give a \
-                     genuinely new deployment its own database namespace.",
+        // Public-base drift does not authorize a new identity. Validate the
+        // stored signing key and native history before serving the old DID.
+        let drifted = stored.identity.public_base_url != configured_key;
+        if let Err(error) =
+            validate_stored_service_identity(persistence, config, key_store, &stored).await
+        {
+            if error.is::<MissingNextControlKey>() {
+                validate_account_authority_authorization(
+                    config,
+                    &stored,
+                    account_authority_key.as_deref(),
+                )?;
+                ensure_identity_bundle(persistence, bundle_backend, &stored).await?;
+                tracing::error!(service_id = %stored.identity.service_id,
+                    "rotation_material_lost: restore the committed next WebVH control key before any rotation or migration");
+                return Ok(DidCoreIdentityState::RotationMaterialLost {
+                    identity: stored.identity,
+                });
+            }
+            if drifted {
+                anyhow::bail!(
+                    "service_identity_registration_key_drift: persisted service identity {} was minted for {}, configured for {}. Verify the original public base and custody backend: {error}",
                     stored.identity.service_id,
-                    stored.identity.registration_key.public_base_url(),
-                    configured_key.public_base_url(),
-                )
-            })?;
+                    stored.identity.public_base_url,
+                    configured_key
+                );
+            }
+            return Err(error);
+        }
         if drifted {
             tracing::warn!(
                 service_id = %stored.identity.service_id,
-                stored_public_base = %stored.identity.registration_key.public_base_url(),
-                configured_public_base = %configured_key.public_base_url(),
-                "service registration key drift detected; retaining the durable service DID and forbidding silent re-registration",
+                stored_public_base = %stored.identity.public_base_url,
+                configured_public_base = %configured_key,
+                "service_identity_registration_key_drift: retaining the original Station DID",
             );
         }
         stored
-    } else if let Some(bundle) = load_identity_bundle(bundle_backend, &configured_key)? {
+    } else if let Some(bundle) = load_identity_bundle(bundle_backend)? {
         restore_identity_bundle(
             persistence,
             config,
@@ -226,21 +201,11 @@ async fn resolve_service_identity(
             bundle,
         )
         .await?
-    } else if let Some(outcome) = persistence
-        .station_directory()
-        .service_registration(&configured_key)
-        .await
-        .map_err(|error| anyhow::anyhow!("reading local service registration failed: {error}"))?
-    {
-        let restored =
-            stored_identity_from_outcome(config, key_store, configured_key.clone(), outcome)?;
-        validate_stored_service_identity(persistence, config, key_store, &restored).await?;
-        persist_stored_identity(persistence, restored).await?
     } else {
         if !first_provisioning {
             anyhow::bail!(
-                "service_identity_first_provisioning_required: no durable service identity, local \
-                 registration, or identity bundle was found; if this is a genuinely new class-B \
+                "service_identity_first_provisioning_required: no durable service identity or \
+                 identity bundle was found; if this is a genuinely new \
                  deployment set COLAND_FIRST_PROVISIONING=true once, otherwise verify DATABASE_URL \
                  and restore the identity bundle"
             );
@@ -256,15 +221,13 @@ async fn resolve_service_identity(
         .await?
     };
 
-    // A later successor needs the original receipt. Establish or verify its
-    // recoverable bundle before any public head can advance.
+    // Preserve the verified native history before advancing its head.
     ensure_identity_bundle(persistence, bundle_backend, &stored).await?;
 
-    if stored.identity.registration_key != configured_key {
+    if stored.identity.public_base_url != configured_key {
         return Ok(DidCoreIdentityState::RegistrationKeyDrift {
-            stored_key: stored.identity.registration_key.clone(),
             identity: stored.identity,
-            computed_key: configured_key,
+            configured_public_base_url: configured_key,
         });
     }
     let stored = ensure_account_authority_authorization(
@@ -285,370 +248,8 @@ async fn resolve_service_identity(
     })
 }
 
-struct ExternalIdentityMaterial {
-    signing_seed: [u8; 32],
-    signing_key_ref: DidCoreIdentityKeyRef,
-    control_key_ref: DidCoreIdentityKeyRef,
-    prepared: arkret_signatures::webvh::PreparedInception,
-}
-
-async fn resolve_external_service_identity(
-    persistence: &PersistenceHandle,
-    config: &AppConfig,
-    key_store: Option<&dyn KeyStore>,
-    registration_key: ServiceRegistrationKey,
-    account_authority_key: Option<&str>,
-) -> anyhow::Result<DidCoreIdentityState> {
-    let provider = external_provider(config)?;
-    let existing = persistence
-        .station_directory()
-        .stored_service_identity()
-        .await
-        .map_err(|error| anyhow::anyhow!("reading persisted service identity failed: {error}"))?;
-    let material = external_identity_material(
-        config,
-        key_store,
-        &provider,
-        &registration_key,
-        existing.is_none(),
-        account_authority_key,
-    )?;
-
-    if let Some(stored) = existing.as_ref() {
-        validate_external_stored_identity(stored, &provider, &material)?;
-        if stored.identity.registration_key != registration_key {
-            return Ok(DidCoreIdentityState::RegistrationKeyDrift {
-                identity: stored.identity.clone(),
-                stored_key: stored.identity.registration_key.clone(),
-                computed_key: registration_key,
-            });
-        }
-    }
-
-    let client = external_provider_client(config, &provider)?;
-    match client.service_registration_get(&registration_key).await {
-        Ok(outcome) => {
-            accept_external_outcome(
-                persistence,
-                config,
-                &provider,
-                &registration_key,
-                &material,
-                existing.as_ref(),
-                account_authority_key,
-                outcome,
-            )
-            .await
-        }
-        Err(arkret_http_client::Error::Api { status: 404, .. }) if existing.is_none() => {
-            let operation = material
-                .prepared
-                .service_registration_operation()
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            let request = ServiceRegistrationEnsureRequestBody::new(
-                registration_key.clone(),
-                operation,
-                uuid::Uuid::now_v7().to_string(),
-                None,
-            )
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-            match client.service_registration_ensure(&request).await {
-                Ok(outcome) => {
-                    accept_external_outcome(
-                        persistence,
-                        config,
-                        &provider,
-                        &registration_key,
-                        &material,
-                        None,
-                        account_authority_key,
-                        outcome,
-                    )
-                    .await
-                }
-                Err(error) if provider_unavailable(&error) => {
-                    Ok(waiting_provider(registration_key))
-                }
-                Err(ensure_error) => match client.service_registration_get(&registration_key).await
-                {
-                    Ok(outcome) => {
-                        accept_external_outcome(
-                            persistence,
-                            config,
-                            &provider,
-                            &registration_key,
-                            &material,
-                            None,
-                            account_authority_key,
-                            outcome,
-                        )
-                        .await
-                    }
-                    Err(error) if provider_unavailable(&error) => {
-                        Ok(waiting_provider(registration_key))
-                    }
-                    Err(lookup_error) => Ok(DidCoreIdentityState::Faulted {
-                        diagnostic: DidCoreIdentityDiagnostic::RestoreFailed,
-                        next_action: format!(
-                            "verify COLAND_EXTERNAL_WEBVH_PROVIDER_URL, its registration bearer, and the retained KeyStore; Provider rejected ensure ({ensure_error}) and lookup failed ({lookup_error})"
-                        ),
-                    }),
-                },
-            }
-        }
-        Err(error) if provider_unavailable(&error) => match existing {
-            Some(stored) => {
-                validate_external_account_authority_authorization(
-                    config,
-                    &stored,
-                    account_authority_key,
-                )?;
-                Ok(DidCoreIdentityState::DegradedStored {
-                    identity: stored.identity,
-                    retry_at: service_identity_retry_at(),
-                    last_error: error.to_string(),
-                })
-            }
-            None => Ok(waiting_provider(registration_key)),
-        },
-        Err(error) => Ok(DidCoreIdentityState::Faulted {
-            diagnostic: DidCoreIdentityDiagnostic::RestoreFailed,
-            next_action: format!(
-                "verify COLAND_EXTERNAL_WEBVH_PROVIDER_URL, its registration bearer, and the retained KeyStore; Provider lookup failed: {error}"
-            ),
-        }),
-    }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the external identity acceptance boundary keeps provider, retained identity, key material, and outcome inputs explicit"
-)]
-async fn accept_external_outcome(
-    persistence: &PersistenceHandle,
-    config: &AppConfig,
-    provider: &DidCoreIdentityProviderRef,
-    registration_key: &ServiceRegistrationKey,
-    material: &ExternalIdentityMaterial,
-    prior: Option<&StoredDidCoreIdentity>,
-    account_authority_key: Option<&str>,
-    outcome: ServiceRegistrationResponseBody,
-) -> anyhow::Result<DidCoreIdentityState> {
-    if let Some(prior) = prior
-        && prior.identity.service_id != *outcome.service_id()
-    {
-        return Ok(DidCoreIdentityState::Conflict {
-            stored_service_id: prior.identity.service_id.clone(),
-            provider_id: outcome.service_id().clone(),
-        });
-    }
-    let mut stored =
-        stored_external_identity_from_outcome(provider, registration_key, material, outcome)?;
-    if let Some(prior) = prior {
-        retain_prior_signing_key_refs(&prior.identity, &mut stored.identity)?;
-        validate_external_stored_identity(&stored, provider, material)?;
-    }
-    validate_external_account_authority_authorization(config, &stored, account_authority_key)?;
-    persist_stored_identity(persistence, stored.clone()).await?;
-    Ok(DidCoreIdentityState::Ready {
-        identity: stored.identity,
-    })
-}
-
-fn retain_prior_signing_key_refs(
-    prior: &LocalDidCoreIdentity,
-    next: &mut LocalDidCoreIdentity,
-) -> anyhow::Result<()> {
-    prior.validate()?;
-    next.validate()?;
-    if prior.did != next.did
-        || prior.service_id != next.service_id
-        || prior.registration_key != next.registration_key
-        || prior.provider != next.provider
-    {
-        anyhow::bail!(
-            "service identity refresh cannot transfer retained signing keys across a different complete identity or Provider binding"
-        );
-    }
-    for reference in &prior.signing_key_refs {
-        if !next.signing_key_refs.contains(reference) {
-            next.signing_key_refs.push(reference.clone());
-        }
-    }
-    next.validate()?;
-    Ok(())
-}
-
-fn external_provider(config: &AppConfig) -> anyhow::Result<DidCoreIdentityProviderRef> {
-    let endpoint = config
-        .external_webvh_provider_url
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("external service identity Provider URL is missing"))?;
-    let endpoint = CanonicalServiceUrl::canonicalize(endpoint)
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    Ok(DidCoreIdentityProviderRef {
-        name: "external-webvh".to_owned(),
-        endpoint,
-    })
-}
-
-fn external_provider_client(
-    config: &AppConfig,
-    provider: &DidCoreIdentityProviderRef,
-) -> anyhow::Result<Client> {
-    let bearer = config
-        .external_webvh_registration_bearer
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("external service identity Provider bearer is missing"))?;
-    ClientBuilder::new(provider.endpoint.as_url())
-        .auth(Auth::Bearer(bearer.clone()))
-        .allow_insecure_localhost()
-        .build()
-        .map_err(|error| anyhow::anyhow!(error.to_string()))
-}
-
-fn external_identity_material(
-    config: &AppConfig,
-    key_store: Option<&dyn KeyStore>,
-    provider: &DidCoreIdentityProviderRef,
-    registration_key: &ServiceRegistrationKey,
-    allow_create: bool,
-    account_authority_key: Option<&str>,
-) -> anyhow::Result<ExternalIdentityMaterial> {
-    let key_store = required_key_store(key_store)?;
-    let suffix = registration_key_ref_suffix(registration_key)?;
-    let signing_key_ref = if config.station_signing_key_seed.is_some() {
-        DidCoreIdentityKeyRef::new(CONFIGURED_SIGNING_KEY_REF.to_owned())
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?
-    } else {
-        DidCoreIdentityKeyRef::new(format!("arkret:signer:coland-station:external:{suffix}"))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?
-    };
-    let signing_seed = match config.station_signing_key_seed {
-        Some(seed) => seed,
-        None => load_or_create_seed(key_store, &signing_key_ref, allow_create)?,
-    };
-    let inception_seed_ref = DidCoreIdentityKeyRef::new(format!(
-        "arkret:control:coland-webvh:external:{suffix}:inception"
-    ))
-    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    let inception_seed = load_or_create_seed(key_store, &inception_seed_ref, allow_create)?;
-    let mut rng = rand_chacha::ChaCha20Rng::from_seed(inception_seed);
-    let assertion_keys = account_authority_key
-        .map(|key| vec![(ACCOUNT_AUTHORITY_ASSERTION_METHOD_FRAGMENT, key)])
-        .unwrap_or_default();
-    let prepared =
-        arkret_signatures::webvh::prepare_service_registration_inception_with_assertion_keys(
-            &mut rng,
-            &arkret_signatures::webvh::ServiceRegistrationInceptionInput {
-                provider_endpoint: &provider.endpoint.as_url(),
-                registration_key,
-                also_known_as: &[],
-                version_created_at: arkret_canonical::Timestamp::now(),
-                did_key_fragment: Some("station-signing"),
-            },
-            &signing_seed,
-            &assertion_keys,
-        )
-        .map_err(|error| anyhow::anyhow!("service DID inception failed: {error}"))?;
-    let control_key_ref =
-        DidCoreIdentityKeyRef::new(format!("arkret:control:coland-webvh:external:{suffix}:1"))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    let next_control_key_ref =
-        DidCoreIdentityKeyRef::new(format!("arkret:control:coland-webvh:external:{suffix}:2"))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    store_or_verify_seed(
-        key_store,
-        &control_key_ref,
-        &prepared.update_key_seed,
-        allow_create,
-    )?;
-    store_or_verify_seed(
-        key_store,
-        &next_control_key_ref,
-        &prepared.next_update_key_seed,
-        allow_create,
-    )?;
-    Ok(ExternalIdentityMaterial {
-        signing_seed,
-        signing_key_ref,
-        control_key_ref,
-        prepared,
-    })
-}
-
-fn stored_external_identity_from_outcome(
-    provider: &DidCoreIdentityProviderRef,
-    registration_key: &ServiceRegistrationKey,
-    material: &ExternalIdentityMaterial,
-    outcome: ServiceRegistrationResponseBody,
-) -> anyhow::Result<StoredDidCoreIdentity> {
-    outcome
-        .validate_for(registration_key)
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let stored = StoredDidCoreIdentity {
-        identity: LocalDidCoreIdentity {
-            service_id: outcome.service_id().clone(),
-            did: outcome.did().clone(),
-            registration_key: registration_key.clone(),
-            provider: Some(provider.clone()),
-            signing_key_refs: vec![material.signing_key_ref.clone()],
-            active_signing_key_ref: material.signing_key_ref.clone(),
-            control_key_ref: material.control_key_ref.clone(),
-            version_id: outcome.version_id().to_owned(),
-            last_verified_at: now,
-        },
-        did_document: outcome.did_document,
-        registration_receipt: outcome.registration_receipt,
-        stored_at: now,
-    };
-    validate_external_stored_identity(&stored, provider, material)?;
-    Ok(stored)
-}
-
-fn validate_external_stored_identity(
-    stored: &StoredDidCoreIdentity,
-    provider: &DidCoreIdentityProviderRef,
-    material: &ExternalIdentityMaterial,
-) -> anyhow::Result<()> {
-    stored
-        .validate()
-        .map_err(|error| anyhow::anyhow!("persisted service identity is invalid: {error}"))?;
-    if stored.identity.provider.as_ref() != Some(provider) {
-        anyhow::bail!(
-            "service_identity_key_mismatch: persisted identity belongs to a different Provider"
-        );
-    }
-    if stored.identity.active_signing_key_ref != material.signing_key_ref
-        || !stored
-            .identity
-            .signing_key_refs
-            .iter()
-            .any(|key_ref| key_ref == &material.signing_key_ref)
-        || stored.identity.control_key_ref != material.control_key_ref
-    {
-        anyhow::bail!(
-            "service_identity_key_mismatch: persisted KeyRefs do not match retained external identity keys"
-        );
-    }
-    validate_service_signing_binding(stored, &material.signing_seed)?;
-    let expected_control_digest = material
-        .prepared
-        .service_registration_operation()
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?
-        .control_key_digest()
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    if stored.registration_receipt.control_key_digest != expected_control_digest {
-        anyhow::bail!(
-            "service_identity_key_mismatch: Provider receipt is bound to different WebVH control keys"
-        );
-    }
-    Ok(())
-}
-
 /// Pin the assertion key from the final, verified Station document, including
-/// when discovery was needed on first provisioning or after a provider retry.
+/// when discovery was needed on first provisioning or after a restart.
 pub(crate) async fn bind_introspection_key(
     config: &mut AppConfig,
     bootstrap: &ServiceIdentityBootstrap,
@@ -681,7 +282,7 @@ pub(crate) async fn bind_introspection_key(
         .iter()
         .find(|method| method.id == method_id)
         .map(|method| method.public_key_multibase.clone());
-    validate_external_account_authority_authorization(
+    validate_account_authority_authorization(
         config,
         &stored,
         config
@@ -693,7 +294,7 @@ pub(crate) async fn bind_introspection_key(
     Ok(())
 }
 
-fn validate_external_account_authority_authorization(
+fn validate_account_authority_authorization(
     config: &AppConfig,
     stored: &StoredDidCoreIdentity,
     expected_key: Option<&str>,
@@ -714,7 +315,7 @@ fn validate_external_account_authority_authorization(
     match (authorized, expected_key) {
         (Some(method), Some(expected)) if method.public_key_multibase != expected => {
             anyhow::bail!(
-                "service_identity_key_mismatch: external Provider identity authorizes a different Account Authority key"
+                "service_identity_key_mismatch: the Station DID authorizes a different Account Authority key"
             )
         }
         (Some(_), Some(_)) => Ok(()),
@@ -722,98 +323,9 @@ fn validate_external_account_authority_authorization(
             "service_identity_key_mismatch: Account Authority is configured but published no signing key"
         ),
         (None, _) => anyhow::bail!(
-            "service_identity_key_mismatch: external Provider identity does not authorize {method_id}; rotate the hosted DID and refresh its registration receipt before starting this deployment"
+            "service_identity_key_mismatch: the Station DID does not authorize {method_id}; rotate the hosted DID before starting this deployment"
         ),
     }
-}
-
-fn registration_key_ref_suffix(key: &ServiceRegistrationKey) -> anyhow::Result<String> {
-    let bytes = arkret_canonical::canonical_json_bytes(key)
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    let digest = Sha256::digest(bytes);
-    Ok(digest[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
-}
-
-fn load_or_create_seed(
-    key_store: &dyn KeyStore,
-    key_ref: &DidCoreIdentityKeyRef,
-    allow_create: bool,
-) -> anyhow::Result<[u8; 32]> {
-    match key_store.load(key_ref.as_str()) {
-        Ok(bytes) => key_bytes_to_seed(key_ref, bytes.as_slice()),
-        Err(error) if error.is_not_found() && allow_create => {
-            let mut seed = [0u8; 32];
-            coland_http::state::getrandom_seed(&mut seed);
-            key_store.store(key_ref.as_str(), &seed).map_err(|error| {
-                anyhow::anyhow!("persisting {} failed: {error}", key_ref.as_str())
-            })?;
-            Ok(seed)
-        }
-        Err(error) => Err(anyhow::anyhow!(
-            "loading service identity key {} failed: {error}",
-            key_ref.as_str()
-        )),
-    }
-}
-
-fn store_or_verify_seed(
-    key_store: &dyn KeyStore,
-    key_ref: &DidCoreIdentityKeyRef,
-    expected: &[u8; 32],
-    allow_create: bool,
-) -> anyhow::Result<()> {
-    match key_store.load(key_ref.as_str()) {
-        Ok(bytes) if bytes.as_slice() == expected => Ok(()),
-        Ok(_) => anyhow::bail!(
-            "service_identity_key_mismatch: retained key {} differs from the inception key",
-            key_ref.as_str()
-        ),
-        Err(error) if error.is_not_found() && allow_create => key_store
-            .store(key_ref.as_str(), expected)
-            .map_err(|error| anyhow::anyhow!("persisting {} failed: {error}", key_ref.as_str())),
-        Err(error) => Err(anyhow::anyhow!(
-            "loading service identity key {} failed: {error}",
-            key_ref.as_str()
-        )),
-    }
-}
-
-fn key_bytes_to_seed(key_ref: &DidCoreIdentityKeyRef, bytes: &[u8]) -> anyhow::Result<[u8; 32]> {
-    if bytes.len() != 32 {
-        anyhow::bail!(
-            "service identity key {} must be 32 bytes, got {}",
-            key_ref.as_str(),
-            bytes.len()
-        );
-    }
-    let mut seed = [0u8; 32];
-    seed.copy_from_slice(bytes);
-    Ok(seed)
-}
-
-fn waiting_provider(registration_key: ServiceRegistrationKey) -> DidCoreIdentityState {
-    DidCoreIdentityState::WaitingProvider {
-        registration_key,
-        retry_at: service_identity_retry_at(),
-    }
-}
-
-fn service_identity_retry_at() -> arkret_canonical::Timestamp {
-    arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(5)
-}
-
-fn provider_unavailable(error: &arkret_http_client::Error) -> bool {
-    matches!(
-        error,
-        arkret_http_client::Error::Http(_)
-            | arkret_http_client::Error::Api {
-                status: 429 | 502 | 503 | 504,
-                ..
-            }
-    )
 }
 
 async fn ensure_identity_bundle(
@@ -832,64 +344,24 @@ async fn ensure_identity_bundle(
         .webvh_history(stored.identity.did.as_str())
         .await
         .map_err(|error| anyhow::anyhow!("reading service WebVH history failed: {error}"))?;
-    let mut prior_receipts = persistence
-        .station_directory()
-        .service_registration_receipts(&stored.identity.service_id)
-        .await?;
-    let mut visited = Vec::new();
-    for entry in history.iter().rev() {
-        let document: arkret_models_identity::service_identity::ServiceDidDocument =
-            serde_json::from_value(entry.operation["state"].clone())?;
-        let endpoint = document
-            .service
-            .iter()
-            .find(|e| e.service_kind == *stored.identity.registration_key.service_kind())
-            .ok_or_else(|| anyhow::anyhow!("service history omits its registered endpoint"))?;
-        let key = ServiceRegistrationKey::new(
-            *stored.identity.registration_key.service_kind(),
-            endpoint.service_endpoint.clone(),
-        )?;
-        if visited.contains(&key) {
-            continue;
-        }
-        visited.push(key.clone());
-        if let Some(bundle) = backend.load(&key)? {
-            bundle.validate()?;
-            validate_bundle_receipt_signatures(&bundle)?;
-            if bundle.identity.identity.service_id != stored.identity.service_id {
-                anyhow::bail!("prior registration bundle belongs to another service")
-            }
-            prior_receipts.extend(bundle.receipt_chains);
-        }
+    if let Some(prior) = backend.load()? {
+        prior.validate()?;
+        validate_identity_bundle_history(&prior)?;
+        anyhow::ensure!(
+            prior.identity.identity.service_id == stored.identity.service_id
+                && history.len() >= prior.webvh_history_entries.len()
+                && history
+                    .iter()
+                    .zip(&prior.webvh_history_entries)
+                    .all(|(event, original)| &event.operation == original),
+            "service identity disaster-recovery history is not an authenticated prefix"
+        );
     }
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let mut receipts = Vec::with_capacity(history.len());
-    for entry in &history {
-        let version_id = entry
-            .operation
-            .get("versionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow::anyhow!("service WebVH entry has no versionId"))?;
-        if stored.registration_receipt.version_id == version_id {
-            receipts.push(stored.registration_receipt.clone());
-            continue;
-        }
-        // A historical receipt was signed by the assertion key authorized at
-        // that entry. Re-signing it with the current key would invent evidence
-        // for a past version, especially after assertion signer rotation.
-        let receipt = prior_receipts
-            .iter()
-            .find(|receipt| receipt.version_id == version_id)
-            .ok_or_else(|| anyhow::anyhow!(
-                "service_identity_historical_receipt_missing: no retained receipt for WebVH version {version_id}"
-            ))?;
-        receipts.push(receipt.clone());
-    }
     let bundle = DidCoreIdentityBundle {
         schema: DidCoreIdentityBundle::SCHEMA.to_owned(),
         identity: stored.clone(),
         webvh_history_entries: history.into_iter().map(|entry| entry.operation).collect(),
-        receipt_chains: receipts,
         exported_at: now,
     };
     bundle.validate().map_err(|error| {
@@ -902,7 +374,6 @@ async fn ensure_identity_bundle(
 
 fn load_identity_bundle(
     backend: Option<&dyn IdentityBundleBackend>,
-    key: &ServiceRegistrationKey,
 ) -> anyhow::Result<Option<DidCoreIdentityBundle>> {
     let Some(backend) = backend else {
         return Ok(None);
@@ -911,7 +382,7 @@ fn load_identity_bundle(
         anyhow::bail!("service identity bundle backend is unavailable: {error}");
     }
     backend
-        .load(key)
+        .load()
         .map_err(|error| anyhow::anyhow!("loading service identity bundle failed: {error}"))
 }
 
@@ -919,88 +390,27 @@ async fn restore_identity_bundle(
     persistence: &PersistenceHandle,
     config: &AppConfig,
     key_store: Option<&dyn KeyStore>,
-    registration_key: ServiceRegistrationKey,
+    station_base: CanonicalServiceUrl,
     bundle: DidCoreIdentityBundle,
 ) -> anyhow::Result<StoredDidCoreIdentity> {
     bundle
         .validate()
         .map_err(|error| anyhow::anyhow!("service identity bundle is invalid: {error}"))?;
-    if bundle.identity.identity.registration_key != registration_key {
-        anyhow::bail!("service identity bundle registration key does not match this deployment");
+    if bundle.identity.identity.public_base_url != station_base {
+        anyhow::bail!("service identity bundle public base does not match this deployment");
     }
     validate_identity_bundle_history(&bundle)?;
-    validate_bundle_receipt_signatures(&bundle)?;
     validate_bundle_key_custody(config, key_store, &bundle.identity)?;
-    let inception_value = bundle
-        .webvh_history_entries
-        .first()
-        .expect("validated non-empty")
-        .clone();
-    let inception: arkret_models_identity::service_identity::ServiceWebvhInceptionOperation =
-        serde_json::from_value(inception_value.clone())
-            .map_err(|error| anyhow::anyhow!("identity bundle inception is malformed: {error}"))?;
-    let request = ServiceRegistrationEnsureRequestBody::new(
-        bundle.receipt_chains[0].registration_key.clone(),
-        inception.clone(),
-        uuid::Uuid::now_v7().to_string(),
-        None,
-    )
-    .map_err(|error| anyhow::anyhow!("identity bundle inception is invalid: {error}"))?;
-    validate_signed_service_inception(&request)?;
-    let inception_receipt = bundle
-        .receipt_chains
-        .iter()
-        .find(|receipt| receipt.version_id == inception.version_id)
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("identity bundle has no inception receipt"))?;
-    let outcome = ServiceRegistrationResponseBody {
-        did_document: inception.state.clone(),
-        registration_receipt: inception_receipt,
-        created: true,
-    };
-    outcome
-        .validate_ensure_response(&request)
-        .map_err(|error| anyhow::anyhow!("identity bundle outcome is invalid: {error}"))?;
-    let now = arkret_canonical::Timestamp::now();
-    let event_digest = outcome.registration_receipt.log_head_digest.clone();
-    let document = WebvhDocumentRecord {
-        did: inception.state.id.to_string(),
-        did_document: serde_json::to_value(&outcome.did_document)?,
-        key_log_head: Some(event_digest.clone()),
-        sequence: 1,
-        method_evidence: json!({
-            "mode": "service_identity_bundle_restore",
-            "operation": arkret_wire::ServiceOperationId::ROOT_IDENTITY_SERVICE_REGISTRATION_COMMAND_ENSURE_V1,
-            "service_kind": registration_key.service_kind().as_str(),
-            "public_base_url": registration_key.public_base_url().as_str(),
-            "version_id": outcome.version_id(),
-        }),
-        fetched_at: now,
-        expires_at: now,
-        updated_at: now,
-    };
-    let event = WebvhLogRecord {
-        event_digest,
-        did: inception.state.id.to_string(),
-        sequence: 1,
-        operation: inception_value,
-        created_at: now,
-    };
-    match persistence
-        .station_directory()
-        .commit_service_registration(request.registration_key()?, outcome, document, event)
-        .await
-        .map_err(|error| anyhow::anyhow!("restoring service registration failed: {error}"))?
-    {
-        ServiceRegistrationCommitOutcome::Created(_)
-        | ServiceRegistrationCommitOutcome::Existing(_) => {}
-        ServiceRegistrationCommitOutcome::Conflict => {
-            anyhow::bail!("service_identity_conflict: identity bundle conflicts with local state")
-        }
-    }
-
-    let mut previous_digest = event_digest_for_restore(&bundle.webvh_history_entries[0])?;
-    for (index, operation) in bundle.webvh_history_entries.iter().enumerate().skip(1) {
+    validate_control_key_binding(
+        key_store,
+        &bundle.identity.identity.control_key_ref,
+        bundle
+            .webvh_history_entries
+            .last()
+            .ok_or_else(|| anyhow::anyhow!("empty identity bundle history"))?,
+    )?;
+    let mut previous_digest = None;
+    for (index, operation) in bundle.webvh_history_entries.iter().enumerate() {
         let sequence = u64::try_from(index + 1)
             .map_err(|_| anyhow::anyhow!("identity bundle WebVH sequence overflow"))?;
         let event_digest = event_digest_for_restore(operation)?;
@@ -1044,7 +454,7 @@ async fn restore_identity_bundle(
         };
         match persistence
             .station_directory()
-            .commit_webvh_log_operation(Some(previous_digest), document, event, None)
+            .commit_webvh_log_operation(previous_digest, document, event, None)
             .await
             .map_err(|error| anyhow::anyhow!("replaying service WebVH history failed: {error}"))?
         {
@@ -1054,13 +464,9 @@ async fn restore_identity_bundle(
                 "service_identity_conflict: identity bundle history conflicts with local state"
             ),
         }
-        previous_digest = event_digest;
+        previous_digest = Some(event_digest);
     }
     validate_stored_service_identity(persistence, config, key_store, &bundle.identity).await?;
-    persistence
-        .station_directory()
-        .retain_service_registration_receipts(bundle.receipt_chains.clone())
-        .await?;
     persist_stored_identity(persistence, bundle.identity).await
 }
 
@@ -1102,7 +508,6 @@ fn validate_bundle_key_custody(
     let signing_seed =
         load_signing_seed(config, key_store, &stored.identity.active_signing_key_ref)?;
     validate_service_signing_binding(stored, &signing_seed)?;
-    validate_registration_receipt_signature(stored)?;
     let key_store = required_key_store(key_store)?;
     load_seed(key_store, &stored.identity.control_key_ref)?;
     load_seed(
@@ -1119,81 +524,10 @@ fn validate_bundle_key_custody(
     Ok(())
 }
 
-fn validate_bundle_receipt_signatures(bundle: &DidCoreIdentityBundle) -> anyhow::Result<()> {
-    for (entry, receipt) in bundle
-        .webvh_history_entries
-        .iter()
-        .zip(&bundle.receipt_chains)
-    {
-        if receipt.provider_id != bundle.identity.identity.service_id
-            || receipt.proof.verification_method.as_str()
-                != format!(
-                    "{}#station-signing",
-                    entry
-                        .pointer("/state/id")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| anyhow::anyhow!("bundle entry omits DID"))?
-                )
-        {
-            anyhow::bail!("identity bundle receipt was issued by an unexpected Provider method");
-        }
-        let document = entry
-            .get("state")
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("identity bundle WebVH entry has no state"))?;
-        let document = serde_json::from_value(document).map_err(|error| {
-            anyhow::anyhow!("identity bundle WebVH entry has an invalid service document: {error}")
-        })?;
-        arkret_signatures::service_identity::verify_registration_receipt_proof(receipt, &document)
-            .map_err(|error| {
-                anyhow::anyhow!("identity bundle receipt signature failed: {error}")
-            })?;
-    }
-    Ok(())
-}
-
-fn validate_signed_service_inception(
-    request: &ServiceRegistrationEnsureRequestBody,
-) -> anyhow::Result<()> {
-    let operation = serde_json::to_value(&request.inception_operation)?;
-    verify_webvh_log_proof(&operation)
-        .map_err(|error| anyhow::anyhow!("identity bundle WebVH proof is invalid: {error}"))?;
-    let log = [WebvhLogEntry::new(operation)];
-    validate_log_chain(&log)
-        .map_err(|error| anyhow::anyhow!("identity bundle WebVH chain is invalid: {error}"))?;
-    let did = request.inception_operation.state.id.as_str();
-    verify_scid_against_did(did, &log[0])
-        .map_err(|error| anyhow::anyhow!("identity bundle SCID is invalid: {error}"))?;
-    verify_log_subject(did, &log)
-        .map_err(|error| anyhow::anyhow!("identity bundle subject is invalid: {error}"))?;
-    validate_witness_policy_for_log(&log)
-        .map_err(|error| anyhow::anyhow!("identity bundle witness policy is invalid: {error}"))?;
-    validate_rotation_authorization_for_log(&log).map_err(|error| {
-        anyhow::anyhow!("identity bundle rotation authorization is invalid: {error}")
-    })
-}
-
-fn validate_registration_receipt_signature(stored: &StoredDidCoreIdentity) -> anyhow::Result<()> {
-    let receipt = &stored.registration_receipt;
-    if receipt.provider_id != stored.identity.service_id {
-        anyhow::bail!("self-hosted identity bundle receipt was issued by a different service DID");
-    }
-    let expected_method = format!("{}#station-signing", stored.identity.did);
-    if receipt.proof.verification_method.as_str() != expected_method {
-        anyhow::bail!("identity bundle receipt uses an unexpected verification method");
-    }
-    arkret_signatures::service_identity::verify_registration_receipt_proof(
-        receipt,
-        &stored.did_document,
-    )
-    .map_err(|error| anyhow::anyhow!("identity bundle receipt signature failed: {error}"))
-}
-
-fn registration_key(config: &AppConfig) -> anyhow::Result<ServiceRegistrationKey> {
+fn station_base(config: &AppConfig) -> anyhow::Result<CanonicalServiceUrl> {
     let public_base_url = CanonicalServiceUrl::canonicalize(&config.public_base_url)
         .map_err(|error| anyhow::anyhow!("invalid COLAND_PUBLIC_BASE_URL: {error}"))?;
-    ServiceRegistrationKey::new(ServiceKind::Station, public_base_url)
-        .map_err(|error| anyhow::anyhow!(error.to_string()))
+    Ok(public_base_url)
 }
 
 async fn persist_stored_identity(
@@ -1209,41 +543,6 @@ async fn persist_stored_identity(
         .await
         .map_err(|error| anyhow::anyhow!("persisting service identity failed: {error}"))?;
     Ok(identity)
-}
-
-fn stored_identity_from_outcome(
-    config: &AppConfig,
-    key_store: Option<&dyn KeyStore>,
-    registration_key: ServiceRegistrationKey,
-    outcome: ServiceRegistrationResponseBody,
-) -> anyhow::Result<StoredDidCoreIdentity> {
-    outcome
-        .validate_for(&registration_key)
-        .map_err(|error| anyhow::anyhow!("stored service registration is invalid: {error}"))?;
-    let signing_key_ref = signing_key_ref(config, outcome.did(), key_store)?;
-    let generation = webvh_version_number(outcome.version_id())?;
-    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let identity = LocalDidCoreIdentity {
-        service_id: outcome.service_id().clone(),
-        did: outcome.did().clone(),
-        registration_key,
-        provider: None,
-        signing_key_refs: vec![signing_key_ref.clone()],
-        active_signing_key_ref: signing_key_ref,
-        control_key_ref: control_key_ref(&outcome.did_document.id, generation)?,
-        version_id: outcome.version_id().to_owned(),
-        last_verified_at: now,
-    };
-    let stored = StoredDidCoreIdentity {
-        identity,
-        did_document: outcome.did_document,
-        registration_receipt: outcome.registration_receipt,
-        stored_at: now,
-    };
-    stored
-        .validate()
-        .map_err(|error| anyhow::anyhow!("restored service identity is invalid: {error}"))?;
-    Ok(stored)
 }
 
 async fn validate_stored_service_identity(
@@ -1287,7 +586,11 @@ async fn validate_stored_service_identity(
         .get("versionId")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("service WebVH head has no versionId"))?;
-    if head_version_id != stored.identity.version_id {
+    if head_version_id != stored.identity.version_id
+        || stored.identity.log_head_digest.as_str() != head.event_digest
+        || event_digest_for_restore(&head.operation)? != head.event_digest
+        || head.operation["state"] != serde_json::to_value(&stored.did_document)?
+    {
         anyhow::bail!(
             "persisted service identity version {} does not match WebVH head {head_version_id}",
             stored.identity.version_id
@@ -1341,6 +644,16 @@ fn validate_service_signing_binding(
     Ok(())
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("rotation_material_lost: the next WebVH control key is missing")]
+struct MissingNextControlKey;
+
+fn absent_seed(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<arkret_keystore::KeyStoreError>()
+        .is_some_and(|error| error.is_not_found())
+}
+
 fn validate_control_key_binding(
     key_store: Option<&dyn KeyStore>,
     current_ref: &DidCoreIdentityKeyRef,
@@ -1349,11 +662,7 @@ fn validate_control_key_binding(
     let key_store = required_key_store(key_store)?;
     let current_seed = load_seed(key_store, current_ref)?;
     let next_ref = next_control_key_ref(current_ref)?;
-    let next_seed = load_seed(key_store, &next_ref)?;
     let current_public = seed_public_multibase(&current_seed);
-    let next_public = seed_public_multibase(&next_seed);
-    let next_hash = arkret_signatures::webvh::webvh_next_key_hash(&next_public)
-        .map_err(|error| anyhow::anyhow!("deriving next WebVH control-key hash failed: {error}"))?;
     let update_keys = operation
         .pointer("/parameters/updateKeys")
         .and_then(Value::as_array)
@@ -1363,8 +672,23 @@ fn validate_control_key_binding(
         .and_then(Value::as_array)
         .ok_or_else(|| anyhow::anyhow!("service WebVH head has no nextKeyHashes"))?;
     if update_keys.as_slice() != [Value::String(current_public)]
-        || next_key_hashes.as_slice() != [Value::String(next_hash)]
+        || !matches!(next_key_hashes.as_slice(), [Value::String(_)])
     {
+        anyhow::bail!(
+            "service_identity_key_mismatch: invalid current WebVH control key or next commitment"
+        );
+    }
+    let next_seed = match load_seed(key_store, &next_ref) {
+        Ok(seed) => seed,
+        Err(error) => {
+            if absent_seed(&error) {
+                return Err(MissingNextControlKey.into());
+            }
+            return Err(error);
+        }
+    };
+    let next_hash = control_seed_hash(&next_seed)?;
+    if next_key_hashes.as_slice() != [Value::String(next_hash)] {
         anyhow::bail!(
             "service_identity_key_mismatch: persisted WebVH control KeyRefs do not match the authoritative log head"
         );
@@ -1405,11 +729,16 @@ async fn reconcile_pending_local_rotation(
         // ref was promoted. Only the candidate matching the committed head
         // may become the next generation's canonical key.
         let next_ref = next_control_key_ref(&stored.identity.control_key_ref)?;
-        promote_matching_control_candidate(
+        if let Err(error) = promote_matching_control_candidate(
             required_key_store(key_store)?,
             &next_ref,
             &head.operation,
-        )?;
+        ) && !error.is::<MissingNextControlKey>()
+        {
+            return Err(error);
+        }
+        // Full stored-state validation checks active custody and the signed
+        // head before startup can classify the absent next key as recoverable.
         return Ok(stored);
     }
 
@@ -1458,14 +787,7 @@ async fn reconcile_pending_local_rotation(
         .to_string()
         .parse::<arkret_canonical::Timestamp>()
         .expect("canonical RFC3339 timestamp parses");
-    stored.registration_receipt = reissue_registration_receipt(
-        &stored,
-        head_version,
-        &head.event_digest,
-        &active_public,
-        &signing_seed,
-        now,
-    )?;
+    stored.identity.log_head_digest = arkret_wire::Hash::new(&head.event_digest)?;
     stored.identity.control_key_ref = active_control_ref;
     stored.identity.version_id = head_version.to_owned();
     stored.identity.last_verified_at = now;
@@ -1500,8 +822,9 @@ fn promote_matching_control_candidate(
         .pointer("/parameters/nextKeyHashes/0")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("service WebVH head has no nextKeyHashes"))?;
-    if let Ok(seed) = load_seed(key_store, canonical_ref)
-        && control_seed_hash(&seed)? == expected_hash
+    let current = load_seed(key_store, canonical_ref);
+    if let Ok(seed) = &current
+        && control_seed_hash(seed)? == expected_hash
     {
         return Ok(());
     }
@@ -1522,6 +845,9 @@ fn promote_matching_control_candidate(
                     anyhow::anyhow!("promoting the next WebVH control key failed: {error}")
                 });
         }
+    }
+    if current.as_ref().is_err_and(absent_seed) {
+        return Err(MissingNextControlKey.into());
     }
     anyhow::bail!(
         "service_identity_key_mismatch: no retained candidate matches the WebVH head's next-key commitment"
@@ -1755,63 +1081,6 @@ async fn ensure_account_authority_authorization(
     authorize_account_authority_key(persistence, config, key_store, stored, key).await
 }
 
-/// Re-issue this deployment's own registration receipt over a successor entry.
-///
-/// A receipt binds `{registration_key, service_id, did, version_id,
-/// log_head_digest, control_key_digest}` and is signed by the Provider. A
-/// self-provisioned Station is its own Provider, so advancing its log means
-/// re-issuing rather than inheriting a statement about a version that is no
-/// longer the head.
-fn reissue_registration_receipt(
-    stored: &StoredDidCoreIdentity,
-    version_id: &str,
-    log_head_digest: &str,
-    control_key_multibase: &str,
-    signing_seed: &[u8; 32],
-    issued_at: arkret_canonical::Timestamp,
-) -> anyhow::Result<ServiceRegistrationReceipt> {
-    let issued_at = arkret_canonical::normalize_timestamp_canonical(issued_at);
-    let mut receipt = stored.registration_receipt.clone();
-    receipt.version_id = version_id.to_owned();
-    receipt.log_head_digest = log_head_digest.to_owned();
-    receipt.control_key_digest = arkret_canonical::sha256_digest(control_key_multibase.as_bytes());
-    receipt.issued_at = issued_at;
-    receipt.proof.created_at = issued_at;
-    receipt.registration_receipt_id = receipt.expected_registration_receipt_id()?;
-    receipt.proof.payload_digest = Some(receipt.expected_payload_digest()?);
-    receipt.proof = arkret_signatures::service_identity::sign_registration_receipt_proof(
-        &receipt,
-        &SigningKey::from_bytes(signing_seed),
-    )?;
-    receipt.validate_for(
-        &stored.identity.registration_key,
-        &stored.identity.service_id,
-        &stored.identity.did,
-    )?;
-    Ok(receipt)
-}
-
-/// Authorize the Account Authority signing key in this deployment's own Station
-/// DID document, after the DID was already minted.
-///
-/// Minting is a one-way door: `#account-authority` used to be reachable only as
-/// an inception assertion key, so a Station that minted before its Account
-/// Authority existed could never verify a single S2S call from it, and the only
-/// repair was re-provisioning the identity - which changes the Station DID and
-/// orphans every credential and derived id already issued under it.
-///
-/// `identity-did.md` §3.7 never required that. I-4 defines the pre-rotation
-/// discipline for inception and every rotation, and the Provider paragraph makes
-/// rotation, endpoint update and registration-key migration all signed by
-/// update keys the service itself holds. So the DID advances by one successor
-/// entry, signed by the update key the previous entry pre-committed, publishing
-/// a document that differs only by this method.
-///
-/// The new pre-commitment is persisted under a content-addressed candidate
-/// reference before publication, then promoted to the canonical generation
-/// reference only after the database cut succeeds. This keeps concurrent boots
-/// from overwriting the winning key while retaining enough material to recover
-/// if the process stops between the cut and key promotion.
 async fn authorize_account_authority_key(
     persistence: &PersistenceHandle,
     config: &AppConfig,
@@ -2002,7 +1271,7 @@ async fn publish_service_document_successor_impl(
     stored: StoredDidCoreIdentity,
     state: Value,
     signer_successor: Option<(&DidCoreIdentityKeyRef, &[u8; 32])>,
-    registration_successor: Option<ServiceRegistrationKey>,
+    endpoint_successor: Option<CanonicalServiceUrl>,
 ) -> anyhow::Result<StoredDidCoreIdentity> {
     let predecessor_did = stored.identity.did.clone();
     let did: Did = state
@@ -2043,7 +1312,7 @@ async fn publish_service_document_successor_impl(
         .map(|entry| entry.operation.clone())
         .collect();
     let version_created_at = next_webvh_version_time(&head.operation)?;
-    let (log_entry, version_id, current_update_public_key_multibase) = if did == predecessor_did {
+    let (log_entry, version_id) = if did == predecessor_did {
         let rotation = arkret_signatures::webvh::prepare_service_rotation(
             &arkret_signatures::webvh::ServiceRotationInput {
                 did: did.as_str(),
@@ -2054,11 +1323,7 @@ async fn publish_service_document_successor_impl(
                 version_created_at,
             },
         )?;
-        (
-            rotation.log_entry,
-            rotation.version_id,
-            rotation.current_update_public_key_multibase,
-        )
+        (rotation.log_entry, rotation.version_id)
     } else {
         let relocation = arkret_signatures::webvh::prepare_webvh_relocation(
             &arkret_signatures::webvh::WebvhRelocationInput {
@@ -2071,11 +1336,7 @@ async fn publish_service_document_successor_impl(
                 version_created_at,
             },
         )?;
-        (
-            relocation.log_entry,
-            relocation.version_id,
-            relocation.current_update_public_key_multibase,
-        )
+        (relocation.log_entry, relocation.version_id)
     };
 
     // Re-validate the extended chain with the same checks this deployment
@@ -2102,8 +1363,7 @@ async fn publish_service_document_successor_impl(
         .ok_or_else(|| anyhow::anyhow!("Station WebVH sequence overflow"))?;
     // Historical verifiers select the assertion method at the evidence's real
     // signing instant. A same-second successor may have a versionTime one
-    // second ahead of the wall clock; wait before signing its receipt or
-    // committing the new active signer, rather than backdating evidence.
+    // second ahead of the wall clock. Wait before activating the signer.
     wait_for_service_webvh_version_time(version_created_at).await?;
     let now = arkret_canonical::Timestamp::now();
     let document = WebvhDocumentRecord {
@@ -2123,14 +1383,9 @@ async fn publish_service_document_successor_impl(
     };
     let mut updated = stored.clone();
     updated.identity.did = did.clone();
-    if let Some(key) = registration_successor {
-        updated.identity.registration_key = key.clone();
-        updated.registration_receipt.registration_key = key;
+    if let Some(key) = endpoint_successor {
+        updated.identity.public_base_url = key;
     }
-    updated.registration_receipt.did = did.clone();
-    updated.registration_receipt.proof.verification_method =
-        arkret_wire::DidUrl::new(format!("{did}#station-signing")).map_err(anyhow::Error::msg)?;
-
     let signing_seed = if let Some((next_ref, next_seed)) = signer_successor {
         if !updated.identity.signing_key_refs.contains(next_ref) {
             updated.identity.signing_key_refs.push(next_ref.clone());
@@ -2144,14 +1399,7 @@ async fn publish_service_document_successor_impl(
             &updated.identity.active_signing_key_ref,
         )?
     };
-    updated.registration_receipt = reissue_registration_receipt(
-        &updated,
-        &version_id,
-        &event_digest,
-        &current_update_public_key_multibase,
-        &signing_seed,
-        now,
-    )?;
+    updated.identity.log_head_digest = arkret_wire::Hash::new(&event_digest)?;
     updated.identity.control_key_ref = signing_control_ref;
     updated.identity.version_id = version_id.clone();
     updated.identity.last_verified_at = now;
@@ -2160,7 +1408,6 @@ async fn publish_service_document_successor_impl(
     })?;
     updated.stored_at = now;
     validate_service_signing_binding(&updated, &signing_seed)?;
-    validate_registration_receipt_signature(&updated)?;
     let event = WebvhLogRecord {
         event_digest,
         did: did.to_string(),
@@ -2175,7 +1422,7 @@ async fn publish_service_document_successor_impl(
             document,
             event,
             Some(coland_storage::ServiceIdentitySuccessor {
-                expected: stored,
+                expected: Some(stored),
                 next: updated.clone(),
             }),
         )
@@ -2204,12 +1451,12 @@ async fn mint_local_service_identity(
     config: &AppConfig,
     key_store: Option<&dyn KeyStore>,
     bundle_backend: Option<&dyn IdentityBundleBackend>,
-    registration_key: ServiceRegistrationKey,
+    station_base: CanonicalServiceUrl,
     account_authority_key: Option<&str>,
 ) -> anyhow::Result<StoredDidCoreIdentity> {
     let key_store = required_key_store(key_store)?;
-    let provider_endpoint = url::Url::parse(registration_key.public_base_url().as_str())
-        .map_err(|error| anyhow::anyhow!("invalid service Provider endpoint: {error}"))?;
+    let station_endpoint = url::Url::parse(station_base.as_str())
+        .map_err(|error| anyhow::anyhow!("invalid service endpoint: {error}"))?;
     let mut rng_seed = [0u8; 32];
     coland_http::state::getrandom_seed(&mut rng_seed);
     let mut rng = rand_chacha::ChaCha20Rng::from_seed(rng_seed);
@@ -2221,20 +1468,19 @@ async fn mint_local_service_identity(
     let assertion_keys = account_authority_key
         .map(|key| vec![(ACCOUNT_AUTHORITY_ASSERTION_METHOD_FRAGMENT, key)])
         .unwrap_or_default();
-    let prepared =
-        arkret_signatures::webvh::prepare_service_registration_inception_with_assertion_keys(
-            &mut rng,
-            &arkret_signatures::webvh::ServiceRegistrationInceptionInput {
-                provider_endpoint: &provider_endpoint,
-                registration_key: &registration_key,
-                also_known_as: &[],
-                version_created_at: arkret_canonical::Timestamp::now(),
-                did_key_fragment: Some("station-signing"),
-            },
-            &service_signing_seed,
-            &assertion_keys,
-        )
-        .map_err(|error| anyhow::anyhow!("service DID inception failed: {error}"))?;
+    let prepared = arkret_signatures::webvh::prepare_service_inception_with_assertion_keys(
+        &mut rng,
+        &arkret_signatures::webvh::ServiceInceptionInput {
+            principal_endpoint: &station_endpoint,
+            local_id: "service",
+            also_known_as: &[],
+            version_created_at: arkret_canonical::Timestamp::now(),
+            did_key_fragment: Some("station-signing"),
+        },
+        &service_signing_seed,
+        &assertion_keys,
+    )
+    .map_err(|error| anyhow::anyhow!("service DID inception failed: {error}"))?;
     let service_did = Did::new(prepared.did.clone())
         .map_err(|error| anyhow::anyhow!("minted service DID is invalid: {error}"))?;
     let signing_ref = signing_key_ref(config, &service_did, Some(key_store))?;
@@ -2250,149 +1496,72 @@ async fn mint_local_service_identity(
         .store(next_control_ref.as_str(), &prepared.next_update_key_seed)
         .map_err(|error| anyhow::anyhow!("persisting next WebVH control key failed: {error}"))?;
 
-    let inception_operation = serde_json::from_value(prepared.log_entry.clone())
-        .map_err(|error| anyhow::anyhow!("decoding SDK service inception failed: {error}"))?;
-    let request = ServiceRegistrationEnsureRequestBody::new(
-        registration_key.clone(),
-        inception_operation,
-        uuid::Uuid::now_v7().to_string(),
-        None,
-    )
-    .map_err(|error| anyhow::anyhow!("building service registration failed: {error}"))?;
-    let issued_at = arkret_canonical::Timestamp::now();
-    let receipt = sign_registration_receipt(
-        &registration_key,
-        &request,
-        &service_did,
-        &service_signing_seed,
-        issued_at,
-    )?;
-    let outcome = ServiceRegistrationResponseBody {
-        did_document: request.inception_operation.state.clone(),
-        registration_receipt: receipt,
-        created: true,
+    let operation = prepared.log_entry.clone();
+    let event_digest = event_digest_for_restore(&operation)?;
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let stored = StoredDidCoreIdentity {
+        identity: LocalDidCoreIdentity {
+            service_id: project_did_to_core_id(&service_did)?,
+            did: service_did.clone(),
+            public_base_url: station_base,
+            service_kind: ServiceKind::Station,
+            log_head_digest: arkret_wire::Hash::new(&event_digest)?,
+            control_key_ref: current_control_ref,
+            signing_key_refs: vec![signing_ref.clone()],
+            active_signing_key_ref: signing_ref,
+            version_id: operation["versionId"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("missing WebVH inception version"))?
+                .to_owned(),
+            last_verified_at: now,
+        },
+        did_document: serde_json::from_value(operation["state"].clone())?,
+        stored_at: now,
     };
-    outcome
-        .validate_ensure_response(&request)
-        .map_err(|error| anyhow::anyhow!("self-registration outcome is invalid: {error}"))?;
-    let event_digest = outcome.registration_receipt.log_head_digest.clone();
+    stored.validate()?;
+    validate_service_signing_binding(&stored, &service_signing_seed)?;
     let document = WebvhDocumentRecord {
         did: service_did.to_string(),
-        did_document: serde_json::to_value(&outcome.did_document)?,
+        did_document: operation["state"].clone(),
         key_log_head: Some(event_digest.clone()),
         sequence: 1,
-        method_evidence: json!({
-            "mode": "service_registration_provider",
-            "operation": arkret_wire::ServiceOperationId::ROOT_IDENTITY_SERVICE_REGISTRATION_COMMAND_ENSURE_V1,
-            "service_kind": registration_key.service_kind().as_str(),
-            "public_base_url": registration_key.public_base_url().as_str(),
-            "version_id": outcome.version_id(),
-            "self_provisioned": true,
-        }),
-        fetched_at: issued_at,
-        expires_at: issued_at,
-        updated_at: issued_at,
+        method_evidence: json!({"mode":"self_hosted","version_id":stored.identity.version_id}),
+        fetched_at: now,
+        expires_at: now,
+        updated_at: now,
     };
     let event = WebvhLogRecord {
         event_digest,
         did: service_did.to_string(),
         sequence: 1,
-        operation: serde_json::to_value(&request.inception_operation)?,
-        created_at: issued_at,
+        operation,
+        created_at: now,
     };
-    let committed = persistence
+    validate_persisted_webvh_history(service_did.as_str(), std::slice::from_ref(&event))?;
+    if let Some(backend) = bundle_backend
+        && let IdentityBundleBackendAvailability::Unavailable(error) = backend.probe()
+    {
+        anyhow::bail!("service identity bundle backend is unavailable: {error}");
+    }
+    let result = persistence
         .station_directory()
-        .commit_service_registration(registration_key.clone(), outcome, document, event)
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!("committing local service registration failed: {error}")
-        })?;
-    let outcome = match committed {
-        ServiceRegistrationCommitOutcome::Created(outcome)
-        | ServiceRegistrationCommitOutcome::Existing(outcome) => outcome,
-        ServiceRegistrationCommitOutcome::Conflict => {
-            anyhow::bail!(
-                "service_identity_conflict: the local registration key or service DID is already bound differently"
-            )
-        }
-    };
-    let stored = stored_identity_from_outcome(config, Some(key_store), registration_key, outcome)?;
-    if let Some(backend) = bundle_backend {
-        if let IdentityBundleBackendAvailability::Unavailable(error) = backend.probe() {
-            anyhow::bail!("service identity bundle backend is unavailable: {error}");
-        }
-        let bundle = DidCoreIdentityBundle {
-            schema: DidCoreIdentityBundle::SCHEMA.to_owned(),
-            identity: stored.clone(),
-            webvh_history_entries: vec![serde_json::to_value(&request.inception_operation)?],
-            receipt_chains: vec![stored.registration_receipt.clone()],
-            exported_at: arkret_canonical::normalize_timestamp_canonical(
-                arkret_canonical::Timestamp::now(),
-            ),
-        };
-        backend.store(&bundle).map_err(|error| {
-            anyhow::anyhow!("persisting service identity bundle failed: {error}")
-        })?;
+        .commit_webvh_log_operation(
+            None,
+            document,
+            event,
+            Some(coland_storage::ServiceIdentitySuccessor {
+                expected: None,
+                next: stored.clone(),
+            }),
+        )
+        .await?;
+    if result == coland_storage::WebvhLogCommitOutcome::Conflict {
+        anyhow::bail!(
+            "service_identity_conflict: a different Station identity is already retained"
+        );
     }
     validate_stored_service_identity(persistence, config, Some(key_store), &stored).await?;
-    persist_stored_identity(persistence, stored).await
-}
-
-fn sign_registration_receipt(
-    key: &ServiceRegistrationKey,
-    request: &ServiceRegistrationEnsureRequestBody,
-    provider_did: &Did,
-    signing_seed: &[u8; 32],
-    issued_at: arkret_canonical::Timestamp,
-) -> anyhow::Result<ServiceRegistrationReceipt> {
-    let issued_at = arkret_canonical::normalize_timestamp_canonical(issued_at);
-    let log_head_digest = request.inception_operation.log_head_digest()?;
-    let control_key_digest = request.inception_operation.control_key_digest()?;
-    let did = request.inception_operation.state.id.clone();
-    let service_id = project_did_to_core_id(&did)?;
-    let provider_id = project_did_to_core_id(provider_did)?;
-    let verification_method = arkret_wire::DidUrl::new(format!("{provider_did}#station-signing"))
-        .map_err(|error| {
-        anyhow::anyhow!("provider assertion verification method is invalid: {error}")
-    })?;
-    let mut placeholder = [0_u8; 33];
-    placeholder[0] = 1;
-    let mut receipt = ServiceRegistrationReceipt {
-        registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(
-            arkret_identifiers::encode_digest_token(
-                "ak:service_registration_receipt:",
-                placeholder,
-            ),
-        )?,
-        registration_key: key.clone(),
-        service_id,
-        did,
-        version_id: request.inception_operation.version_id.clone(),
-        log_head_digest,
-        control_key_digest,
-        issued_at,
-        provider_id,
-        proof: PayloadProof {
-            verification_method,
-            payload_digest: Some(arkret_wire::Hash::new(format!(
-                "sha256:{}",
-                "0".repeat(64)
-            ))?),
-            created_at: issued_at,
-            domain: None,
-            audience: None,
-            proof_purpose: None,
-            signature: Some("A".repeat(86)),
-        },
-    };
-    receipt.registration_receipt_id = receipt.expected_registration_receipt_id()?;
-    receipt.proof.payload_digest = Some(receipt.expected_payload_digest()?);
-    receipt.proof = arkret_signatures::service_identity::sign_registration_receipt_proof(
-        &receipt,
-        &SigningKey::from_bytes(signing_seed),
-    )?;
-    receipt.validate_for(key, &receipt.service_id, &receipt.did)?;
-    Ok(receipt)
+    Ok(stored)
 }
 
 fn signing_key_ref(
@@ -2481,10 +1650,10 @@ fn load_seed(
     key_ref: &DidCoreIdentityKeyRef,
 ) -> anyhow::Result<[u8; 32]> {
     let bytes = key_store.load(key_ref.as_str()).map_err(|error| {
-        anyhow::anyhow!(
-            "loading service identity key {} failed: {error}",
+        anyhow::Error::new(error).context(format!(
+            "loading service identity key {} failed",
             key_ref.as_str()
-        )
+        ))
     })?;
     if bytes.len() != 32 {
         anyhow::bail!(
@@ -2519,13 +1688,6 @@ mod tests {
 
     use super::*;
     include!("bootstrap/public_base_tests.rs");
-
-    fn corrupt_receipt_signature(signature: &mut String) {
-        // Keep the encoding canonical so the verifier checks the signature itself.
-        let mut bytes = arkret_canonical::base64url_decode(signature.as_str()).unwrap();
-        bytes[0] ^= 1;
-        *signature = arkret_canonical::base64url_encode(bytes);
-    }
 
     #[derive(Default)]
     struct TestKeyStore {
@@ -2809,6 +1971,18 @@ mod tests {
             history[1].operation["versionId"].as_str().unwrap()
         );
 
+        // An older bundle cannot overwrite a concurrent successful rotation.
+        assert!(
+            persistence_store
+                .service_identity()
+                .put(before.clone())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            persistence_store.service_identity().get().await.unwrap(),
+            Some(next.clone())
+        );
         let mut divergent = next.clone();
         divergent.identity.last_verified_at += jiff::SignedDuration::from_secs(1);
         let stale = persistence_store
@@ -2824,7 +1998,7 @@ mod tests {
                     created_at: history[1].created_at,
                 },
                 Some(ServiceIdentitySuccessor {
-                    expected: before,
+                    expected: Some(before),
                     next: divergent,
                 }),
             )
@@ -2961,7 +2135,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn assertion_signer_successor_retains_old_receipt_and_recovers_after_failure() {
+    async fn assertion_signer_successor_retains_original_webvh_entry_and_recovers_after_failure() {
         let database = Arc::new(TestDatabase::lease().await);
         let persistence_store = Arc::new(PgPersistenceStore::leased(database.clone()));
         let persistence = PersistenceHandle::new(persistence_store.clone());
@@ -2987,10 +2161,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let original_bundle = bundle_backend
-            .load(&before.identity.registration_key)
-            .unwrap()
-            .unwrap();
+        let original_bundle = bundle_backend.load().unwrap().unwrap();
         let old_ref = before.identity.active_signing_key_ref.clone();
         let new_seed = [0x67; 32];
         let rotated_config = AppConfig {
@@ -3039,18 +2210,11 @@ mod tests {
                 .len(),
             1
         );
-        let still_original = bundle_backend
-            .load(&before.identity.registration_key)
-            .unwrap()
-            .unwrap();
+        let still_original = bundle_backend.load().unwrap().unwrap();
         assert_eq!(still_original.identity, original_bundle.identity);
         assert_eq!(
             still_original.webvh_history_entries,
             original_bundle.webvh_history_entries
-        );
-        assert_eq!(
-            still_original.receipt_chains,
-            original_bundle.receipt_chains
         );
         client.batch_execute("DROP TRIGGER fail_signer_identity_successor ON service_identity; DROP FUNCTION fail_signer_identity_successor()")
             .await.unwrap();
@@ -3117,47 +2281,17 @@ mod tests {
             .parse::<arkret_canonical::Timestamp>()
             .unwrap();
         assert!(
-            after.registration_receipt.issued_at >= successor_time,
-            "the new receipt must not be signed in the old assertion-key interval"
-        );
-        assert!(
             arkret_canonical::Timestamp::now() >= successor_time,
             "the runtime must not serve the new signer before its WebVH versionTime"
         );
-        let rotated_bundle = bundle_backend
-            .load(&after.identity.registration_key)
-            .unwrap()
-            .unwrap();
-        assert_eq!(rotated_bundle.receipt_chains.len(), 2);
+        let rotated_bundle = bundle_backend.load().unwrap().unwrap();
+        assert_eq!(rotated_bundle.webvh_history_entries.len(), 2);
         assert_eq!(
-            rotated_bundle.receipt_chains[0],
-            original_bundle.receipt_chains[0]
+            rotated_bundle.webvh_history_entries[0],
+            original_bundle.webvh_history_entries[0]
         );
-        assert_eq!(rotated_bundle.receipt_chains[1], after.registration_receipt);
-        arkret_signatures::service_identity::verify_registration_receipt_proof(
-            &rotated_bundle.receipt_chains[0],
-            &before.did_document,
-        )
-        .unwrap();
-        arkret_signatures::service_identity::verify_registration_receipt_proof(
-            &rotated_bundle.receipt_chains[1],
-            &after.did_document,
-        )
-        .unwrap();
-        assert!(
-            arkret_signatures::service_identity::verify_registration_receipt_proof(
-                &rotated_bundle.receipt_chains[0],
-                &after.did_document,
-            )
-            .is_err()
-        );
-        assert!(
-            arkret_signatures::service_identity::verify_registration_receipt_proof(
-                &rotated_bundle.receipt_chains[1],
-                &before.did_document,
-            )
-            .is_err()
-        );
+        assert_eq!(rotated_bundle.identity, after);
+        validate_identity_bundle_history(&rotated_bundle).unwrap();
         resolve_service_identity(
             &persistence,
             &rotated_config,
@@ -3564,26 +2698,11 @@ mod tests {
         latest.identity.version_id = moved.version_id.clone();
         latest.identity.control_key_ref = active;
         latest.did_document = serde_json::from_value(state).unwrap();
-        latest.registration_receipt.did = latest.identity.did.clone();
-        latest.registration_receipt.proof.verification_method =
-            arkret_wire::DidUrl::new(format!("{new_did}#station-signing")).unwrap();
-        latest.registration_receipt = reissue_registration_receipt(
-            &latest,
-            &moved.version_id,
-            &head,
-            &seed_public_multibase(&seed),
-            &config.station_signing_key_seed.unwrap(),
-            arkret_canonical::Timestamp::now(),
-        )
-        .unwrap();
+        latest.identity.log_head_digest = arkret_wire::Hash::new(head).unwrap();
         let bundle = DidCoreIdentityBundle {
             schema: DidCoreIdentityBundle::SCHEMA.into(),
             identity: latest.clone(),
             webvh_history_entries: logs,
-            receipt_chains: vec![
-                first.registration_receipt,
-                latest.registration_receipt.clone(),
-            ],
             exported_at: arkret_canonical::normalize_timestamp_canonical(
                 arkret_canonical::Timestamp::now(),
             ),
@@ -3594,7 +2713,7 @@ mod tests {
             &restored_persistence,
             &config,
             Some(&keys),
-            latest.identity.registration_key.clone(),
+            latest.identity.public_base_url.clone(),
             bundle,
         )
         .await
@@ -3641,40 +2760,14 @@ mod tests {
             .expect("identity lookup")
             .expect("stored identity");
         assert_eq!(stored.identity.did.method(), "webvh");
-        let historical_ref = DidCoreIdentityKeyRef::new("contact-retained-historical-key").unwrap();
-        key_store
-            .store(historical_ref.as_str(), &[91_u8; 32])
-            .unwrap();
-        let mut prior = stored.identity.clone();
-        prior.signing_key_refs.push(historical_ref.clone());
-        let mut refreshed = stored.identity.clone();
-        retain_prior_signing_key_refs(&prior, &mut refreshed).unwrap();
-        assert!(refreshed.signing_key_refs.contains(&historical_ref));
-        assert_eq!(
-            refreshed.active_signing_key_ref,
-            stored.identity.active_signing_key_ref
-        );
-        assert_eq!(refreshed.control_key_ref, stored.identity.control_key_ref);
-        let retained = refreshed.signing_key_refs.clone();
-        retain_prior_signing_key_refs(&prior, &mut refreshed).unwrap();
-        assert_eq!(refreshed.signing_key_refs, retained);
-        let mut other_provider = refreshed.clone();
-        other_provider.provider = Some(DidCoreIdentityProviderRef {
-            name: "other-provider".into(),
-            endpoint: CanonicalServiceUrl::canonicalize("https://other-provider.example/").unwrap(),
-        });
-        assert!(retain_prior_signing_key_refs(&prior, &mut other_provider).is_err());
-        let mut relocated = refreshed.clone();
-        relocated.did = arkret_wire::Did::new(format!("{}:different-location", prior.did)).unwrap();
-        assert!(retain_prior_signing_key_refs(&prior, &mut relocated).is_err());
         assert_ne!(
             stored.identity.did.as_str(),
             stored.identity.service_id.as_str(),
             "the WebVH store key is the complete DID, not its stable core projection"
         );
         assert_eq!(
-            stored.identity.registration_key,
-            registration_key(&config).unwrap()
+            stored.identity.public_base_url,
+            station_base(&config).unwrap()
         );
         assert_eq!(
             stored.identity.active_signing_key_ref.as_str(),
@@ -3705,6 +2798,52 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(state_did(&state), stored.identity.did.as_str());
+    }
+
+    #[tokio::test]
+    async fn lost_next_control_material_serves_verified_identity_without_rotating() {
+        let config = bootstrap_config();
+        let store = leased_store().await;
+        let persistence = PersistenceHandle::new(store.clone());
+        let keys = TestKeyStore::default();
+        resolve_service_identity(&persistence, &config, Some(&keys), None, true)
+            .await
+            .unwrap();
+        let original = store.service_identity().get().await.unwrap().unwrap();
+        let next = next_control_key_ref(&original.identity.control_key_ref).unwrap();
+        let retained = load_seed(&keys, &next).unwrap();
+        keys.delete(next.as_str()).unwrap();
+        let restarted = resolve_service_identity(&persistence, &config, Some(&keys), None, false)
+            .await
+            .unwrap();
+        assert!(matches!(
+            restarted,
+            DidCoreIdentityState::RotationMaterialLost { .. }
+        ));
+        assert!(restarted.is_ready());
+        assert_eq!(restarted.identity(), Some(&original.identity));
+        assert!(keys.load(next.as_str()).is_err());
+        assert!(
+            validate_stored_service_identity(&persistence, &config, Some(&keys), &original)
+                .await
+                .unwrap_err()
+                .is::<MissingNextControlKey>()
+        );
+        keys.store(next.as_str(), &[99; 32]).unwrap();
+        assert!(
+            resolve_service_identity(&persistence, &config, Some(&keys), None, false)
+                .await
+                .is_err()
+        );
+        keys.store(next.as_str(), &retained).unwrap();
+        let recovered = resolve_service_identity(&persistence, &config, Some(&keys), None, false)
+            .await
+            .unwrap();
+        assert!(matches!(recovered, DidCoreIdentityState::Ready { .. }));
+        assert_eq!(
+            store.service_identity().get().await.unwrap().unwrap(),
+            original
+        );
     }
 
     #[tokio::test]
@@ -3791,56 +2930,6 @@ mod tests {
             restarted_identity.active_signing_key_ref.as_str(),
             format!("arkret:signer:coland-station:{}", restarted_identity.did)
         );
-    }
-
-    #[tokio::test]
-    async fn database_row_loss_recovers_from_local_registration_without_reminting() {
-        let config = bootstrap_config();
-        let persistence_store = leased_store().await;
-        let persistence = PersistenceHandle::new(persistence_store.clone());
-        let key_store = TestKeyStore::default();
-        let state = resolve_service_identity(&persistence, &config, Some(&key_store), None, true)
-            .await
-            .expect("first provisioning");
-        let first_did = state_did(&state);
-
-        let replacement_identity_store = leased_store().await;
-        let replacement_persistence = PersistenceHandle::new(replacement_identity_store.clone());
-        let key = registration_key(&config).unwrap();
-        let outcome = persistence_store
-            .webvh()
-            .get_service_registration(&key)
-            .await
-            .unwrap()
-            .unwrap();
-        let events = persistence_store
-            .webvh()
-            .list_log_events(&first_did)
-            .await
-            .unwrap();
-        let document = persistence_store
-            .webvh()
-            .get_document(&first_did)
-            .await
-            .unwrap()
-            .unwrap();
-        replacement_identity_store
-            .webvh()
-            .commit_service_registration(key, outcome, document, events.into_iter().next().unwrap())
-            .await
-            .unwrap();
-
-        let restarted = bootstrap_config();
-        let restarted_state = resolve_service_identity(
-            &replacement_persistence,
-            &restarted,
-            Some(&key_store),
-            None,
-            false,
-        )
-        .await
-        .expect("local registration restores singleton row");
-        assert_eq!(state_did(&restarted_state), first_did);
     }
 
     #[tokio::test]
@@ -3951,36 +3040,12 @@ mod tests {
             2
         );
 
-        let valid_bundle = bundle_backend
-            .load(&registration_key(&config).unwrap())
-            .unwrap()
-            .unwrap();
-        let mut forged_bundle = valid_bundle.clone();
-        let signature = forged_bundle.receipt_chains[0]
-            .proof
-            .signature
-            .as_mut()
-            .unwrap();
-        corrupt_receipt_signature(signature);
-        bundle_backend.store(&forged_bundle).unwrap();
-        let forged_history = resolve_service_identity(
-            &persistence,
-            &config,
-            Some(&key_store),
-            Some(&bundle_backend),
-            false,
-        )
-        .await
-        .expect_err("a forged historical receipt cannot be retained");
-        assert!(
-            forged_history.to_string().contains("receipt signature"),
-            "{forged_history}"
-        );
-        bundle_backend.store(&valid_bundle).unwrap();
+        let valid_bundle = bundle_backend.load().unwrap().unwrap();
+        let mut forged = valid_bundle.clone();
+        forged.webvh_history_entries[0]["state"]["id"] = json!("did:webvh:wrong:invalid.example");
+        assert!(validate_identity_bundle_history(&forged).is_err());
 
-        bundle_backend
-            .delete(&registration_key(&config).unwrap())
-            .unwrap();
+        bundle_backend.delete().unwrap();
         resolve_service_identity(
             &persistence,
             &config,
@@ -3989,61 +3054,12 @@ mod tests {
             false,
         )
         .await
-        .expect("durable accepted receipts rebuild a missing bundle");
-        let rebuilt = bundle_backend
-            .load(&registration_key(&config).unwrap())
-            .unwrap()
-            .unwrap();
-        assert_eq!(rebuilt.receipt_chains, valid_bundle.receipt_chains);
-        std::fs::remove_dir_all(bundle_dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn bundle_restore_rejects_a_forged_provider_receipt() {
-        let config = bootstrap_config();
-        let persistence_store = leased_store().await;
-        let persistence = PersistenceHandle::new(persistence_store);
-        let key_store = TestKeyStore::default();
-        let bundle_dir = std::env::temp_dir().join(format!(
-            "coland-forged-identity-bundle-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let bundle_backend = FileIdentityBundleBackend::new(&bundle_dir);
-        resolve_service_identity(
-            &persistence,
-            &config,
-            Some(&key_store),
-            Some(&bundle_backend),
-            true,
-        )
-        .await
-        .expect("first provisioning with bundle");
-        let key = registration_key(&config).unwrap();
-        let mut forged = bundle_backend.load(&key).unwrap().unwrap();
-        corrupt_receipt_signature(
-            forged
-                .identity
-                .registration_receipt
-                .proof
-                .signature
-                .as_mut()
-                .unwrap(),
+        .expect("durable accepted originals rebuild a missing bundle");
+        let rebuilt = bundle_backend.load().unwrap().unwrap();
+        assert_eq!(
+            rebuilt.webvh_history_entries,
+            valid_bundle.webvh_history_entries
         );
-        forged.receipt_chains[0] = forged.identity.registration_receipt.clone();
-        bundle_backend.store(&forged).unwrap();
-
-        let empty_database = leased_store().await;
-        let empty_persistence = PersistenceHandle::new(empty_database);
-        let error = resolve_service_identity(
-            &empty_persistence,
-            &config,
-            Some(&key_store),
-            Some(&bundle_backend),
-            false,
-        )
-        .await
-        .expect_err("forged receipt must not restore an identity");
-        assert!(error.to_string().contains("receipt signature"), "{error}");
         std::fs::remove_dir_all(bundle_dir).unwrap();
     }
 
@@ -4060,98 +3076,6 @@ mod tests {
             error
                 .to_string()
                 .contains("service_identity_first_provisioning_required")
-        );
-    }
-
-    #[tokio::test]
-    async fn external_provider_outage_waits_without_first_provisioning_or_minting() {
-        let config = AppConfig {
-            external_webvh_provider_url: Some("http://127.0.0.1:9/".to_owned()),
-            external_webvh_registration_bearer: Some("test-registration-bearer".to_owned()),
-            ..bootstrap_config()
-        };
-        let persistence_store = leased_store().await;
-        let persistence = PersistenceHandle::new(persistence_store.clone());
-        let key_store = Arc::new(TestKeyStore::default());
-
-        let first = retry_service_identity(&config, persistence.clone(), Some(key_store.clone()))
-            .await
-            .expect("an external outage is a lifecycle state, not a startup error");
-        assert!(matches!(
-            first.state,
-            DidCoreIdentityState::WaitingProvider { .. }
-        ));
-        assert!(
-            persistence_store
-                .service_identity()
-                .get()
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let retained_key_ids = key_store.list().unwrap();
-        assert_eq!(retained_key_ids.len(), 3);
-
-        let retried = retry_service_identity(&config, persistence.clone(), Some(key_store.clone()))
-            .await
-            .expect("retry remains fail-closed while the Provider is unavailable");
-        assert!(matches!(
-            retried.state,
-            DidCoreIdentityState::WaitingProvider { .. }
-        ));
-        assert_eq!(key_store.list().unwrap(), retained_key_ids);
-        assert!(
-            persistence_store
-                .service_identity()
-                .get()
-                .await
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn external_provider_inception_authorizes_the_account_authority_key() {
-        let config = AppConfig {
-            external_webvh_provider_url: Some("https://identity.example/".to_owned()),
-            external_webvh_registration_bearer: Some("test-registration-bearer".to_owned()),
-            ..bootstrap_config()
-        };
-        let provider = external_provider(&config).unwrap();
-        let key_store = TestKeyStore::default();
-        let authority_key = arkret_canonical::multibase::ed25519_pubkey_to_did_key_multibase(
-            &SigningKey::from_bytes(&[0x5d; 32])
-                .verifying_key()
-                .to_bytes(),
-        );
-        let material = external_identity_material(
-            &config,
-            Some(&key_store),
-            &provider,
-            &registration_key(&config).unwrap(),
-            true,
-            Some(&authority_key),
-        )
-        .unwrap();
-        let method_id = format!(
-            "{}#{ACCOUNT_AUTHORITY_ASSERTION_METHOD_FRAGMENT}",
-            material.prepared.did
-        );
-        let state = &material.prepared.log_entry["state"];
-        assert!(
-            state["verificationMethod"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|method| {
-                    method["id"] == method_id && method["publicKeyMultibase"] == authority_key
-                })
-        );
-        assert!(
-            state["assertionMethod"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(method_id))
         );
     }
 

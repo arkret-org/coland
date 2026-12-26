@@ -297,11 +297,16 @@ async fn peer_invites_submit(
     super::events::peer::validate_peer_request(state, req, true).await?;
     let invalid =
         || AppError::json_invalid("invalid ak.peer.invites.command.submit.v1 request body");
-    let body = arkret_canonical::parse_json_rejecting_duplicate_keys_within(
-        req.payload().await.map_err(|_| invalid())?,
-        16 * 1024 * 1024,
-    )
-    .map_err(|_| invalid())?;
+    let payload = req.payload().await.map_err(|_| invalid())?;
+    if payload.len() > MAX_INVITE_BYTES {
+        return Err(crate::app_error!(
+            PayloadTooLarge,
+            "Invite delivery exceeds 8 MiB"
+        ));
+    }
+    let body =
+        arkret_canonical::parse_json_rejecting_duplicate_keys_within(payload, MAX_INVITE_BYTES)
+            .map_err(|_| invalid())?;
     let schema_error = || {
         super::events::peer::schema_violation(
             "private Invite delivery violates the declared schema",
@@ -404,15 +409,16 @@ async fn receive_private_invite_delivery(
     if until <= now() {
         return Ok(opaque_refusal());
     }
+    // Verify the signed history before any lookup of the holder or locator.
+    arkret_event_draft::validate_event_for_submit(&delivery.invite_event)
+        .map_err(|_| super::events::peer::schema_violation("invalid invite Event"))?;
+    verify_invite_commit(state, delivery).await?;
     let intent = coland_storage::invite_delivery_intent(&source, delivery)
         .map_err(|_| AppError::param_invalid("invalid invite delivery intent"))?;
     if let InviteDeliveryEvidence::LocatorRef {
         principal_locator_digest,
     } = &delivery.introduction_evidence
     {
-        arkret_event_draft::validate_event_for_submit(&delivery.invite_event)
-            .map_err(|_| super::events::peer::schema_violation("invalid invite Event"))?;
-        verify_invite_commit(state, delivery).await?;
         let key_digest = Hash::new(
             canonical::canonical_sha256(&(&source, idempotency_key))
                 .map_err(|_| AppError::param_invalid("invalid invite key"))?,
@@ -767,6 +773,18 @@ async fn self_invites_dispatch(
                 "original accepted Invite Human signer fact is unavailable",
             )
         })?;
+    let entry = state
+        .persistence()
+        .endpoint_authority()
+        .endpoint_auth_bundle_by_id(&producer_signer_fact.endpoint_bundle_ref)
+        .await
+        .map_err(|_| {
+            crate::app_error!(
+                TemporarilyUnavailable,
+                "original Invite endpoint evidence unavailable"
+            )
+        })?;
+    verify_invite_user_chain(&producer_signer_fact, std::slice::from_ref(&entry))?;
     let delivery = InviteDeliveryRequestBody::new(
         invite_event,
         invite_commit,
@@ -779,11 +797,19 @@ async fn self_invites_dispatch(
         }],
         dispatch.invite_address,
         evidence,
+        vec![entry],
     )
     .map_err(|e| AppError::internal(format!("invite submission encoding: {e}")))?;
-    delivery
-        .validate_minimal()
-        .map_err(|error| AppError::internal(format!("invite delivery is malformed: {error}")))?;
+    if canonical::canonical_json_bytes(&delivery)
+        .map_err(|error| AppError::internal(error.to_string()))?
+        .len()
+        > MAX_INVITE_BYTES
+    {
+        return Err(crate::app_error!(
+            PayloadTooLarge,
+            "Invite exceeds the delivery byte limit"
+        ));
+    }
     let delivery_body = serde_json::to_value(&delivery)
         .map_err(|error| AppError::internal(format!("invite delivery encoding failed: {error}")))?;
 
@@ -1363,6 +1389,50 @@ fn constraints_for_surface(
         })
 }
 
+const MAX_INVITE_BYTES: usize = 8 * 1024 * 1024;
+
+fn verify_invite_user_chain(
+    fact: &arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact,
+    entries: &[arkret_wire::EndpointAuthBundleEntry],
+) -> Result<(), AppError> {
+    let [entry] = entries else {
+        return Err(AppError::schema_violation(
+            "Invite requires exactly one endpoint bundle",
+        ));
+    };
+    if canonical::canonical_json_bytes(entry)
+        .map_err(|_| AppError::schema_violation("invalid Invite endpoint bundle"))?
+        .len()
+        > 262_144
+    {
+        return Err(crate::app_error!(
+            PayloadTooLarge,
+            "Invite endpoint bundle exceeds 262144 bytes"
+        ));
+    }
+    if entry.endpoint_bundle_ref != fact.endpoint_bundle_ref {
+        return Err(AppError::schema_violation(
+            "Invite endpoint dictionary contains the wrong reference",
+        ));
+    }
+    entry
+        .bundle
+        .validate_shape()
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
+    arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain(
+        fact,
+        entry,
+        fact.accepted_at,
+    )
+    .map_err(|error| {
+        AppError::from_rejection(
+            coland_http::error::ErrorCode::SignatureInvalid,
+            error.to_string(),
+        )
+    })?;
+    Ok(())
+}
+
 /// Verify the original Invite Full receipt using its governance chain,
 /// exact immutable signer fact and actual Event Ed signature before holder
 /// lookup. Locator hints discover the authority; no member scan or current
@@ -1406,10 +1476,14 @@ async fn verify_invite_commit(
             )
         })?;
     }
+    verify_invite_user_chain(
+        &delivery.producer_signer_fact,
+        &delivery.endpoint_auth_bundles,
+    )?;
     arkret_identity::account_device_signer_evidence::verify_historical_account_device_event_signature(
         &delivery.invite_event, &delivery.producer_signer_fact,
-        state.projections().realm_digest_suite(delivery.invite_event.require_realm_id()
-            .map_err(|e| AppError::schema_violation(e.to_string()))?.as_str())
+        delivery.invite_event.require_realm_id()
+            .map_err(|e| AppError::schema_violation(e.to_string()))?.digest_suite_code().digest_suite()
     ).map_err(|e| AppError::from_rejection(coland_http::error::ErrorCode::SignatureInvalid, e.to_string()))?;
     let unavailable = |detail: String| {
         AppError::from_rejection(
@@ -1447,7 +1521,7 @@ async fn verify_invite_commit(
         &located.authority,
         &located.keys,
         &state.service_core_id(),
-        state.projections().realm_digest_suite(realm_id.as_str()),
+        realm_id.digest_suite_code().digest_suite(),
         Some(&delivery.producer_signer_fact.clone().into()),
     )
     .await
@@ -1455,33 +1529,8 @@ async fn verify_invite_commit(
     match received {
         coland_services::committed_receipt::ReceivedProducer::GovernanceCommittedHumanDevice
         | coland_services::committed_receipt::ReceivedProducer::HostedHumanDevice(_) => {
-            let fact = &delivery.producer_signer_fact;
-            let entry = state
-                .persistence()
-                .endpoint_authority()
-                .endpoint_auth_bundle_by_id(&fact.endpoint_bundle_ref)
-                .await
-                .map_err(|error| {
-                    unavailable(format!(
-                        "invite producer endpoint auth bundle is unavailable: {error}"
-                    ))
-                })?;
-            let suite = delivery
-                .invite_event
-                .require_realm_id()
-                .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
-                .digest_suite_code()
-                .digest_suite();
-            arkret_identity::account_device_signer_evidence::verify_historical_account_device_committed_event_with_user_chain(
-                &arkret_wire::CommittedEventFullView {
-                    event: delivery.invite_event.clone(),
-                    commit: delivery.invite_commit.clone(),
-                },
-                fact,
-                &entry,
-                &located.authority,
-                &located.keys,
-                suite,
+            arkret_identity::account_device_signer_evidence::verify_invite_delivery_account_device_signer(
+                delivery,&located.authority,&located.keys,
             )
             .map_err(|e| {
                 AppError::from_rejection(
@@ -2154,6 +2203,12 @@ mod invite_locator_security_tests {
             },
         )
         .unwrap();
+        let original = sender
+            .persistence()
+            .endpoint_authority()
+            .endpoint_auth_bundle_by_id(&fact.endpoint_bundle_ref)
+            .await
+            .unwrap();
         let valid = InviteDeliveryRequestBody::new(
             accepted.event,
             accepted.commit,
@@ -2161,6 +2216,7 @@ mod invite_locator_security_tests {
             serde_json::from_value(template["authority_locator_hints"].clone()).unwrap(),
             serde_json::from_value(template["invite_address"].clone()).unwrap(),
             serde_json::from_value(template["introduction_evidence"].clone()).unwrap(),
+            vec![original.clone()],
         )
         .unwrap();
         assert!(
@@ -2178,6 +2234,13 @@ mod invite_locator_security_tests {
             .unwrap()
             .remove("producer_signer_fact");
         assert!(serde_json::from_value::<InviteDeliveryRequestBody>(missing).is_err());
+        let mut no_bundle = valid.clone();
+        no_bundle.endpoint_auth_bundles.clear();
+        let mut extra_bundle = valid.clone();
+        extra_bundle.endpoint_auth_bundles.push(original);
+        let mut wrong_bundle = valid.clone();
+        wrong_bundle.endpoint_auth_bundles[0].bundle.account_id =
+            valid.invite_address.account_id.clone();
         let mut wrong_digest = valid.clone();
         wrong_digest.invite_commit.producer_signer_fact_digest =
             Some(arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"another fact")).unwrap());
@@ -2202,6 +2265,9 @@ mod invite_locator_security_tests {
             &pcr.history.station_did,
         );
         for (name, delivery, code) in [
+            ("no_bundle", no_bundle, "schema_violation"),
+            ("extra_bundle", extra_bundle, "schema_violation"),
+            ("wrong_bundle", wrong_bundle, "signature_invalid"),
             ("wrong_digest", wrong_digest, "signature_invalid"),
             ("wrong_real_key", wrong_key, "signature_invalid"),
             ("missing_digest", legacy, "schema_violation"),

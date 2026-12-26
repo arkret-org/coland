@@ -56,7 +56,7 @@ async fn load_existing_runtime(
         .await?
         .context("operator command requires an existing accepted local Service identity")?;
     ensure!(
-        stored.identity.registration_key == super::registration_key(config)?,
+        stored.identity.public_base_url == super::station_base(config)?,
         "configured base differs from the accepted local Service identity"
     );
     super::validate_stored_service_identity(&persistence, config, keys.as_deref(), &stored).await?;
@@ -69,7 +69,7 @@ async fn load_existing_runtime(
     )?;
     let resolution_commitment = Some(arkret_models_identity::ResolutionCommitment {
         did: stored.identity.did.clone(),
-        method_history_head: stored.registration_receipt.log_head_digest.clone(),
+        method_history_head: stored.identity.log_head_digest.to_string(),
         version_id: stored.identity.version_id.clone(),
     });
     Ok(super::ServiceIdentityBootstrap {

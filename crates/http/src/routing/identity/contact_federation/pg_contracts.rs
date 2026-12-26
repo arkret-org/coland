@@ -7,7 +7,7 @@ use std::sync::Arc;
 use arkret_identity::service_identity::{
     DidCoreIdentityKeyRef, DidCoreIdentityState, LocalDidCoreIdentity,
 };
-use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
+use arkret_models_identity::service_identity::CanonicalServiceUrl;
 use coland_storage::IdentityStoreRegistry as _;
 use coland_storage_postgres::{Db, PgPersistenceStore};
 use coland_test_support::agent_origin::OriginFixture;
@@ -21,22 +21,20 @@ pub(crate) async fn fixture_and_state() -> (OriginFixture, AppState) {
     // The actual signing key is published by a genuinely verified WebVH
     // lineage under both original assertion methods used by this consumer.
     let endpoint = CanonicalServiceUrl::new("https://contact-contract.example/").unwrap();
-    let registration =
-        ServiceRegistrationKey::new(arkret_wire::ServiceKind::Station, endpoint).unwrap();
+    let registration = endpoint;
     let seed = [29; 32];
-    let inception =
-        arkret_signatures::webvh::prepare_service_registration_inception_with_did_key_seed(
-            &mut rand_chacha::ChaCha20Rng::from_seed([37; 32]),
-            &arkret_signatures::webvh::ServiceRegistrationInceptionInput {
-                provider_endpoint: &"https://contact-identity.example/".parse().unwrap(),
-                registration_key: &registration,
-                also_known_as: &[],
-                version_created_at: "2026-09-01T00:00:00Z".parse().unwrap(),
-                did_key_fragment: Some("station-signing"),
-            },
-            &seed,
-        )
-        .unwrap();
+    let inception = arkret_signatures::webvh::prepare_service_inception_with_did_key_seed(
+        &mut rand_chacha::ChaCha20Rng::from_seed([37; 32]),
+        &arkret_signatures::webvh::ServiceInceptionInput {
+            principal_endpoint: &registration.as_url(),
+            local_id: "service",
+            also_known_as: &[],
+            version_created_at: "2026-09-01T00:00:00Z".parse().unwrap(),
+            did_key_fragment: Some("station-signing"),
+        },
+        &seed,
+    )
+    .unwrap();
     let fixture = Box::pin(OriginFixture::with_service_inception(inception.clone())).await;
     let owner = &fixture.controller.history.account;
     PgPersistenceStore::new(fixture.pool.clone())
@@ -63,8 +61,12 @@ pub(crate) async fn fixture_and_state() -> (OriginFixture, AppState) {
         identity: LocalDidCoreIdentity {
             service_id: fixture.station.clone(),
             did: fixture.station_did.clone(),
-            registration_key: registration,
-            provider: None,
+            service_kind: arkret_wire::ServiceKind::Station,
+            public_base_url: registration,
+            log_head_digest: arkret_wire::Hash::new(
+                arkret_canonical::canonical_sha256(&fixture.inception_log).unwrap(),
+            )
+            .unwrap(),
             signing_key_refs: vec![key_ref.clone()],
             active_signing_key_ref: key_ref,
             control_key_ref: DidCoreIdentityKeyRef::new("fixture:contact-control-key").unwrap(),

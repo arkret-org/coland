@@ -130,15 +130,12 @@ async fn verify_registered_genesis(
     let normalized_did_document =
         arkret_wire::NormalizedDidDocument::try_from(inception).map_err(invalid)?;
     let anchor = arkret_models_identity::PrincipalRegistrationAnchor::WebvhRegistration {
-        registration_did_operation: Box::new(
-            arkret_models_identity::DidOperationSubmitRequestBody {
-                did: initial.did.clone(),
-                did_method: arkret_models_identity::DidMethodName::Webvh,
-                sequence: Some(entry.sequence),
-                previous_event_digest: None,
-                operation: operation.clone(),
-            },
-        ),
+        registration_did_operation: Box::new(arkret_models_identity::WebvhRegistrationOperation {
+            did: initial.did.clone(),
+            did_method: arkret_models_identity::DidMethodName::Webvh,
+            sequence: Some(entry.sequence),
+            operation: operation.clone(),
+        }),
         log_entries: vec![operation],
         witness_records: Vec::new(),
         normalized_did_document,

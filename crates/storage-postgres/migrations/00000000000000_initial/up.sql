@@ -3055,77 +3055,6 @@ CREATE TABLE public.keypackage_claim_welcome_bindings (
         REFERENCES public.peer_keypackage_claims (source_id, claim_request_token) ON DELETE CASCADE
 );
 
-
-CREATE TABLE public.organization_registration_challenges (
-    challenge_id text PRIMARY KEY,
-    organization_id text NOT NULL,
-    record jsonb NOT NULL,
-    expires_at timestamp with time zone NOT NULL,
-    consumed_request_digest text,
-    consumed_outcome_id text,
-    consumed_at timestamp with time zone,
-    created_at timestamp with time zone NOT NULL,
-    CONSTRAINT organization_registration_challenge_consumption_complete CHECK (
-        (consumed_request_digest IS NULL
-            AND consumed_outcome_id IS NULL
-            AND consumed_at IS NULL)
-        OR
-        (consumed_request_digest IS NOT NULL
-            AND consumed_outcome_id IS NOT NULL
-            AND consumed_at IS NOT NULL)
-    )
-);
-
-CREATE INDEX organization_registration_challenges_organization_idx
-    ON public.organization_registration_challenges (organization_id, created_at DESC);
-
-CREATE TABLE public.organization_registration_outcomes (
-    outcome_id text PRIMARY KEY,
-    organization_id text NOT NULL,
-    registration_generation bigint NOT NULL CHECK (registration_generation > 0),
-    outcome jsonb NOT NULL,
-    committed_at timestamp with time zone NOT NULL
-);
-
-CREATE INDEX organization_registration_outcomes_generation_idx
-    ON public.organization_registration_outcomes (
-        organization_id,
-        registration_generation,
-        committed_at
-    );
-
-ALTER TABLE public.organization_registration_challenges
-    ADD CONSTRAINT organization_registration_challenge_consumed_outcome_fk
-    FOREIGN KEY (consumed_outcome_id)
-    REFERENCES public.organization_registration_outcomes(outcome_id);
-
-CREATE FUNCTION public.reject_organization_registration_outcome_mutation()
-RETURNS trigger
-LANGUAGE plpgsql
-AS $$
-BEGIN
-    RAISE EXCEPTION 'organization registration outcomes are immutable'
-        USING ERRCODE = '55000';
-END;
-$$;
-
-CREATE TRIGGER organization_registration_outcomes_immutable_update
-BEFORE UPDATE OR DELETE ON public.organization_registration_outcomes
-FOR EACH ROW
-EXECUTE FUNCTION public.reject_organization_registration_outcome_mutation();
-
-CREATE TABLE public.organization_registration_states (
-    organization_id text PRIMARY KEY,
-    current_generation bigint NOT NULL CHECK (current_generation > 0),
-    current_outcome_id text NOT NULL
-        REFERENCES public.organization_registration_outcomes(outcome_id),
-    state jsonb NOT NULL,
-    updated_at timestamp with time zone NOT NULL
-);
-
-CREATE INDEX organization_registration_states_generation_idx
-    ON public.organization_registration_states (organization_id, current_generation);
-
 -- SOL-ORG-04 â€” verified `ak.realm.organization` relationship statements.
 -- Primary key `(realm_id, organization_id, relationship)` so owner /
 -- governance / sponsor / directory_certifier relationships for the same Realm
@@ -4005,12 +3934,17 @@ CREATE TABLE public.webvh_log_events (
     did text NOT NULL,
     sequence bigint NOT NULL,
     operation jsonb NOT NULL,
+    registration_anchor jsonb CHECK (registration_anchor IS NULL OR
+        (sequence = 1 AND registration_anchor->'log_entries' = jsonb_build_array(operation)) IS TRUE),
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 ALTER TABLE ONLY public.webvh_log_events
     ADD CONSTRAINT webvh_log_events_did_seq_key UNIQUE (did, sequence);
 
+-- A single personal name on an authority can serve exactly one inception.
+CREATE UNIQUE INDEX webvh_hosted_personal_locator ON public.webvh_log_events
+    (lower(split_part(did, ':', 4)), split_part(did, ':', 6)) WHERE registration_anchor IS NOT NULL;
 CREATE INDEX webvh_log_events_did_seq_idx ON public.webvh_log_events USING btree (did, sequence);
 CREATE INDEX webvh_log_events_scid_seq_idx ON public.webvh_log_events ((split_part(did, ':', 3)), sequence) WHERE did LIKE 'did:webvh:%';
 CREATE INDEX webvh_log_events_subject_idx ON public.webvh_log_events ((operation #>> '{state,id}'));
@@ -4018,7 +3952,7 @@ CREATE INDEX webvh_documents_scid_seq_idx ON public.webvh_documents ((split_part
 
 -- The deployment's own authoritative service identity (identity-did.md Â§3.7).
 -- Singleton: at most one row keyed by the fixed id 'self'. `identity` is the
--- SDK StoredServiceIdentity document: public DID/receipt evidence plus opaque
+-- SDK StoredServiceIdentity document: public DID history plus opaque
 -- KeyRefs. Private signing and WebVH control seeds MUST remain in the selected
 -- Secrets/KeyStore backend and MUST NOT be copied into PostgreSQL.
 CREATE TABLE public.service_identity (
@@ -4124,28 +4058,6 @@ CREATE TABLE public.service_route_cache (
     PRIMARY KEY (service_id, service_kind)
 );
 CREATE INDEX service_route_cache_expiry_idx ON public.service_route_cache (cache_expires_at);
-
-CREATE TABLE public.service_identity_registrations (
-    service_kind text NOT NULL,
-    public_base_url text NOT NULL,
-    service_id text NOT NULL CHECK (service_id LIKE 'ak:did_core:%'),
-    version_id text NOT NULL,
-    inception_digest text NOT NULL,
-    outcome jsonb NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT service_identity_registrations_pkey PRIMARY KEY (service_kind, public_base_url)
-);
-CREATE INDEX service_identity_registrations_service_idx ON public.service_identity_registrations(service_id);
-
-CREATE TABLE public.service_registration_receipts (
-    service_id text NOT NULL CHECK (service_id LIKE 'ak:did_core:%'),
-    version_id text NOT NULL,
-    event_digest text NOT NULL REFERENCES public.webvh_log_events(id),
-    receipt jsonb NOT NULL,
-    created_at timestamptz NOT NULL,
-    PRIMARY KEY (service_id, version_id)
-);
 
 CREATE TABLE public.event_federation_outbox (
     event_pk bigint NOT NULL REFERENCES public.canonical_events(pk) ON DELETE RESTRICT,

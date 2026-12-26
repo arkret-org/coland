@@ -1962,8 +1962,7 @@ async fn owned_consumer_http_for_endpoint_with_storage(
         identity
             .identity()
             .unwrap()
-            .registration_key
-            .public_base_url()
+            .public_base_url
             .as_str()
             .to_owned()
     } else {

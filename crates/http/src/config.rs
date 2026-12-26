@@ -339,7 +339,7 @@ pub struct AppConfig {
     pub bind: SocketAddr,
     pub metrics_bind: SocketAddr,
     pub public_base_url: String,
-    /// Explicit one-shot authorization for a new class-B deployment to mint
+    /// Explicit one-shot authorization for a new deployment to mint
     /// its first service identity. The resulting DID is persisted and never
     /// copied back into configuration.
     pub first_provisioning: bool,
@@ -388,8 +388,7 @@ pub struct AppConfig {
     /// Public Account Authority base URL advertised to browser clients in
     /// `/_arkret/describe.authentication_metadata.account_authority`. Registration,
     /// password recovery, passkey, OIDC, and email verification live there;
-    /// coland consumes the resulting session grants and may expose DID provider
-    /// primitives for trusted server-to-server calls.
+    /// Coland consumes the grants and hosts signed native WebVH history.
     pub account_authority_url: Option<String>,
     /// Explicit delegation of the complete IVS lifecycle to this Station's
     /// Account Authority. Disabled deployments do not advertise or mount it.
@@ -431,32 +430,6 @@ pub struct AppConfig {
     pub agent_participation_ceiling:
         arkret_models_kernel::governance::agent_participation::ParticipationBits,
     pub did_resolver_allow_methods: Vec<String>,
-    /// Enable coland's built-in `did:webvh` provider. This is intended for
-    /// ordinary self-hosted deployments and tests: coauth can discover it via
-    /// `/_arkret/root/identity/describe`, register a user DID through coland, then
-    /// resolve the resulting document through coland's local identity store.
-    pub embedded_webvh_provider_enabled: bool,
-    /// Shared bearer token required to write embedded `did:webvh` records.
-    /// Read endpoints remain public because DID resolution needs them, but
-    /// registration must be restricted to the trusted registration service
-    /// (normally coauth).
-    pub embedded_webvh_registration_bearer: Option<String>,
-    /// Optional external `did:webvh` provider URL. This can point at any
-    /// compatible provider. It records admin intent and is surfaced in
-    /// `/identity/describe` even when the boot probe fails.
-    pub external_webvh_provider_url: Option<String>,
-    /// Registration credential for using the configured external WebVH
-    /// service as this deployment's Service Identity Provider. When present,
-    /// service identity is class-A/provider-backed and first provisioning does
-    /// not require `COLAND_FIRST_PROVISIONING`.
-    pub external_webvh_registration_bearer: Option<String>,
-    /// Runtime liveness for the external provider. `true` only when the
-    /// external provider's `/describe` probe succeeds at boot.
-    pub external_webvh_provider_active: bool,
-    /// Provider id coauth should preselect. When unset, coland chooses
-    /// `coland.embedded` if the embedded provider is enabled, otherwise the
-    /// first configured external provider.
-    pub default_webvh_provider_id: Option<String>,
     /// Base64-encoded 32-byte ed25519 seed for the StationSigningAuthority
     /// signing identity (env `COLAND_STATION_SIGNING_KEY`). When `Some(_)`
     /// the worker uses a deterministic ed25519-dalek signing key derived
@@ -558,10 +531,6 @@ pub struct AppConfig {
     /// no artifact keeps the dev-mode `verified_profiles = []` invariant.
     /// Env: `COLAND_VERIFIED_PROFILES_ARTIFACT`.
     pub verified_profiles_artifact: Option<String>,
-    /// Trust domain the external webvh provider's `/describe` must present.
-    /// Falls back to this deployment's own trust domain when unset.
-    /// Env: `COLAND_EXTERNAL_WEBVH_PROVIDER_TRUST_DOMAIN`.
-    pub external_webvh_provider_trust_domain: Option<String>,
     /// Per-class rate-limit ceilings, parsed once so the enforced quota and
     /// the ceilings `describe` advertises cannot disagree.
     /// Env: `COLAND_RATE_LIMIT_*`.
@@ -1052,12 +1021,6 @@ impl AppConfig {
             // conformance vectors use it. The production default
             // (`default_did_resolver_allow_methods`) is webvh-only.
             did_resolver_allow_methods: vec!["web".to_owned(), "key".to_owned(), "uuid".to_owned()],
-            embedded_webvh_provider_enabled: false,
-            embedded_webvh_registration_bearer: None,
-            external_webvh_provider_url: None,
-            external_webvh_registration_bearer: None,
-            external_webvh_provider_active: false,
-            default_webvh_provider_id: None,
             station_signing_key_seed: None,
             key_store: KeyStoreConfig::Disabled,
             federation_fanout_topology: FederationFanoutTopology::Mesh,
@@ -1078,7 +1041,6 @@ impl AppConfig {
                 coland_services::runtime_guards::clamp_key_backup_daily_download_limit(None),
             service_identity_bundle_dir: None,
             verified_profiles_artifact: None,
-            external_webvh_provider_trust_domain: None,
             rate_limiter: crate::ratelimit::RateLimiterConfig::default(),
             max_request_size_bytes: DEFAULT_MAX_REQUEST_SIZE_BYTES,
             pq_hybrid_tls_probe: None,
@@ -1297,21 +1259,6 @@ impl AppConfig {
         let auth_session_logout_url = operation_url(INTERNAL_AUTH_SESSION_LOGOUT_PATH)?;
         let did_resolver_allow_methods =
             did_methods(values)?.unwrap_or_else(default_did_resolver_allow_methods);
-        let embedded_webvh_provider_enabled =
-            env_bool(values, "COLAND_EMBEDDED_WEBVH_PROVIDER_ENABLED")?.unwrap_or(true);
-        let embedded_webvh_registration_bearer =
-            env_non_empty(values, "COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER");
-        let external_webvh_provider_url =
-            env_non_empty(values, "COLAND_EXTERNAL_WEBVH_PROVIDER_URL");
-        let external_webvh_registration_bearer =
-            env_non_empty(values, "COLAND_EXTERNAL_WEBVH_REGISTRATION_BEARER");
-        if external_webvh_registration_bearer.is_some() && external_webvh_provider_url.is_none() {
-            anyhow::bail!(
-                "COLAND_EXTERNAL_WEBVH_PROVIDER_URL is required when \
-                 COLAND_EXTERNAL_WEBVH_REGISTRATION_BEARER is configured"
-            );
-        }
-        let default_webvh_provider_id = env_non_empty(values, "COLAND_DEFAULT_WEBVH_PROVIDER_ID");
         let station_signing_key_seed = load_station_signing_key_seed(values)?;
         let key_store = KeyStoreConfig::from_values(values)?;
         validate_persistence_key_store(database_url.as_deref(), &key_store)?;
@@ -1428,8 +1375,6 @@ impl AppConfig {
         let service_identity_bundle_dir =
             env_non_empty(values, "COLAND_SERVICE_IDENTITY_BUNDLE_DIR");
         let verified_profiles_artifact = env_non_empty(values, "COLAND_VERIFIED_PROFILES_ARTIFACT");
-        let external_webvh_provider_trust_domain =
-            env_non_empty(values, "COLAND_EXTERNAL_WEBVH_PROVIDER_TRUST_DOMAIN");
         let rate_limiter = crate::ratelimit::RateLimiterConfig::resolve(
             development_mode,
             crate::ratelimit::RateLimitOverrides {
@@ -1656,13 +1601,6 @@ impl AppConfig {
                 arkret_models_kernel::governance::agent_participation::ParticipationBits::ALL,
             ),
             did_resolver_allow_methods,
-            embedded_webvh_provider_enabled,
-            embedded_webvh_registration_bearer,
-            external_webvh_provider_url,
-            external_webvh_registration_bearer,
-            // `main.rs` flips this to true after a successful boot probe.
-            external_webvh_provider_active: false,
-            default_webvh_provider_id,
             station_signing_key_seed,
             key_store,
             federation_fanout_topology,
@@ -1679,7 +1617,6 @@ impl AppConfig {
             key_backup_daily_download_limit,
             service_identity_bundle_dir,
             verified_profiles_artifact,
-            external_webvh_provider_trust_domain,
             rate_limiter,
             max_request_size_bytes,
             pq_hybrid_tls_probe,

@@ -661,7 +661,6 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
 #[tokio::test]
 async fn account_projection_writes_use_only_the_internal_channel() {
     let mut config = test_config();
-    config.embedded_webvh_registration_bearer = Some("fixture-webvh".to_owned());
     let state = coland_test_support::app_state(config);
     let fixture = PcrGenesisFixture::new(state.service_did());
     fixture
@@ -1002,5 +1001,3 @@ async fn signed_read_cursor_round_trip_replays_without_entering_the_realm_log() 
 }
 
 mod realm_read_cases;
-
-mod organization_registration_cases;

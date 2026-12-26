@@ -235,16 +235,11 @@ All settings can be supplied via environment variables (preferred) or a
 | `COLAND_TLS_KEY_PATH` | unset | TLS private-key PEM path paired with `COLAND_TLS_CERT_PATH` |
 | `COLAND_TLS_TERMINATION_PROXY_IPS` | unset | Exact comma-separated TCP proxy peer IPs allowed to attest HTTPS for WebSocket upgrades; empty trusts no forwarded scheme |
 | `ARKRET_PQ_TLS_DEPLOYMENT_PROBE` | unset | When unset, startup probes the public HTTPS endpoint and rejects classical fallback. Set to `verified` only after an external TLS 1.3 probe proves `X25519MLKEM768` negotiation and fail-closed classical fallback |
-| `COLAND_FIRST_PROVISIONING` | unset | One-time class-B production authorization to create a new service identity when no stored identity, local registration, or bundle exists |
+| `COLAND_FIRST_PROVISIONING` | unset | One-time production authorization to create a new service identity when no stored identity or recovery bundle exists |
 | `COLAND_SERVICE_IDENTITY_BUNDLE_DIR` | unset | SDK identity-bundle backend used to recover the same service DID after database loss; contains public evidence and KeyRefs, never private keys |
 | `COLAND_KEYSTORE_BACKEND` | unset | Durable key custody: `platform` for the current user's native credential store, or `encrypted_file`; required for runtime startup together with `DATABASE_URL` |
 | `COLAND_KEYSTORE_PATH` | unset | Ciphertext file used by the `encrypted_file` backend; it may hold multiple isolated Coland namespaces |
 | `COLAND_KEYSTORE_MASTER_KEY` / `_FILE` | unset | Base64-encoded, random 32-byte master key for `encrypted_file`; custody and backup must be separate from `COLAND_KEYSTORE_PATH` |
-| `COLAND_EMBEDDED_WEBVH_PROVIDER_ENABLED` | `true` | Enable coland's built-in `did:webvh` provider for coauth registration |
-| `COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER` | unset | Bearer for the embedded registration service and deployment-local directory reads |
-| `COLAND_EXTERNAL_WEBVH_PROVIDER_URL` | unset | Optional external `did:webvh` provider; any standalone registrar implementing the `did:webvh` provider surface |
-| `COLAND_EXTERNAL_WEBVH_REGISTRATION_BEARER` / `_FILE` | unset | When set with the external Provider URL, stores Coland's own service identity there (class A); no first-provisioning flag or configured DID is used |
-| `COLAND_DEFAULT_WEBVH_PROVIDER_ID` | unset | Optional coauth default provider id: `coland.embedded` or `external.webvh` |
 | `COLAND_ACCOUNT_AUTHORITY_URL` | unset | Canonical public Account Authority base URL advertised at `/_arkret/describe.authentication_metadata.account_authority`; Coland derives its private operation URLs from this origin |
 | `COLAND_ACCOUNT_AUTHORITY_TRUST_DOMAIN` | unset | Explicit source trust domain of the configured Account Authority; required to register the unsigned §2.2.3 internal channel and never derived from its URL |
 | `COLAND_INTERNAL_AUTHORITY_SHARED_SECRET` | unset | Shared Bearer for the fixed private routes between this Station and its configured Account Authority. Coland derives the session-grant introspection, logout and controller-gate URLs from the Authority origin. |
@@ -281,7 +276,7 @@ For local HTTPS development, use `mkcert`. It installs a local CA into your
 OS/browser trust store and produces PEM files that coland can hand directly to
 Salvo's rustls listener.
 
-The embedded `did:webvh` provider needs a dotted host, so plain `localhost` is
+Self-hosted `did:webvh` needs a dotted host, so plain `localhost` is
 not enough. The examples below use `local.host`, matching the checked-in `.env`
 and the `local.host.pem` / `local.host-key.pem` file names.
 
@@ -355,7 +350,6 @@ COLAND_ACCOUNT_AUTHORITY_URL=https://auth.local.host
 COLAND_ACCOUNT_AUTHORITY_TRUST_DOMAIN=ak:trust_domain:auth.local.host
 COLAND_OAUTH_CLIENT_ID=01GFWR28C4KNE04WG3HKXB7C9R
 COLAND_INTERNAL_AUTHORITY_SHARED_SECRET=local-coauth-session-grant-introspection
-COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER=local-coland-webvh-registration
 ```
 
 The TLS proxy list authorizes only the named TCP peers to supply a single
@@ -389,14 +383,19 @@ must match the canonical commit digest, the verification method must be rooted
 in the commit author DID, and proof `domain`/`audience` must bind to the
 service DID resolved from the durable service identity record.
 
-`GET /_arkret/root/identity/describe` exposes `did_webvh.providers[]` for coauth.
-When the embedded provider is enabled, coauth can register through
-`POST /_coland/root/identity/webvh/register` with `Authorization: Bearer
-<COLAND_EMBEDDED_WEBVH_REGISTRATION_BEARER>`. Coland serves the DID
-document, log, and witness records under `/webvh/{local_id}/` as `did.json`,
-`did.jsonl`, and `did-witness.json`. The witness file contains an empty array
-when the published history has no witness proofs. The embedded DID uses the
-public `did:webvh:<scid>:<host>:webvh:<local_id>` path.
+Coland hosts signed Station and personal WebVH histories. The Station log
+is available at `/.well-known/did.jsonl` and personal logs at
+`/u/{scid}/did.jsonl`. The method-native `/webvh/{local_id}/` paths serve
+`did.json`, `did.jsonl` and `did-witness.json`. The log aliases serve the
+corresponding `did-witness.json` alongside each log.
+
+Only the configured same-Station Coauth instance may submit and read back a
+personal inception via `POST /_coland/account-authority/webvh/admit` and
+`POST /_coland/account-authority/webvh/read`. The private
+`POST /_coland/account-authority/agent-runtime-key/read` endpoint checks Agent
+authorization against the accepted birth and account evidence. Restrict all
+three endpoints to the internal network and set
+`COLAND_INTERNAL_AUTHORITY_SHARED_SECRET` on that channel.
 
 Coland verifies the native witness threshold for every version with an
 effective policy. It has no deployment configuration for independently
@@ -457,7 +456,7 @@ operator/product surfaces live under `/_coland/...`. Highlights:
   both and do not advertise them from `GET /.well-known/arkret`.
 - `GET  /.well-known/mimi-protocol-directory`
 - `POST /_arkret/self/events`, `GET /_arkret/self/events/describe`, …
-- `GET /_arkret/sync`, `GET /_arkret/root/identity/*`, `GET /_arkret/find/directory/*`
+- `GET /_arkret/sync`, `GET /_arkret/find/directory/*`
 - `POST /_coland/gate/auth/dev-login` (development_mode only)
 
 Use `/_arkret/describe` for protocol capability discovery in either build.

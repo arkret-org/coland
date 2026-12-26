@@ -759,13 +759,7 @@ fn complete_carrier(
         arkret_signatures::webvh::validate_principal_inception_operation(&principal.inception)
             .unwrap();
     let anchor_digest = principal.registration_anchor.canonical_digest().unwrap();
-    let accepted_binding = f
-        .controller
-        .unit
-        .submission
-        .identity_creation_control_proof
-        .as_ref()
-        .unwrap();
+    let accepted_binding = &f.controller.unit.submission.identity_creation_control_proof;
     assert_eq!(
         accepted_binding.principal_id,
         principal.account.principal_id
@@ -779,7 +773,6 @@ fn complete_carrier(
         registration.control_key_digest
     );
     let receipt: AccountBindingReceipt = serde_json::from_value(serde_json::json!({
-        "binding_kind":"identity_creation",
         "account_authority_id":f.station, "account_subject":accepted_binding.account_subject,
         "principal_id":principal.account.principal_id, "did":principal.did,
         "did_version_id":registration.did_version_id, "control_key_digest":registration.control_key_digest,

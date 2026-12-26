@@ -107,6 +107,12 @@ pub fn local_router() -> Router {
 /// Arkret operation bindings and are excluded from protocol OpenAPI/Describe.
 pub fn account_authority_private_router() -> Router {
     Router::with_path("account-authority")
+        .push(
+            Router::with_path("agent-runtime-key/read")
+                .post(crate::routing::identity::agents::read_runtime_key),
+        )
+        .push(Router::with_path("webvh/admit").post(crate::routing::identity::did::admit_webvh))
+        .push(Router::with_path("webvh/read").post(crate::routing::identity::did::read_webvh))
         .push(Router::with_path("account-status/admit").post(peer::admit_home_erasure))
         .push(Router::with_path("erasure-receipts/read").post(peer::read_home_receipt))
         .push(

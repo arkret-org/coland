@@ -11,9 +11,7 @@ use crate::hydration::{
     HydrationProjectionAdapter, hydrate_realm_from_canonical_events,
     hydrate_realms_from_canonical_events,
 };
-use crate::identity::{
-    DidDocumentState, DidLogEvent, DidResolverPort, ServiceRegistrationCommitResult,
-};
+use crate::identity::{DidDocumentState, DidLogEvent, DidResolverPort};
 use crate::jobs::RuntimeHealthPort;
 use crate::persistence_delivery::build_persistence_delivery_service;
 use crate::persistence_events::{PersistenceEventServices, build_persistence_event_services};

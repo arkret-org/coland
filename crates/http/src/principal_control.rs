@@ -88,7 +88,6 @@ mod tests {
         let rotated_seed = [0x32; 32];
         let next_key = public_key(&[0x33; 32]);
         let inception = prepare_principal_inception(&PrincipalInceptionInput {
-            provider_endpoint: &endpoint,
             principal_endpoint: &endpoint,
             local_id: "claim-subject",
             also_known_as: &[],

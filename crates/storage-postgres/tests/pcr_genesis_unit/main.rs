@@ -371,8 +371,7 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
         initial_session,
         principal_registration_anchor: fixture.registration_anchor,
         registration_did_evidence: evidence,
-        identity_creation_control_proof: Some(proof),
-        account_registration_control_proof: None,
+        identity_creation_control_proof: proof,
         genesis_unit: PcrGenesisUnit {
             events: [create.clone(), authorize.clone(), fixture.events[2].clone()],
         },

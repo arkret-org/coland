@@ -302,7 +302,7 @@ pub struct DeviceHistoryFixture {
     pub did: Did,
     /// The governance Station DID whose controller signs every fixture commit.
     pub station_did: Did,
-    pub inception: arkret_models_identity::DidOperationSubmitRequestBody,
+    pub inception: arkret_models_identity::WebvhRegistrationOperation,
     pub initial_policy: arkret_models_crypto::RecoveryPolicy,
     pub registration_anchor: PrincipalRegistrationAnchor,
     pub events: Vec<Event>,
@@ -341,7 +341,6 @@ impl DeviceHistoryFixture {
         );
         let prepared = arkret_signatures::webvh::prepare_principal_inception(
             &arkret_signatures::webvh::PrincipalInceptionInput {
-                provider_endpoint: &"https://principal.example/".parse().unwrap(),
                 principal_endpoint: &"https://principal.example/".parse().unwrap(),
                 local_id: &options.local_id,
                 also_known_as: &[],
@@ -352,14 +351,15 @@ impl DeviceHistoryFixture {
             },
         )
         .unwrap();
-        let verified_root =
-            arkret_signatures::webvh::validate_principal_inception_operation(&prepared.submit_body)
-                .unwrap();
+        let verified_root = arkret_signatures::webvh::validate_principal_inception_operation(
+            &prepared.webvh_operation,
+        )
+        .unwrap();
         // The anchor's DID document is normalized on the wire; hold the parsed
         // wire form so it equals every anchor a Station decodes from bytes.
         let registration_anchor: PrincipalRegistrationAnchor = serde_json::from_value(
             serde_json::to_value(PrincipalRegistrationAnchor::WebvhRegistration {
-                registration_did_operation: Box::new(prepared.submit_body.clone()),
+                registration_did_operation: Box::new(prepared.webvh_operation.clone()),
                 log_entries: vec![serde_json::from_value(prepared.log_entry.clone()).unwrap()],
                 witness_records: Vec::new(),
                 normalized_did_document: serde_json::from_value::<W3cDidDocument>(
@@ -469,7 +469,7 @@ impl DeviceHistoryFixture {
             account,
             did,
             station_did,
-            inception: prepared.submit_body,
+            inception: prepared.webvh_operation,
             registration_anchor,
             initial_policy,
             events: Vec::new(),

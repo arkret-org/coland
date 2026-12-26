@@ -1,5 +1,5 @@
 use arkret_identity::build_authenticated_webvh_service_resolution;
-use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
+use arkret_models_identity::service_identity::CanonicalServiceUrl;
 use arkret_models_identity::{
     AccountDeviceSignerEvidence, IdentityBindingPurpose, IdentityCreationControlProofKind,
     PCR_GENESIS_UNIT_KINDS, UnsignedIdentityCreationControlProof,
@@ -8,9 +8,7 @@ use arkret_models_identity::{
 use arkret_models_kernel::events_payloads::device_identity::device_authorize_payload_digest;
 use arkret_models_kernel::principal_operations::PcrGenesisAdmissionInput;
 use arkret_signatures::device_projection::sign_endpoint_liveness_attestation;
-use arkret_signatures::webvh::{
-    ServiceRegistrationInceptionInput, prepare_service_registration_inception,
-};
+use arkret_signatures::webvh::{ServiceInceptionInput, prepare_service_inception};
 use arkret_wire::{
     AccountId, CommittedEventRef, DeviceId, Did, DidCoreId, DidUrl, Hash, IdempotencyKey,
     PcrGenesisUnit, ServiceKind, StreamCommitAuthorityRef, WebOrigin,
@@ -105,8 +103,7 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
         initial_session,
         principal_registration_anchor: fixture.registration_anchor.clone(),
         registration_did_evidence: evidence,
-        identity_creation_control_proof: Some(proof),
-        account_registration_control_proof: None,
+        identity_creation_control_proof: proof,
         genesis_unit: PcrGenesisUnit {
             events: [create.clone(), authorize.clone(), fixture.events[2].clone()],
         },
@@ -146,16 +143,12 @@ async fn exact_signed_root_is_immutable_and_scoped_after_real_pcr_genesis() {
     let pool = database.pool();
     let inception_at: arkret_canonical::Timestamp = "2026-09-11T00:00:00Z".parse().unwrap();
     let mut rng = ChaCha20Rng::from_seed([42; 32]);
-    let registration = ServiceRegistrationKey::new(
-        ServiceKind::Station,
-        CanonicalServiceUrl::new("https://station.example/").unwrap(),
-    )
-    .unwrap();
-    let inception = prepare_service_registration_inception(
+    let registration = CanonicalServiceUrl::new("https://station.example/").unwrap();
+    let inception = prepare_service_inception(
         &mut rng,
-        &ServiceRegistrationInceptionInput {
-            provider_endpoint: &"https://identity.example/".parse().unwrap(),
-            registration_key: &registration,
+        &ServiceInceptionInput {
+            principal_endpoint: &registration.as_url(),
+            local_id: "service",
             also_known_as: &[],
             version_created_at: inception_at,
             did_key_fragment: None,

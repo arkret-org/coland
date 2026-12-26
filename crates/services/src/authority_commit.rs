@@ -135,18 +135,10 @@ fn validate_pcr_genesis_producer_proofs(
         &submission.principal_registration_anchor,
     )
     .map_err(|error| invalid(format!("PCR registration anchor is invalid: {error}")))?;
-    match (
+    arkret_signatures::webvh::verify_identity_creation_control_proof(
+        &anchor,
         &submission.identity_creation_control_proof,
-        &submission.account_registration_control_proof,
-    ) {
-        (Some(proof), None) => {
-            arkret_signatures::webvh::verify_identity_creation_control_proof(&anchor, proof)
-        }
-        (None, Some(proof)) => {
-            arkret_signatures::webvh::verify_account_registration_control_proof(&anchor, proof)
-        }
-        _ => return Err(invalid("PCR requires one registration proof".into())),
-    }
+    )
     .map_err(|error| invalid(format!("PCR registration proof is invalid: {error}")))?;
     arkret_signatures::webvh::verify_registration_did_evidence_draft(
         &anchor,

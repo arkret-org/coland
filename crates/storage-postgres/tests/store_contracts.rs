@@ -6,7 +6,6 @@ use coland_storage::contract_tests::{
     assert_federation_outbox_store_contract, assert_idempotency_store_contract,
     assert_invite_new_source_ledger_contract, assert_last_resort_claim_ledger_contract,
     assert_mimi_consent_correlation_store_contract, assert_mls_keypackage_retirement_contract,
-    assert_organization_registration_store_contract,
 };
 use coland_storage::{
     AccountDataCasResult, AccountDataRecord, AccountDataStore, AgentPrincipalRecord, AgentStore,
@@ -22,8 +21,7 @@ use coland_storage_postgres::{
     PgAuthorityCommitStore, PgContactStore, PgDeviceInventoryStore, PgDeviceMessageStore,
     PgEventCommitUnitOfWork, PgEventStore, PgFederationOutboxStore, PgIdempotencyStore,
     PgInviteNewSourceLedgerStore, PgInviteReceivePolicyStore, PgMimiConsentCorrelationStore,
-    PgMlsKeyPackageStore, PgOrganizationRegistrationStore, PgPool, PgProjectionEventStore,
-    PgRelationCurrentStateStore,
+    PgMlsKeyPackageStore, PgPool, PgProjectionEventStore, PgRelationCurrentStateStore,
 };
 
 #[tokio::test]
@@ -2066,19 +2064,6 @@ async fn keypackage_revocation_closes_active_ledgers_atomically(
         store.try_claim(revoke()).await.unwrap().is_none(),
         "terminal package does not rearm"
     );
-}
-
-#[tokio::test]
-async fn postgres_adapter_satisfies_organization_registration_contract() {
-    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-    let pool = database.pool();
-    let _db_guard = DB_GUARD.lock().await;
-    let store = PgOrganizationRegistrationStore::new(pool);
-    let namespace = format!(
-        "postgres-organization-registration-{}",
-        uuid::Uuid::now_v7()
-    );
-    assert_organization_registration_store_contract(&store, &namespace).await;
 }
 
 #[tokio::test]

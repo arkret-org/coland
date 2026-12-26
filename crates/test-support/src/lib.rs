@@ -34,7 +34,6 @@ use arkret_identity::service_identity::{
 };
 use arkret_models_identity::service_identity::{
     CanonicalServiceUrl, ServiceDidDocument, ServiceDidEndpoint, ServiceDidVerificationMethod,
-    ServiceRegistrationKey, ServiceRegistrationReceipt,
 };
 use arkret_wire::{DidCoreId, ServiceKind, project_did_to_core_id};
 use async_trait::async_trait;
@@ -88,7 +87,6 @@ fn leased_fixture_persistence_with_pool(
     let persistence: Arc<dyn PersistenceStore> = Arc::new(PgPersistenceStore::leased(leased));
     let stored = fixture_stored_service_identity(config, identity, signing_seed);
     let webvh_log = seed_webvh_log.then(|| fixture_service_webvh_log(config, signing_seed));
-    let serve_webvh = config.embedded_webvh_provider_enabled;
     let demo = config.seed_demo_data;
     let store = persistence.clone();
     block_on_lease_runtime(async move {
@@ -98,35 +96,27 @@ fn leased_fixture_persistence_with_pool(
             .await
             .expect("fixture service identity seed");
         if let Some(log) = webvh_log {
-            if serve_webvh {
-                // A serving fixture needs the exact signed inception document
-                // and log in one formal transaction, just like native startup.
-                let now = arkret_canonical::Timestamp::now();
-                let document = coland_storage::WebvhDocumentRecord {
-                    did: log.did.clone(),
-                    did_document: log.operation["state"].clone(),
-                    key_log_head: Some(log.event_digest.clone()),
-                    sequence: log.sequence,
-                    method_evidence: serde_json::json!({"version_id":log.operation["versionId"]}),
-                    fetched_at: now,
-                    expires_at: now,
-                    updated_at: now,
-                };
-                assert_eq!(
-                    store
-                        .webvh()
-                        .commit_log_operation(None, document, log, None)
-                        .await
-                        .expect("fixture service WebVH inception"),
-                    coland_storage::WebvhLogCommitOutcome::Accepted
-                );
-            } else {
+            // A serving fixture needs the exact signed inception document
+            // and log in one formal transaction, just like native startup.
+            let now = arkret_canonical::Timestamp::now();
+            let document = coland_storage::WebvhDocumentRecord {
+                did: log.did.clone(),
+                did_document: log.operation["state"].clone(),
+                key_log_head: Some(log.event_digest.clone()),
+                sequence: log.sequence,
+                method_evidence: serde_json::json!({"version_id":log.operation["versionId"]}),
+                fetched_at: now,
+                expires_at: now,
+                updated_at: now,
+            };
+            assert_eq!(
                 store
                     .webvh()
-                    .append_log_event(log)
+                    .commit_log_operation(None, document, log, None)
                     .await
-                    .expect("fixture service WebVH history seed");
-            }
+                    .expect("fixture service WebVH inception"),
+                coland_storage::WebvhLogCommitOutcome::Accepted
+            );
         }
         if demo {
             seed_demo_data(store.as_ref()).await;
@@ -259,33 +249,25 @@ pub async fn app_state_with_persistence(
         .is_empty()
     {
         let log = fixture_service_webvh_log(&config, signing_seed);
-        if config.embedded_webvh_provider_enabled {
-            let now = arkret_canonical::Timestamp::now();
-            let document = coland_storage::WebvhDocumentRecord {
-                did: log.did.clone(),
-                did_document: log.operation["state"].clone(),
-                key_log_head: Some(log.event_digest.clone()),
-                sequence: log.sequence,
-                method_evidence: serde_json::json!({"version_id":log.operation["versionId"]}),
-                fetched_at: now,
-                expires_at: now,
-                updated_at: now,
-            };
-            assert_eq!(
-                persistence
-                    .webvh()
-                    .commit_log_operation(None, document, log, None)
-                    .await
-                    .expect("fixture service WebVH inception"),
-                coland_storage::WebvhLogCommitOutcome::Accepted
-            );
-        } else {
+        let now = arkret_canonical::Timestamp::now();
+        let document = coland_storage::WebvhDocumentRecord {
+            did: log.did.clone(),
+            did_document: log.operation["state"].clone(),
+            key_log_head: Some(log.event_digest.clone()),
+            sequence: log.sequence,
+            method_evidence: serde_json::json!({"version_id":log.operation["versionId"]}),
+            fetched_at: now,
+            expires_at: now,
+            updated_at: now,
+        };
+        assert_eq!(
             persistence
                 .webvh()
-                .append_log_event(log)
+                .commit_log_operation(None, document, log, None)
                 .await
-                .expect("fixture service WebVH history seed");
-        }
+                .expect("fixture service WebVH inception"),
+            coland_storage::WebvhLogCommitOutcome::Accepted
+        );
     }
     if config.seed_demo_data
         && persistence
@@ -528,24 +510,25 @@ pub fn fixture_service_identity(config: &AppConfig) -> DidCoreIdentityState {
         config,
         Did::new(prepared.did.clone()).expect("prepared fixture service DID"),
         prepared.version_id.clone(),
+        Hash::new(arkret_canonical::canonical_sha256(&prepared.log_entry).unwrap()).unwrap(),
     )
 }
 
 fn fixture_service_identity_for_did(config: &AppConfig, did: Did) -> DidCoreIdentityState {
-    fixture_service_identity_for_did_and_version(config, did, "fixture-v1".to_owned())
+    fixture_service_identity_for_did_and_version(
+        config,
+        did,
+        "fixture-v1".to_owned(),
+        Hash::new(arkret_canonical::sha256_digest(b"fixture-v1")).unwrap(),
+    )
 }
 
 fn fixture_service_identity_for_did_and_version(
     config: &AppConfig,
     did: Did,
     version_id: String,
+    log_head_digest: Hash,
 ) -> DidCoreIdentityState {
-    let registration_key = ServiceRegistrationKey::new(
-        ServiceKind::Station,
-        CanonicalServiceUrl::canonicalize(&config.public_base_url)
-            .expect("test public base must be canonicalizable"),
-    )
-    .expect("station registration key");
     let signing_key_ref =
         DidCoreIdentityKeyRef::new("fixture:coland:service-signing-key").expect("fixture key ref");
     let service_id =
@@ -554,8 +537,9 @@ fn fixture_service_identity_for_did_and_version(
         identity: LocalDidCoreIdentity {
             service_id,
             did,
-            registration_key,
-            provider: None,
+            service_kind: ServiceKind::Station,
+            public_base_url: CanonicalServiceUrl::canonicalize(&config.public_base_url).unwrap(),
+            log_head_digest,
             signing_key_refs: vec![signing_key_ref.clone()],
             active_signing_key_ref: signing_key_ref,
             control_key_ref: DidCoreIdentityKeyRef::new("fixture:coland:webvh-control-key")
@@ -581,7 +565,7 @@ pub fn stored_identity_for_inception(
     signing_seed: [u8; 32],
     prepared: &arkret_signatures::webvh::PreparedInception,
 ) -> StoredDidCoreIdentity {
-    let identity = state
+    let mut identity = state
         .identity()
         .expect("fixture has a serving identity")
         .clone();
@@ -618,7 +602,7 @@ pub fn stored_identity_for_inception(
                 id: arkret_wire::DidUrl::new(format!("{}#service", identity.did)).unwrap(),
                 endpoint_type: "ArkretService".to_owned(),
                 service_kind: ServiceKind::Station,
-                service_endpoint: identity.registration_key.public_base_url().clone(),
+                service_endpoint: identity.public_base_url.clone(),
             }],
         }
     };
@@ -626,55 +610,14 @@ pub fn stored_identity_for_inception(
         arkret_canonical::canonical_sha256(&prepared.log_entry)
             .expect("fixture service WebVH history digest")
     } else {
-        format!("sha256:{}", "0".repeat(64))
+        identity.log_head_digest.to_string()
     };
+    identity.log_head_digest = Hash::new(log_head_digest).unwrap();
     let issued_at =
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let provider_did = Did::new("did:webvh:z6mkfixture:provider.example:webvh:service".to_owned())
-        .expect("fixture provider DID");
-    let mut placeholder = [0xaa_u8; 33];
-    placeholder[0] = 1;
-    let mut receipt = ServiceRegistrationReceipt {
-        registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(
-            arkret_identifiers::encode_digest_token(
-                "ak:service_registration_receipt:",
-                placeholder,
-            ),
-        )
-        .expect("fixture receipt id"),
-        registration_key: identity.registration_key.clone(),
-        service_id: identity.service_id.clone(),
-        did: identity.did.clone(),
-        version_id: identity.version_id.clone(),
-        log_head_digest,
-        control_key_digest: format!("sha256:{}", "1".repeat(64)),
-        issued_at,
-        provider_id: project_did_to_core_id(&provider_did).expect("fixture provider projection"),
-        proof: arkret_wire::PayloadProof {
-            verification_method: arkret_wire::DidUrl::new(format!("{provider_did}#service-key"))
-                .expect("fixture provider method"),
-            payload_digest: Some(
-                Hash::new(format!("sha256:{}", "0".repeat(64))).expect("fixture receipt digest"),
-            ),
-            created_at: issued_at,
-            domain: None,
-            audience: None,
-            proof_purpose: None,
-            signature: Some(arkret_canonical::base64url::base64url_encode([0_u8; 64])),
-        },
-    };
-    receipt.registration_receipt_id = receipt
-        .expected_registration_receipt_id()
-        .expect("fixture receipt id binding");
-    receipt.proof.payload_digest = Some(
-        receipt
-            .expected_payload_digest()
-            .expect("fixture receipt payload digest"),
-    );
     let stored = StoredDidCoreIdentity {
         identity,
         did_document,
-        registration_receipt: receipt,
         stored_at: issued_at,
     };
     stored

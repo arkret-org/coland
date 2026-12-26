@@ -8,17 +8,13 @@ use rand_chacha::rand_core::SeedableRng as _;
 use super::*;
 
 async fn source_fixture() -> OriginFixture {
-    use arkret_models_identity::service_identity::{CanonicalServiceUrl, ServiceRegistrationKey};
-    let registration = ServiceRegistrationKey::new(
-        arkret_wire::ServiceKind::Station,
-        CanonicalServiceUrl::new("https://mimi-foreign-source.example/").unwrap(),
-    )
-    .unwrap();
-    let inception = arkret_signatures::webvh::prepare_service_registration_inception(
+    use arkret_models_identity::service_identity::CanonicalServiceUrl;
+    let registration = CanonicalServiceUrl::new("https://mimi-foreign-source.example/").unwrap();
+    let inception = arkret_signatures::webvh::prepare_service_inception(
         &mut rand_chacha::ChaCha20Rng::from_seed([179; 32]),
-        &arkret_signatures::webvh::ServiceRegistrationInceptionInput {
-            provider_endpoint: &"https://mimi-source-identity.example/".parse().unwrap(),
-            registration_key: &registration,
+        &arkret_signatures::webvh::ServiceInceptionInput {
+            principal_endpoint: &registration.as_url(),
+            local_id: "service",
             also_known_as: &[],
             version_created_at: "2026-09-01T00:00:00Z".parse().unwrap(),
             did_key_fragment: None,

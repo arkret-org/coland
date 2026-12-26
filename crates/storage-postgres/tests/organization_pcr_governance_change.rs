@@ -668,8 +668,14 @@ async fn locator_governance_receipt_loss() {
     .unwrap();
     commit.producer_signer_fact_digest = Some(fact.digest().unwrap());
     let commit = chain.seal(commit, GovernanceSigner::CurrentStation);
-    let verified=arkret_identity::account_device_signer_evidence::verify_historical_account_device_committed_event(
-        &CommittedEventFullView{event:event.clone(),commit:commit.clone()},&fact,&chain.authority,&chain.keys,chain.realm_id.digest_suite_code().digest_suite()).unwrap();
+    let entry = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(
+        &coland_storage_postgres::PgPersistenceStore::new(sender.pool()),
+        &fact.endpoint_bundle_ref,
+    )
+    .await
+    .unwrap();
+    let verified=arkret_identity::account_device_signer_evidence::verify_historical_account_device_committed_event_with_user_chain(
+        &CommittedEventFullView{event:event.clone(),commit:commit.clone()},&fact,&entry,&chain.authority,&chain.keys,chain.realm_id.digest_suite_code().digest_suite()).unwrap();
     let delivery = InviteDeliveryRequestBody::new(
         event,
         commit,
@@ -682,6 +688,7 @@ async fn locator_governance_receipt_loss() {
         }],
         InviteAddress::station(holder.principal_id.clone(), holder.station_id.clone()),
         evidence,
+        vec![entry],
     )
     .unwrap();
     let intent = coland_storage::invite_delivery_intent(source, &delivery).unwrap();

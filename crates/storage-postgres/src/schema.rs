@@ -1212,19 +1212,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    service_identity_registrations (service_kind, public_base_url) {
-        service_kind -> Text,
-        public_base_url -> Text,
-        service_id -> Text,
-        version_id -> Text,
-        inception_digest -> Text,
-        outcome -> Jsonb,
-        created_at -> Timestamptz,
-        updated_at -> Timestamptz,
-    }
-}
-
-diesel::table! {
     sessions (id) {
         id -> Text,
         account_pk -> Int8,
@@ -1290,6 +1277,7 @@ diesel::table! {
         did -> Text,
         sequence -> Int8,
         operation -> Jsonb,
+        registration_anchor -> Nullable<Jsonb>,
         created_at -> Timestamptz,
     }
 }
@@ -1385,7 +1373,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     retention_tombstones,
     server_settings,
     service_identity,
-    service_identity_registrations,
     service_resolution_fork_quarantine,
     service_method_states,
     service_route_cache,

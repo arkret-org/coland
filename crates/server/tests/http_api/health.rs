@@ -244,7 +244,7 @@ async fn server_describe_accepts_only_its_selected_role_body() {
     let missing_body: Value = missing.take_json().await.unwrap();
     assert_eq!(problem_code(&missing_body), "param_missing");
 
-    for expected_kind in ["station", "directory_service", "identity_registry"] {
+    for expected_kind in ["station", "directory_service"] {
         let selected: Value = TestClient::get(format!(
             "http://server/_arkret/describe?service_kind={expected_kind}"
         ))

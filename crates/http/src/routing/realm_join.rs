@@ -247,6 +247,33 @@ async fn prepare_at_governor(
     json_ok(outcome)
 }
 
+async fn bootstrap_request(
+    req: &mut Request,
+) -> Result<PeerRealmJoinBootstrapRequestBody, AppError> {
+    let body = req
+        .parse_json::<PeerRealmJoinBootstrapRequestBody>()
+        .await
+        .map_err(|error| match error {
+            salvo::http::ParseError::SerdeJson(e) if e.is_data() => {
+                AppError::schema_violation("invalid Realm bootstrap request body")
+            }
+            salvo::http::ParseError::SerdeJson(_) => {
+                AppError::json_invalid("invalid Realm bootstrap JSON")
+            }
+            other => invalid_request(other),
+        })?;
+    // The SDK rejects malformed lists during decoding, but a well-formed
+    // list on a continuation or content-intent request fails at this gate.
+    body.validate_selectors().map_err(|error| {
+        if body.known_endpoint_bundle_refs.is_empty() {
+            invalid_request(error)
+        } else {
+            AppError::schema_violation("endpoint cache hints require the initial snapshot request")
+        }
+    })?;
+    Ok(body)
+}
+
 #[handler]
 #[tracing::instrument(skip_all, fields(op = "ak.peer.realm_join.read.bootstrap.v1"))]
 async fn peer_bootstrap(
@@ -256,11 +283,7 @@ async fn peer_bootstrap(
     let state = depot.get_typed::<AppState>().expect("state injected");
     crate::routing::events::peer::validate_peer_request(state, req, true).await?;
     let source_id = crate::routing::events::peer::source_id_from_request(req)?;
-    let body = req
-        .parse_json::<PeerRealmJoinBootstrapRequestBody>()
-        .await
-        .map_err(invalid_request)?;
-    body.validate_selectors().map_err(invalid_request)?;
+    let body = bootstrap_request(req).await?;
     if body.member_account_id.station_id.as_str() != source_id {
         return Err(AppError::not_found("Realm join bootstrap not found"));
     }
@@ -506,4 +529,81 @@ async fn bootstrap_response(
         .validate_genesis_endpoint_evidence(known)
         .map_err(|_| revision())?;
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod bootstrap_request_tests {
+    use salvo::test::TestClient;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const URL: &str = "http://localhost/_arkret/peer/realm-joins/bootstrap";
+
+    async fn decode(body: &Value) -> Result<PeerRealmJoinBootstrapRequestBody, AppError> {
+        let mut req = TestClient::post(URL).json(body).build();
+        bootstrap_request(&mut req).await
+    }
+
+    #[tokio::test]
+    async fn invalid_endpoint_cache_hints_are_schema_violations() {
+        let realm = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [1; 32],
+        ));
+        let mut body = json!({
+            "request_id": "ak:request:01964137-0000-7000-8000-000000000001",
+            "realm_id": realm,
+            "member_account_id": {
+                "principal_id": "ak:did_core:web:member.example",
+                "station_id": "ak:did_core:web:station.example"
+            },
+            "membership_commit_id": arkret_wire::StreamCommitId::from_digest([1; 32])
+        });
+        assert!(
+            decode(&body)
+                .await
+                .unwrap()
+                .known_endpoint_bundle_refs
+                .is_empty()
+        );
+        let mut refs: Vec<_> = (0..65)
+            .map(|n| arkret_wire::EndpointBundleRef::from_digest([n; 32]))
+            .collect();
+        refs.sort();
+        for invalid in [
+            json!(null),
+            json!([]),
+            json!([refs[0], refs[0]]),
+            json!([refs[1], refs[0]]),
+            json!(refs),
+        ] {
+            body["known_endpoint_bundle_refs"] = invalid;
+            let error = decode(&body).await.unwrap_err();
+            assert_eq!(error.code, arkret_wire::ErrorCode::SchemaViolation);
+            assert_eq!(error.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        body["known_endpoint_bundle_refs"] = json!(&refs[..64]);
+        let mut page = decode(&body).await.unwrap();
+        assert_eq!(page.known_endpoint_bundle_refs.len(), 64);
+        page.cursor = Some("ak:cursor:next".into());
+        page.snapshot_id = Some(arkret_wire::RealmSnapshotId::from_digest([2; 32]));
+        page.governance_generation = Some(0);
+        let error = decode(&json!(page)).await.unwrap_err();
+        assert_eq!(error.code, arkret_wire::ErrorCode::SchemaViolation);
+        assert_eq!(error.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
+        page.known_endpoint_bundle_refs.clear();
+        assert_eq!(decode(&json!(page)).await.unwrap(), page);
+    }
+
+    #[tokio::test]
+    async fn malformed_json_is_still_a_bad_request() {
+        let mut req = TestClient::post(URL)
+            .add_header("content-type", "application/json", true)
+            .body("{")
+            .build();
+        let error = bootstrap_request(&mut req).await.unwrap_err();
+        assert_eq!(error.code, arkret_wire::ErrorCode::InvalidRequest);
+        assert_eq!(error.http_status(), StatusCode::BAD_REQUEST);
+    }
 }

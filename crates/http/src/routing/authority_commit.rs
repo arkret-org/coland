@@ -571,12 +571,12 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 );
             }
             // contact-and-direct-conversation.md section 5.5: another unit
-            // already closed the founder's slot; carried under `conflict`.
+            // already closed the founder's slot; a different unit conflicts with this attempt.
             Some(coland_storage::ConflictCode::DirectConversationSlotAlreadyCommitted) => {
                 return crate::error::render_error_with_reason_code(
                     res,
                     StatusCode::CONFLICT,
-                    ErrorCode::FAILED_PRECONDITION,
+                    ErrorCode::DUPLICATE_CONFLICT,
                     detail,
                     coland_storage::ConflictCode::DirectConversationSlotAlreadyCommitted.as_str(),
                     None,

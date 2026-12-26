@@ -1496,42 +1496,6 @@ impl crate::identity::DidDocumentPort for PersistenceDidDocuments {
         Ok(())
     }
 
-    async fn service_registration(
-        &self,
-        key: &arkret_models_identity::service_identity::ServiceRegistrationKey,
-    ) -> crate::ServiceResult<
-        Option<arkret_models_identity::service_identity::ServiceRegistrationResponseBody>,
-    > {
-        Ok(self.0.webvh().get_service_registration(key).await?)
-    }
-
-    async fn commit_service_registration(
-        &self,
-        key: arkret_models_identity::service_identity::ServiceRegistrationKey,
-        outcome: arkret_models_identity::service_identity::ServiceRegistrationResponseBody,
-        document: crate::identity::DidDocumentState,
-        event: crate::identity::DidLogEvent,
-    ) -> crate::ServiceResult<crate::identity::ServiceRegistrationCommitResult> {
-        Ok(
-            match self
-                .0
-                .webvh()
-                .commit_service_registration(key, outcome, document, event)
-                .await?
-            {
-                coland_storage::ServiceRegistrationCommitOutcome::Created(outcome) => {
-                    crate::identity::ServiceRegistrationCommitResult::Created(outcome)
-                }
-                coland_storage::ServiceRegistrationCommitOutcome::Existing(outcome) => {
-                    crate::identity::ServiceRegistrationCommitResult::Existing(outcome)
-                }
-                coland_storage::ServiceRegistrationCommitOutcome::Conflict => {
-                    crate::identity::ServiceRegistrationCommitResult::Conflict
-                }
-            },
-        )
-    }
-
     async fn ingest_verified_history(
         &self,
         expected_current_head: Option<String>,
@@ -1598,8 +1562,6 @@ pub struct PersistenceIdentityServices {
     pub recovery_session: RecoverySessionService,
     pub security_transaction: SecurityTransactionService,
     pub did: DidService,
-    pub organization_registration:
-        crate::organization_registration::OrganizationRegistrationService,
 }
 
 pub fn build_persistence_identity_services(
@@ -1644,11 +1606,6 @@ pub fn build_persistence_identity_services(
         security_transaction: SecurityTransactionService::new(Arc::new(
             PersistenceSecurityTransactions(persistence.clone()),
         )),
-        organization_registration:
-            crate::organization_registration::OrganizationRegistrationService::new(
-                persistence,
-                did.clone(),
-            ),
         did,
     }
 }

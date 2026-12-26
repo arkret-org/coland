@@ -26,11 +26,9 @@ pub(crate) mod keys;
 pub(crate) mod reconfirmation;
 pub(crate) use keys::{device_signature_kid_points_to_device_key, peer_router as peer_keys_router};
 pub(crate) mod agent_pcr;
-mod organization_registration;
 // R3 spec-sync (arkret b47ff6ec) — recovery policy / receipt
 // endpoints (HTTP-4 / REC-1).
 pub(crate) mod recovery;
-mod service_registration;
 // SPEC-CR-001 — RFC 9421 sender-constrained (PoP) verification hoop for the
 // `/_arkret/self/*` surface. pub(in crate::routing) so `routing::mod` can mount
 // `verify_session_pop` on the self routers.
@@ -53,44 +51,6 @@ pub fn router() -> Router {
 pub fn protocol_router() -> Router {
     Router::new()
         .push(Router::with_path("gate").push(auth::protocol_account_router()))
-        .push(
-            Router::with_path("root").push(
-                Router::with_path("identity")
-                    .push(Router::with_path("describe").get(did::identity_describe))
-                    .push(Router::with_path("resolve").post(did::identity_resolve))
-                    .push(Router::with_path("documents/resolve").get(did::identity_document))
-                    .push(Router::with_path("logs").get(did::identity_log))
-                    .push(
-                        Router::with_path("service-registrations")
-                            .push(Router::with_path("resolve").post(service_registration::get))
-                            .push(Router::with_path("ensure").post(service_registration::ensure)),
-                    )
-                    .push(
-                        Router::with_path("organization-registrations")
-                            .push(
-                                Router::with_path("{organization_id}")
-                                    .get(organization_registration::get),
-                            )
-                            .push(
-                                Router::with_path("prepare")
-                                    .post(organization_registration::prepare),
-                            )
-                            .push(
-                                Router::with_path("ensure").post(organization_registration::ensure),
-                            )
-                            .push(
-                                Router::with_path("revoke").post(organization_registration::revoke),
-                            ),
-                    )
-                    .push(
-                        Router::with_path("did-operations")
-                            .post(did::identity_submit_did_operation),
-                    )
-                    .push(Router::with_path("receipts").get(did::identity_receipts)),
-            ),
-        )
-        // SOL-06-001: recovery_session.* is a core-tier protocol surface; mount
-        // the spec-canonical recovery-sessions routes under /_arkret/root.
         .push(
             Router::with_path("self")
                 .hoop(session_pop::verify_session_pop)
@@ -124,8 +84,14 @@ pub fn local_router() -> Router {
 }
 
 pub(super) fn embedded_webvh_public_router() -> Router {
-    Router::with_path("webvh")
-        .push(Router::with_path("{local_id}/did.json").get(did::embedded_webvh_document))
-        .push(Router::with_path("{local_id}/did.jsonl").get(did::embedded_webvh_log))
-        .push(Router::with_path("{local_id}/did-witness.json").get(did::embedded_webvh_witness))
+    Router::new()
+        .push(Router::with_path(".well-known/did.jsonl").get(did::native_log))
+        .push(Router::with_path(".well-known/did-witness.json").get(did::native_witness))
+        .push(Router::with_path("u/{scid}/did.jsonl").get(did::native_log))
+        .push(Router::with_path("u/{scid}/did-witness.json").get(did::native_witness))
+        .push(Router::with_path("webvh/{local_id}/did.json").get(did::embedded_webvh_document))
+        .push(Router::with_path("webvh/{local_id}/did.jsonl").get(did::embedded_webvh_log))
+        .push(
+            Router::with_path("webvh/{local_id}/did-witness.json").get(did::embedded_webvh_witness),
+        )
 }

@@ -120,15 +120,12 @@ pub(super) async fn resolve_event_root_anchor_method(
             })
         })?;
     let anchor = arkret_models_identity::PrincipalRegistrationAnchor::WebvhRegistration {
-        registration_did_operation: Box::new(
-            arkret_models_identity::DidOperationSubmitRequestBody {
-                did: principal_did,
-                did_method: arkret_models_identity::DidMethodName::Webvh,
-                sequence: Some(1),
-                previous_event_digest: None,
-                operation: operation.clone(),
-            },
-        ),
+        registration_did_operation: Box::new(arkret_models_identity::WebvhRegistrationOperation {
+            did: principal_did,
+            did_method: arkret_models_identity::DidMethodName::Webvh,
+            sequence: Some(1),
+            operation: operation.clone(),
+        }),
         log_entries: vec![operation],
         witness_records: Vec::new(),
         normalized_did_document,

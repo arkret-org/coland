@@ -11,7 +11,6 @@ use arkret_models_discovery::{
     AuthenticationMetadata, AuthenticationMethod, ServiceDescribe,
 };
 pub use arkret_models_identity::admin_grant::SessionGrantAdminIntrospectionStatus;
-pub use arkret_models_identity::identity::IdentityResolveRequestBody;
 pub use arkret_models_kernel::device_messages::{
     DeviceMessageEnvelope, DeviceMessageSender, DeviceMessageTarget,
     DeviceMessagesAcknowledgementRequestBody, DeviceMessagesAcknowledgementResponseBody,
@@ -188,8 +187,6 @@ pub struct LocalAccountView {
     pub created_at: Timestamp,
 }
 
-// Identity log / receipts outcomes are owned by the corresponding SDK model crates;
-// authoritative carrier for identity operation shapes); no coland mirrors.
 // Agent operations. Every request/response
 // DTO is the SDK-authoritative `arkret_models_collaboration::agent_operations` shape (spec
 // `agent-operations.schema.json`): `agent_view`/`agent_page` carry the spec
@@ -206,9 +203,8 @@ pub struct LocalAccountView {
 // / `CallMediaParticipantBinding` are shared SDK wire types),
 // so coland no longer mints private mirrors that can drift from the spec DTOs.
 pub use arkret_models_collaboration::agent_operations::{
-    AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody,
-    AgentIssuerProjectionKind, AgentIssuerView, AgentPage, AgentRuntimeSelfProjectionKind,
-    AgentRuntimeSelfView, AgentVerifiedBirth, AgentView, SidecarPage, SidecarView,
+    AgentControllerProjectionKind, AgentControllerView, AgentGetResponseBody, AgentPage,
+    AgentRuntimeSelfProjectionKind, AgentRuntimeSelfView, AgentView, SidecarPage, SidecarView,
 };
 pub use arkret_models_collaboration::objects::media::{
     CallMediaParticipantBinding, CallMediaTokenExchangeRequestBody,
@@ -224,9 +220,6 @@ pub use arkret_models_crypto::KeysBackupsPutRequestBody;
 // `keys_backups_delete_outcome`); no coland mirrors.
 pub use arkret_models_crypto::{
     KeyBackupPutStatus, KeysBackupsPage, KeysBackupsReplaceResponseBody,
-};
-pub use arkret_models_identity::identity::{
-    IdentityLogListResponseBody, IdentityReceiptListResponseBody,
 };
 
 // Recovery policy / receipt endpoints validate against the spec REC-1 shapes in
@@ -344,7 +337,7 @@ fn full_station_gap_summary() -> Vec<Value> {
         "remaining_gaps": [
             "RFC 9421 HTTP Message Signatures on outbound and inbound federation HTTP",
             "automatic retry dispatcher with durable backoff lease",
-            "full identity registry, directory service, blob node, and authorization profile coverage",
+            "full directory service, blob node, and authorization profile coverage",
             "complete full-profile conformance matrix generated from artifacts"
         ]
     })]
@@ -836,7 +829,6 @@ pub fn describe(
                 "full_profiles_not_claimed": [
                     arkret_wire::ProfileId::STATION_V1,
                     arkret_wire::ProfileId::DIRECTORY_SERVICE_V1,
-                    arkret_wire::ProfileId::IDENTITY_REGISTRY_V1,
                     arkret_wire::ProfileId::BLOB_NODE_V1
                 ],
                 "station_full_profile_gaps": full_station_gap_summary(),
@@ -848,7 +840,6 @@ pub fn describe(
                     "sync",
                     "index",
                     "authz_policy",
-                    "identity_registry_local_dev",
                     "blob_node_local",
                     "directory_service",
                     "mimi_provider_facade"

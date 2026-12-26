@@ -3,9 +3,6 @@ use std::sync::Arc;
 
 use arkret_canonical::Timestamp;
 use arkret_identifiers::{BlobRef, Did, DidCoreId, Hash};
-use arkret_models_identity::service_identity::{
-    ServiceRegistrationKey, ServiceRegistrationResponseBody,
-};
 use arkret_models_identity::{DeviceSummaryVerificationSource, DeviceSummaryVerificationState};
 use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{AccountId, DidUrl, TrustDomainId};
@@ -2164,13 +2161,6 @@ pub enum DidLogCommitResult {
     Conflict,
 }
 
-#[derive(Clone, Debug)]
-pub enum ServiceRegistrationCommitResult {
-    Created(ServiceRegistrationResponseBody),
-    Existing(ServiceRegistrationResponseBody),
-    Conflict,
-}
-
 #[async_trait]
 pub trait DidDocumentPort: Send + Sync {
     async fn document(&self, did: &str) -> ServiceResult<Option<DidDocumentState>>;
@@ -2201,17 +2191,6 @@ pub trait DidDocumentPort: Send + Sync {
         expected_current_head: Option<String>,
         document: DidDocumentState,
     ) -> ServiceResult<DidLogCommitResult>;
-    async fn service_registration(
-        &self,
-        key: &ServiceRegistrationKey,
-    ) -> ServiceResult<Option<ServiceRegistrationResponseBody>>;
-    async fn commit_service_registration(
-        &self,
-        key: ServiceRegistrationKey,
-        outcome: ServiceRegistrationResponseBody,
-        document: DidDocumentState,
-        event: DidLogEvent,
-    ) -> ServiceResult<ServiceRegistrationCommitResult>;
     async fn commit_log_operation(
         &self,
         expected_current_head: Option<String>,
@@ -2775,43 +2754,6 @@ impl DidService {
 
     pub async fn append_log_event(&self, event: DidLogEvent) -> ServiceResult<()> {
         self.documents.append_log_event(event).await
-    }
-
-    pub async fn service_registration(
-        &self,
-        key: &ServiceRegistrationKey,
-    ) -> ServiceResult<Option<ServiceRegistrationResponseBody>> {
-        self.documents.service_registration(key).await
-    }
-
-    pub async fn commit_service_registration(
-        &self,
-        key: ServiceRegistrationKey,
-        outcome: ServiceRegistrationResponseBody,
-        document: DidDocumentState,
-        event: DidLogEvent,
-    ) -> ServiceResult<ServiceRegistrationCommitResult> {
-        self.documents
-            .commit_service_registration(key, outcome, document, event)
-            .await
-    }
-
-    pub async fn commit_formal_service_registration(
-        &self,
-        trust_domain: &TrustDomainId,
-        key: ServiceRegistrationKey,
-        outcome: ServiceRegistrationResponseBody,
-        document: DidDocumentState,
-        event: DidLogEvent,
-    ) -> ServiceResult<ServiceRegistrationCommitResult> {
-        let decoded: arkret_identity::W3cDidDocument =
-            serde_json::from_value(document.did_document.clone()).map_err(|error| {
-                ServiceError::SchemaViolation(format!("service DID document is invalid: {error}"))
-            })?;
-        enforce_formal_did_document_admission(&decoded, Some(trust_domain))
-            .map_err(ServiceError::SchemaViolation)?;
-        self.commit_service_registration(key, outcome, document, event)
-            .await
     }
 
     pub async fn commit_log_operation(
@@ -3397,23 +3339,6 @@ mod tests {
 
         async fn append_log_event(&self, _event: DidLogEvent) -> ServiceResult<()> {
             Ok(())
-        }
-
-        async fn service_registration(
-            &self,
-            _key: &ServiceRegistrationKey,
-        ) -> ServiceResult<Option<ServiceRegistrationResponseBody>> {
-            Ok(None)
-        }
-
-        async fn commit_service_registration(
-            &self,
-            _key: ServiceRegistrationKey,
-            _outcome: ServiceRegistrationResponseBody,
-            _document: DidDocumentState,
-            _event: DidLogEvent,
-        ) -> ServiceResult<ServiceRegistrationCommitResult> {
-            Ok(ServiceRegistrationCommitResult::Conflict)
         }
 
         async fn ingest_verified_history(

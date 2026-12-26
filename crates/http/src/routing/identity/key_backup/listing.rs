@@ -4,6 +4,7 @@ use arkret_server::{CursorAuthority, CursorBindingContext};
 use coland_services::identity::{KeyBackupListPosition, KeyBackupListQuery as StorageQuery};
 
 use super::*;
+use crate::routing::collection_cursor::cursor_error as cursor_authority_error;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,23 +15,22 @@ struct PagePosition {
 
 #[cfg_attr(
     feature = "openapi",
-    salvo::oapi::endpoint(operation_id = "ak.self.keys.backup.read.list", tags("identity"))
+    salvo::oapi::endpoint(operation_id = "ak.self.keys.backup.read.list", tags("identity"), parameters(
+        ("cursor" = Option<String>, Query),
+        ("series_id" = Option<String>, Query),
+        ("backup_kind" = Option<String>, Query),
+        ("limit" = Option<u32>, Query),
+        ("realm_id" = Option<String>, Query),
+        ("start_event_id" = Option<String>, Query),
+    ))
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn list_key_backups(
     aa: AuthArgs,
-    cursor: QueryParam<String, false>,
-    series_id: QueryParam<String, false>,
-    backup_kind: QueryParam<String, false>,
-    limit: QueryParam<u32, false>,
     depot: &mut Depot,
     req: &mut Request,
 ) -> coland_http::result::GuardedJsonResult<arkret_models_applet::KeysBackupsListResponseBody> {
-    let parameters = arkret_models_crypto::KeysBackupsListParameters::from_query_pairs(
-        url::form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes()),
-    )
-    .map_err(|error| crate::app_error!(InvalidRequest, error.to_string()))?;
-    match parameters {
+    let query = match parse_backup_query(req.uri().query().unwrap_or_default())? {
         arkret_models_crypto::KeysBackupsListParameters::Sidecar(query) => {
             let state = depot.get_typed::<AppState>().expect("state injected");
             let session = aa.authenticated_session(state, req).await?;
@@ -59,8 +59,8 @@ pub(crate) async fn list_key_backups(
                 Some(guard),
             );
         }
-        arkret_models_crypto::KeysBackupsListParameters::Account(_) => {}
-    }
+        arkret_models_crypto::KeysBackupsListParameters::Account(query) => query,
+    };
     if depot
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>()
         .is_ok()
@@ -76,10 +76,7 @@ pub(crate) async fn list_key_backups(
     };
     list(
         session,
-        cursor,
-        series_id,
-        backup_kind,
-        limit,
+        query,
         depot,
         arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1,
     )
@@ -102,48 +99,6 @@ pub(crate) async fn list_key_backups_admin(
     depot: &mut Depot,
 ) -> JsonResult<KeysBackupsPage> {
     let session = admin.session()?;
-    list(
-        session,
-        cursor,
-        series_id,
-        backup_kind,
-        limit,
-        depot,
-        "org.arkret.coland.admin.key_backups.query.list",
-    )
-    .await
-    .and_then(|(page, _)| json_ok(page))
-}
-}
-
-#[allow(clippy::too_many_arguments)]
-/// `session` is the caller already authenticated by the wrapping endpoint
-/// (the self bearer path or the `RequireAdmin` gate).
-async fn list(
-    session: coland_services::identity::SessionIdentityState,
-    cursor: QueryParam<String, false>,
-    series_id: QueryParam<String, false>,
-    backup_kind: QueryParam<String, false>,
-    limit: QueryParam<u32, false>,
-    depot: &mut Depot,
-    operation: &str,
-) -> Result<
-    (
-        KeysBackupsPage,
-        Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>,
-    ),
-    AppError,
-> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    crate::routing::events::require_agent_session_scope(
-        &session,
-        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1,
-    )?;
-    let actor =
-        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
-    let account = actor
-        .as_account_id()
-        .ok_or_else(|| AppError::not_found("account backups unavailable"))?;
     let limit = limit.into_inner().unwrap_or(50);
     if !(1..=200).contains(&limit) {
         return Err(AppError::param_invalid("backup page limit must be 1..200"));
@@ -166,6 +121,54 @@ async fn list(
             .map_err(|error| crate::app_error!(InvalidRequest, error.to_string()))?,
         limit: Some(limit),
     };
+    list(
+        session,
+        query,
+        depot,
+        "org.arkret.coland.admin.key_backups.query.list",
+    )
+    .await
+    .and_then(|(page, _)| json_ok(page))
+}
+}
+
+fn parse_backup_query(
+    raw: &str,
+) -> Result<arkret_models_crypto::KeysBackupsListParameters, AppError> {
+    arkret_models_crypto::KeysBackupsListParameters::from_query_pairs(url::form_urlencoded::parse(
+        raw.as_bytes(),
+    ))
+    .map_err(|error| {
+        crate::app_error!(InvalidRequest, error.to_string())
+            .with_reason_code(arkret_wire::ReasonCode::QUERY_INVALID)
+    })
+}
+
+/// `session` is the caller already authenticated by the wrapping endpoint
+/// (the self bearer path or the `RequireAdmin` gate).
+async fn list(
+    session: coland_services::identity::SessionIdentityState,
+    query: KeyBackupsListQuery,
+    depot: &mut Depot,
+    operation: &str,
+) -> Result<
+    (
+        KeysBackupsPage,
+        Option<Box<dyn coland_storage::AccountContentDeliveryGuard>>,
+    ),
+    AppError,
+> {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    crate::routing::events::require_agent_session_scope(
+        &session,
+        arkret_wire::ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1,
+    )?;
+    let actor =
+        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
+    let account = actor
+        .as_account_id()
+        .ok_or_else(|| AppError::not_found("account backups unavailable"))?;
+    let limit = query.limit.unwrap_or(50);
     let decoded = query
         .cursor
         .as_ref()
@@ -264,9 +267,8 @@ async fn list(
         .await
         .map_err(crate::routing::events::sync::cursor_revoke_error)?
         {
-            return Err(crate::app_error!(
-                StreamResyncRequired,
-                "cursor has expired"
+            return Err(cursor_authority_error(
+                arkret_server::CursorAuthorityError::Expired,
             ));
         }
         Some(serde_json::from_value::<PagePosition>(position).map_err(invalid_cursor)?)
@@ -399,24 +401,8 @@ async fn active_pointers_for_device(
         .ok_or_else(|| unavailable("confirmed PCR pointer cut is absent"))
 }
 
-fn invalid_cursor(error: impl std::fmt::Display) -> AppError {
-    crate::app_error!(
-        StreamResyncRequired,
-        format!("invalid backup cursor: {error}")
-    )
-}
-pub(super) fn cursor_authority_error(error: arkret_server::CursorAuthorityError) -> AppError {
-    match error {
-        arkret_server::CursorAuthorityError::ParamInvalid(message) => {
-            crate::app_error!(InvalidRequest, message)
-        }
-        arkret_server::CursorAuthorityError::Expired => {
-            crate::app_error!(StreamResyncRequired, "cursor has expired")
-        }
-        arkret_server::CursorAuthorityError::IntegrityInvalid => {
-            invalid_cursor("issuance or request binding mismatch")
-        }
-    }
+fn invalid_cursor(_: impl std::fmt::Display) -> AppError {
+    cursor_authority_error(arkret_server::CursorAuthorityError::IntegrityInvalid)
 }
 fn unavailable(error: impl std::fmt::Display) -> AppError {
     crate::app_error!(
@@ -435,21 +421,70 @@ mod cursor_error_tests {
     #[test]
     fn cursor_failure_stages_use_registered_codes() {
         use arkret_server::CursorAuthorityError;
-        let syntax =
-            cursor_authority_error(CursorAuthorityError::ParamInvalid("invalid wire".into()));
-        assert_eq!(syntax.code, arkret_wire::ErrorCode::InvalidRequest);
-        assert_eq!(syntax.reason_code.as_deref(), None);
+        use arkret_wire::ErrorCode::{InvalidRequest, StreamResyncRequired};
+        for (failure, code, status, reason) in [
+            (
+                CursorAuthorityError::ParamInvalid("invalid wire".into()),
+                InvalidRequest,
+                400,
+                "cursor_invalid",
+            ),
+            (
+                CursorAuthorityError::IntegrityInvalid,
+                StreamResyncRequired,
+                400,
+                "cursor_integrity_invalid",
+            ),
+            (
+                CursorAuthorityError::Expired,
+                StreamResyncRequired,
+                409,
+                "cursor_expired",
+            ),
+        ] {
+            let error = cursor_authority_error(failure);
+            assert_eq!(error.code, code);
+            assert_eq!(error.http_status().as_u16(), status);
+            assert_eq!(error.reason_code.as_deref(), Some(reason));
+        }
+        let changed = invalid_cursor("changed revision");
+        assert_eq!(changed.http_status().as_u16(), 400);
         assert_eq!(
-            cursor_authority_error(CursorAuthorityError::Expired).code,
-            arkret_wire::ErrorCode::StreamResyncRequired
+            changed.reason_code.as_deref(),
+            Some("cursor_integrity_invalid")
         );
-        assert_eq!(
-            cursor_authority_error(CursorAuthorityError::IntegrityInvalid).code,
-            arkret_wire::ErrorCode::StreamResyncRequired
-        );
-        assert_eq!(
-            invalid_cursor("changed revision").code,
-            arkret_wire::ErrorCode::StreamResyncRequired
-        );
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+    #[test]
+    fn account_filters_are_closed_and_cannot_mix_with_sidecar_preparation() {
+        for kind in ["secret_storage", "content_epoch_root_deposit"] {
+            let raw = format!("backup_kind={kind}&limit=200");
+            let arkret_models_crypto::KeysBackupsListParameters::Account(query) =
+                parse_backup_query(&raw).unwrap()
+            else {
+                panic!("expected Account inventory");
+            };
+            assert_eq!(query.backup_kind.unwrap().as_str(), kind);
+            assert_eq!(query.limit, Some(200));
+        }
+        for raw in [
+            "backup_kind=unknown",
+            "backup_kind=secret_storage&backup_kind=secret_storage",
+            "limit=1&%6cimit=2",
+            "limit=201",
+            "start_event_id=orphan",
+            "realm_id=bad&limit=50",
+        ] {
+            let error = parse_backup_query(raw).unwrap_err();
+            assert_eq!(error.wire_code(), "invalid_request");
+            assert_eq!(
+                error.reason_code.as_deref(),
+                Some(arkret_wire::ReasonCode::QUERY_INVALID)
+            );
+        }
     }
 }

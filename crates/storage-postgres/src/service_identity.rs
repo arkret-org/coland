@@ -46,13 +46,35 @@ impl ServiceIdentityStore for PgServiceIdentityStore {
             .map_err(|error| PersistenceError::Internal(error.to_string()))?;
         let value = serde_json::to_value(&identity)
             .map_err(|error| PersistenceError::Internal(error.to_string()))?;
+        // Bundle restore may race first provisioning. Never replace another
+        // service or roll the accepted head back. The only non-idempotent
+        // update here recovers a single already-committed native successor.
+        // The BEFORE trigger also writes the inventory Station. Roll it
+        // back on a rejected upsert, even when the query affects no row.
         let mut conn = crate::pg_conn(&self.pool).await?;
-        conn.transaction::<_,crate::PgTransactionError,_>(async move |conn| {
-            if identity.registration_receipt.provider_id==identity.identity.service_id {
-                crate::webvh::commit_service_mapping_in_connection(conn,&identity,false).await?;
+        conn.transaction::<(), crate::PgTransactionError, _>(async move |conn| {
+            let changed = sql_query(
+                "INSERT INTO service_identity AS retained (id,identity) VALUES($1,$2)
+                 ON CONFLICT(id) DO UPDATE SET identity=EXCLUDED.identity
+                 WHERE retained.identity = EXCLUDED.identity
+                    OR (retained.identity #>> '{identity,service_id}' = EXCLUDED.identity #>> '{identity,service_id}'
+                        AND EXISTS (
+                            SELECT 1 FROM webvh_log_events prev
+                            JOIN webvh_log_events successor ON successor.sequence = prev.sequence + 1
+                            WHERE prev.id = retained.identity #>> '{identity,log_head_digest}'
+                              AND successor.id = EXCLUDED.identity #>> '{identity,log_head_digest}'
+                              AND successor.did = EXCLUDED.identity #>> '{identity,did}'
+                              AND successor.operation->'state' = EXCLUDED.identity->'did_document'
+                        ))",
+            )
+            .bind::<Text, _>(SINGLETON_ID)
+            .bind::<Jsonb, _>(&value)
+            .execute(conn)
+            .await
+            .map_err(PersistenceError::database)?;
+            if changed == 0 {
+                return Err(PersistenceError::Conflict("conflicting Station identity or stale WebVH head".into()).into());
             }
-            sql_query("INSERT INTO service_identity (id,identity) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET identity=EXCLUDED.identity")
-                .bind::<Text,_>(SINGLETON_ID).bind::<Jsonb,_>(&value).execute(conn).await?;
             Ok(())
         }).await.map_err(crate::PgTransactionError::into_persistence)
     }

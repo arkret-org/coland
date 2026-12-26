@@ -187,8 +187,7 @@ impl PcrGenesisFixture {
             initial_session,
             principal_registration_anchor: history.registration_anchor.clone(),
             registration_did_evidence: evidence,
-            identity_creation_control_proof: Some(proof),
-            account_registration_control_proof: None,
+            identity_creation_control_proof: proof,
             genesis_unit: PcrGenesisUnit::new(
                 create.clone(),
                 authorize.clone(),

@@ -16,6 +16,5 @@ mod deactivation_push_fanout;
 mod device_message_send_admission;
 mod health;
 mod openapi;
-mod organization_registration;
 mod push_registration_onboarding;
 mod self_signer_keys_query;

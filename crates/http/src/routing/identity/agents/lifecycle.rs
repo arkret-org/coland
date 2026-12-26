@@ -226,7 +226,7 @@ pub(super) async fn provision_agent(
         let refs = principal
             .provision_event_refs
             .as_mut()
-            .ok_or_else(issuer::unavailable)?;
+            .ok_or_else(runtime_key::unavailable)?;
         refs["issuer_binding"] = json!({
             "account_authority_id": grant.issuer_id,
             "agent_account_id": arkret_wire::AccountId::new(
@@ -440,14 +440,12 @@ pub(super) async fn get_agent(
     req: &mut Request,
 ) -> JsonResult<AgentGetResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let service_authorized =
-        agent_projection_service_authorized(state, req, GET_AGENT_SERVICE_OPERATION, false).await?;
-    let session = if service_authorized {
-        None
-    } else {
-        Some(aa.authenticated_session(state, req).await?)
-    };
-    let requested = issuer::selector(req.uri().query(), service_authorized)?;
+    let session = aa.authenticated_session(state, req).await?;
+    if req.uri().query().is_some_and(|q| !q.is_empty()) {
+        return Err(AppError::param_invalid(
+            "Agent get does not accept query parameters",
+        ));
+    }
     let agent_id = agent_id.into_inner();
     validate_agent_id(&agent_id)?;
     let record = state
@@ -460,7 +458,7 @@ pub(super) async fn get_agent(
         return Err(AppError::not_found("agent not found"));
     }
 
-    if let Some(session) = session.as_ref() {
+    {
         if session.agent_session().is_some() {
             // Runtime-self branch: non-enumerable boundary for cross-subject queries.
             if session.actor != agent_id {
@@ -479,52 +477,13 @@ pub(super) async fn get_agent(
     )
     .await?;
 
-    let (mut view, lifecycle) = agent_controller_view_from_record(state, &record).await?;
+    let (mut view, _) = agent_controller_view_from_record(state, &record).await?;
     let agent_core_id = arkret_wire::DidCoreId::new(agent_id.clone())
         .map_err(|error| AppError::internal(format!("invalid agent id: {error}")))?;
     let agent_account_id =
         arkret_wire::AccountId::new(agent_core_id, state.service_core_id().clone());
 
-    if service_authorized {
-        let provision_event_ref_str = record
-            .provision_event_refs
-            .as_ref()
-            .and_then(|refs| refs.get("provision_event_id"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| AppError::internal("Agent provision_event_id is unavailable"))?;
-        let provision_event_ref = EventId::new(provision_event_ref_str)
-            .map_err(|error| AppError::internal(format!("invalid provision_event_id: {error}")))?;
-        let resolution = state
-            .principal_directory()
-            .principal_resolution_by_account_id(&agent_account_id)
-            .await
-            .map_err(|error| AppError::internal(format!("Agent PCR lookup failed: {error}")))?
-            .ok_or_else(|| AppError::internal("Agent PCR genesis resolution is unavailable"))?;
-        let requested_scope_digest =
-            crate::routing::identity::agent_pcr::requested_scope_digest_for_record(&record)?;
-        let evidence = AgentIssuerView {
-            projection_kind: AgentIssuerProjectionKind::Issuer,
-            agent_account_id,
-            controller_account_id: view.key_state.controller_account_id,
-            principal_control_realm_id: view.key_state.principal_control_realm_id,
-            control_commit_id: view.key_state.control_commit_id,
-            lifecycle,
-            current_key_authorization: view.key_state.current_key_authorization,
-            current_signer_evidence: view.key_state.current_signer_evidence,
-            current_effective_expires_at: None,
-            evaluated_authorization: None,
-            verified_birth: AgentVerifiedBirth {
-                provision_event_ref,
-                genesis_event_ref: resolution.genesis_event.event_id,
-                requested_scope_digest,
-            },
-        };
-        issuer::verify_issuer_binding(state, req, &record, &evidence).await?;
-        let projected = issuer::project(state, evidence, requested.as_ref()).await?;
-        return json_ok(AgentGetResponseBody::Issuer(Box::new(projected)));
-    }
-
-    if let Some(agent_session) = session.as_ref().and_then(|s| s.agent_session()) {
+    if let Some(agent_session) = session.agent_session() {
         let arkret_models_identity::SessionGrantHolderBinding::AgentRuntime {
             agent_id: session_agent_id,
             agent_key_authorization_ref,

@@ -15,7 +15,7 @@ pub struct HistoricalControlStation {
     pub history: arkret_models_identity::AuthenticatedServiceResolution,
     seed: [u8; 32],
     inception: arkret_signatures::webvh::PreparedInception,
-    registration: arkret_models_identity::service_identity::ServiceRegistrationKey,
+    registration: arkret_models_identity::service_identity::CanonicalServiceUrl,
 }
 impl HistoricalControlStation {
     pub fn new(label: &str, seed: [u8; 32]) -> Self {
@@ -26,30 +26,23 @@ impl HistoricalControlStation {
         seed: [u8; 32],
         assertion_keys: &[(&str, &str)],
     ) -> Self {
-        use arkret_models_identity::service_identity::{
-            CanonicalServiceUrl, ServiceRegistrationKey,
-        };
+        use arkret_models_identity::service_identity::CanonicalServiceUrl;
         let mut rng =
             rand_chacha::ChaCha20Rng::from_seed(arkret_canonical::sha256_bytes(label.as_bytes()));
-        let registration = ServiceRegistrationKey::new(
-            arkret_wire::ServiceKind::Station,
-            CanonicalServiceUrl::new(format!("https://{label}.example/")).unwrap(),
+        let registration = CanonicalServiceUrl::new(format!("https://{label}.example/")).unwrap();
+        let inception = arkret_signatures::webvh::prepare_service_inception_with_assertion_keys(
+            &mut rng,
+            &arkret_signatures::webvh::ServiceInceptionInput {
+                principal_endpoint: &registration.as_url(),
+                local_id: "service",
+                also_known_as: &[],
+                version_created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+                did_key_fragment: Some("authority"),
+            },
+            &seed,
+            assertion_keys,
         )
         .unwrap();
-        let inception =
-            arkret_signatures::webvh::prepare_service_registration_inception_with_assertion_keys(
-                &mut rng,
-                &arkret_signatures::webvh::ServiceRegistrationInceptionInput {
-                    provider_endpoint: &"https://historical-fixture.example/".parse().unwrap(),
-                    registration_key: &registration,
-                    also_known_as: &[],
-                    version_created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
-                    did_key_fragment: Some("authority"),
-                },
-                &seed,
-                assertion_keys,
-            )
-            .unwrap();
         let did = Did::new(inception.did.clone()).unwrap();
         let core = arkret_wire::project_did_to_core_id(&did).unwrap();
         let history = arkret_identity::build_authenticated_webvh_service_resolution(
@@ -118,8 +111,6 @@ impl HistoricalControlStation {
     }
 
     /// Install the real signed Station history before issuing fresh Device
-    /// evidence. The registration receipt is an explicit historical import,
-    /// not a claim that this fixture exercised Provider registration HTTP.
     pub async fn install_runtime_identity(
         &self,
         persistence: &dyn coland_storage::PersistenceStore,
@@ -128,14 +119,17 @@ impl HistoricalControlStation {
             DidCoreIdentityKeyRef, DidCoreIdentityState, LocalDidCoreIdentity,
             StoredDidCoreIdentity,
         };
-        use arkret_models_identity::service_identity::ServiceRegistrationReceipt;
 
         let key_ref = DidCoreIdentityKeyRef::new("fixture:coland:service-signing-key").unwrap();
         let identity = LocalDidCoreIdentity {
             did: self.did.clone(),
             service_id: self.core.clone(),
-            registration_key: self.registration.clone(),
-            provider: None,
+            service_kind: arkret_wire::ServiceKind::Station,
+            public_base_url: self.registration.clone(),
+            log_head_digest: arkret_wire::Hash::new(
+                arkret_canonical::canonical_sha256(&self.inception.log_entry).unwrap(),
+            )
+            .unwrap(),
             signing_key_refs: vec![key_ref.clone()],
             active_signing_key_ref: key_ref,
             control_key_ref: DidCoreIdentityKeyRef::new("fixture:coland:webvh-control-key")
@@ -145,54 +139,12 @@ impl HistoricalControlStation {
         };
         let now =
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-        let provider_did =
-            Did::new("did:webvh:z6mkfixture:provider.example:webvh:service").unwrap();
         let log_head_digest =
             arkret_canonical::canonical_sha256(&self.inception.log_entry).unwrap();
-        let mut placeholder = [0_u8; 33];
-        placeholder[0] = 1;
-        let mut receipt = ServiceRegistrationReceipt {
-            registration_receipt_id: arkret_wire::ServiceRegistrationReceiptId::new(
-                arkret_identifiers::encode_digest_token(
-                    "ak:service_registration_receipt:",
-                    placeholder,
-                ),
-            )
-            .unwrap(),
-            registration_key: self.registration.clone(),
-            service_id: self.core.clone(),
-            did: self.did.clone(),
-            version_id: self.inception.version_id.clone(),
-            log_head_digest: log_head_digest.clone(),
-            control_key_digest: arkret_canonical::sha256_digest(
-                self.inception.update_public_key_multibase.as_bytes(),
-            ),
-            issued_at: now,
-            provider_id: arkret_wire::project_did_to_core_id(&provider_did).unwrap(),
-            proof: arkret_wire::PayloadProof {
-                verification_method: DidUrl::new(format!("{provider_did}#service-key")).unwrap(),
-                payload_digest: Some(
-                    arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64))).unwrap(),
-                ),
-                created_at: now,
-                domain: None,
-                audience: None,
-                proof_purpose: None,
-                signature: Some("A".repeat(86)),
-            },
-        };
-        receipt.registration_receipt_id = receipt.expected_registration_receipt_id().unwrap();
-        receipt.proof.payload_digest = Some(receipt.expected_payload_digest().unwrap());
-        receipt.proof = arkret_signatures::service_identity::sign_registration_receipt_proof(
-            &receipt,
-            &SigningKey::from_bytes(&[86; 32]),
-        )
-        .unwrap();
         let stored = StoredDidCoreIdentity {
             identity: identity.clone(),
             did_document: serde_json::from_value(self.inception.log_entry["state"].clone())
                 .unwrap(),
-            registration_receipt: receipt,
             stored_at: now,
         };
         stored.validate().unwrap();

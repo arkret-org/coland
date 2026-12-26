@@ -12,6 +12,7 @@ use coland_storage::AccountRealmStreamList;
 use serde::{Deserialize, Serialize};
 
 use super::*;
+use crate::routing::collection_cursor::cursor_error;
 
 const TTL_MS: i64 = 60 * 60 * 1000;
 const PAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -30,20 +31,7 @@ enum Position {
 }
 
 fn invalid_cursor() -> AppError {
-    crate::app_error!(
-        StreamResyncRequired,
-        "stream enumeration binding is invalid"
-    )
-}
-
-fn cursor_error(error: CursorAuthorityError) -> AppError {
-    match error {
-        CursorAuthorityError::ParamInvalid(message) => crate::app_error!(InvalidRequest, message),
-        CursorAuthorityError::Expired => {
-            crate::app_error!(StreamResyncRequired, "cursor has expired")
-        }
-        CursorAuthorityError::IntegrityInvalid => invalid_cursor(),
-    }
+    cursor_error(CursorAuthorityError::IntegrityInvalid)
 }
 
 fn unavailable() -> AppError {
@@ -73,10 +61,7 @@ async fn check_revocation(
     .await
     .map_err(crate::routing::events::sync::cursor_revoke_error)?
     {
-        return Err(crate::app_error!(
-            StreamResyncRequired,
-            "cursor has expired"
-        ));
+        return Err(cursor_error(CursorAuthorityError::Expired));
     }
     Ok(())
 }

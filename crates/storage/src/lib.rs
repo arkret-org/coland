@@ -63,7 +63,6 @@ mod key_backup;
 mod member_identity;
 mod mls;
 mod notifications;
-mod organization_registration;
 #[cfg(test)]
 mod owned_result_layout_tests;
 mod policy;
@@ -122,7 +121,6 @@ pub use key_backup::*;
 pub use member_identity::*;
 pub use mls::*;
 pub use notifications::*;
-pub use organization_registration::*;
 pub use policy::*;
 pub use principal_resolution::*;
 pub use projection::*;
@@ -388,12 +386,6 @@ pub enum ConflictCode {
     RecoverySessionAlreadyExists,
     /// A registered reducer could not produce the required typed result.
     ReducerProjectionFailed,
-    /// The organization registration challenge does not match.
-    OrganizationRegistrationChallengeInvalid,
-    /// The organization registration was revoked.
-    OrganizationRegistrationRevoked,
-    /// The organization registration generation is stale.
-    OrganizationRegistrationStale,
     /// The value violates its registered schema.
     SchemaViolation,
     /// A required signature or proof does not verify.
@@ -473,7 +465,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 118] = [
+    pub const ALL: [Self; 115] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -552,9 +544,6 @@ impl ConflictCode {
         Self::RecoveryPolicyGenesisNotV1,
         Self::RecoverySessionAlreadyExists,
         Self::ReducerProjectionFailed,
-        Self::OrganizationRegistrationChallengeInvalid,
-        Self::OrganizationRegistrationRevoked,
-        Self::OrganizationRegistrationStale,
         Self::SchemaViolation,
         Self::SignatureInvalid,
         Self::SeriesSeqNotMonotonic,
@@ -722,11 +711,6 @@ impl ConflictCode {
             Self::RecoveryPolicyGenesisNotV1 => "recovery_policy_genesis_not_v1",
             Self::RecoverySessionAlreadyExists => "recovery_session_already_exists",
             Self::ReducerProjectionFailed => "reducer_projection_failed",
-            Self::OrganizationRegistrationChallengeInvalid => {
-                "organization_registration_challenge_invalid"
-            }
-            Self::OrganizationRegistrationRevoked => "organization_registration_revoked",
-            Self::OrganizationRegistrationStale => "organization_registration_stale",
             Self::SchemaViolation => "schema_violation",
             Self::SignatureInvalid => "signature_invalid",
             Self::SeriesSeqNotMonotonic => "series_seq_not_monotonic",
@@ -856,7 +840,6 @@ pub trait FederationGovernanceStoreRegistry: Send + Sync {
     fn federation_outbox(&self) -> &dyn FederationOutboxStore;
     fn handle_releases(&self) -> &dyn HandleReleaseStore;
     fn retention_tombstones(&self) -> &dyn RetentionTombstoneStore;
-    fn organization_registrations(&self) -> &dyn OrganizationRegistrationStore;
     fn realm_organization_statements(&self) -> &dyn RealmOrganizationStatementStore;
     fn audit(&self) -> &dyn AuditStore;
 }
@@ -1025,7 +1008,7 @@ mod conflict_code_tests {
     #[test]
     fn unregistered_conflicts_are_reported_as_such() {
         assert_eq!(
-            ConflictCode::from_detail("organization registration current pointer CAS failed"),
+            ConflictCode::from_detail("unregistered current pointer CAS failed"),
             None
         );
         assert_eq!(

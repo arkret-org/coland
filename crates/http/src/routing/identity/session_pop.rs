@@ -114,24 +114,12 @@ pub(crate) async fn enforce_native_reply_session_pop(
 }
 
 async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), AppError> {
-    if request_matches_operation(req, arkret_wire::ServiceOperationId::SelfAgentResourceGetV1)
-        && super::agents::agent_projection_service_authorized(
-            state,
-            req,
-            arkret_wire::ServiceOperationId::SELF_AGENT_RESOURCE_GET_V1,
-            false,
-        )
-        .await?
-    {
-        return Ok(());
-    }
     // This registered Service branch is authenticated in the handler with
     // its own current assertion key, never with a session or a Device key.
     if req.headers().contains_key("source-service-id")
         && [
             arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1,
             arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1,
-            arkret_wire::ServiceOperationId::SelfAgentResourceGetV1,
             arkret_wire::ServiceOperationId::SelfKeysBackupReadListV1,
             arkret_wire::ServiceOperationId::SelfKeysBackupUnlockChallengeCommandIssueV1,
             arkret_wire::ServiceOperationId::SelfKeysBackupCommandUnlockV1,
@@ -363,7 +351,7 @@ mod tests {
     const RFC8037_THUMBPRINT: &str = "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k";
 
     #[tokio::test]
-    async fn agent_authority_projection_rejects_an_unverified_service_without_a_session() {
+    async fn agent_get_requires_a_session_even_with_a_service_header() {
         let state = AppState::new(crate::config::AppConfig::test_default(), None);
         let mut request = salvo::test::TestClient::get(
             "http://localhost/_arkret/self/agents/ak:did_core:web:agent.example",
@@ -372,8 +360,9 @@ mod tests {
         request
             .headers_mut()
             .insert("source-service-id", "unverified-service".parse().unwrap());
-        // The projection's mandatory service verifier precedes the generic
-        // dispatch exemption; an unsigned header is not authentication.
+        request
+            .headers_mut()
+            .insert("signature-input", "sig1=()".parse().unwrap());
         assert!(enforce_session_pop(&state, &mut request).await.is_err());
     }
 

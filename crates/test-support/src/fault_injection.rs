@@ -18,8 +18,8 @@ use async_trait::async_trait;
 use coland_storage::{
     AgentPrincipalRecord, AgentRuntimeEnqueueOutcome, AgentStore, EnqueueAgentRuntimeMessage,
     EventBatchCommitRequest, EventCommitOutcome, EventCommitRequest, EventCommitUnitOfWork,
-    PersistenceError, PersistenceResult, PersistenceStore, ServiceRegistrationCommitOutcome,
-    WebvhDocumentRecord, WebvhLogCommitOutcome, WebvhLogRecord, WebvhStore,
+    PersistenceError, PersistenceResult, PersistenceStore, WebvhDocumentRecord,
+    WebvhLogCommitOutcome, WebvhLogRecord, WebvhStore,
 };
 use parking_lot::Mutex;
 
@@ -264,29 +264,20 @@ struct FaultWebvhStore {
 
 #[async_trait]
 impl WebvhStore for FaultWebvhStore {
+    async fn hosted_registration(
+        &self,
+        did: &str,
+    ) -> PersistenceResult<
+        Option<(
+            arkret_models_identity::PrincipalRegistrationAnchor,
+            arkret_canonical::Timestamp,
+        )>,
+    > {
+        self.inner.webvh().hosted_registration(did).await
+    }
     async fn get_witness_bytes(&self, did: &str) -> PersistenceResult<Option<Vec<u8>>> {
         self.inner.webvh().get_witness_bytes(did).await
     }
-    async fn service_registration_receipts(
-        &self,
-        service_id: &arkret_wire::DidCoreId,
-    ) -> PersistenceResult<Vec<arkret_models_identity::service_identity::ServiceRegistrationReceipt>>
-    {
-        self.inner
-            .webvh()
-            .service_registration_receipts(service_id)
-            .await
-    }
-    async fn retain_service_registration_receipts(
-        &self,
-        receipts: Vec<arkret_models_identity::service_identity::ServiceRegistrationReceipt>,
-    ) -> PersistenceResult<()> {
-        self.inner
-            .webvh()
-            .retain_service_registration_receipts(receipts)
-            .await
-    }
-
     async fn get_document(&self, did: &str) -> PersistenceResult<Option<WebvhDocumentRecord>> {
         self.inner.webvh().get_document(did).await
     }
@@ -356,26 +347,6 @@ impl WebvhStore for FaultWebvhStore {
         self.injector
             .check(FaultPoint::WebvhLogCommit, FaultTiming::After)?;
         Ok(outcome)
-    }
-    async fn get_service_registration(
-        &self,
-        key: &arkret_models_identity::service_identity::ServiceRegistrationKey,
-    ) -> PersistenceResult<
-        Option<arkret_models_identity::service_identity::ServiceRegistrationResponseBody>,
-    > {
-        self.inner.webvh().get_service_registration(key).await
-    }
-    async fn commit_service_registration(
-        &self,
-        key: arkret_models_identity::service_identity::ServiceRegistrationKey,
-        outcome: arkret_models_identity::service_identity::ServiceRegistrationResponseBody,
-        document: WebvhDocumentRecord,
-        event: WebvhLogRecord,
-    ) -> PersistenceResult<ServiceRegistrationCommitOutcome> {
-        self.inner
-            .webvh()
-            .commit_service_registration(key, outcome, document, event)
-            .await
     }
 }
 
@@ -564,9 +535,6 @@ impl coland_storage::FederationGovernanceStoreRegistry for FaultInjectingStore {
     }
     fn retention_tombstones(&self) -> &dyn coland_storage::RetentionTombstoneStore {
         self.inner.retention_tombstones()
-    }
-    fn organization_registrations(&self) -> &dyn coland_storage::OrganizationRegistrationStore {
-        self.inner.organization_registrations()
     }
     fn realm_organization_statements(
         &self,

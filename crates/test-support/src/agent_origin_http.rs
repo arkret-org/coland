@@ -14,22 +14,14 @@ impl OriginFixture {
             &config,
             self.station_did.clone(),
             version,
+            arkret_wire::Hash::new(
+                arkret_canonical::canonical_sha256(&self.inception_log).unwrap(),
+            )
+            .unwrap(),
         );
         let seed = self.issuer.to_bytes();
         let mut stored = super::fixture_stored_service_identity(&config, &identity, seed);
         stored.did_document = serde_json::from_value(self.inception_log["state"].clone()).unwrap();
-        stored.registration_receipt.log_head_digest =
-            arkret_canonical::canonical_sha256(&self.inception_log).unwrap();
-        stored.registration_receipt.registration_receipt_id = stored
-            .registration_receipt
-            .expected_registration_receipt_id()
-            .unwrap();
-        stored.registration_receipt.proof.payload_digest = Some(
-            stored
-                .registration_receipt
-                .expected_payload_digest()
-                .unwrap(),
-        );
         let persistence = std::sync::Arc::new(PgPersistenceStore::new(self.pool.clone()));
         persistence.service_identity().put(stored).await.unwrap();
         persistence

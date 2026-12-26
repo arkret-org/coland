@@ -139,11 +139,6 @@ pub(super) async fn migrate_with_storage(
     if from == to {
         anyhow::bail!("migration requires a different target public base")
     }
-    if config.external_webvh_registration_bearer.is_some() {
-        anyhow::bail!(
-            "this command requires the self-hosted Provider; use the external Provider's signed successor publication"
-        )
-    }
     let stored = persistence
         .station_directory()
         .stored_service_identity()
@@ -157,16 +152,16 @@ pub(super) async fn migrate_with_storage(
         reconcile_pending_local_rotation(persistence, config, Some(keys), stored).await?
     };
     validate_stored_service_identity(persistence, config, Some(keys), &stored).await?;
-    if stored.identity.registration_key.public_base_url() == &to {
+    if &stored.identity.public_base_url == &to {
         if !preflight {
             ensure_identity_bundle(persistence, backend, &stored).await?;
         }
         return Ok(
             json!({"status":"already_current","service_id":stored.identity.service_id,"did":stored.identity.did,
-            "public_base_url":to,"method_history_head":stored.registration_receipt.log_head_digest,"version_id":stored.identity.version_id}),
+            "public_base_url":to,"method_history_head":stored.identity.log_head_digest,"version_id":stored.identity.version_id}),
         );
     }
-    if stored.identity.registration_key.public_base_url() != &from {
+    if &stored.identity.public_base_url != &from {
         anyhow::bail!("migration source differs from the accepted current registration key")
     }
     if let Some(backend) = backend {
@@ -184,15 +179,6 @@ pub(super) async fn migrate_with_storage(
     };
     if arkret_wire::project_did_to_core_id(&did)? != stored.identity.service_id {
         anyhow::bail!("migration changes the service identity")
-    }
-    let key = ServiceRegistrationKey::new(ServiceKind::Station, to.clone())?;
-    if let Some(occupied) = persistence
-        .station_directory()
-        .service_registration(&key)
-        .await?
-        && occupied.registration_receipt.service_id != stored.identity.service_id
-    {
-        anyhow::bail!("target registration key belongs to another service identity")
     }
     let history = persistence
         .station_directory()
@@ -217,7 +203,7 @@ pub(super) async fn migrate_with_storage(
     }
     let state = relocated_document(&stored, &did, &to)?;
     let plan = json!({"status":"preflight","service_id":stored.identity.service_id,"from_public_base_url":from,"to_public_base_url":to,
-        "current_did":stored.identity.did,"target_did":did,"expected_method_history_head":stored.registration_receipt.log_head_digest,
+        "current_did":stored.identity.did,"target_did":did,"expected_method_history_head":stored.identity.log_head_digest,
         "expected_version_id":stored.identity.version_id,"next_update_public_key_multibase":public,"target_state":state});
     if preflight {
         return Ok(plan);
@@ -231,7 +217,7 @@ pub(super) async fn migrate_with_storage(
         stored,
         state,
         None,
-        Some(key),
+        Some(to.clone()),
     )
     .await?;
     // A cut already accepted before a bundle-write failure is repaired by an
@@ -239,6 +225,6 @@ pub(super) async fn migrate_with_storage(
     ensure_identity_bundle(persistence, backend, &updated).await?;
     Ok(
         json!({"status":"migrated","service_id":updated.identity.service_id,"did":updated.identity.did,
-        "public_base_url":to,"method_history_head":updated.registration_receipt.log_head_digest,"version_id":updated.identity.version_id}),
+        "public_base_url":to,"method_history_head":updated.identity.log_head_digest,"version_id":updated.identity.version_id}),
     )
 }

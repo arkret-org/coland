@@ -48,7 +48,6 @@ struct ReadyzChecks {
     database: ReadyzDatabaseCheck,
     migrations: ReadyzMigrationCheck,
     session_grant_introspection: ReadyzConfiguredCheck,
-    external_webvh_provider: ReadyzExternalWebvhProviderCheck,
     pq_hybrid_tls: ReadyzConfiguredCheck,
 }
 
@@ -79,14 +78,6 @@ struct ReadyzMigrationCheck {
 struct ReadyzConfiguredCheck {
     ok: bool,
     configured: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-struct ReadyzExternalWebvhProviderCheck {
-    ok: bool,
-    configured: bool,
-    active: bool,
 }
 
 pub(super) fn health_router() -> Router {
@@ -157,15 +148,12 @@ async fn readyz(depot: &mut Depot, res: &mut Response) -> JsonResult<ReadyzOutco
         || state.config().internal_authority_shared_secret.is_some();
     let session_grant_introspection_ready =
         !internal_channel_requested || state.config().internal_authority_channel.is_some();
-    let external_webvh_provider_ready = state.config().external_webvh_provider_url.is_none()
-        || state.config().external_webvh_provider_active;
     let service_identity_ready = state.service_identity_state().is_ready();
     let pq_hybrid_tls_ready = state.config().pq_hybrid_tls_ready();
     let ok = !draining
         && database_ok
         && migrations_applied
         && session_grant_introspection_ready
-        && external_webvh_provider_ready
         && service_identity_ready
         && pq_hybrid_tls_ready;
     if !ok {
@@ -219,11 +207,6 @@ async fn readyz(depot: &mut Depot, res: &mut Response) -> JsonResult<ReadyzOutco
                 ok: session_grant_introspection_ready,
                 configured: state.config().session_grant_introspection_url.is_some(),
             },
-            external_webvh_provider: ReadyzExternalWebvhProviderCheck {
-                ok: external_webvh_provider_ready,
-                configured: state.config().external_webvh_provider_url.is_some(),
-                active: state.config().external_webvh_provider_active,
-            },
             pq_hybrid_tls: ReadyzConfiguredCheck {
                 ok: pq_hybrid_tls_ready,
                 configured: state.config().pq_hybrid_tls_probe_configured(),
@@ -238,61 +221,27 @@ fn service_identity_health(state: &DidCoreIdentityState) -> Value {
         DidCoreIdentityState::Ready { identity } => json!({
             "state": "ready",
             "service_id": identity.service_id,
-            "provider_endpoint": identity.provider.as_ref().map(|provider| provider.endpoint.as_str()),
             "last_verified_at": identity.last_verified_at,
             "retry_at": null,
-            "next_action": null,
-        }),
-        DidCoreIdentityState::DegradedStored {
-            identity,
-            retry_at,
-            last_error,
-        } => json!({
-            "state": "degraded_stored",
-            "service_id": identity.service_id,
-            "provider_endpoint": identity.provider.as_ref().map(|provider| provider.endpoint.as_str()),
-            "last_verified_at": identity.last_verified_at,
-            "retry_at": retry_at,
-            "last_error": last_error,
-            "next_action": null,
-        }),
-        DidCoreIdentityState::WaitingProvider {
-            registration_key,
-            retry_at,
-        } => json!({
-            "state": "waiting_provider",
-            "service_id": null,
-            "provider_endpoint": null,
-            "registration_key": registration_key,
-            "last_verified_at": null,
-            "retry_at": retry_at,
             "next_action": null,
         }),
         DidCoreIdentityState::RegistrationKeyDrift {
             identity,
-            stored_key,
-            computed_key,
+            configured_public_base_url,
         } => json!({
             "state": "registration_key_drift",
             "service_id": identity.service_id,
-            "provider_endpoint": identity.provider.as_ref().map(|provider| provider.endpoint.as_str()),
-            "stored_key": stored_key,
-            "computed_key": computed_key,
+            "stored_public_base_url": identity.public_base_url,
+            "configured_public_base_url": configured_public_base_url,
             "last_verified_at": identity.last_verified_at,
             "retry_at": null,
             "next_action": "restore the stored public base URL, or stop serving and run coland service-identity migrate-base --from OLD_URL --to NEW_URL --preflight before applying the signed migration",
         }),
-        DidCoreIdentityState::Conflict {
-            stored_service_id,
-            provider_id,
-        } => json!({
-            "state": "conflict",
-            "service_id": stored_service_id,
-            "provider_id": provider_id,
-            "provider_endpoint": null,
-            "last_verified_at": null,
-            "retry_at": null,
-            "next_action": "run `coland service-identity doctor` and restore the authoritative identity",
+        DidCoreIdentityState::RotationMaterialLost { identity } => json!({
+           "state": "rotation_material_lost",
+           "service_id": identity.service_id,
+           "last_verified_at": identity.last_verified_at,
+           "next_action": "restore the original WebVH rotation keys from backup",
         }),
         DidCoreIdentityState::Faulted {
             diagnostic,
@@ -301,7 +250,6 @@ fn service_identity_health(state: &DidCoreIdentityState) -> Value {
             "state": "faulted",
             "diagnostic": diagnostic,
             "service_id": null,
-            "provider_endpoint": null,
             "last_verified_at": null,
             "retry_at": null,
             "next_action": next_action,
@@ -325,7 +273,7 @@ async fn server_describe(
 ) -> JsonResult<ServiceDescribe> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let Some(service_kind) = service_kind.into_inner() else {
-        // This binding co-locates Station, DirectoryService, and IdentityRegistry.
+        // This binding co-locates Station and DirectoryService.
         return Err(coland_http::error::AppError::param_missing(
             "service_kind is required on a multi-role binding",
         ));
@@ -335,11 +283,6 @@ async fn server_describe(
     }
     if service_kind == arkret_wire::ServiceKind::DirectoryService.as_str() {
         return json_ok(crate::routing::spaces::directory::build_directory_description(state)?);
-    }
-    if service_kind == arkret_wire::ServiceKind::IdentityRegistry.as_str() {
-        return json_ok(crate::routing::identity::did::build_identity_description(
-            state,
-        )?);
     }
     Err(coland_http::error::AppError::param_invalid(format!(
         "service_kind {service_kind:?} is not available on this binding"
@@ -388,8 +331,7 @@ pub(crate) fn build_server_description(state: &AppState) -> ServiceDescribe {
     // confirm its signed endpoint, rather than advertise an unsigned new base.
     let mut description_config = state.config().clone();
     if let Some(identity) = state.service_identity_state().identity() {
-        description_config.public_base_url =
-            identity.registration_key.public_base_url().to_string();
+        description_config.public_base_url = identity.public_base_url.to_string();
     }
     let mut description = describe(
         state.service_resolution_commitment().as_ref(),

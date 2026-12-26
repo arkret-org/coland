@@ -409,20 +409,14 @@ impl OriginFixture {
     }
 
     pub async fn new() -> Self {
-        use arkret_models_identity::service_identity::{
-            CanonicalServiceUrl, ServiceRegistrationKey,
-        };
+        use arkret_models_identity::service_identity::CanonicalServiceUrl;
         let mut rng = rand_chacha::ChaCha20Rng::from_seed([99; 32]);
-        let registration = ServiceRegistrationKey::new(
-            arkret_wire::ServiceKind::Station,
-            CanonicalServiceUrl::new("https://origin.example/").unwrap(),
-        )
-        .unwrap();
-        let inception = arkret_signatures::webvh::prepare_service_registration_inception(
+        let registration = CanonicalServiceUrl::new("https://origin.example/").unwrap();
+        let inception = arkret_signatures::webvh::prepare_service_inception(
             &mut rng,
-            &arkret_signatures::webvh::ServiceRegistrationInceptionInput {
-                provider_endpoint: &"https://identity.example/".parse().unwrap(),
-                registration_key: &registration,
+            &arkret_signatures::webvh::ServiceInceptionInput {
+                principal_endpoint: &registration.as_url(),
+                local_id: "service",
                 also_known_as: &[],
                 version_created_at: "2026-09-01T00:00:00Z".parse().unwrap(),
                 did_key_fragment: None,

@@ -8,15 +8,12 @@ impl IdentityBundleBackend for InterruptedBundleBackend {
     fn probe(&self) -> IdentityBundleBackendAvailability {
         self.inner.probe()
     }
-    fn load(
-        &self,
-        key: &ServiceRegistrationKey,
-    ) -> arkret_identity::Result<Option<DidCoreIdentityBundle>> {
-        self.inner.load(key)
+    fn load(&self) -> arkret_identity::Result<Option<DidCoreIdentityBundle>> {
+        self.inner.load()
     }
     fn store(&self, bundle: &DidCoreIdentityBundle) -> arkret_identity::Result<()> {
         if self.fail_target.load(std::sync::atomic::Ordering::SeqCst)
-            && bundle.identity.identity.registration_key.public_base_url() == &self.target
+            && bundle.identity.identity.public_base_url == self.target
         {
             return Err(arkret_identity::IdentityError::Protocol(
                 "injected post-cut bundle failure".into(),
@@ -24,8 +21,8 @@ impl IdentityBundleBackend for InterruptedBundleBackend {
         }
         self.inner.store(bundle)
     }
-    fn delete(&self, key: &ServiceRegistrationKey) -> arkret_identity::Result<()> {
-        self.inner.delete(key)
+    fn delete(&self) -> arkret_identity::Result<()> {
+        self.inner.delete()
     }
 }
 
@@ -50,10 +47,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
         .await
         .unwrap();
     let original = store.service_identity().get().await.unwrap().unwrap();
-    let original_bundle =
-        IdentityBundleBackend::load(&backend, &original.identity.registration_key)
-            .unwrap()
-            .unwrap();
+    let original_bundle = IdentityBundleBackend::load(&backend).unwrap().unwrap();
     let plan = public_base::migrate_with_storage(
         &persistence,
         &config,
@@ -83,8 +77,8 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
         1
     );
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("CREATE OR REPLACE FUNCTION fail_migration_mapping() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.public_base_url='https://migration-target.example/' THEN RAISE EXCEPTION 'injected registration mapping failure'; END IF; RETURN NEW; END $$").execute(&mut *conn).await.unwrap();
-    diesel::sql_query("CREATE TRIGGER fail_migration_mapping BEFORE INSERT OR UPDATE ON service_identity_registrations FOR EACH ROW EXECUTE FUNCTION fail_migration_mapping()").execute(&mut *conn).await.unwrap();
+    diesel::sql_query("CREATE OR REPLACE FUNCTION fail_identity_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.identity#>>'{identity,public_base_url}'='https://migration-target.example/' THEN RAISE EXCEPTION 'injected identity update failure'; END IF; RETURN NEW; END $$").execute(&mut *conn).await.unwrap();
+    diesel::sql_query("CREATE TRIGGER fail_identity_update BEFORE INSERT OR UPDATE ON service_identity FOR EACH ROW EXECUTE FUNCTION fail_identity_update()").execute(&mut *conn).await.unwrap();
     drop(conn);
     assert!(
         public_base::migrate_with_storage(
@@ -115,27 +109,8 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
             .len(),
         1
     );
-    assert_eq!(
-        persistence
-            .station_directory()
-            .service_registration_receipts(&original.identity.service_id)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-    let target_key =
-        ServiceRegistrationKey::new(ServiceKind::Station, backend.target.clone()).unwrap();
-    assert!(
-        persistence
-            .station_directory()
-            .service_registration(&target_key)
-            .await
-            .unwrap()
-            .is_none()
-    );
     let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("DROP TRIGGER fail_migration_mapping ON service_identity_registrations")
+    diesel::sql_query("DROP TRIGGER fail_identity_update ON service_identity")
         .execute(&mut *conn)
         .await
         .unwrap();
@@ -161,7 +136,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
     );
     let accepted = store.service_identity().get().await.unwrap().unwrap();
     assert_eq!(accepted.identity.service_id, original.identity.service_id);
-    assert_eq!(accepted.identity.registration_key, target_key);
+    assert_eq!(accepted.identity.public_base_url, backend.target);
     assert_ne!(accepted.identity.did, original.identity.did);
     assert_eq!(
         persistence
@@ -171,16 +146,6 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
             .unwrap()
             .len(),
         2
-    );
-    assert_eq!(
-        persistence
-            .station_directory()
-            .service_registration(&target_key)
-            .await
-            .unwrap()
-            .unwrap()
-            .registration_receipt,
-        accepted.registration_receipt
     );
     backend
         .fail_target
@@ -209,11 +174,9 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
             .len(),
         2
     );
-    let bundle = IdentityBundleBackend::load(&backend, &target_key)
-        .unwrap()
-        .unwrap();
+    let bundle = IdentityBundleBackend::load(&backend).unwrap().unwrap();
     bundle.validate().unwrap();
-    assert_eq!(bundle.receipt_chains.len(), 2);
+    assert_eq!(bundle.webvh_history_entries.len(), 2);
     let empty = leased_store().await;
     let empty_persistence = PersistenceHandle::new(empty.clone());
     assert!(
@@ -221,7 +184,7 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
             &empty_persistence,
             &config,
             Some(&keys),
-            original.identity.registration_key.clone(),
+            original.identity.public_base_url.clone(),
             original_bundle
         )
         .await
@@ -237,30 +200,21 @@ async fn explicit_public_base_migration_rolls_back_or_recovers_without_identity_
         &empty_persistence,
         &changed,
         Some(&keys),
-        target_key.clone(),
+        backend.target.clone(),
         bundle,
     )
     .await
     .unwrap();
     assert_eq!(restored, accepted);
+    let recovered = empty_persistence
+        .station_directory()
+        .webvh_history(accepted.identity.did.as_str())
+        .await
+        .unwrap();
+    assert_eq!(recovered.len(), 2);
     assert_eq!(
-        empty_persistence
-            .station_directory()
-            .service_registration(&target_key)
-            .await
-            .unwrap()
-            .unwrap()
-            .registration_receipt,
-        accepted.registration_receipt
-    );
-    assert_eq!(
-        empty_persistence
-            .station_directory()
-            .service_registration_receipts(&accepted.identity.service_id)
-            .await
-            .unwrap()
-            .len(),
-        2
+        recovered[1].event_digest,
+        accepted.identity.log_head_digest.as_str()
     );
     let state = resolve_service_identity(&persistence, &config, Some(&keys), Some(&backend), false)
         .await
@@ -328,10 +282,7 @@ async fn explicit_endpoint_migration_preserves_independent_did_host() {
     let updated = store.service_identity().get().await.unwrap().unwrap();
     assert_eq!(updated.identity.did, original.identity.did);
     assert_eq!(updated.identity.service_id, original.identity.service_id);
-    assert_eq!(
-        updated.identity.registration_key.public_base_url().as_str(),
-        target
-    );
+    assert_eq!(updated.identity.public_base_url.as_str(), target);
     assert_ne!(updated.identity.version_id, original.identity.version_id);
     let entries = persistence
         .station_directory()
@@ -343,13 +294,10 @@ async fn explicit_endpoint_migration_preserves_independent_did_host() {
         entries[0].operation["state"]["id"],
         entries[1].operation["state"]["id"]
     );
-    let receipt_count = persistence
-        .station_directory()
-        .service_registration_receipts(&updated.identity.service_id)
-        .await
-        .unwrap()
-        .len();
-    assert_eq!(receipt_count, 2);
+    assert_eq!(
+        entries[1].event_digest,
+        updated.identity.log_head_digest.as_str()
+    );
     let retry = public_base::migrate_with_storage(
         &persistence,
         &config,

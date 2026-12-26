@@ -148,7 +148,7 @@ async fn continuation(
                 if error.error_code() == Some(arkret_wire::ErrorCode::StreamResyncRequired) {
                     "cursor_expired"
                 } else {
-                    "cursor_integrity_invalid"
+                    "cursor_invalid"
                 },
                 "native queue cursor is invalid",
             )

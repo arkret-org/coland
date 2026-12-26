@@ -1549,20 +1549,12 @@ async fn accepted_forward_witness_recovery_scenario() {
 fn station_with_webvh(
     url: String,
 ) -> (AppState, PgPool, Arc<dyn coland_storage::PersistenceStore>) {
-    station_with_webvh_provider(url, false)
-}
-
-fn station_with_webvh_provider(
-    url: String,
-    embedded: bool,
-) -> (AppState, PgPool, Arc<dyn coland_storage::PersistenceStore>) {
     let mut external = coland_test_support::app_config();
     external.public_base_url = url.clone();
     external.station_signing_key_seed = Some([83; 32]);
     external.seed_demo_data = false;
     external.development_mode = true;
     external.did_resolver_allow_methods.push("webvh".into());
-    external.embedded_webvh_provider_enabled = embedded;
     let (leased, pool) = coland_test_support::app_state_with_pool(external.clone());
     let local = crate::config::AppConfig {
         public_base_url: url,
@@ -1570,7 +1562,6 @@ fn station_with_webvh_provider(
         seed_demo_data: false,
         development_mode: true,
         did_resolver_allow_methods: external.did_resolver_allow_methods.clone(),
-        embedded_webvh_provider_enabled: embedded,
         ..crate::config::AppConfig::test_default()
     };
     assert_eq!(local.trust_domain, external.trust_domain);

@@ -1143,8 +1143,9 @@ async fn check_policy_cas_in_connection(
         ));
     }
     if payload.expected_commit_id.as_ref() != Some(&revision) {
-        return Err(refused(
-            "Management Policy expected_commit_id differs from current",
+        return Err(PersistenceError::Conflict(
+            "commit_revision_mismatch: Management Policy expected_commit_id differs from current"
+                .into(),
         ));
     }
     Ok(())

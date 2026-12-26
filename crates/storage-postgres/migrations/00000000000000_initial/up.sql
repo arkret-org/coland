@@ -95,6 +95,19 @@ CREATE TABLE public.read_cursor_winners (
         jsonb_typeof(cursor) = 'object'
         AND cursor->>'schema' = 'ak.schema.read_cursor.v1'
         AND cursor->>'realm_id' = realm_id
+        AND NOT (cursor ? 'device_id')
+        AND jsonb_typeof(cursor->'endpoint') IS NOT DISTINCT FROM 'object'
+        AND CASE cursor#>>'{endpoint,kind}'
+            WHEN 'device' THEN
+                (cursor->'endpoint') - 'kind' - 'device_id' = '{}'::jsonb
+                AND jsonb_typeof(cursor#>'{endpoint,device_id}') IS NOT DISTINCT FROM 'string'
+                AND cursor#>>'{endpoint,device_id}' ~ '^ak:device:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+            WHEN 'agent_runtime' THEN
+                (cursor->'endpoint') - 'kind' - 'verification_method' = '{}'::jsonb
+                AND jsonb_typeof(cursor#>'{endpoint,verification_method}') IS NOT DISTINCT FROM 'string'
+                AND cursor#>>'{endpoint,verification_method}' ~ '^did:[^#]+#[^#]+$'
+            ELSE FALSE
+        END
     ),
     CONSTRAINT read_cursor_winners_position_check CHECK (position_stream_position >= 0)
 );
@@ -154,8 +167,8 @@ RETURNS JSONB LANGUAGE sql IMMUTABLE STRICT AS $$
         WHEN 'ak.agent.action_request' THEN envelope_value#>'{payload,controller_account_id}'
         WHEN 'ak.device.push_route' THEN envelope_value#>'{payload,account_id}'
         WHEN 'ak.read_cursor.advance' THEN CASE
-            WHEN envelope_value#>>'{payload,actor_id,kind}'='account'
-            THEN envelope_value#>'{payload,actor_id,account_id}' END
+            WHEN envelope_value#>>'{actor_id,kind}'='account'
+            THEN envelope_value#>'{actor_id,account_id}' END
         WHEN 'ak.agent.action_reject' THEN CASE
             WHEN envelope_value#>>'{actor_id,kind}'='account'
             THEN envelope_value#>'{actor_id,account_id}' END

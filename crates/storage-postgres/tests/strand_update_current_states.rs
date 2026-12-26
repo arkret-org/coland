@@ -801,7 +801,7 @@ async fn strand_update_current_cas_and_rejection_are_one_pg_cut() {
     }
 
     for (request, reason) in [
-        (stale, "cas_conflict"),
+        (stale, "commit_revision_mismatch"),
         (unknown, "target is absent"),
         (forbidden, "forbidden"),
         (not_joined, "capability_denied"),

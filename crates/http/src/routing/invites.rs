@@ -1267,7 +1267,7 @@ pub(crate) async fn admit_quarantine_new_source(
 /// it per surface would put two sets of thresholds on one ledger. `applies_to`
 /// only selects the introduction-evidence and disclosure members, which is why
 /// `constraints_for_surface` still applies it everywhere else in this file.
-fn effective_new_source_quota(
+pub(crate) fn effective_new_source_quota(
     state: &AppState,
     account_id: &arkret_wire::AccountId,
 ) -> Result<EffectiveNewSourceQuota, AppError> {

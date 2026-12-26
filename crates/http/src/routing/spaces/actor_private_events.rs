@@ -104,7 +104,9 @@ pub(super) async fn submit_actor_private_event(
     match result {
         ActorPrivateEventSubmitResult::Accepted(outcome)
         | ActorPrivateEventSubmitResult::Replayed(outcome) => json_ok(outcome),
-        ActorPrivateEventSubmitResult::Refused(refusal) => Err(submit_refusal(refusal)),
+        ActorPrivateEventSubmitResult::Refused(refusal) => {
+            Err(submit_refusal(refusal, &submission.effect))
+        }
     }
 }
 
@@ -270,7 +272,7 @@ async fn require_agent_controller(
     .map_err(|error| AppError::capability_denied(error.message))
 }
 
-fn submit_refusal(refusal: ActorPrivateEventRefusal) -> AppError {
+fn submit_refusal(refusal: ActorPrivateEventRefusal, effect: &ActorPrivateEventEffect) -> AppError {
     match refusal {
         ActorPrivateEventRefusal::PushRouteLimitExceeded => crate::app_error!(
             FailedPrecondition,
@@ -283,15 +285,39 @@ fn submit_refusal(refusal: ActorPrivateEventRefusal) -> AppError {
         ActorPrivateEventRefusal::DuplicateConflict(detail) => {
             crate::app_error!(DuplicateConflict, "{detail}")
         }
-        ActorPrivateEventRefusal::PushRevisionConflict(revision) => crate::app_error!(
-            CasConflict,
-            "expected_server_revision is not the current push route revision"
-        )
-        .with_wire_detail("current_revision", revision.to_string()),
-        ActorPrivateEventRefusal::CasConflict => crate::app_error!(
-            CasConflict,
-            "expected_server_revision is not the current push route revision"
-        ),
+        ActorPrivateEventRefusal::PushRevisionConflict(revision) => {
+            let ActorPrivateEventEffect::DevicePushRoute(payload) = effect else {
+                return AppError::internal("unexpected push conflict");
+            };
+            let scope = payload.scope();
+            crate::app_error!(CasConflict, "push route revision changed")
+                .with_wire_detail("current_revision", revision.to_string())
+                .with_wire_detail("device_id", scope.device_id)
+                .with_wire_detail("push_route", scope.push_route)
+        }
+        ActorPrivateEventRefusal::ParticipationConflict {
+            revision,
+            selection,
+        } => {
+            let mut error = crate::app_error!(CasConflict, "Agent participation revision changed")
+                .with_wire_detail("current_revision", revision.to_string());
+            if let Some(selection) = selection {
+                error = error.with_wire_detail("current_selection", selection);
+            }
+            error
+        }
+        ActorPrivateEventRefusal::WorkflowConflict { revision, state } => {
+            let ActorPrivateEventEffect::AgentActionReject { request_id, .. } = effect else {
+                return AppError::internal("unexpected workflow conflict");
+            };
+            crate::app_error!(
+                FailedPrecondition,
+                "the rejection target is already terminal"
+            )
+            .with_wire_detail("request_id", request_id)
+            .with_wire_detail("workflow_revision", revision.to_string())
+            .with_wire_detail("current_workflow_state", state)
+        }
         ActorPrivateEventRefusal::FailedPrecondition(detail) => {
             crate::app_error!(FailedPrecondition, "{detail}")
         }

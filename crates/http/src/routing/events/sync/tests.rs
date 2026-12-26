@@ -533,10 +533,8 @@ async fn global_storage_failure_returns_503_without_reset_or_new_delivery_materi
         refused.error_code(),
         Some(arkret_wire::ErrorCode::StreamResyncRequired)
     );
-    assert_eq!(
-        refused.status,
-        arkret_wire::ErrorCode::StreamResyncRequired.http_status()
-    );
+    assert_eq!(refused.status, 400);
+    assert_eq!(refused.diagnostic_code(), "cursor_integrity_invalid");
     let mut response = Response::new();
     super::subscribe::account_response(
         &mut Depot::new(),
@@ -554,10 +552,8 @@ async fn global_storage_failure_returns_503_without_reset_or_new_delivery_materi
         problem.error_code(),
         Some(arkret_wire::ErrorCode::StreamResyncRequired)
     );
-    assert_eq!(
-        problem.status,
-        arkret_wire::ErrorCode::StreamResyncRequired.http_status()
-    );
+    assert_eq!(problem.status, 400);
+    assert_eq!(problem.diagnostic_code(), "cursor_integrity_invalid");
     assert_eq!(
         diesel::sql_query(EFFECTS)
             .get_result::<JsonRow>(&mut conn)
@@ -645,9 +641,9 @@ fn signal_envelope(
     let envelope = arkret_wire::SignalEnvelope {
         scope_ref: arkret_wire::ScopeRef::Realm { realm_id: realm },
         sender_actor_id: roster_actor(sender_actor),
-        sender_device_id: Some(
-            arkret_identifiers::DeviceId::new(sender_device.to_owned()).unwrap(),
-        ),
+        sender_endpoint: arkret_wire::EndpointId::Device {
+            device_id: arkret_identifiers::DeviceId::new(sender_device.to_owned()).unwrap(),
+        },
         authority_commit_id: arkret_wire::StreamCommitId::from_digest([0xa; 32]),
         signal_class: arkret_wire::SignalClass::Session,
         sent_at,
@@ -685,7 +681,10 @@ fn signal_record(
         realm_id: envelope.scope_ref.require_realm_id().unwrap().to_string(),
         scope_ref: envelope.scope_ref.clone(),
         sender_actor_id: envelope.sender_actor_id.to_string(),
-        sender_device_id: envelope.sender_device_id.as_ref().map(ToString::to_string),
+        sender_device_id: envelope
+            .sender_endpoint
+            .device_id()
+            .map(ToString::to_string),
         signal_class: envelope.signal_class,
         envelope_digest: envelope.envelope_digest().unwrap().as_str().to_owned(),
         sent_at: envelope.sent_at,

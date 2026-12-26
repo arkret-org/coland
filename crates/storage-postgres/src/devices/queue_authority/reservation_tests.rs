@@ -34,7 +34,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         "mls_group_id": scope.canonical_mls_group_id().unwrap(),
         "claim_kind": "realm_membership", "required_capabilities": [ARKRET_CONTENT_V1],
         "expires_at": arkret_canonical::format_timestamp_canonical(expires_at),
-        "target_agent_id": actor.principal_id, "target_agent_verification_method": method,
+        "target_agent_account_id": actor, "target_agent_verification_method": method,
         "target_agent_key_authorize_event_id": authorization
     }))
     .unwrap();
@@ -62,21 +62,21 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         &[83; 32],
     );
     proof.validate_shape().unwrap();
-    let record = KeyPackageClaimRecord {
-        claim_attestation: proof,
-        claim_id: claim_id.to_string(),
-        keypackage_ref,
-        actor_id: ActorId::account(actor.clone()),
-        device_id: None,
-        agent_verification_method: Some(method),
-        // This queue-port test does not parse MLS TLS or issue a native claim.
-        keypackage: arkret_canonical::base64url_encode(package.as_bytes()),
-        capabilities: vec![ARKRET_CONTENT_V1.into()],
-        device_authorize_event_id: None,
-        agent_key_authorize_event_id: Some(authorization),
-        expires_at,
-        revocation_status: None,
-        last_resort: None,
+    let record = {
+        let claim_attestation = proof;
+        KeyPackageClaimRecord {
+            endpoint: claim_attestation.endpoint.clone(),
+            authorization_event_id: claim_attestation.authorization_event_ref.clone(),
+            claim_attestation,
+            claim_id: claim_id.to_string(),
+            keypackage_ref,
+            actor_id: ActorId::account(actor.clone()),
+            keypackage: arkret_canonical::base64url_encode(package.as_bytes()),
+            capabilities: vec![ARKRET_CONTENT_V1.into()],
+            expires_at,
+            revocation_status: None,
+            last_resort: None,
+        }
     };
     record.validate_shape().unwrap();
     let mut receipt = PeerKeyPackageClaimReceipt {

@@ -211,6 +211,9 @@ pub(super) struct CurrentDeviceCheckOutcome {
 fn map_endpoint_authority_error(error: coland_storage::PersistenceError) -> AppError {
     match error {
         coland_storage::PersistenceError::NotFound(detail) => AppError::not_found(detail),
+        coland_storage::PersistenceError::ApprovalShortfall(_) => {
+            AppError::internal("unexpected approval gate")
+        }
         coland_storage::PersistenceError::SchemaViolation(detail) => schema_violation(detail),
         coland_storage::PersistenceError::Conflict(ref detail) => match error
             .conflict_code()

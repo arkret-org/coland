@@ -99,8 +99,8 @@ fn fixture() -> (
         ))
         .unwrap(),
     };
-    let claim = KeyPackageClaimRecord {
-        claim_attestation: signed_claim::issue(
+    let claim = {
+        let claim_attestation = signed_claim::issue(
             Some(bundle_id.clone()),
             &scope,
             &ActorId::account(account.clone()),
@@ -122,19 +122,20 @@ fn fixture() -> (
             at + jiff::SignedDuration::from_mins(2),
             fixture.verification_method.as_str(),
             &[118; 32],
-        ),
-        claim_id: claim_id.to_string(),
-        keypackage_ref: package.keypackage_ref.to_string(),
-        actor_id: ActorId::account(account.clone()),
-        device_id: Some(device),
-        agent_verification_method: None,
-        keypackage: package.keypackage,
-        capabilities: package.capabilities,
-        device_authorize_event_id: Some(event),
-        agent_key_authorize_event_id: None,
-        expires_at: at + jiff::SignedDuration::from_mins(2),
-        revocation_status: None,
-        last_resort: None,
+        );
+        KeyPackageClaimRecord {
+            endpoint: claim_attestation.endpoint.clone(),
+            authorization_event_id: claim_attestation.authorization_event_ref.clone(),
+            claim_attestation,
+            claim_id: claim_id.to_string(),
+            keypackage_ref: package.keypackage_ref.to_string(),
+            actor_id: ActorId::account(account.clone()),
+            keypackage: package.keypackage,
+            capabilities: package.capabilities,
+            expires_at: at + jiff::SignedDuration::from_mins(2),
+            revocation_status: None,
+            last_resort: None,
+        }
     };
     (claim, evidence, bundle)
 }
@@ -186,10 +187,8 @@ fn remote_device_delivery_requires_original_signature_generation_and_real_leaf()
     changed.issuer_resolution.normalized_did_document = document.try_into().unwrap();
     assert!(remote_device_window_with_bundles(&claim, &[changed], bundles).is_err());
     let mut changed = claim.clone();
-    changed.device_authorize_event_id = Some(EventId::from_digest(
-        arkret_canonical::DigestSuite::Sha256,
-        [122; 32],
-    ));
+    changed.authorization_event_id =
+        EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [122; 32]);
     assert!(
         remote_device_window_with_bundles(&changed, std::slice::from_ref(&evidence), bundles)
             .is_err()
@@ -202,7 +201,7 @@ fn remote_device_delivery_requires_original_signature_generation_and_real_leaf()
             next_root_seed: [114; 32],
             device_seed: [120; 32],
             device_hpke_private_key: [117; 32],
-            device_id: claim.device_id.clone().unwrap(),
+            device_id: claim.endpoint.device_id().unwrap().clone(),
             genesis_salt: arkret_wire::GenesisSalt::new(
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             )
@@ -214,7 +213,7 @@ fn remote_device_delivery_requires_original_signature_generation_and_real_leaf()
     .unwrap();
     let other = arkret_mls::ArkretMlsIdentity::new_human_device(
         claim.actor_id.clone(),
-        claim.device_id.clone().unwrap(),
+        claim.endpoint.device_id().unwrap().clone(),
         arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(SigningKey::from_bytes(&[120; 32])),
     )
     .unwrap()

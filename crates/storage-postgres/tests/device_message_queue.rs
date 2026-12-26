@@ -578,7 +578,10 @@ async fn postgres_agent_sender_without_current_authorization_writes_nothing() {
     let mut envelope =
         test_device_message_envelope(&device_a, &device_b, arkret_canonical::Timestamp::now());
     envelope.sender = arkret_models_kernel::device_messages::DeviceMessageSender::Agent {
-        sender_agent_id: agent_id.clone(),
+        sender_agent_account_id: arkret_wire::AccountId::new(
+            agent_id.clone(),
+            envelope.recipient_account_id.station_id.clone(),
+        ),
         sender_agent_verification_method: verification_method.clone(),
         sender_agent_key_authorize_event_id: authorization_ref.event_id.clone(),
     };
@@ -627,7 +630,7 @@ struct CommittedAgent {
     agent_account: arkret_wire::AccountId,
     pcr_realm_id: arkret_wire::RealmId,
     verification_method: arkret_wire::DidUrl,
-    key_id: arkret_wire::NonEmptyString,
+    key_id: arkret_wire::AgentKeyId,
     authorization_ref: arkret_wire::CommittedEventRef,
     requested_scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
 }
@@ -883,7 +886,7 @@ impl CommittedAgent {
         let runtime = ed25519_dalek::SigningKey::from_bytes(&AGENT_RUNTIME_SEED);
         let verification_method =
             arkret_wire::DidUrl::new(format!("{agent_did}#agent-runtime")).unwrap();
-        let key_id = arkret_wire::NonEmptyString::new(verification_method.as_str()).unwrap();
+        let key_id = arkret_wire::AgentKeyId::new("agent-runtime").unwrap();
         use arkret_signatures::endpoint_auth::candidate::EndpointCapabilityProposal;
         use arkret_signatures::endpoint_auth::sign_endpoint_input;
         let expires_at = at + jiff::SignedDuration::from_hours((30) * 24);
@@ -894,7 +897,7 @@ impl CommittedAgent {
             issuer_device_id: controller.founding_device_id.clone(),
             endpoint_subject: arkret_wire::EndpointSubject::OwnedAgentRuntime {
                 agent_id: agent_id.clone(),
-                key_id: arkret_wire::AgentKeyId::new(key_id.as_str()).unwrap(),
+                key_id: key_id.clone(),
                 verification_method: verification_method.clone(),
                 signing_key: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
                     runtime.verifying_key().to_bytes(),
@@ -932,6 +935,7 @@ impl CommittedAgent {
             endpoint_capability_certificate: Some(cert),
             agent_id,
             key_id: key_id.clone(),
+            runtime_installation_id: None,
             public_key: arkret_models_identity::AgentRuntimePublicKey {
                 kty: arkret_wire::NonEmptyString::new("OKP").unwrap(),
                 verification_method: verification_method.clone(),
@@ -992,7 +996,7 @@ impl CommittedAgent {
 
     fn sender(&self) -> arkret_models_kernel::device_messages::DeviceMessageSender {
         arkret_models_kernel::device_messages::DeviceMessageSender::Agent {
-            sender_agent_id: self.agent_account.principal_id.clone(),
+            sender_agent_account_id: self.agent_account.clone(),
             sender_agent_verification_method: self.verification_method.clone(),
             sender_agent_key_authorize_event_id: self.authorization_ref.event_id.clone(),
         }
@@ -1170,8 +1174,9 @@ async fn admit(
 }
 
 /// An Agent-sent envelope for `recipient` and its batch, keyed exactly like
-/// the send surface: the message identity is `(sender_agent_id,
-/// device_message_id)` and the intent digest covers every sender-chosen member.
+/// the send surface: the message identity is `(sender_agent_account_id,
+/// sender_agent_verification_method, device_message_id)` and the intent digest covers every
+/// sender-chosen member.
 fn agent_batch(
     agent: &CommittedAgent,
     request: &str,
@@ -1181,7 +1186,8 @@ fn agent_batch(
     let expires_at =
         arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_hours((1) * 24);
     let message_key = arkret_canonical::canonical_sha256(&serde_json::json!({
-        "sender_agent_id": agent.agent_account.principal_id,
+        "sender_agent_account_id": agent.agent_account,
+        "sender_agent_verification_method": agent.verification_method,
         "device_message_id": envelope.device_message_id,
     }))
     .unwrap();
@@ -1230,8 +1236,8 @@ fn agent_envelope(
 /// The success path of an Agent sender whose key authorization is the
 /// committed, single active current key of an active Agent: the envelope is
 /// queued once, an exact replay returns the stored outcome, another request
-/// for the same `(sender_agent_id, device_message_id)` neither re-queues nor
-/// may change its intent, and a restarted process serves the same envelope.
+/// for the same `(sender_agent_account_id, sender_agent_verification_method, device_message_id)`
+/// neither re-queues nor may change its intent, and a restarted process serves the same envelope.
 #[tokio::test]
 async fn postgres_agent_sender_with_committed_key_authorization_enqueues_idempotently() {
     let database = TestDatabase::lease().await;

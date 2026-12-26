@@ -273,7 +273,7 @@ async fn owned_agent_exact_current_is_issuer_only_even_after_membership_ends() {
         &store,
         &pool,
         &stale,
-        coland_storage::ConflictCode::CasConflict,
+        coland_storage::ConflictCode::CommitRevisionMismatch,
     )
     .await;
     let revoke = realm_event_request_as(
@@ -5797,7 +5797,7 @@ fn assert_message_revision_carriers<'a>(
         .await;
 
         // A revise at the current stream head carrying a stale message revision
-        // commit_id is refused with cas_conflict and zero writes.
+        // commit_id is refused with commit_revision_mismatch and zero writes.
         let stale_message_cas = realm_event_request_as(
             &revised,
             &creator,
@@ -5815,7 +5815,7 @@ fn assert_message_revision_carriers<'a>(
             &store,
             pool,
             &stale_message_cas,
-            Some(coland_storage::ConflictCode::CasConflict),
+            Some(coland_storage::ConflictCode::CommitRevisionMismatch),
         )
         .await;
 
@@ -6845,7 +6845,10 @@ async fn member_identity_snapshot_and_restart_keep_only_latest_complete_payload(
         stale,
     );
     let error = uow.commit_event(request.clone()).await.unwrap_err();
-    assert!(error.to_string().contains("cas_conflict"), "{error}");
+    assert!(
+        error.to_string().contains("member_identity_state_mismatch"),
+        "{error}"
+    );
     assert_eq!(
         event_row_count(&pool, request.authority_commit.event.event_id.as_str()).await,
         0

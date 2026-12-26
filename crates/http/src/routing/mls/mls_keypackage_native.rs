@@ -81,18 +81,15 @@ pub(super) async fn claim(
     let target_actor = match (
         &body.target_actor_id,
         &body.target_account_id,
-        &body.target_agent_id,
+        &body.target_agent_account_id,
     ) {
         (Some(actor), None, None) => actor.clone(),
         (None, Some(account), None) => arkret_wire::ActorId::account(account.clone()),
-        (None, None, Some(agent)) => arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-            agent.clone(),
-            body.service_binding.destination_id.clone(),
-        )),
+        (None, None, Some(agent)) => arkret_wire::ActorId::account(agent.clone()),
         _ => return Err(peer_claim_failed()),
     };
     let destination = super::super::actor_delivery_station(state, &target_actor).await?;
-    if destination != state.service_core_id() && body.target_agent_id.is_some() {
+    if destination != state.service_core_id() && body.target_agent_account_id.is_some() {
         return Err(crate::app_error!(
             TemporarilyUnavailable,
             "Realm requester Agent signer verification is unavailable"
@@ -358,7 +355,7 @@ pub(super) async fn verify_ordinary_target(
     let mut deadline = deadline;
     let mut evidence = Vec::new();
     for claim in &outcome.claims {
-        let device = claim.device_id.as_ref().ok_or_else(peer_claim_failed)?;
+        let device = claim.endpoint.device_id().ok_or_else(peer_claim_failed)?;
         if claim.actor_id != arkret_wire::ActorId::account(account.clone())
             || !request.target_device_ids.contains(device)
             || request.required_capabilities.iter().any(|value| {
@@ -375,7 +372,7 @@ pub(super) async fn verify_ordinary_target(
         )
         .await?;
         let projection = &record.device_projection;
-        if claim.device_authorize_event_id.as_ref() != Some(&projection.device_authorize_event_id) {
+        if claim.authorization_event_id != projection.device_authorize_event_id {
             return Err(peer_claim_failed());
         }
         let key = crate::routing::identity::device_signing::decode_ed25519_key(
@@ -547,7 +544,7 @@ pub(super) async fn delivery_guard(
         .map(|(guard, _)| vec![guard.clone()])
         .unwrap_or_default();
     for claim in &outcome.claims {
-        if let Some(device) = claim.device_id.as_ref() {
+        if let Some(device) = claim.endpoint.device_id() {
             if let Some(guard) = target(
                 state,
                 &claim.actor_id,
@@ -651,11 +648,11 @@ pub(super) async fn consume(
     body.validate_shape().map_err(AppError::param_invalid)?;
     let receipt = body;
     let authority = &native.authority;
-    let arkret_models_crypto::RecipientMlsDurableSigner::RealmDevice {
-        recipient_actor_id,
-        recipient_device_id,
-        device_verification_method,
-    } = &receipt.recipient
+    let recipient_actor_id = &receipt.recipient_actor_id;
+    let device_verification_method = &receipt.signature.kid;
+    let arkret_wire::EndpointId::Device {
+        device_id: recipient_device_id,
+    } = &receipt.recipient_endpoint
     else {
         return Err(AppError::capability_denied(
             "native consume requires its real Device",
@@ -665,6 +662,7 @@ pub(super) async fn consume(
     if native.operation != arkret_wire::ServiceOperationId::SelfKeysKeypackagesCommandConsumeV1
         || recipient_actor_id != &authority.actor_id
         || recipient_device_id != &authority.device_id
+        || receipt.authorization_event_id != authority.authorization_ref.event_id
         || device_verification_method.as_str()
             != format!("did:key:{fingerprint}#{}", authority.device_id)
     {

@@ -149,7 +149,7 @@ pub(crate) async fn commit_moderation_state_current_state_in_connection(
         let row = current.as_ref().ok_or_else(target_not_found)?;
         if revision.as_str() != row.current_commit_id {
             return Err(conflict(
-                "cas_conflict: moderation_state moved past the expected revision",
+                "moderation_state_conflict: moderation_state moved past the expected revision",
             ));
         }
     }

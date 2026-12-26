@@ -153,38 +153,74 @@ pub(super) async fn submit_signal(
 
 /// Applet transport is not a bearer identity or a peer Station. The independent
 /// producer still proves its own current device/key and accepted scope basis.
+async fn managed_signal_key(
+    state: &AppState,
+    envelope: &SignalEnvelope,
+    installation: Option<(&arkret_wire::AppletId, &arkret_wire::DidCoreId)>,
+    source: Option<&str>,
+) -> Result<arkret_wire::StationSigningKey, AppError> {
+    let invalid = || signal_proof_invalid("Signal does not bind a current managed Realm device");
+    let actor = &envelope.sender_actor_id;
+    let realm_actor = actor.as_realm_actor_id().ok_or_else(invalid)?;
+    let device = envelope.sender_endpoint.device_id().ok_or_else(invalid)?;
+    let current = state
+        .device_credentials()
+        .applet_managed_device_authority(actor, device, arkret_canonical::Timestamp::now())
+        .await
+        .map_err(|_| signal_rail_unavailable("resolve current managed Signal authority"))?
+        .ok_or_else(invalid)?;
+    if current.actor_id != *actor
+        || current.device_id != *device
+        || current.realm_id != realm_actor.realm_id
+        || !current.scopes.contains_scope(&envelope.scope_ref)
+        || envelope.sent_at < current.not_before
+        || envelope.sent_at >= current.expires_at
+        || source.is_some_and(|id| current.governance_service_id.as_str() != id)
+        || installation.is_some_and(|(applet, service)| {
+            &current.applet_id != applet || &current.source_service_id != service
+        })
+        || envelope.proof.verification_method.as_str()
+            != format!("{}#{}", current.native_did, device)
+    {
+        return Err(invalid());
+    }
+    let public = arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+        bytes: current.public_key.to_vec(),
+    };
+    arkret_signatures::verify_ed25519_signal_proof(envelope, &public).map_err(|_| invalid())?;
+    Ok(arkret_wire::StationSigningKey {
+        actor: actor.clone(),
+        verification_method: envelope.proof.verification_method.clone(),
+        public_key_base64url: arkret_wire::Base64UrlString::new(
+            arkret_canonical::base64url_encode(current.public_key),
+        )
+        .map_err(|_| invalid())?,
+        authorization_ref: current.authorization_ref.event_id,
+    })
+}
+
 pub(crate) async fn submit_applet_signal(
     state: &AppState,
     envelope: &SignalEnvelope,
+    applet: &arkret_wire::AppletId,
+    source: &arkret_wire::DidCoreId,
 ) -> Result<(), AppError> {
+    envelope
+        .validate_wire_shape()
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
     envelope.validate_structural().map_err(structural_error)?;
     if !envelope.is_fresh_at(arkret_canonical::Timestamp::now()) {
         return Err(signal_invalid("signal envelope is already expired"));
     }
-    let actor = &envelope.sender_actor_id;
-    let account = actor.as_account_id().ok_or_else(|| {
-        signal_proof_invalid("Signal requires a registered ordinary or Agent sender carrier")
-    })?;
-    let authority = verify_signal_scope_authority(state, envelope, actor).await?;
-    match envelope.sender_device_id.as_ref() {
-        Some(_) if account.station_id == state.service_core_id() => {
-            verify_signal_device_proof(state, envelope, actor).await?;
-        }
-        Some(_) => {
-            let recipient = authority
-                .recipient_actors
-                .iter()
-                .filter_map(|actor| actor.as_account_id())
-                .find(|recipient| recipient.station_id == state.service_core_id())
-                .ok_or_else(|| {
-                    signal_rail_unavailable(
-                        "resolve a local recipient for remote producer verification",
-                    )
-                })?;
-            resolve_signal_delivery_device_key(state, recipient, envelope).await?;
-        }
-        None => verify_signal_agent_current_authority(state, envelope, actor, None).await?,
-    }
+    let authority =
+        verify_signal_scope_authority(state, envelope, &envelope.sender_actor_id).await?;
+    managed_signal_key(
+        state,
+        envelope,
+        Some((applet, source)),
+        Some(state.service_id()),
+    )
+    .await?;
     publish_admitted_signal(state, envelope, &authority).await?;
     Ok(())
 }
@@ -215,7 +251,10 @@ async fn publish_admitted_signal(
         realm_id: relay_key.to_owned(),
         scope_ref: envelope.scope_ref.clone(),
         sender_actor_id: sender_actor.to_string(),
-        sender_device_id: envelope.sender_device_id.as_ref().map(ToString::to_string),
+        sender_device_id: envelope
+            .sender_endpoint
+            .device_id()
+            .map(ToString::to_string),
         signal_class: envelope.signal_class,
         envelope_digest: envelope_digest.clone(),
         sent_at: envelope.sent_at,
@@ -236,9 +275,10 @@ async fn publish_admitted_signal(
             relay_key.to_owned(),
             envelope.signal_class,
         ));
-        if sender_actor
-            .as_account_id()
-            .is_some_and(|account| account.station_id == state.service_core_id())
+        if sender_actor.as_realm_actor_id().is_some()
+            || sender_actor
+                .as_account_id()
+                .is_some_and(|account| account.station_id == state.service_core_id())
         {
             relay_signal_to_remote_services(state, envelope, &scope_authority.recipient_actors)
                 .await;
@@ -348,19 +388,23 @@ pub(crate) async fn admit_signal(
     // Resolve eligibility before reporting a stale MLS basis, so a sender
     // excluded at the current cut receives the closed class denial.
 
-    match (&envelope.sender_device_id, session.agent_session()) {
-        (Some(device_id), None) if device_id.as_str() == session.require_human_device_id() => {
+    match (&envelope.sender_endpoint, session.agent_session()) {
+        (arkret_wire::EndpointId::Device { device_id }, None)
+            if device_id.as_str() == session.require_human_device_id() =>
+        {
             verify_signal_device_proof(state, envelope, &actor).await
         }
-        (None, Some(_)) => verify_signal_agent_proof(state, session, envelope, &actor).await,
-        (Some(_), Some(_)) => Err(signal_proof_invalid(
-            "Agent Signal sender must omit sender_device_id",
+        (arkret_wire::EndpointId::AgentRuntime { .. }, Some(_)) => {
+            verify_signal_agent_proof(state, session, envelope, &actor).await
+        }
+        (arkret_wire::EndpointId::Device { .. }, Some(_)) => Err(signal_proof_invalid(
+            "Agent Signal sender requires its runtime endpoint",
         )),
-        (None, None) => Err(signal_proof_invalid(
-            "ordinary Signal sender must carry sender_device_id",
+        (arkret_wire::EndpointId::AgentRuntime { .. }, None) => Err(signal_proof_invalid(
+            "ordinary Signal sender requires a device endpoint",
         )),
-        (Some(_), None) => Err(AppError::capability_denied(
-            "signal sender_device_id must match the bearer session device",
+        (arkret_wire::EndpointId::Device { .. }, None) => Err(AppError::capability_denied(
+            "signal sender endpoint must match the bearer session device",
         )),
     }
 }
@@ -385,18 +429,10 @@ async fn verify_signal_scope_authority_with_product(
         &arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
     )>,
 ) -> Result<coland_storage::SignalScopeAuthority, AppError> {
-    let endpoint = match &envelope.sender_device_id {
-        Some(device) => arkret_wire::EndpointId::Device {
-            device_id: device.clone(),
-        },
-        None => arkret_wire::EndpointId::AgentRuntime {
-            verification_method: envelope.proof.verification_method.clone(),
-        },
-    };
     let authority = state
         .authority_commits()
         .signal_scope_authority(coland_storage::SignalScopeAuthorityQuery {
-            sender_endpoint: Some((&endpoint, envelope.expires_at)),
+            sender_endpoint: Some((&envelope.sender_endpoint, envelope.expires_at)),
             recipient,
             include_product_authority,
             product_agent,
@@ -450,9 +486,10 @@ async fn resolve_local_signal_device_key(
     envelope: &SignalEnvelope,
     actor: &arkret_wire::ActorId,
 ) -> Result<arkret_wire::StationSigningKey, AppError> {
-    let sender_device_id = envelope.sender_device_id.as_ref().ok_or_else(|| {
-        signal_proof_invalid("ordinary Signal sender must carry sender_device_id")
-    })?;
+    let sender_device_id = envelope
+        .sender_endpoint
+        .device_id()
+        .ok_or_else(|| signal_proof_invalid("ordinary Signal sender requires a device endpoint"))?;
     // This identity adapter owns only this Station's account device directory.
     // A peer's account must not borrow a local same-principal device record.
     require_local_signal_device_account(actor, state.service_id())?;
@@ -574,6 +611,9 @@ pub(crate) async fn resolve_signal_delivery_device_key(
     envelope: &SignalEnvelope,
 ) -> Result<arkret_wire::StationSigningKey, AppError> {
     let actor = &envelope.sender_actor_id;
+    if actor.as_realm_actor_id().is_some() {
+        return managed_signal_key(state, envelope, None, None).await;
+    }
     let account = actor
         .as_account_id()
         .ok_or_else(|| signal_proof_invalid("ordinary sender requires an account"))?;
@@ -581,8 +621,8 @@ pub(crate) async fn resolve_signal_delivery_device_key(
         return resolve_local_signal_device_key(state, envelope, actor).await;
     }
     let device = envelope
-        .sender_device_id
-        .as_ref()
+        .sender_endpoint
+        .device_id()
         .ok_or_else(|| signal_proof_invalid("ordinary sender requires a device"))?;
     let record = crate::routing::identity::keys::current_device_projection_for_signer(
         state,
@@ -910,7 +950,10 @@ pub(crate) async fn accept_peer_signal(
                 .to_owned(),
             scope_ref: envelope.scope_ref.clone(),
             sender_actor_id: sender_actor.to_string(),
-            sender_device_id: envelope.sender_device_id.as_ref().map(ToString::to_string),
+            sender_device_id: envelope
+                .sender_endpoint
+                .device_id()
+                .map(ToString::to_string),
             signal_class: envelope.signal_class,
             envelope_digest,
             sent_at: envelope.sent_at,
@@ -950,9 +993,14 @@ pub(crate) async fn admit_outbound_signal(
             "Signal destination has no current eligible member",
         ));
     }
-    match envelope.sender_device_id.as_ref() {
-        Some(_) => verify_signal_device_proof(state, envelope, actor).await,
-        None => verify_signal_agent_current_authority(state, envelope, actor, None).await,
+    match &envelope.sender_endpoint {
+        arkret_wire::EndpointId::Device { .. } if actor.as_realm_actor_id().is_some() => Ok(()),
+        arkret_wire::EndpointId::Device { .. } => {
+            verify_signal_device_proof(state, envelope, actor).await
+        }
+        arkret_wire::EndpointId::AgentRuntime { .. } => {
+            verify_signal_agent_current_authority(state, envelope, actor, None).await
+        }
     }
 }
 
@@ -976,7 +1024,11 @@ async fn signal_outer_authority(
     envelope: &SignalEnvelope,
 ) -> Result<coland_storage::SignalScopeAuthority, AppError> {
     let sender = validate_signal_outer(source_id, envelope)?;
-    verify_signal_scope_authority(state, envelope, sender).await
+    let authority = verify_signal_scope_authority(state, envelope, sender).await?;
+    if sender.as_realm_actor_id().is_some() {
+        managed_signal_key(state, envelope, None, Some(source_id)).await?;
+    }
+    Ok(authority)
 }
 
 fn validate_signal_outer<'a>(
@@ -984,11 +1036,6 @@ fn validate_signal_outer<'a>(
     envelope: &'a SignalEnvelope,
 ) -> Result<&'a arkret_wire::ActorId, AppError> {
     envelope.validate_structural().map_err(structural_error)?;
-    if envelope.sender_actor_id.as_account_id().is_none() {
-        return Err(signal_proof_invalid(
-            "Signal requires an account-backed ordinary or Agent sender",
-        ));
-    }
     if !envelope
         .proof
         .signature
@@ -1003,8 +1050,7 @@ fn validate_signal_outer<'a>(
     let sender_actor = &envelope.sender_actor_id;
     if sender_actor
         .as_account_id()
-        .map(|account| account.station_id.as_str())
-        != Some(source_id)
+        .is_some_and(|account| account.station_id.as_str() != source_id)
     {
         return Err(signal_invalid(
             "Signal sender route does not match the authenticated source Station",
@@ -1344,14 +1390,25 @@ pub(crate) async fn admitted_signal_frame(
         .as_account_id()
         .cloned()
         .ok_or_else(|| signal_invalid("recipient is not an account"))?;
-    let source_id = envelope
-        .sender_actor_id
-        .as_account_id()
-        .ok_or_else(|| signal_invalid("Signal requires an Account sender"))?
-        .station_id
-        .as_str();
+    let source = match &envelope.sender_actor_id {
+        arkret_wire::ActorId::Account { account_id } => account_id.station_id.clone(),
+        arkret_wire::ActorId::Realm { realm_actor_id } => {
+            state
+                .authority_commits()
+                .current_authority(&realm_actor_id.realm_id)
+                .await
+                .map_err(|_| signal_rail_unavailable("resolve Realm Signal source"))?
+                .ok_or_else(|| signal_invalid("missing Realm Signal authority"))?
+                .service_id
+        }
+        _ => return Err(signal_invalid("invalid Signal sender")),
+    };
+    let source_id = source.as_str();
     // Agent and ordinary devices retain their distinct current authority gates.
-    let agent_key = if envelope.sender_device_id.is_none() {
+    let agent_key = if matches!(
+        envelope.sender_endpoint,
+        arkret_wire::EndpointId::AgentRuntime { .. }
+    ) {
         admit_signal_outer(state, source_id, &envelope).await?;
         let selector = SignerKeyQuerySelector::CurrentAdmission {
             sender: CurrentSignerKeyQuerySender::Agent {
@@ -1529,7 +1586,10 @@ async fn signal_product_agent(
     )>,
     AppError,
 > {
-    if envelope.sender_device_id.is_some() {
+    if matches!(
+        envelope.sender_endpoint,
+        arkret_wire::EndpointId::Device { .. }
+    ) {
         return Ok(None);
     }
     let record = crate::routing::identity::agent_pcr::agent_record_for_actor(
@@ -1785,11 +1845,8 @@ pub(crate) async fn pending_signals_for_subscriber(
             if record.position <= watermark || record.expires_at <= now {
                 continue;
             }
-            // A device never receives its own Signal back.
-            if record.sender_actor_id == actor_key
-                && record.sender_device_id.as_deref()
-                    == session.human_device_id().map(String::as_str)
-            {
+            // The exact sending endpoint never receives its own Signal back.
+            if record.sender_actor_id == actor_key && record.envelope.sender_endpoint == endpoint {
                 continue;
             }
             if !signal_visible_to_subscriber(state, &record, &actor).await {

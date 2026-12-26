@@ -352,7 +352,7 @@ async fn case_stage_initial_cas_concurrent_winner_and_noop_revision_are_durable(
                 ),
             ))
             .await,
-            "cas_conflict",
+            "commit_revision_mismatch",
         )
         .await;
     }
@@ -529,7 +529,7 @@ async fn case_archive_restore_fsm_and_accepting_time_replay_do_not_diverge() {
             ),
         ))
         .await,
-        "cas_conflict",
+        "commit_revision_mismatch",
     )
     .await;
     let mut archive = lifecycle(
@@ -609,7 +609,7 @@ async fn case_archive_restore_fsm_and_accepting_time_replay_do_not_diverge() {
             ),
         ))
         .await,
-        "cas_conflict",
+        "commit_revision_mismatch",
     )
     .await;
     let restore = Box::pin(ordinary_realm::source_request(

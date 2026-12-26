@@ -456,6 +456,16 @@ impl ContactStore for PgContactStore {
         sql_query("SELECT material FROM contact_round_closures WHERE trust_domain_id=$1 AND ((holder=$2 AND peer=$3) OR (holder=$3 AND peer=$2)) AND contact_round_digest=$4 ORDER BY holder LIMIT 1")
             .bind::<Text,_>(domain.as_str()).bind::<Jsonb,_>(serde_json::to_value(holder).map_err(|e|PersistenceError::SchemaViolation(e.to_string()))?).bind::<Jsonb,_>(serde_json::to_value(peer).map_err(|e|PersistenceError::SchemaViolation(e.to_string()))?).bind::<Text,_>(round.as_str()).get_result::<ContactIndexedMaterial>(&mut conn).await.optional().map_err(PersistenceError::database)?.map(|r|decode_contact_json(r.material,"round closure")).transpose()
     }
+    async fn record_contact_failure(
+        &self,
+        binding: &coland_storage::ContactCompletionBinding,
+        peer: &arkret_wire::ActorId,
+        expected: arkret_canonical::Timestamp,
+        reason: arkret_models_collaboration::contact_operations::ContactOperationRejectReason,
+    ) -> coland_storage::PersistenceResult<()> {
+        completion::record_failure(&self.pool, binding, peer, expected, reason).await
+    }
+
     async fn completion_for_request(
         &self,
         actor: &ActorId,

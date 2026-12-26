@@ -72,6 +72,10 @@ pub enum ContactCompletionAction {
 #[serde(deny_unknown_fields)]
 pub struct ContactCompletionIntent {
     pub plan: ContactCompletionDraft,
+    /// Transaction input only. The durable draft retains the mirror decision,
+    /// never a quota to charge again during completion or replay.
+    #[serde(skip)]
+    pub local_request_quota: Option<arkret_wire::receive_policy::EffectiveNewSourceQuota>,
     pub producer_signer: arkret_models_collaboration::contact_operations::ContactProducerSigner,
     pub confirmation: ContactCompletionConfirmation,
 }
@@ -125,6 +129,7 @@ impl ContactCompletionDraft {
     ) -> PersistenceResult<ContactCompletionIntent> {
         let intent = ContactCompletionIntent {
             plan: self,
+            local_request_quota: None,
             producer_signer,
             confirmation: ContactCompletionConfirmation::Pending,
         };
@@ -273,6 +278,14 @@ pub trait ContactStore: Send + Sync {
     ) -> PersistenceResult<
         Option<arkret_models_collaboration::contact_operations::ContactRoundClosure>,
     >;
+    async fn record_contact_failure(
+        &self,
+        binding: &ContactCompletionBinding,
+        peer: &arkret_wire::ActorId,
+        expected: arkret_canonical::Timestamp,
+        reason: arkret_models_collaboration::contact_operations::ContactOperationRejectReason,
+    ) -> PersistenceResult<()>;
+
     async fn completion_for_request(
         &self,
         actor: &ActorId,

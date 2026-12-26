@@ -27,14 +27,18 @@ fn unavailable(error: impl std::fmt::Debug) -> AppError {
 pub(super) fn service_error(error: coland_services::ServiceError) -> AppError {
     use arkret_wire::ErrorCode;
     use coland_services::ServiceError;
-    if error.conflict_code() == Some(coland_storage::ConflictCode::ApprovalRequired) {
+    if matches!(&error, ServiceError::Conflict(_))
+        && error.conflict_code() == Some(coland_storage::ConflictCode::ApprovalRequired)
+    {
         return AppError::from_rejection(ErrorCode::ClaimRequired, error.to_string())
             .with_reason_code(arkret_wire::ReasonCode::APPROVAL_REQUIRED);
     }
     let code = match &error {
         ServiceError::NotFound(_) => ErrorCode::NotFound,
         ServiceError::SchemaViolation(_) => ErrorCode::SchemaViolation,
-        ServiceError::MlsApprovalShortfall(_) => ErrorCode::ClaimRequired,
+        ServiceError::MlsApprovalShortfall(problem) => {
+            return AppError::from_frozen_problem((**problem).clone());
+        }
         ServiceError::UnsupportedEventKind(_) => ErrorCode::Unsupported,
         ServiceError::Conflict(_) => {
             let failure = AppError::conflict(error.to_string());

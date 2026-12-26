@@ -450,7 +450,7 @@ async fn pins(
             .map_err(invalid)?;
         if revision != payload.expected_commit_id {
             return Err(refused(
-                "failed_precondition",
+                "commit_revision_mismatch",
                 "public interaction CAS changed",
             ));
         }

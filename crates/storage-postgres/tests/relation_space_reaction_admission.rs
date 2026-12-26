@@ -535,7 +535,7 @@ async fn space_restore_cases(basis: &SpaceLifecycleBasis) -> coland_storage::Eve
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("cas_conflict"), "{error}");
+    assert!(error.contains("commit_revision_mismatch"), "{error}");
 
     let archive = Box::pin(ordinary_realm::source_request(
         &pool,
@@ -613,7 +613,7 @@ async fn space_restore_cases(basis: &SpaceLifecycleBasis) -> coland_storage::Eve
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("cas_conflict"), "{error}");
+    assert!(error.contains("commit_revision_mismatch"), "{error}");
     assert_eq!(count(&pool, "stream_commits", &realm_id).await, before);
 
     let restore = Box::pin(ordinary_realm::source_request(
@@ -1076,7 +1076,7 @@ async fn space_update_preserves_scope_and_leaves_the_accepted_cut_intact_on_reje
         (
             founder(),
             json!({"space_id":id,"expected_commit_id":create.authority_commit.commit.commit_id,"patch":{"title":{"$op":"set","value":"Stale"}}}),
-            "cas_conflict",
+            "commit_revision_mismatch",
         ),
         (
             founder(),

@@ -279,7 +279,7 @@ async fn current_read_distinguishes_never_written_cleared_and_complete_cas() {
         let error = uow.commit_event(refused).await.unwrap_err();
         assert_eq!(
             error.conflict_code(),
-            Some(coland_storage::ConflictCode::CasConflict)
+            Some(coland_storage::ConflictCode::CommitRevisionMismatch)
         );
         assert_eq!(footprint(&pool).await, baseline);
     }

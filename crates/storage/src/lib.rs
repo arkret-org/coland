@@ -148,6 +148,8 @@ pub use webvh_freshness::{webvh_freshness_on_put, *};
 /// Error type for persistence operations.
 #[derive(Debug, thiserror::Error)]
 pub enum PersistenceError {
+    #[error("approval_required: {}", .0.detail)]
+    ApprovalShortfall(Box<arkret_wire::problem_details::Problem>),
     #[error("not found: {0}")]
     NotFound(String),
     #[error("conflict: {0}")]
@@ -173,6 +175,24 @@ impl From<arkret_wire::WireError> for PersistenceError {
 }
 
 impl PersistenceError {
+    pub fn approval_shortfall(
+        action: arkret_wire::CapabilityActionId,
+        required: u64,
+        counted: usize,
+    ) -> Self {
+        match arkret_wire::problem_details::Problem::approval_shortfall(
+            action,
+            required,
+            counted as u64,
+        ) {
+            Ok(problem) => Self::ApprovalShortfall(Box::new(
+                problem.with_instance(arkret_identifiers::new_prefixed_uuid7("ak:request:")),
+            )),
+            Err(_) => Self::Conflict(
+                "failed_precondition: approval threshold cannot be established".into(),
+            ),
+        }
+    }
     pub fn database(error: impl std::fmt::Display) -> Self {
         Self::Database(error.to_string())
     }
@@ -192,6 +212,7 @@ impl PersistenceError {
     #[must_use]
     pub fn conflict_code(&self) -> Option<ConflictCode> {
         match self {
+            Self::ApprovalShortfall(_) => Some(ConflictCode::ApprovalRequired),
             Self::Conflict(detail) => ConflictCode::from_detail(detail),
             _ => None,
         }
@@ -242,6 +263,10 @@ pub enum ConflictCode {
     CapabilityDenied,
     /// The expected typed current revision differs from the accepting cut.
     CasConflict,
+    CommitRevisionMismatch,
+    RankRebalanceStaleSnapshot,
+    MemberIdentityStateMismatch,
+    ModerationStateConflict,
     /// An exact source needed for a current reducer result is unavailable.
     DependencyMissing,
     /// The exact device generation is no longer current.
@@ -448,7 +473,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 114] = [
+    pub const ALL: [Self; 118] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -461,6 +486,10 @@ impl ConflictCode {
         Self::SupersededSeriesLimitExceeded,
         Self::CapabilityDenied,
         Self::CasConflict,
+        Self::CommitRevisionMismatch,
+        Self::RankRebalanceStaleSnapshot,
+        Self::MemberIdentityStateMismatch,
+        Self::ModerationStateConflict,
         Self::DependencyMissing,
         Self::DeviceGenerationFenced,
         Self::DeviceRevoked,
@@ -601,6 +630,14 @@ impl ConflictCode {
             Self::BackupRevisionStale => arkret_wire::ReasonCode::BACKUP_REVISION_STALE,
             Self::CapabilityDenied => arkret_wire::ErrorCode::CAPABILITY_DENIED,
             Self::CasConflict => "cas_conflict",
+            Self::RankRebalanceStaleSnapshot => {
+                arkret_wire::ReasonCode::RANK_REBALANCE_STALE_SNAPSHOT
+            }
+            Self::CommitRevisionMismatch => arkret_wire::ReasonCode::COMMIT_REVISION_MISMATCH,
+            Self::MemberIdentityStateMismatch => {
+                arkret_wire::ReasonCode::MEMBER_IDENTITY_STATE_MISMATCH
+            }
+            Self::ModerationStateConflict => arkret_wire::ReasonCode::MODERATION_STATE_CONFLICT,
             Self::DependencyMissing => "dependency_missing",
             Self::DeviceGenerationFenced => arkret_wire::ReasonCode::DEVICE_GENERATION_FENCED,
             Self::DeviceRevoked => "device_revoked",

@@ -640,6 +640,7 @@ async fn active_agent_key_authorizations(
             arkret_models_kernel::governance::agent_artifacts::AgentKeyAuthorizationState {
                 verification_method: payload.public_key.verification_method,
                 key_id: payload.key_id,
+                runtime_installation_id: payload.runtime_installation_id,
                 authorized_event_ref: EventId::new(event_ref)
                     .map_err(|error| AppError::internal(error.to_string()))?,
                 expires_at: payload.expires_at,

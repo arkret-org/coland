@@ -228,6 +228,109 @@ pub(crate) async fn current_control_commit_id_optional(
     .transpose()
 }
 
+/// A conflicting attempt leaves only a private quarantine diagnostic. Return the
+/// protocol refusal after the transaction has committed that diagnostic.
+pub(crate) enum AgentControlDecision {
+    Accepted(AgentControlAdmissionOutcome),
+    Quarantined,
+}
+
+impl AgentControlDecision {
+    pub(crate) fn outcome(self) -> Result<AgentControlAdmissionOutcome, PersistenceError> {
+        match self {
+            Self::Accepted(outcome) => Ok(outcome),
+            Self::Quarantined => {
+                Err(precondition("same_authority_conflicting_binding").into_persistence())
+            }
+        }
+    }
+}
+
+/// The original signed authorizations in the PCR log survive replacement of
+/// every current dot. The caller holds the accepted Agent PCR write lock.
+async fn require_unused_runtime_key(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    payload: &AgentKeyAuthorizePayload,
+) -> Result<(), PgTransactionError> {
+    let realm = event
+        .require_realm_id()
+        .map_err(PersistenceError::wire_validation)?;
+    let previous = sql_query(
+        "SELECT e.envelope->'payload' AS value FROM canonical_events e
+         JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id
+         WHERE e.realm_id=$1 AND e.kind='ak.agent.key.authorize' AND e.state='committed'
+           AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',c.realm_id)
+           AND e.envelope->'actor_id'=$2
+           AND (e.envelope#>>'{payload,key_id}'=$3 OR e.envelope#>>'{payload,public_key,key}'=$4)
+         LIMIT 1",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .bind::<Jsonb, _>(serde_json::json!(event.actor_id))
+    .bind::<Text, _>(payload.key_id.as_str())
+    .bind::<Text, _>(payload.public_key.key.as_str())
+    .get_result::<ValueRow>(&mut *conn)
+    .await
+    .optional()?;
+    if previous.is_some() {
+        return Err(precondition(
+            "Agent key fragment or raw key was previously authorized",
+        ));
+    }
+    Ok(())
+}
+
+/// Serialize first appearances across distinct Agent PCRs. The accepted signed
+/// Event itself is the immutable reservation. No claim or auxiliary credential
+/// is copied into the ledger.
+async fn installation_conflict(
+    conn: &mut AsyncPgConnection,
+    event: &arkret_wire::Event,
+    installation: &arkret_wire::RuntimeInstallationId,
+) -> Result<bool, PgTransactionError> {
+    let mint = event
+        .producer_proof
+        .as_ref()
+        .and_then(|proof| proof.verification_method.as_str().split_once('#'))
+        .map(|(did, _)| did)
+        .ok_or_else(|| schema("Agent installation has no verified mint"))?;
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind::<Text, _>(format!(
+            "agent-installation:{mint}#{}",
+            installation.as_str()
+        ))
+        .execute(&mut *conn)
+        .await?;
+    let previous = sql_query(
+        "SELECT e.envelope->'actor_id' AS value FROM canonical_events e
+         JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id
+         WHERE e.kind='ak.agent.key.authorize' AND e.state='committed'
+           AND c.stream_ref=jsonb_build_object('kind','realm','realm_id',c.realm_id)
+           AND split_part(e.envelope#>>'{producer_proof,verification_method}', '#', 1)=$1
+           AND e.envelope#>>'{payload,runtime_installation_id}'=$2
+           AND e.envelope->'actor_id' IS DISTINCT FROM $3 LIMIT 1",
+    )
+    .bind::<Text, _>(mint)
+    .bind::<Text, _>(installation.as_str())
+    .bind::<Jsonb, _>(serde_json::json!(event.actor_id))
+    .get_result::<ValueRow>(&mut *conn)
+    .await
+    .optional()?;
+    if previous.is_none() {
+        return Ok(false);
+    }
+    sql_query("INSERT INTO audit_logs(id,actor_id,action,outcome,realm_id,payload)
+               SELECT $1,$2,'ak.agent.key.authorize','quarantined',$3,$4
+               WHERE NOT EXISTS (SELECT 1 FROM audit_logs WHERE action='ak.agent.key.authorize'
+                 AND outcome='quarantined' AND payload=$4)")
+        .bind::<diesel::sql_types::Uuid,_>(uuid::Uuid::now_v7())
+        .bind::<Text,_>(event.actor_id.to_string())
+        .bind::<Text,_>(event.require_realm_id().map_err(PersistenceError::wire_validation)?.as_str())
+        .bind::<Jsonb,_>(serde_json::json!({"event_id":event.event_id,"conflict":"same_authority_conflicting_binding"}))
+        .execute(&mut *conn).await?;
+    Ok(true)
+}
+
 async fn validate_agent_key_authorize_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
@@ -253,6 +356,25 @@ async fn validate_agent_key_authorize_in_connection(
         &payload.public_key.verification_method,
     )
     .map_err(|error| schema(&error.to_string()))?;
+    if payload
+        .public_key
+        .verification_method
+        .as_str()
+        .split_once('#')
+        .map(|(_, fragment)| fragment)
+        != Some(payload.key_id.as_str())
+        || agent.principal_id.as_str().strip_prefix("ak:did_core:key:")
+            == Some(payload.key_id.as_str())
+    {
+        return Err(schema(
+            "Agent runtime key_id must match the method fragment and differ from the birth key",
+        ));
+    }
+    if claim.is_some_and(|claim| claim.runtime_installation_id != payload.runtime_installation_id) {
+        return Err(schema(
+            "Agent claim and authorization runtime_installation_id differ",
+        ));
+    }
     let method_did = payload
         .public_key
         .verification_method
@@ -293,7 +415,7 @@ async fn validate_agent_key_authorize_in_connection(
         .ok_or_else(|| precondition("Agent PCR has no accepted control commit"))?;
     if payload.expected_control_commit_id != current_control_commit {
         return Err(rejected(
-            ConflictCode::CasConflict,
+            ConflictCode::CommitRevisionMismatch,
             "Agent key authorization expected_control_commit_id differs from current control commit",
         ));
     }
@@ -335,20 +457,25 @@ async fn validate_agent_key_authorize_in_connection(
         }
     }
 
-    let is_same_key_renewal = active_authorizations.iter().any(|(prior, _)| {
+    let renewal = active_authorizations.iter().find(|(prior, _)| {
         prior.key_id == payload.key_id
             && prior.public_key.verification_method == payload.public_key.verification_method
             && prior.public_key.key == payload.public_key.key
     });
-    if force_same_key_renewal && !is_same_key_renewal {
+    if force_same_key_renewal && renewal.is_none() {
         return Err(precondition(
             "same-key renewal requires a matching current accepted key",
         ));
     }
-    if is_same_key_renewal {
+    if let Some((prior, _)) = renewal {
         if claim.is_some() {
             return Err(schema(
                 "same-key Agent key authorization must omit agent_runtime_key_claim",
+            ));
+        }
+        if prior.runtime_installation_id != payload.runtime_installation_id {
+            return Err(precondition(
+                "same-key renewal cannot change its runtime installation",
             ));
         }
     } else {
@@ -366,6 +493,7 @@ async fn validate_agent_key_authorize_in_connection(
                 "agent_runtime_key_claim does not match the AgentKeyAuthorize target or public key",
             ));
         }
+        require_unused_runtime_key(conn, event, payload).await?;
     }
 
     Ok(validated_pk)
@@ -375,7 +503,7 @@ pub(crate) async fn admit_agent_control_event_in_connection(
     conn: &mut AsyncPgConnection,
     write: &AgentControlAdmissionWrite,
     origin: Option<&coland_storage::AgentControlOriginSource>,
-) -> Result<AgentControlAdmissionOutcome, PgTransactionError> {
+) -> Result<AgentControlDecision, PgTransactionError> {
     admit_agent_control_in_connection(conn, write, origin, false).await
 }
 
@@ -383,7 +511,7 @@ pub(crate) async fn admit_agent_same_key_renewal_in_connection(
     conn: &mut AsyncPgConnection,
     write: &AgentControlAdmissionWrite,
     origin: Option<&coland_storage::AgentControlOriginSource>,
-) -> Result<AgentControlAdmissionOutcome, PgTransactionError> {
+) -> Result<AgentControlDecision, PgTransactionError> {
     if write.commit.event.kind != EventKind::AgentKeyAuthorize {
         return Err(schema(
             "same-key renewal requires an Agent key authorization",
@@ -397,7 +525,7 @@ async fn admit_agent_control_in_connection(
     write: &AgentControlAdmissionWrite,
     origin: Option<&coland_storage::AgentControlOriginSource>,
     same_key_renewal: bool,
-) -> Result<AgentControlAdmissionOutcome, PgTransactionError> {
+) -> Result<AgentControlDecision, PgTransactionError> {
     let transaction = &write.commit;
     let event = &transaction.event;
     let commit = &transaction.commit;
@@ -532,7 +660,9 @@ async fn admit_agent_control_in_connection(
             ));
         };
         let stored: StreamCommit = serde_json::from_value(stored).map_err(corrupt)?;
-        return Ok(AgentControlAdmissionOutcome::Duplicate(stored));
+        return Ok(AgentControlDecision::Accepted(
+            AgentControlAdmissionOutcome::Duplicate(stored),
+        ));
     }
 
     if transaction.expected_authority.service_id != agent.station_id
@@ -699,6 +829,11 @@ async fn admit_agent_control_in_connection(
                 same_key_renewal,
             )
             .await?;
+            if let Some(installation) = &payload.runtime_installation_id
+                && installation_conflict(conn, event, installation).await?
+            {
+                return Ok(AgentControlDecision::Quarantined);
+            }
             authorized_key_update = Some((payload, validated_pk));
         }
         EventKind::AgentKeyRevoke => {
@@ -905,7 +1040,7 @@ async fn admit_agent_control_in_connection(
     };
     projected.map_err(|error| {
         let code = match error.conflict_code() {
-            Some(ConflictCode::CasConflict) => ConflictCode::CasConflict,
+            Some(ConflictCode::CommitRevisionMismatch) => ConflictCode::CommitRevisionMismatch,
             _ => ConflictCode::ReducerProjectionFailed,
         };
         rejected(code, &format!("Agent control projection refused: {error}"))
@@ -958,5 +1093,7 @@ async fn admit_agent_control_in_connection(
     if write.agent_runtime_key_claim.is_some() {
         crate::security_transactions::retain_replacement(conn, event, commit).await?;
     }
-    Ok(AgentControlAdmissionOutcome::Committed(commit.clone()))
+    Ok(AgentControlDecision::Accepted(
+        AgentControlAdmissionOutcome::Committed(commit.clone()),
+    ))
 }

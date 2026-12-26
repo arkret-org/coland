@@ -132,7 +132,7 @@ async fn profile_replacement_unset_replay_and_denial_share_the_pg_cut() {
     let stale = Box::pin(ordinary_realm::source_request(&pool, stale)).await;
     assert_eq!(
         uow.commit_event(stale).await.unwrap_err().conflict_code(),
-        Some(coland_storage::ConflictCode::CasConflict)
+        Some(coland_storage::ConflictCode::CommitRevisionMismatch)
     );
     assert_eq!(current(&pool, &realm).await, before);
     assert_eq!(commits(&pool, &realm).await, count);

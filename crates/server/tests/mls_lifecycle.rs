@@ -671,6 +671,7 @@ async fn assert_closed_upload_boundary(
     let before = upload_durable_cut(database_url).await?;
     let mut negatives = Vec::new();
     for field in [
+        "endpoint",
         "device_id",
         "agent_verification_method",
         "agent_key_authorize_event_id",
@@ -689,13 +690,7 @@ async fn assert_closed_upload_boundary(
         json!("ak:event:ARELvWOpF6BRrks3DlbQy-9XIE6aAQQumDQp7fA4ApeM");
     negatives.push(("mixed_authority".to_owned(), mixed));
     let mut no_endpoint = original.clone();
-    for field in [
-        "device_id",
-        "agent_verification_method",
-        "agent_key_authorize_event_id",
-    ] {
-        no_endpoint.as_object_mut().unwrap().remove(field);
-    }
+    no_endpoint.as_object_mut().unwrap().remove("endpoint");
     negatives.push(("missing_endpoint".to_owned(), no_endpoint));
     assert!(original.get("endpoint_signature").is_none());
     for field in ["principal_id", "intended_scope"] {
@@ -1335,11 +1330,11 @@ async fn mls_lifecycle_body() {
             .unwrap(),
             claim_request_token: request.claim_request_token.clone(),
             keypackage_ref: arkret_wire::NonEmptyString::new(claim.keypackage_ref.clone()).unwrap(),
-            recipient: arkret_models_crypto::RecipientMlsDurableSigner::Device {
-                recipient_account_id: bob.account.clone(),
-                recipient_device_id: bob.device.clone(),
-                device_verification_method: bob.method.clone(),
+            recipient_actor_id: arkret_wire::ActorId::account(bob.account.clone()),
+            recipient_endpoint: arkret_wire::EndpointId::Device {
+                device_id: bob.device.clone(),
             },
+            authorization_event_id: claim.authorization_event_id.clone(),
             recipient_id: station.clone(),
             effective_scope: arkret_wire::ScopeRef::Realm {
                 realm_id: realm_id.clone(),

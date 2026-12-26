@@ -173,44 +173,8 @@ pub(super) async fn account_response(
         .await
         {
             Ok(cursor) => cursor,
-            Err(SyncCursorError::Unavailable(message)) => {
-                coland_http::error::render_error_code(
-                    coland_http::error::ErrorCode::TemporarilyUnavailable,
-                    res,
-                    message,
-                );
-                return;
-            }
-            Err(SyncCursorError::Expired) => {
-                coland_http::error::render_error_code(
-                    coland_http::error::ErrorCode::StreamResyncRequired,
-                    res,
-                    "cursor has expired",
-                );
-                return;
-            }
-            Err(SyncCursorError::Invalid(message)) => {
-                coland_http::error::render_error_code(
-                    coland_http::error::ErrorCode::InvalidRequest,
-                    res,
-                    message,
-                );
-                return;
-            }
-            Err(SyncCursorError::Mismatch(message)) | Err(SyncCursorError::Integrity(message)) => {
-                coland_http::error::render_error_code(
-                    coland_http::error::ErrorCode::StreamResyncRequired,
-                    res,
-                    message,
-                );
-                return;
-            }
-            Err(SyncCursorError::Revoked) => {
-                coland_http::error::render_error_code(
-                    coland_http::error::ErrorCode::StreamResyncRequired,
-                    res,
-                    "cursor has expired",
-                );
+            Err(error) => {
+                render_account_cursor_error(res, error, false);
                 return;
             }
         }
@@ -983,42 +947,13 @@ fn account_barrier_refusal(
 pub(crate) fn render_account_cursor_error(
     res: &mut Response,
     error: SyncCursorError,
-    barrier: bool,
+    _barrier: bool,
 ) {
-    let context = if barrier {
-        "X-Arkret-Wait-For"
-    } else {
-        "after"
-    };
-    match error {
-        SyncCursorError::Unavailable(message) => coland_http::error::render_error_code(
-            coland_http::error::ErrorCode::TemporarilyUnavailable,
-            res,
-            message,
-        ),
-        SyncCursorError::Expired => coland_http::error::render_error_code(
-            coland_http::error::ErrorCode::StreamResyncRequired,
-            res,
-            &format!("{context} cursor has expired"),
-        ),
-        SyncCursorError::Invalid(message) => coland_http::error::render_error_code(
-            coland_http::error::ErrorCode::InvalidRequest,
-            res,
-            message,
-        ),
-        SyncCursorError::Mismatch(message) | SyncCursorError::Integrity(message) => {
-            coland_http::error::render_error_code(
-                coland_http::error::ErrorCode::StreamResyncRequired,
-                res,
-                message,
-            )
-        }
-        SyncCursorError::Revoked => coland_http::error::render_error_code(
-            coland_http::error::ErrorCode::StreamResyncRequired,
-            res,
-            &format!("{context} cursor has expired"),
-        ),
-    }
+    let problem = (*cursor::issuance_problem(error))
+        .with_instance(arkret_identifiers::new_prefixed_uuid7("ak:request:"));
+    let status =
+        salvo::http::StatusCode::from_u16(problem.status).expect("registered cursor status");
+    coland_http::error::render_problem_envelope(res, status, problem);
 }
 
 pub(crate) fn sync_filter_value(

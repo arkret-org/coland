@@ -110,7 +110,7 @@ impl ProjectionState {
         let target = FacetRef::singleton(name);
         if self.facet_value(&realm_id, &target).is_some() {
             return ProjectionEffect::Rejected {
-                reason: arkret_wire::ErrorCode::CAS_CONFLICT.to_owned(),
+                reason: arkret_wire::ErrorCode::FAILED_PRECONDITION.to_owned(),
             };
         }
         let value = operation.payload.clone();

@@ -493,7 +493,7 @@ fn recovery_operation_for_request(method: &str, path: &str) -> Option<&'static s
 /// Agent holder and its current key may receive one.
 /// Each admitted endpoint maps to the exact operation its grant must cover:
 /// recipient and sender queues, actor-private Events, and Agent-aware
-/// KeyPackage claim, read, upload and consume handlers.
+/// KeyPackage claim, read, upload, revoke and consume handlers.
 fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
     use arkret_wire::ServiceOperationId;
     // The retired GET on /subscribe must never become a resource GET.
@@ -582,6 +582,9 @@ fn agent_recipient_operation(method: &str, path: &str) -> Option<&'static str> {
         }
         ("POST", "/_arkret/self/keys/keypackages/upload") => {
             Some(ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1)
+        }
+        ("POST", "/_arkret/self/keys/keypackages/revoke") => {
+            Some(ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_REVOKE_V1)
         }
         ("POST", "/_arkret/self/keys/keypackages/claim") => {
             Some(ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_CLAIM_V1)
@@ -1204,6 +1207,11 @@ mod tests {
                 "POST",
                 "/_arkret/self/keys/keypackages/upload",
                 ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1,
+            ),
+            (
+                "POST",
+                "/_arkret/self/keys/keypackages/revoke",
+                ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_REVOKE_V1,
             ),
             (
                 "POST",

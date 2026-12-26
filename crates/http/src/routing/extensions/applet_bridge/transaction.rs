@@ -115,7 +115,13 @@ pub(super) async fn process_verified_transaction(
                 &signal.scope_ref,
             )
             .await?;
-            crate::routing::events::sync::signal::submit_applet_signal(state, signal).await
+            crate::routing::events::sync::signal::submit_applet_signal(
+                state,
+                signal,
+                &transaction.applet_id,
+                &transaction.source_id,
+            )
+            .await
         }
         .await;
         if let Err(error) = result {

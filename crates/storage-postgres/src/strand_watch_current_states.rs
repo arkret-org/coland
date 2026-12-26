@@ -301,7 +301,7 @@ pub(crate) async fn commit_in_connection(
         != payload.expected_commit_id.as_ref().map(|id| id.as_str())
     {
         return Err(PersistenceError::Conflict(
-            "cas_conflict: watch revision changed".into(),
+            "commit_revision_mismatch: watch revision changed".into(),
         ));
     }
     install_in_connection(

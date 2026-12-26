@@ -687,7 +687,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
             .put_for_applet_device(record, guard, expires_at, body)
             .await?)
     }
-    async fn revoke_for_device(
+    async fn revoke_for_endpoint(
         &self,
         body: &arkret_models_crypto::KeyPackagesRevokeRequestBody,
         signer: coland_storage::MlsKeyPackageRevokeSigner<'_>,
@@ -695,7 +695,7 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
         Ok(self
             .0
             .mls_key_packages()
-            .revoke_for_device(body, signer)
+            .revoke_for_endpoint(body, signer)
             .await?)
     }
     async fn key_package(

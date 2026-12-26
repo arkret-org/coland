@@ -424,7 +424,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
     let at = arkret_canonical::Timestamp::now();
     let method = format!("{}#runtime-1", f.agent_did);
     let authorize=f.control(EventKind::AgentKeyAuthorize,serde_json::json!({
-        "agent_id":f.agent.principal_id,"key_id":method,
+        "agent_id":f.agent.principal_id,"key_id":"runtime-1",
         "public_key":{"kty":"OKP","verification_method":method,"algorithm":"Ed25519","key":arkret_canonical::base64url_encode(SigningKey::from_bytes(&[97;32]).verifying_key().as_bytes())},
         "accountable_principal_id":f.pcr.history.account.principal_id,
         "agent_key_scope":{"actions":["ak.self.events.command.submit.v1"],"resources":[{"kind":"operation","operation":"ak.self.events.command.submit.v1"}]},
@@ -432,7 +432,7 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
         "expected_control_commit_id":f.originals.last().unwrap().1.commit_id
     }));
     f.accept(authorize).await;
-    let revoke=f.control(EventKind::AgentKeyRevoke,serde_json::json!({"agent_id":f.agent.principal_id,"key_id":method,"revoked_by":f.pcr.history.account.principal_id,"revoked_at":arkret_canonical::format_timestamp_canonical(at)}));
+    let revoke=f.control(EventKind::AgentKeyRevoke,serde_json::json!({"agent_id":f.agent.principal_id,"key_id":"runtime-1","revoked_by":f.pcr.history.account.principal_id,"revoked_at":arkret_canonical::format_timestamp_canonical(at)}));
     f.accept(revoke).await;
     let pause = f.control(
         EventKind::AgentPause,

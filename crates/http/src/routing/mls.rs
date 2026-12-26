@@ -449,6 +449,19 @@ pub(crate) fn mls_group_state_material_revision_unavailable() -> AppError {
         TemporarilyUnavailable,
         "authorized MLS group-state material is unavailable at the requested cut",
     )
+    .with_rejection_code(arkret_wire::ReasonCode::REVISION_UNAVAILABLE)
+}
+
+fn mls_binding_mismatch(member_read: bool) -> AppError {
+    if member_read {
+        mls_group_state_material_revision_unavailable()
+    } else {
+        crate::app_error!(
+            FailedPrecondition,
+            "MLS material differs from the accepted public binding"
+        )
+        .with_rejection_code(arkret_wire::ReasonCode::STATE_MISMATCH)
+    }
 }
 
 /// A member's Account Station checks the exact authenticated Actor and the current
@@ -762,15 +775,13 @@ pub(crate) async fn serve_group_state_material(
     {
         return Err(mls_group_state_material_not_found());
     }
-    let value =
-        serde_json::to_value(&event.payload).map_err(|_| mls_group_state_material_not_found())?;
+    let binding_mismatch = || mls_binding_mismatch(request.caller_actor_id.is_some());
+    let value = serde_json::to_value(&event.payload).map_err(|_| binding_mismatch())?;
     let (binding, info_ref, tree_ref) = match event.kind {
         arkret_wire::EventKind::MlsGenesis => {
             let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
-                serde_json::from_value(value).map_err(|_| mls_group_state_material_not_found())?;
-            payload
-                .validate()
-                .map_err(|_| mls_group_state_material_not_found())?;
+                serde_json::from_value(value).map_err(|_| binding_mismatch())?;
+            payload.validate().map_err(|_| binding_mismatch())?;
             (
                 payload.governance_binding,
                 payload.group_info_ref,
@@ -779,29 +790,27 @@ pub(crate) async fn serve_group_state_material(
         }
         arkret_wire::EventKind::MlsCommit => {
             let payload: arkret_models_crypto::MlsCommitPayload =
-                serde_json::from_value(value).map_err(|_| mls_group_state_material_not_found())?;
-            payload
-                .validate()
-                .map_err(|_| mls_group_state_material_not_found())?;
+                serde_json::from_value(value).map_err(|_| binding_mismatch())?;
+            payload.validate().map_err(|_| binding_mismatch())?;
             (
                 payload.governance_binding().clone(),
                 payload.group_info_ref().clone(),
                 payload.ratchet_tree_ref().clone(),
             )
         }
-        _ => return Err(mls_group_state_material_not_found()),
+        _ => return Err(binding_mismatch()),
     };
     let group_id = request
         .effective_scope
         .canonical_mls_group_id()
-        .map_err(|_| mls_group_state_material_not_found())?;
+        .map_err(|_| binding_mismatch())?;
     if binding.effective_scope() != &request.effective_scope
         || binding.mls_group_id().ok().as_ref() != Some(&group_id)
         || binding.next_epoch() != request.epoch
         || info_ref != request.group_info_ref
         || tree_ref != request.ratchet_tree_ref
     {
-        return Err(mls_group_state_material_not_found());
+        return Err(binding_mismatch());
     }
 
     let limit = request
@@ -838,17 +847,17 @@ pub(crate) async fn serve_group_state_material(
     // the exact accepted epoch. Stored material failing either is not served.
     let validated = outcome
         .validate_for_request(request)
-        .map_err(|_| unavailable_material())?;
+        .map_err(|_| binding_mismatch())?;
     let tracker = arkret_mls::MlsPublicGroupTracker::from_accepted_external(
         &validated.group_info_bytes,
         &validated.ratchet_tree_bytes,
         group_id.as_str(),
         request.epoch,
     )
-    .map_err(|_| unavailable_material())?;
+    .map_err(|_| binding_mismatch())?;
     tracker
         .verify_publication(&validated.group_info_bytes, &validated.ratchet_tree_bytes)
-        .map_err(|_| unavailable_material())?;
+        .map_err(|_| binding_mismatch())?;
     Ok(outcome)
 }
 
@@ -2191,16 +2200,20 @@ async fn verify_local_claim_participant_authorization(
     };
     if let PeerKeyPackageRequesterAuthorization::Agent {
         verification_method,
-        requester_agent_id,
         agent_key_authorize_event_id,
         signature,
         ..
     } = authorization
     {
-        let agent_actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-            requester_agent_id.clone(),
-            body.service_binding.source_id.clone(),
-        ));
+        let Some(account) = body
+            .requester_account_id
+            .as_ref()
+            .filter(|a| a.station_id == body.service_binding.source_id)
+        else {
+            return reject("agent_account_mismatch");
+        };
+        let requester_agent_id = &account.principal_id;
+        let agent_actor = arkret_wire::ActorId::account(account.clone());
         let agent =
             crate::routing::identity::agent_pcr::agent_record_for_actor(state, &agent_actor)
                 .await?;
@@ -2347,13 +2360,13 @@ async fn peer_claim_policy_authorized(
     } else if body.target_actor_id.is_some() {
         false
     } else if let (Some(agent_id), Some(method), Some(event_id)) = (
-        &body.target_agent_id,
+        &body.target_agent_account_id,
         &body.target_agent_verification_method,
         &body.target_agent_key_authorize_event_id,
     ) {
         current_agent_key_authorization_matches_method(
             state,
-            agent_id,
+            &agent_id.principal_id,
             event_id.as_str(),
             method.as_str(),
         )
@@ -2418,13 +2431,11 @@ async fn peer_claim_policy_authorized(
             };
             let target_actor = match (
                 &body.target_account_id,
-                &body.target_agent_id,
+                &body.target_agent_account_id,
                 &body.target_actor_id,
             ) {
                 (Some(account), None, None) => arkret_wire::ActorId::account(account.clone()),
-                (None, Some(agent), None) => arkret_wire::ActorId::account(
-                    arkret_wire::AccountId::new(agent.clone(), state.service_core_id()),
-                ),
+                (None, Some(agent), None) => arkret_wire::ActorId::account(agent.clone()),
                 (None, None, Some(actor)) => actor.clone(),
                 _ => return Ok(policy_refused("target_not_routed_member")),
             };
@@ -2895,9 +2906,8 @@ pub(crate) async fn claim_keypackage_session(
             requester_device_id,
             ..
         } if requester_device_id.as_str() == session.require_human_device_id() => {}
-        PeerKeyPackageRequesterAuthorization::Agent {
-            requester_agent_id, ..
-        } if requester_agent_id.as_str() == session.actor => {}
+        PeerKeyPackageRequesterAuthorization::Agent { .. }
+            if session_actor.as_account_id() == body.requester_account_id.as_ref() => {}
         _ => {
             return Err(AppError::capability_denied(
                 "requester authorization must match the authenticated session AccountId",
@@ -2970,16 +2980,11 @@ pub(crate) async fn claim_keypackage_session(
         // state; nothing is inferred from a principal or an endpoint.
         let target_actor = match (
             &body.target_account_id,
-            &body.target_agent_id,
+            &body.target_agent_account_id,
             &body.target_actor_id,
         ) {
             (Some(account), None, None) => arkret_wire::ActorId::account(account.clone()),
-            (None, Some(agent_id), None) => {
-                arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                    agent_id.clone(),
-                    body.service_binding.destination_id.clone(),
-                ))
-            }
+            (None, Some(agent_id), None) => arkret_wire::ActorId::account(agent_id.clone()),
             (None, None, Some(actor)) => actor.clone(),
             _ => {
                 return Err(AppError::capability_denied(
@@ -3063,10 +3068,11 @@ enum ClaimReader {
     Device {
         actor: arkret_wire::ActorId,
         device_id: String,
+        authorize_event_id: String,
     },
     /// An Agent runtime session under its current key authorization.
     Agent {
-        agent_id: String,
+        account: arkret_wire::AccountId,
         verification_method: String,
         authorize_event_id: String,
     },
@@ -3075,28 +3081,29 @@ enum ClaimReader {
 /// Whether `record` is the claim of exactly `reader`'s endpoint.
 fn claim_record_names_reader(record: &KeyPackageClaimRecord, reader: &ClaimReader) -> bool {
     match reader {
-        ClaimReader::Device { actor, device_id } => {
+        ClaimReader::Device {
+            actor,
+            device_id,
+            authorize_event_id,
+        } => {
             &record.actor_id == actor
-                && record.device_id.as_ref().map(|id| id.as_str()) == Some(device_id.as_str())
-                && record.agent_verification_method.is_none()
+                && record
+                    .endpoint
+                    .device_id()
+                    .is_some_and(|d| d.as_str() == device_id.as_str())
+                && record.authorization_event_id.as_str() == authorize_event_id.as_str()
         }
         ClaimReader::Agent {
-            agent_id,
+            account,
             verification_method,
             authorize_event_id,
         } => {
-            record.actor_id.signing_principal_id().map(|id| id.as_str()) == Some(agent_id.as_str())
+            record.actor_id.as_account_id() == Some(account)
                 && record
-                    .agent_verification_method
-                    .as_ref()
-                    .map(|method| method.as_str())
-                    == Some(verification_method.as_str())
-                && record
-                    .agent_key_authorize_event_id
-                    .as_ref()
-                    .map(|event| event.as_str())
-                    == Some(authorize_event_id.as_str())
-                && record.device_id.is_none()
+                    .endpoint
+                    .agent_verification_method()
+                    .is_some_and(|method| method.as_str() == verification_method.as_str())
+                && record.authorization_event_id.as_str() == authorize_event_id.as_str()
         }
     }
 }
@@ -3110,15 +3117,34 @@ async fn claim_reader(state: &AppState, session: &SessionRecord) -> Option<Claim
                 crate::routing::identity::session_actor::validated_session_actor(state, session)
                     .await
                     .ok()?;
-            actor.as_account_id()?;
-            Some(ClaimReader::Device { actor, device_id })
+            let account = actor.as_account_id()?;
+            let facet=crate::routing::identity::device_signing::try_resolve_device_signing_directory_facet(state,account.principal_id.as_str(),&device_id).await.ok()?;
+            if !matches!(
+                facet.status,
+                crate::routing::identity::device_signing::DeviceStatus::Active
+            ) {
+                return None;
+            }
+            let authorize_event_id = facet.device_authorize_event_id?.to_string();
+            Some(ClaimReader::Device {
+                actor,
+                device_id,
+                authorize_event_id,
+            })
         }
         coland_services::delivery::RecipientQueueSelector::AgentRuntime {
             agent_id,
             verification_method,
             authorization_event_ref,
         } => {
+            let actor =
+                crate::routing::identity::session_actor::validated_session_actor(state, session)
+                    .await
+                    .ok()?;
             let principal = arkret_wire::DidCoreId::new(agent_id.clone()).ok()?;
+            if actor.as_account_id()?.principal_id != principal {
+                return None;
+            }
             current_agent_key_authorization_matches_method(
                 state,
                 &principal,
@@ -3127,7 +3153,7 @@ async fn claim_reader(state: &AppState, session: &SessionRecord) -> Option<Claim
             )
             .await
             .then_some(ClaimReader::Agent {
-                agent_id,
+                account: actor.as_account_id()?.clone(),
                 verification_method,
                 authorize_event_id: authorization_event_ref,
             })
@@ -3168,6 +3194,7 @@ async fn query_own_keypackage_claim(
         .ok();
     let reader = if let Some(native) = native {
         ClaimReader::Device {
+            authorize_event_id: native.authority.authorization_ref.event_id.to_string(),
             actor: native.authority.actor_id.clone(),
             device_id: native.authority.device_id.to_string(),
         }
@@ -3229,8 +3256,7 @@ async fn query_own_keypackage_claim(
             .iter()
             .find(|record| record.claim_id == body.claim_id.as_str())
             .ok_or_else(keypackage_claim_unknown)?;
-        if record.device_authorize_event_id.as_ref()
-            != Some(&native.authority.authorization_ref.event_id)
+        if record.authorization_event_id != native.authority.authorization_ref.event_id
             || original.intended_scope != native.metadata.effective_scope
             || native
                 .metadata
@@ -3498,38 +3524,28 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
             .filter(|_| outcome.claims.len() == 1)
             .ok_or_else(|| "consumed claim query has no unique claim".to_owned())?;
         let durable = &consume.recipient_durable_receipt;
-        let recipient_matches = match &durable.recipient {
-            arkret_models_crypto::RecipientMlsDurableSigner::RealmDevice {
-                recipient_actor_id,
-                recipient_device_id,
-                ..
-            } => {
-                recipient_actor_id == &claim.actor_id
-                    && claim.device_id.as_ref() == Some(recipient_device_id)
-                    && request.target_actor_id.as_ref() == Some(recipient_actor_id)
-            }
-            arkret_models_crypto::RecipientMlsDurableSigner::Device {
-                recipient_account_id,
-                recipient_device_id,
-                ..
-            } => {
-                claim.actor_id.as_account_id() == Some(recipient_account_id)
-                    && claim.device_id.as_ref() == Some(recipient_device_id)
-                    && request.target_account_id.as_ref() == Some(recipient_account_id)
-            }
-            arkret_models_crypto::RecipientMlsDurableSigner::Agent {
-                recipient_agent_id,
-                recipient_agent_verification_method,
-                agent_key_authorize_event_id,
-            } => {
-                claim.actor_id.signing_principal_id() == Some(recipient_agent_id)
-                    && claim.agent_verification_method.as_ref()
-                        == Some(recipient_agent_verification_method)
-                    && claim.agent_key_authorize_event_id.as_ref()
-                        == Some(agent_key_authorize_event_id)
-                    && request.target_agent_id.as_ref() == Some(recipient_agent_id)
-            }
-        };
+        let recipient_matches = durable.recipient_actor_id == claim.actor_id
+            && durable.recipient_endpoint == claim.endpoint
+            && durable.authorization_event_id == claim.authorization_event_id
+            && match &claim.endpoint {
+                arkret_wire::EndpointId::AgentRuntime {
+                    verification_method,
+                } => {
+                    request.target_agent_account_id.as_ref() == claim.actor_id.as_account_id()
+                        && request.target_agent_verification_method.as_ref()
+                            == Some(verification_method)
+                        && request.target_agent_key_authorize_event_id.as_ref()
+                            == Some(&claim.authorization_event_id)
+                }
+                arkret_wire::EndpointId::Device { .. }
+                    if claim.actor_id.as_account_id().is_some() =>
+                {
+                    request.target_account_id.as_ref() == claim.actor_id.as_account_id()
+                }
+                arkret_wire::EndpointId::Device { .. } => {
+                    request.target_actor_id.as_ref() == Some(&claim.actor_id)
+                }
+            };
         if consume.recipient_durable_receipt.claim_request_token != request.claim_request_token
             || consume.recipient_durable_receipt.recipient_id
                 != outcome.claim_receipt.destination_id
@@ -3673,7 +3689,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
     }
     if query.state == PeerKeyPackagesClaimQueryState::ClosedMixed
         && (request.target_device_ids.len() == 1
-            || request.target_agent_id.is_some()
+            || request.target_agent_account_id.is_some()
             || request.target_keypackage_ref.is_some())
     {
         return Err("mixed terminal receipt for a single requested target".to_owned());
@@ -3907,7 +3923,11 @@ async fn consume_keypackages(
     let recipient_principal_id = durable_receipt
         .recipient_principal_id()
         .ok_or_else(|| AppError::param_invalid("durable recipient identity is incomplete"))?;
-    if recipient_principal_id.as_str() != session.actor {
+    if recipient_principal_id.as_str() != session.actor
+        || durable_receipt.recipient_actor_id
+            != crate::routing::identity::session_actor::validated_session_actor(state, &session)
+                .await?
+    {
         return Err(AppError::capability_denied(
             "durable recipient principal must match the calling principal",
         ));
@@ -4035,7 +4055,7 @@ async fn validate_recipient_durable_receipt(
         state,
         session,
         &recipient_principal_id,
-        &receipt.recipient,
+        receipt,
         &receipt.signature,
         &signing_input,
     )
@@ -4128,35 +4148,9 @@ async fn receipt_matches_welcome_binding(
             "the Add was not admitted within the original claim window",
         ));
     }
-    let endpoint_matches = match &receipt.recipient {
-        arkret_models_crypto::RecipientMlsDurableSigner::Device {
-            recipient_account_id,
-            recipient_device_id,
-            ..
-        } => {
-            record.actor_id.as_account_id() == Some(recipient_account_id)
-                && record.device_id.as_ref() == Some(recipient_device_id)
-        }
-        arkret_models_crypto::RecipientMlsDurableSigner::RealmDevice {
-            recipient_actor_id,
-            recipient_device_id,
-            ..
-        } => {
-            &record.actor_id == recipient_actor_id
-                && record.device_id.as_ref() == Some(recipient_device_id)
-        }
-        arkret_models_crypto::RecipientMlsDurableSigner::Agent {
-            recipient_agent_id,
-            recipient_agent_verification_method,
-            agent_key_authorize_event_id,
-        } => {
-            record.actor_id.signing_principal_id() == Some(recipient_agent_id)
-                && record.agent_verification_method.as_ref()
-                    == Some(recipient_agent_verification_method)
-                && record.agent_key_authorize_event_id.as_ref()
-                    == Some(agent_key_authorize_event_id)
-        }
-    };
+    let endpoint_matches = receipt.recipient_actor_id == record.actor_id
+        && receipt.recipient_endpoint == record.endpoint
+        && receipt.authorization_event_id == record.authorization_event_id;
     if receipt.claim_request_token != outcome.claim_receipt.claim_request_token
         || receipt.keypackage_ref.as_str() != record.keypackage_ref
         || !endpoint_matches
@@ -4177,26 +4171,22 @@ async fn verify_keypackage_consumer_signature(
     state: &AppState,
     session: &SessionRecord,
     owner: &arkret_wire::DidCoreId,
-    consumer: &arkret_models_crypto::RecipientMlsDurableSigner,
+    consumer: &RecipientMlsDurableReceipt,
     signature: &KeyOperationSignature,
     signing_input: &[u8],
 ) -> Result<(), AppError> {
     let recipient_is_agent = matches!(
-        consumer,
-        arkret_models_crypto::RecipientMlsDurableSigner::Agent { .. }
+        consumer.recipient_endpoint,
+        arkret_wire::EndpointId::AgentRuntime { .. }
     );
     if session.agent_session().is_some() != recipient_is_agent {
         return Err(AppError::capability_denied(
             "durable recipient signer branch must match the calling session",
         ));
     }
-    match consumer {
-        arkret_models_crypto::RecipientMlsDurableSigner::RealmDevice { .. } => Err(
-            AppError::capability_denied("Realm Device requires native authentication"),
-        ),
-        arkret_models_crypto::RecipientMlsDurableSigner::Device {
-            recipient_device_id,
-            ..
+    match &consumer.recipient_endpoint {
+        arkret_wire::EndpointId::Device {
+            device_id: recipient_device_id,
         } => {
             if recipient_device_id.as_str() != session.require_human_device_id() {
                 return Err(AppError::capability_denied(
@@ -4212,13 +4202,20 @@ async fn verify_keypackage_consumer_signature(
             )
             .await
         }
-        arkret_models_crypto::RecipientMlsDurableSigner::Agent {
-            recipient_agent_id,
-            recipient_agent_verification_method,
-            agent_key_authorize_event_id,
+        arkret_wire::EndpointId::AgentRuntime {
+            verification_method: recipient_agent_verification_method,
         } => {
-            if recipient_agent_id != owner
-                || signature.kid.as_str() != recipient_agent_verification_method.as_str()
+            let agent_key_authorize_event_id = &consumer.authorization_event_id;
+            let recipient_agent_id = owner;
+            if !matches!(session.session_grant.as_ref().map(|g| &g.holder_binding),
+              Some(arkret_models_identity::session_credential::SessionGrantHolderBinding::AgentRuntime {verification_method,agent_key_authorization_ref,..})
+                if verification_method == recipient_agent_verification_method && agent_key_authorization_ref == agent_key_authorize_event_id)
+            {
+                return Err(AppError::capability_denied(
+                    "Agent consume differs from session authorization",
+                ));
+            }
+            if signature.kid.as_str() != recipient_agent_verification_method.as_str()
                 || !current_agent_key_authorization_matches_method(
                     state,
                     recipient_agent_id,
@@ -4252,32 +4249,24 @@ fn keypackage_record_matches_consumer(
     body: &RecipientMlsDurableReceipt,
     session: &SessionRecord,
 ) -> bool {
-    let receipt = body;
-    match &receipt.recipient {
-        arkret_models_crypto::RecipientMlsDurableSigner::RealmDevice { .. } => false,
-        arkret_models_crypto::RecipientMlsDurableSigner::Device {
-            recipient_account_id,
-            recipient_device_id,
-            ..
-        } => {
-            record.actor_id == recipient_account_id.principal_id.as_str()
-                && session.actor == record.actor_id
-                && record.device_id.as_deref() == Some(recipient_device_id.as_str())
+    if record.owner_actor_id != body.recipient_actor_id || session.actor != record.actor_id {
+        return false;
+    }
+    match &body.recipient_endpoint {
+        arkret_wire::EndpointId::Device { device_id } => {
+            record.device_id.as_deref() == Some(device_id.as_str())
                 && record.endpoint_verification_method.is_none()
+                && record.device_authorize_event_id.as_deref()
+                    == Some(body.authorization_event_id.as_str())
         }
-        arkret_models_crypto::RecipientMlsDurableSigner::Agent {
-            recipient_agent_id,
-            recipient_agent_verification_method,
-            agent_key_authorize_event_id,
-            ..
+        arkret_wire::EndpointId::AgentRuntime {
+            verification_method,
         } => {
-            record.actor_id == recipient_agent_id.as_str()
-                && session.actor == record.actor_id
-                && record.device_id.is_none()
+            record.device_id.is_none()
                 && record.endpoint_verification_method.as_deref()
-                    == Some(recipient_agent_verification_method.as_str())
+                    == Some(verification_method.as_str())
                 && record.agent_key_authorize_event_id.as_deref()
-                    == Some(agent_key_authorize_event_id.as_str())
+                    == Some(body.authorization_event_id.as_str())
         }
     }
 }
@@ -4416,17 +4405,18 @@ async fn revoke_keypackages(
 ) -> JsonResult<KeyPackagesRevokeResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let body = body.into_inner();
+    body.validate_shape().map_err(AppError::param_invalid)?;
     if let Ok(native) = depot
         .get_typed::<crate::routing::identity::applet_managed_device::VerifiedAppletManagedDevice>(
     ) {
-        if body.device_id != native.authority.device_id {
+        if body.endpoint.device_id() != Some(&native.authority.device_id) {
             return Err(AppError::capability_denied(
                 "KeyPackage revoke must name the authenticated Device",
             ));
         }
         let result = state
             .mls_key_packages()
-            .revoke_for_device(
+            .revoke_for_endpoint(
                 &body,
                 coland_storage::MlsKeyPackageRevokeSigner::Managed {
                     authority: &native.authority,
@@ -4445,13 +4435,51 @@ async fn revoke_keypackages(
         return json_ok(result.outcome);
     }
     let session = aa.authenticated_session(state, req).await?;
-    if session.account_pk.is_none() || session.agent_session().is_some() {
+    if session.agent_session().is_some() {
+        let principal_id = mls_keypackage_upload::authenticated_agent_endpoint(
+            &session,
+            &body.endpoint,
+            body.agent_key_authorize_event_id.as_ref(),
+        )?;
+        let actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+            principal_id,
+            state.service_core_id().clone(),
+        ));
+        let controller = arkret_wire::ActorId::account(
+            local_keypackage_owner_account_id(state, &session).await?,
+        );
+        let result = state
+            .mls_key_packages()
+            .revoke_for_endpoint(
+                &body,
+                coland_storage::MlsKeyPackageRevokeSigner::Agent {
+                    actor: &actor,
+                    controller: &controller,
+                },
+            )
+            .await
+            .map_err(mls_keypackage_upload::service_error)?;
+        let ids = result
+            .records
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>();
+        state.projections().mark_key_packages_revoked(&ids);
+        return json_ok(result.outcome);
+    }
+    if session.account_pk.is_none() {
         return Err(AppError::capability_denied(
             "KeyPackage revoke requires a real Account Device signer",
         ));
     }
     let session_owner_account_id = local_keypackage_owner_account_id(state, &session).await?;
-    let device_id = body.device_id.to_string();
+    let device_id = body
+        .endpoint
+        .device_id()
+        .ok_or_else(|| {
+            AppError::capability_denied("Device session cannot revoke Agent KeyPackages")
+        })?
+        .to_string();
     if device_id.as_str() != session.require_human_device_id() {
         return Err(AppError::capability_denied(
             "device_id must match the calling session",
@@ -4474,7 +4502,7 @@ async fn revoke_keypackages(
     }
     let result = state
         .mls_key_packages()
-        .revoke_for_device(
+        .revoke_for_endpoint(
             &body,
             coland_storage::MlsKeyPackageRevokeSigner::Session(&selector),
         )
@@ -5180,7 +5208,7 @@ async fn keypackage_claim_record(
         if &controller != controller_account
             || request.target_account_id.is_some()
             || request.target_actor_id.is_some()
-            || request.target_agent_id.as_ref() != Some(&principal_id)
+            || request.target_agent_account_id.as_ref() != agent_actor.as_account_id()
         {
             return Err(peer_claim_failed());
         }
@@ -5190,12 +5218,12 @@ async fn keypackage_claim_record(
             request.target_actor_id.as_ref() == Some(owner)
                 && record.actor_id == bot.bot_id.as_str()
                 && request.target_account_id.is_none()
-                && request.target_agent_id.is_none()
+                && request.target_agent_account_id.is_none()
         } else {
             request.target_account_id.as_ref() == owner.as_account_id()
                 && owner.require_signing_principal_id()?.as_str() == record.actor_id
                 && request.target_actor_id.is_none()
-                && request.target_agent_id.is_none()
+                && request.target_agent_account_id.is_none()
         };
         if !target_matches {
             return Err(peer_claim_failed());
@@ -5258,15 +5286,6 @@ async fn keypackage_claim_record(
                 .clone()
                 .map(arkret_wire::ActorId::account)
         })
-        .or_else(|| match &request.requester_authorization {
-            PeerKeyPackageRequesterAuthorization::Agent {
-                requester_agent_id, ..
-            } => Some(arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                requester_agent_id.clone(),
-                receipt.source_id.clone(),
-            ))),
-            _ => None,
-        })
         .ok_or_else(peer_claim_failed)?;
     let leaf = arkret_mls::author_leaf_from_key_package_bytes(&record.key_package_bytes, 0)
         .map_err(|_| peer_claim_failed())?;
@@ -5310,30 +5329,14 @@ async fn keypackage_claim_record(
         signature: receipt.signature.clone(),
     };
     Ok(KeyPackageClaimRecord {
+        endpoint: claim_attestation.endpoint.clone(),
+        authorization_event_id: claim_attestation.authorization_event_ref.clone(),
         claim_attestation,
         claim_id,
         keypackage_ref: record.keypackage_ref.clone(),
         actor_id,
-        device_id,
-        agent_verification_method,
         keypackage,
         capabilities: record.capabilities.clone(),
-        device_authorize_event_id: trust_binding
-            .as_ref()
-            .and_then(|binding| binding.device_authorize_event_id.clone())
-            .map(arkret_wire::EventId::new)
-            .transpose()
-            .map_err(|error| {
-                AppError::internal(format!("device authorization Event id invalid: {error}"))
-            })?,
-        agent_key_authorize_event_id: trust_binding
-            .as_ref()
-            .and_then(|binding| binding.agent_key_authorize_event_id.clone())
-            .map(arkret_wire::EventId::new)
-            .transpose()
-            .map_err(|error| {
-                AppError::internal(format!("Agent authorization Event id invalid: {error}"))
-            })?,
         expires_at: match record.claim_expires_at_unix_ms {
             Some(expires_at_unix_ms) => unix_millis_datetime(expires_at_unix_ms)?,
             None => unix_timestamp_datetime(record.lifetime_not_after)?,
@@ -5363,6 +5366,21 @@ mod trust_binding_tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn mls_material_binding_error_respects_the_read_surface() {
+        let member = mls_binding_mismatch(true);
+        assert_eq!(member.http_status().as_u16(), 503);
+        assert_eq!(member.reason_code.as_deref(), Some("revision_unavailable"));
+        let replica = mls_binding_mismatch(false);
+        assert_eq!(replica.http_status().as_u16(), 409);
+        assert_eq!(replica.wire_code(), "failed_precondition");
+        assert_eq!(replica.reason_code.as_deref(), Some("state_mismatch"));
+        assert_eq!(
+            mls_group_state_material_not_found().http_status().as_u16(),
+            404
+        );
+    }
 
     /// The requesting device's exact identity and its accepted authorization.
     struct ClaimRequester {
@@ -5802,33 +5820,19 @@ mod trust_binding_tests {
                 &[19; 32],
             );
             claim_attestation.validate_shape().unwrap();
-            let mut record = KeyPackageClaimRecord {
+            let record = KeyPackageClaimRecord {
+                endpoint,
+                authorization_event_id: authorization,
                 claim_attestation,
                 claim_id: claim_id.to_owned(),
                 keypackage_ref,
                 actor_id,
-                device_id: None,
-                agent_verification_method: None,
                 keypackage: "AA".to_owned(),
                 capabilities: vec!["ak.content.v1".to_owned()],
-                device_authorize_event_id: None,
-                agent_key_authorize_event_id: None,
                 expires_at,
                 revocation_status: None,
                 last_resort: None,
             };
-            match endpoint {
-                arkret_wire::EndpointId::Device { device_id } => {
-                    record.device_id = Some(device_id);
-                    record.device_authorize_event_id = Some(authorization);
-                }
-                arkret_wire::EndpointId::AgentRuntime {
-                    verification_method,
-                } => {
-                    record.agent_verification_method = Some(verification_method);
-                    record.agent_key_authorize_event_id = Some(authorization);
-                }
-            }
             record.validate_shape().unwrap();
             record
         };
@@ -5841,16 +5845,19 @@ mod trust_binding_tests {
             "ak:keypackage_claim:01964137-0000-7000-8000-000000000022",
         );
         let owner = ClaimReader::Device {
+            authorize_event_id: record.authorization_event_id.to_string(),
             actor: account(station),
             device_id: device.to_owned(),
         };
         assert!(claim_record_names_reader(&record, &owner));
         for other in [
             ClaimReader::Device {
+                authorize_event_id: record.authorization_event_id.to_string(),
                 actor: account("ak:did_core:web:other-station.example"),
                 device_id: device.to_owned(),
             },
             ClaimReader::Device {
+                authorize_event_id: record.authorization_event_id.to_string(),
                 actor: account(station),
                 device_id: "ak:device:01964137-0000-7000-8000-000000000023".to_owned(),
             },
@@ -5873,15 +5880,25 @@ mod trust_binding_tests {
             "ak:keypackage_claim:01964137-0000-7000-8000-000000000024",
         );
         let runtime = ClaimReader::Agent {
-            agent_id: agent.to_owned(),
+            account: agent_record.actor_id.as_account_id().unwrap().clone(),
             verification_method: method.to_owned(),
             authorize_event_id: authorize.to_owned(),
         };
         assert!(claim_record_names_reader(&agent_record, &runtime));
         assert!(!claim_record_names_reader(&record, &runtime));
         assert!(!claim_record_names_reader(&agent_record, &owner));
+        let mut other_station = agent_record.actor_id.as_account_id().unwrap().clone();
+        other_station.station_id = "ak:did_core:web:other-station.example".parse().unwrap();
+        assert!(!claim_record_names_reader(
+            &agent_record,
+            &ClaimReader::Agent {
+                account: other_station,
+                verification_method: method.to_owned(),
+                authorize_event_id: authorize.to_owned()
+            }
+        ));
         let replaced = ClaimReader::Agent {
-            agent_id: agent.to_owned(),
+            account: agent_record.actor_id.as_account_id().unwrap().clone(),
             verification_method: method.to_owned(),
             authorize_event_id: "ak:event:AQ3uiXLNG8rmS8ghzZ8LQ9xk2-NHOvG9AuFbl3QdMB0f".to_owned(),
         };

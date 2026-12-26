@@ -1,4 +1,4 @@
-//! Narrow own-Device cleanup, serialized with its original PCR authority.
+//! Own-endpoint cleanup, serialized with its original PCR authority.
 use arkret_models_crypto::{KeyPackagesRevokeRequestBody, KeyPackagesRevokeResponseBody};
 use arkret_wire::ScopeRef;
 use coland_storage::MlsKeyPackageRevokeSigner;
@@ -42,9 +42,20 @@ pub(crate) async fn revoke(
     body: &KeyPackagesRevokeRequestBody,
     signer: MlsKeyPackageRevokeSigner<'_>,
 ) -> PersistenceResult<MlsKeyPackageRevocation> {
+    body.validate_shape()
+        .map_err(|error| PersistenceError::SchemaViolation(error.into()))?;
     let (owner, event, scope, deadline) = match signer {
+        MlsKeyPackageRevokeSigner::Agent { controller, .. } => {
+            let event = body
+                .agent_key_authorize_event_id
+                .as_ref()
+                .ok_or_else(|| denied("Agent revoke requires an authorization"))?;
+            (controller.clone(), event, None, None)
+        }
         MlsKeyPackageRevokeSigner::Session(gate) => {
-            if gate.device_id != body.device_id.as_str() {
+            if Some(gate.device_id.as_str())
+                != body.endpoint.device_id().map(|device| device.as_str())
+            {
                 return Err(denied("revoke differs from authenticated Device"));
             }
             (
@@ -62,7 +73,7 @@ pub(crate) async fn revoke(
             scope,
             expires_at,
         } => {
-            if body.device_id != authority.device_id
+            if body.endpoint.device_id() != Some(&authority.device_id)
                 || !matches!(scope, ScopeRef::Realm { .. })
                 || !authority.scopes.contains_scope(scope)
             {
@@ -76,22 +87,26 @@ pub(crate) async fn revoke(
             )
         }
     };
+    let publisher = match signer {
+        MlsKeyPackageRevokeSigner::Agent { actor, .. } => actor.clone(),
+        _ => owner.clone(),
+    };
     let digest = arkret_canonical::canonical_sha256(body).map_err(PersistenceError::database)?;
-    let holder = arkret_canonical::canonical_sha256(&(&owner, &body.device_id, event, scope))
+    let holder = arkret_canonical::canonical_sha256(&(&publisher, &body.endpoint, event, scope))
         .map_err(PersistenceError::database)?;
     let refs = body
         .keypackage_refs
         .iter()
         .cloned()
         .collect::<BTreeSet<_>>();
-    if refs.is_empty() || refs.len() != body.keypackage_refs.len() {
-        return Err(PersistenceError::SchemaViolation(
-            "KeyPackage revoke refs must be nonempty and unique".into(),
-        ));
-    }
     let mut conn = pg_conn(pool).await.map_err(PersistenceError::database)?;
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
         match signer {
+            MlsKeyPackageRevokeSigner::Agent {actor, ..} => {
+                let method = body.endpoint.agent_verification_method().ok_or_else(|| denied("Agent revoke requires its method"))?;
+                crate::mls_keypackage_claim_endpoints::require_agent_revoke(conn, actor, &owner, method, event).await?;
+                crate::content_recovery_fence::require_unfenced(conn, &owner).await?;
+            }
             MlsKeyPackageRevokeSigner::Session(gate) => {
                 crate::ensure_gate_allowed_in_transaction(conn, gate).await?;
             }
@@ -126,15 +141,15 @@ pub(crate) async fn revoke(
             let row = sql_query("SELECT id,keypackage_ref,keypackage_digest,owner_actor_id,effective_scope,actor_id,device_id,endpoint_verification_method,key_package_bytes,capabilities,capabilities_digest,last_resort,last_resort_realm_id,lifetime_not_before,lifetime_not_after,claimed_by_mls_group_id,device_authorize_event_id,agent_key_authorize_event_id,claimed_at,claim_expires_at_unix_ms,consumed_at,created_at FROM mls_key_packages WHERE keypackage_ref=$1 FOR UPDATE")
                 .bind::<Text,_>(&reference).get_result::<MlsKeyPackagePgRow>(&mut *conn).await.optional()?
                 .map(validated_keypackage_row).transpose()?;
-            let actor_index = crate::mls::actor_index(&owner)?;
+            let actor_index = crate::mls::actor_index(&publisher)?;
             let own = row.filter(|row| row.owner_actor_id == owner
                 && row.actor_id == actor_index
-                && row.device_id.as_deref() == Some(body.device_id.as_str())
-                && row.device_authorize_event_id.as_deref() == Some(event.as_str())
-                && row.agent_key_authorize_event_id.is_none()
-                && row.endpoint_verification_method.is_none()
+                && row.device_id.as_deref() == body.endpoint.device_id().map(|device| device.as_str())
+                && row.device_authorize_event_id.as_deref() == body.endpoint.device_id().map(|_| event.as_str())
+                && row.agent_key_authorize_event_id.as_deref() == body.agent_key_authorize_event_id.as_ref().map(|event|event.as_str())
+                && row.endpoint_verification_method.as_deref() == body.endpoint.agent_verification_method().map(|method|method.as_str())
                 && row.effective_scope.as_ref() == scope)
-                .ok_or_else(|| denied("revoke batch is unavailable to this Device"))?;
+                .ok_or_else(|| denied("revoke batch is unavailable to this endpoint"))?;
             rows.insert(reference, own);
         }
         let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
@@ -157,26 +172,29 @@ pub(crate) async fn revoke(
             if row.claimed_by_mls_group_id.as_deref() == Some("revoked") {
                 return Err(PersistenceError::Conflict("revoke has no matching original result".into()).into());
             }
+            if row.claimed_by_mls_group_id.is_some() {
+                return Err(PersistenceError::Conflict("failed_precondition: a claimed package cannot be revoked by its publisher".into()).into());
+            }
             let next = {
                 let claim = MlsKeyPackageClaim {
                     applet_device_scope_guard: None,
                     id: &row.id,
                     target: MlsKeyPackageClaimTarget::Revoke,
                     intended_realm_id: None,
-                    device_authorize_event_id: Some(event.as_str()),
-                    agent_key_authorize_event_id: None,
+                    device_authorize_event_id: row.device_authorize_event_id.as_deref(),
+                    agent_key_authorize_event_id: row.agent_key_authorize_event_id.as_deref(),
                     device_revocation_gate: None,
                     claimed_at: at.as_second(),
                     claim_expires_at_unix_ms: None,
                 };
                 let next = apply_key_package_claim(&row, &claim)
                     .ok_or_else(||PersistenceError::Internal("locked own KeyPackage cannot revoke".into()))?;
-                let count = sql_query("UPDATE mls_key_packages SET claimed_by_mls_group_id='revoked', claimed_at=NULL, claim_expires_at_unix_ms=NULL WHERE id=$1 AND consumed_at IS NULL")
+                let count = sql_query("UPDATE mls_key_packages SET claimed_by_mls_group_id='revoked', claimed_at=NULL, claim_expires_at_unix_ms=NULL WHERE id=$1 AND consumed_at IS NULL AND claimed_by_mls_group_id IS NULL")
                     .bind::<Text,_>(&row.id).execute(&mut *conn).await?;
                 if count != 1 {
                     return Err(PersistenceError::Internal("locked own KeyPackage disappeared".into()).into());
                 }
-                close_claims(conn, &row.id, at.as_second()).await?;
+                // Existing last-resort claims retain their independent consumption ledgers.
                 next
             };
             outcome.revoked_keypackage_digests.push(reference.clone());

@@ -24,7 +24,7 @@ fn ensure_error(error: coland_services::ServiceError) -> AppError {
                 crate::app_error!(DuplicateConflict, "Sidecar idempotency key already used")
             }
             Some(ConflictCode::CasConflict) => {
-                crate::app_error!(CasConflict, "Sidecar context changed")
+                crate::app_error!(FailedPrecondition, "Sidecar context changed")
             }
             Some(ConflictCode::TemporarilyUnavailable) => {
                 crate::app_error!(TemporarilyUnavailable, "Sidecar source is unavailable")

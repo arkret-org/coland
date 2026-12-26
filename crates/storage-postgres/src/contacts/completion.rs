@@ -62,6 +62,104 @@ fn intent_digest(intent: &ContactCompletionIntent) -> PersistenceResult<String> 
         .map_err(invalid)
 }
 
+// The key contains the exact route's unique Event kind and the complete
+// Idempotency-Key. Serialize accepted intents and failed outcomes even when
+// two different commands under the same key address different pairs.
+const CONTACT_OPERATION: &str = "org.arkret.coland.contact.commit.v1";
+
+async fn lock_retry_identity(
+    conn: &mut AsyncPgConnection,
+    binding: &ContactCompletionBinding,
+    staged_event: Option<&str>,
+) -> PersistenceResult<()> {
+    let actor = binding
+        .authenticated_actor
+        .canonical_key()
+        .map_err(invalid)?;
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind::<Text, _>(format!("contact:{actor}:{}", binding.idempotency_key))
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+    #[derive(QueryableByName)]
+    struct Prior {
+        #[diesel(sql_type = Text)]
+        request_hash: String,
+    }
+    let prior = sql_query(
+        "SELECT binding->>'request_hash' AS request_hash FROM contact_completion_intents
+        WHERE binding->'authenticated_actor'=$1 AND binding->>'idempotency_key'=$2
+        AND event_id IS DISTINCT FROM $5
+        UNION ALL SELECT request_hash FROM idempotency_keys
+        WHERE actor_key=$3 AND operation=$4 AND idempotency_key=$2",
+    )
+    .bind::<Jsonb, _>(serde_json::to_value(&binding.authenticated_actor).map_err(invalid)?)
+    .bind::<Text, _>(&binding.idempotency_key)
+    .bind::<Text, _>(actor)
+    .bind::<Text, _>(CONTACT_OPERATION)
+    .bind::<Nullable<Text>, _>(staged_event)
+    .load::<Prior>(conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if prior
+        .iter()
+        .any(|row| row.request_hash != binding.request_hash)
+    {
+        return Err(PersistenceError::Conflict(
+            "duplicate_conflict: Contact command changed".into(),
+        ));
+    }
+    if !prior.is_empty() {
+        return Err(PersistenceError::Conflict(
+            "temporarily_unavailable: replay the winning Contact command".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn record_failure(
+    pool: &PgPool,
+    binding: &ContactCompletionBinding,
+    peer: &ActorId,
+    expected: arkret_canonical::Timestamp,
+    reason: arkret_models_collaboration::contact_operations::ContactOperationRejectReason,
+) -> PersistenceResult<()> {
+    use arkret_models_collaboration::contact_operations::ContactCommandResult;
+    let mut conn = pg_conn(pool).await?;
+    conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+        let pair = super::lock_pair_contact_in_connection(conn, &binding.authenticated_actor, peer)
+            .await?;
+        if pair.is_none_or(|pair| pair.updated_at != expected) {
+            return Err(PersistenceError::Conflict(
+                "revision_unavailable: Contact decision cut changed".into(),
+            )
+            .into());
+        }
+        lock_retry_identity(conn, binding, None).await?;
+        let at = arkret_canonical::Timestamp::now();
+        crate::idempotency::record_exact_idempotency_in_connection(
+            conn,
+            &coland_storage::IdempotencyRecord {
+                authenticated_actor: binding.authenticated_actor.clone(),
+                operation: CONTACT_OPERATION.into(),
+                idempotency_key: binding.idempotency_key.clone(),
+                request_hash: binding.request_hash.clone(),
+                response_status: 200,
+                response_body: serde_json::to_value(ContactCommandResult::Failed {
+                    reason_code: reason,
+                })
+                .map_err(invalid)?,
+                created_at: at,
+                expires_at: at + jiff::SignedDuration::from_hours(24),
+            },
+        )
+        .await?;
+        Ok(())
+    })
+    .await
+    .map_err(PgTransactionError::into_persistence)
+}
+
 pub(super) async fn lookup(
     pool: &PgPool,
     actor: &ActorId,
@@ -84,7 +182,8 @@ pub(super) async fn lookup(
             serde_json::from_value(row.binding).map_err(invalid)?;
         if binding.request_hash != request_hash {
             return Err(PersistenceError::Conflict(
-                "Contact commit key was used for different canonical bytes".into(),
+                "duplicate_conflict: Contact commit key was used for different canonical bytes"
+                    .into(),
             ));
         }
         Ok(ContactCompletionState {
@@ -143,6 +242,12 @@ pub(crate) async fn stage_in_transaction(
     intent: &ContactCompletionIntent,
 ) -> PersistenceResult<()> {
     let event = &intent.plan.event;
+    lock_retry_identity(
+        conn,
+        &intent.plan.response_binding,
+        Some(event.event_id.as_str()),
+    )
+    .await?;
     let event_json = serde_json::to_value(event).map_err(invalid)?;
     let binding = serde_json::to_value(&intent.plan.response_binding).map_err(invalid)?;
     let intent_json = serde_json::to_value(intent).map_err(invalid)?;

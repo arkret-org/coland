@@ -309,6 +309,12 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 | "capability_denied"
                 | "revision_unavailable"
                 | arkret_wire::ReasonCode::EPOCH_MISMATCH
+                | arkret_wire::ReasonCode::RANK_REBALANCE_STALE_SNAPSHOT
+                | arkret_wire::ReasonCode::COMMIT_REVISION_MISMATCH
+                | arkret_wire::ReasonCode::MEMBER_IDENTITY_STATE_MISMATCH
+                | arkret_wire::ReasonCode::MODERATION_STATE_CONFLICT
+                | arkret_wire::ReasonCode::POLICY_REVISION_ROLLBACK
+                | arkret_wire::ReasonCode::EPOCH_UPDATE_REQUIRED
                 | "revision_stale"
                 | "unsupported_feature"
                 | "unsupported_profile_patch_path"
@@ -321,7 +327,6 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 | "temporarily_unavailable"
                 | "unsupported"
                 | "failed_precondition"
-                | "cas_conflict"
         ) {
             let problem = arkret_wire::Problem::from_code(token, detail);
             let status = StatusCode::from_u16(problem.status).expect("registered problem status");
@@ -534,18 +539,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 );
             }
             Some(coland_storage::ConflictCode::CasConflict) => {
-                return crate::error::render_error_code(
-                    arkret_wire::ErrorCode::CasConflict,
-                    res,
-                    detail,
-                );
-            }
-            Some(coland_storage::ConflictCode::PolicyRevisionRollback) => {
-                return crate::error::render_error_code(
-                    arkret_wire::ErrorCode::CasConflict,
-                    res,
-                    detail,
-                );
+                return crate::error::render_error_code(ErrorCode::FailedPrecondition, res, detail);
             }
             // constraint-schema.md section 8.1: an exhausted hard quota is
             // refused before any business effect, as `rate_limited`.
@@ -2179,9 +2173,12 @@ mod tests {
         let mut res = Response::new();
         render_service_error(
             &mut res,
-            ServiceError::Conflict(
-                "approval_required: target List WIP review has no verified approval".to_owned(),
-            ),
+            coland_storage::PersistenceError::approval_shortfall(
+                arkret_wire::CapabilityActionId::StrandMove,
+                1,
+                0,
+            )
+            .into(),
         );
         assert_eq!(
             res.status_code,
@@ -2194,6 +2191,9 @@ mod tests {
             .expect("problem body");
         assert_eq!(body["type"], "https://arkret.org/problems/claim_required");
         assert_eq!(body["reason_code"], "approval_required");
+        assert_eq!(body["action"], "ak.strand.move");
+        assert_eq!(body["effective_min_approver_count"], 1);
+        assert_eq!(body["counted_approver_count"], 0);
     }
 
     /// `schema_violation` is registered at 422 (`error-code-registry.json`);
@@ -2283,15 +2283,33 @@ mod tests {
                 Some(arkret_wire::ReasonCode::PATCH_ATOMIC_CONFLICT),
             ),
             (
-                ConflictCode::RevisionStale,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "temporarily_unavailable",
-                Some(arkret_wire::ReasonCode::REVISION_STALE),
+                ConflictCode::CommitRevisionMismatch,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some(arkret_wire::ReasonCode::COMMIT_REVISION_MISMATCH),
+            ),
+            (
+                ConflictCode::MemberIdentityStateMismatch,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some(arkret_wire::ReasonCode::MEMBER_IDENTITY_STATE_MISMATCH),
+            ),
+            (
+                ConflictCode::ModerationStateConflict,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some(arkret_wire::ReasonCode::MODERATION_STATE_CONFLICT),
+            ),
+            (
+                ConflictCode::PolicyRevisionRollback,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some(arkret_wire::ReasonCode::POLICY_REVISION_ROLLBACK),
             ),
             (
                 ConflictCode::EpochMismatch,
                 StatusCode::CONFLICT,
-                "cas_conflict",
+                "failed_precondition",
                 Some(arkret_wire::ReasonCode::EPOCH_MISMATCH),
             ),
             (
@@ -2443,11 +2461,45 @@ mod tests {
                 "{body}"
             );
             assert_eq!(body["detail"], "gate refused", "{body}");
+            if code == ConflictCode::CommitRevisionMismatch {
+                assert_eq!(body["recovery_class"], "resync_state_and_rebase");
+                for key in [
+                    "current",
+                    "current_state",
+                    "current_entry",
+                    "current_revision",
+                ] {
+                    assert!(body.get(key).is_none(), "{body}");
+                }
+            }
             match reason_code {
                 Some(reason_code) => assert_eq!(body["reason_code"], reason_code, "{body}"),
                 None => assert!(body.get("reason_code").is_none(), "{body}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn stale_revision_uses_the_registered_reason_status() {
+        let mut res = Response::new();
+        render_service_error(
+            &mut res,
+            ServiceError::Conflict(format!(
+                "{}: gate refused",
+                coland_storage::ConflictCode::RevisionStale
+            )),
+        );
+        assert_eq!(res.status_code, Some(StatusCode::CONFLICT));
+        let body: arkret_wire::Problem =
+            salvo::test::ResponseExt::take_json(&mut res).await.unwrap();
+        body.validate().unwrap();
+        assert_eq!(body.status, 409);
+        assert_eq!(body.code(), "temporarily_unavailable");
+        assert_eq!(body.diagnostic_code(), "revision_stale");
+        assert_eq!(
+            body.recovery_class,
+            arkret_wire::RecoveryClass::RetryExactBackoff
+        );
     }
 
     #[tokio::test]

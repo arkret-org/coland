@@ -198,7 +198,7 @@ pub(crate) async fn admit_in_connection(
             .map_err(corrupt)?;
     if payload.expected_commit_id != source.commit_id {
         return Err(rejected(
-            ConflictCode::FailedPrecondition,
+            ConflictCode::CommitRevisionMismatch,
             "identity resolution revision changed",
         ));
     }

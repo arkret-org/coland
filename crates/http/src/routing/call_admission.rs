@@ -899,7 +899,10 @@ pub(crate) async fn validate_relation(
         &request.invitation.inviter_actor_id,
     )
     .await?;
-    let key = if request.envelope.sender_device_id.is_none() {
+    let key = if matches!(
+        request.envelope.sender_endpoint,
+        arkret_wire::EndpointId::AgentRuntime { .. }
+    ) {
         super::events::sync::signal::invitation_agent_key(state, &request.envelope).await?
     } else {
         let key = super::events::sync::signal::resolve_signal_delivery_device_key(

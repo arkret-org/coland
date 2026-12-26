@@ -215,7 +215,6 @@ pub(crate) async fn require_local_requester_signature(
         }
         PeerKeyPackageRequesterAuthorization::Agent {
             verification_method,
-            requester_agent_id,
             agent_key_authorize_event_id,
             signature,
             ..
@@ -225,7 +224,10 @@ pub(crate) async fn require_local_requester_signature(
                 serde_json::from_value(serde_json::to_value(&full.event.payload).map_err(denied)?)
                     .map_err(denied)?;
             if full.event.kind != EventKind::AgentKeyAuthorize
-                || payload.agent_id != *requester_agent_id
+                || request.requester_account_id.as_ref().is_none_or(|a| {
+                    a.principal_id != payload.agent_id
+                        || a.station_id != request.service_binding.source_id
+                })
                 || payload.public_key.verification_method != *verification_method
                 || payload.public_key.algorithm.as_str() != "Ed25519"
             {
@@ -432,6 +434,36 @@ pub(crate) async fn agent(
     })
 }
 
+/// Recheck both the exact publisher Account and the accepted controller on
+/// every attempt, including receipt replay after the package has been disposed.
+pub(crate) async fn require_agent_revoke(
+    conn: &mut AsyncPgConnection,
+    publisher: &ActorId,
+    controller: &ActorId,
+    method: &DidUrl,
+    event: &EventId,
+) -> PersistenceResult<()> {
+    let full = original(conn, event).await?;
+    if publisher.as_account_id().is_none()
+        || controller.as_account_id().is_none()
+        || &full.event.actor_id != publisher
+        || full.event.executed_by.as_ref() != Some(controller)
+    {
+        return Err(denied(
+            "Agent revoke authority differs from its accepted original",
+        ));
+    }
+    let authority = agent(
+        conn,
+        publisher.require_signing_principal_id()?,
+        method,
+        event,
+    )
+    .await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, authority.realm()).await?;
+    authority.require_current(conn).await
+}
+
 /// Resolve an Agent publication's encryption Actor separately from its owner.
 /// Reuse the same transaction-held current authorization as claim delivery.
 pub(crate) async fn require_agent_publication(
@@ -501,19 +533,26 @@ pub(crate) async fn ordinary_requester(
             )
         }
         PeerKeyPackageRequesterAuthorization::Agent {
-            requester_agent_id,
             verification_method,
             agent_key_authorize_event_id,
             ..
         } => (
             agent(
                 conn,
-                requester_agent_id,
+                &request
+                    .requester_account_id
+                    .as_ref()
+                    .filter(|a| &a.station_id == station)
+                    .ok_or_else(|| denied("Agent requester station mismatch"))?
+                    .principal_id,
                 verification_method,
                 agent_key_authorize_event_id,
             )
             .await?,
-            AccountId::new(requester_agent_id.clone(), station.clone()),
+            request
+                .requester_account_id
+                .clone()
+                .ok_or_else(|| denied("missing Agent account"))?,
         ),
         _ => return Err(denied("ordinary source cannot mint Realm Device authority")),
     };
@@ -607,14 +646,18 @@ pub(crate) async fn prepare(
                     );
                 }
                 PeerKeyPackageRequesterAuthorization::Agent {
-                    requester_agent_id,
                     verification_method,
                     agent_key_authorize_event_id,
                     ..
                 } => result.push(
                     agent(
                         conn,
-                        requester_agent_id,
+                        &request
+                            .requester_account_id
+                            .as_ref()
+                            .filter(|a| &a.station_id == station)
+                            .ok_or_else(|| denied("Agent requester station mismatch"))?
+                            .principal_id,
                         verification_method,
                         agent_key_authorize_event_id,
                     )
@@ -640,13 +683,10 @@ pub(crate) async fn prepare(
                     conn,
                     &claim.actor_id,
                     claim
-                        .device_id
-                        .as_ref()
+                        .endpoint
+                        .device_id()
                         .ok_or_else(|| denied("Realm claim Device absent"))?,
-                    claim
-                        .device_authorize_event_id
-                        .as_ref()
-                        .ok_or_else(|| denied("Realm claim authorization absent"))?,
+                    &claim.authorization_event_id,
                     station,
                     &scope,
                 )
@@ -682,28 +722,20 @@ pub(crate) async fn prepare(
             });
             continue;
         }
-        match (
-            &claim.device_id,
-            &claim.device_authorize_event_id,
-            &claim.agent_verification_method,
-            &claim.agent_key_authorize_event_id,
-        ) {
-            (Some(id), Some(event), None, None) => {
-                let account = claim
-                    .actor_id
-                    .as_account_id()
-                    .ok_or_else(|| denied("claim Device omits full Account"))?;
-                result.push(device(conn, account, id, event).await?);
+        let account = claim
+            .actor_id
+            .as_account_id()
+            .filter(|a| &a.station_id == station)
+            .ok_or_else(|| denied("claim target must be a local Account"))?;
+        let event = &claim.authorization_event_id;
+        result.push(match &claim.endpoint {
+            arkret_wire::EndpointId::Device { device_id } => {
+                device(conn, account, device_id, event).await?
             }
-            (None, None, Some(method), Some(event)) => {
-                let account = claim
-                    .actor_id
-                    .as_account_id()
-                    .ok_or_else(|| denied("claim Agent omits full Account"))?;
-                result.push(agent(conn, &account.principal_id, method, event).await?)
-            }
-            _ => return Err(denied("claim target endpoint branch is incomplete")),
-        }
+            arkret_wire::EndpointId::AgentRuntime {
+                verification_method,
+            } => agent(conn, &account.principal_id, verification_method, event).await?,
+        });
     }
     Ok(result)
 }
@@ -725,8 +757,8 @@ pub(crate) fn remote_device_window_with_bundles(
         .as_account_id()
         .ok_or_else(|| denied("remote claim must target an ordinary Account Device"))?;
     let device = claim
-        .device_id
-        .as_ref()
+        .endpoint
+        .device_id()
         .ok_or_else(|| denied("remote claim Device is absent"))?;
     let mut matches = evidence
         .iter()
@@ -756,7 +788,7 @@ pub(crate) fn remote_device_window_with_bundles(
             .generation_state
             .current_device_generation
             == 0
-        || claim.device_authorize_event_id.as_ref() != Some(&attestation.device_authorize_event_id)
+        || claim.authorization_event_id != attestation.device_authorize_event_id
         || evidence.issuer_resolution.service_kind != "station"
     {
         return Err(denied(

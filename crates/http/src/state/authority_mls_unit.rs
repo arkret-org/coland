@@ -563,13 +563,12 @@ pub(super) async fn require_own_sidecar_authoring(
             })?
             .min(claim.expires_at.as_millisecond());
         selected_deadline = Some(selected_deadline.map_or(deadline, |known| known.min(deadline)));
-        let authorization = match &welcome.recipient_endpoint {
-            EndpointId::Device { .. } => claim.device_authorize_event_id,
-            EndpointId::AgentRuntime { .. } => claim.agent_key_authorize_event_id,
+        if welcome.recipient_endpoint != claim.endpoint {
+            return Err(failed_precondition(
+                "Sidecar claim endpoint differs from Welcome",
+            ));
         }
-        .ok_or_else(|| {
-            failed_precondition("the selected Sidecar claim has no native authorization original")
-        })?;
+        let authorization = claim.authorization_event_id;
         endpoints.push((
             account.clone(),
             welcome.recipient_endpoint.clone(),
@@ -1393,7 +1392,7 @@ pub(super) async fn resolve_claim(
         &welcome.recipient_endpoint,
         &request.target_account_id,
         &request.target_actor_id,
-        &request.target_agent_id,
+        &request.target_agent_account_id,
     ) {
         (EndpointId::Device { .. }, Some(account), None, None) => {
             welcome.recipient_actor_id.as_account_id() == Some(account)
@@ -1405,7 +1404,7 @@ pub(super) async fn resolve_claim(
             .recipient_actor_id
             .as_account_id()
             .is_some_and(|account| {
-                agent_id == &account.principal_id && account.station_id == receipt.destination_id
+                agent_id == account && account.station_id == receipt.destination_id
             }),
         _ => false,
     };
@@ -1417,13 +1416,10 @@ pub(super) async fn resolve_claim(
         arkret_models_crypto::PeerKeyPackageRequesterAuthorization::RealmDevice { .. } => {
             original.requester_actor_id.clone()
         }
-        arkret_models_crypto::PeerKeyPackageRequesterAuthorization::Agent {
-            requester_agent_id,
-            ..
-        } => Some(arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-            requester_agent_id.clone(),
-            original.service_binding.source_id.clone(),
-        ))),
+        arkret_models_crypto::PeerKeyPackageRequesterAuthorization::Agent { .. } => original
+            .requester_account_id
+            .clone()
+            .map(arkret_wire::ActorId::account),
     };
     if request.intended_scope != event.scope_ref
         || request.mls_group_id != group_id
@@ -1439,18 +1435,7 @@ pub(super) async fn resolve_claim(
         .into_iter()
         .find(|record| record.claim_id == welcome.keypackage_claim_ref.as_str())
         .ok_or_else(|| failed_precondition("the claim outcome does not hold the claim id"))?;
-    let endpoint_matches = match &welcome.recipient_endpoint {
-        EndpointId::Device { device_id } => {
-            record.device_id.as_ref() == Some(device_id)
-                && record.agent_verification_method.is_none()
-        }
-        EndpointId::AgentRuntime {
-            verification_method,
-        } => {
-            record.agent_verification_method.as_ref() == Some(verification_method)
-                && record.device_id.is_none()
-        }
-    };
+    let endpoint_matches = record.endpoint == welcome.recipient_endpoint;
     let keypackage = arkret_canonical::base64url_decode(&record.keypackage).map_err(schema)?;
     if record.actor_id != welcome.recipient_actor_id
         || !endpoint_matches
@@ -1790,8 +1775,10 @@ mod tests {
         }));
 
         let mut wrong_binding = event.clone();
-        wrong_binding.payload.get_mut("governance_binding").unwrap()["realm_id"] =
-            serde_json::json!(arkret_wire::RealmId::from_event_id(&event.event_id));
+        wrong_binding.payload.get_mut("governance_binding").unwrap()["effective_scope"] =
+            serde_json::json!(arkret_wire::ScopeRef::Realm {
+                realm_id: arkret_wire::RealmId::from_event_id(&event.event_id)
+            });
         let error = verify_commit(&state, &wrong_binding, &material)
             .await
             .unwrap_err();

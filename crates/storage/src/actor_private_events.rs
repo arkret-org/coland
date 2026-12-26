@@ -171,8 +171,16 @@ pub enum ActorPrivateEventSubmitResult {
 pub enum ActorPrivateEventRefusal {
     /// The Event identity or an occupied create-once key carries other bytes.
     DuplicateConflict(&'static str),
-    /// `expected_server_revision` differs from the stored route revision.
-    CasConflict,
+    /// Selection observed at the same locked cut as the rejected revision.
+    ParticipationConflict {
+        revision: u64,
+        selection: Option<arkret_models_identity::ParticipationBits>,
+    },
+    /// Only disclosed to the controller of the locked rejection target.
+    WorkflowConflict {
+        revision: u64,
+        state: &'static str,
+    },
     /// Current revision under the same route lock that rejected this write.
     PushRevisionConflict(u64),
     PushRouteLimitExceeded,

@@ -132,7 +132,7 @@ impl ProjectionState {
                             != Some(payload.value.policy_scope.as_str()))
                 {
                     return ProjectionEffect::Rejected {
-                        reason: arkret_wire::ErrorCode::CAS_CONFLICT.to_owned(),
+                        reason: arkret_wire::ErrorCode::FAILED_PRECONDITION.to_owned(),
                     };
                 }
                 (

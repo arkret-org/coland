@@ -157,7 +157,7 @@ pub(crate) async fn commit_update(
                 serde_json::from_value(json!(event.payload)).map_err(invalid)?;
             if row.current_commit_id != profile.expected_commit_id.as_str() {
                 return Err(PersistenceError::Conflict(
-                    "cas_conflict: Ghost revision changed".into(),
+                    "commit_revision_mismatch: Ghost revision changed".into(),
                 )
                 .into());
             }
@@ -172,7 +172,7 @@ pub(crate) async fn commit_update(
                 serde_json::from_value(json!(event.payload)).map_err(invalid)?;
             if row.current_commit_id != update.expected_commit_id.as_str() {
                 return Err(PersistenceError::Conflict(
-                    "cas_conflict: Ghost revision changed".into(),
+                    "commit_revision_mismatch: Ghost revision changed".into(),
                 )
                 .into());
             }

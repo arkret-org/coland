@@ -4534,7 +4534,7 @@ async fn participant_authority_scenario(prove_direct_call: bool) {
                 .await
             )
             .await,
-            ConflictCode::CasConflict
+            ConflictCode::CommitRevisionMismatch
         );
         assert_eq!(count(&pool, "SELECT COUNT(*) AS count FROM strand_watch_current_states WHERE realm_id=$1 AND value->>'level'='all'", &realm_id).await, rows_before + 1);
     }
@@ -5848,7 +5848,7 @@ async fn claim_peer_package(
         claim["target_account_id"] = serde_json::json!(pair.peer);
         claim["target_device_ids"] = serde_json::json!([device]);
     } else {
-        claim["target_agent_id"] = serde_json::json!(pair.peer.principal_id);
+        claim["target_agent_account_id"] = serde_json::json!(pair.peer);
         claim["target_agent_verification_method"] = serde_json::json!(agent_method);
         claim["target_agent_key_authorize_event_id"] = serde_json::json!(auth_ref);
     }
@@ -5878,8 +5878,8 @@ async fn claim_peer_package(
         0,
     )
     .unwrap();
-    let record = KeyPackageClaimRecord {
-        claim_attestation: signed_claim::issue(
+    let record = {
+        let claim_attestation = signed_claim::issue(
             arkret_mls::endpoint_bundle_ref_from_key_package_bytes(
                 &arkret_canonical::base64url_decode(&package.keypackage).unwrap(),
             )
@@ -5901,19 +5901,20 @@ async fn claim_peer_package(
             expires,
             &method,
             &[83; 32],
-        ),
-        claim_id: claim_id.to_string(),
-        keypackage_ref: package.keypackage_ref.to_string(),
-        actor_id: pair.peer_actor(),
-        device_id: device,
-        agent_verification_method: agent_method,
-        keypackage: package.keypackage.clone(),
-        capabilities: package.capabilities.clone(),
-        device_authorize_event_id: device_ref.cloned(),
-        agent_key_authorize_event_id: agent_ref.cloned(),
-        expires_at: expires,
-        revocation_status: Some("active".into()),
-        last_resort: None,
+        );
+        KeyPackageClaimRecord {
+            endpoint: claim_attestation.endpoint.clone(),
+            authorization_event_id: claim_attestation.authorization_event_ref.clone(),
+            claim_attestation,
+            claim_id: claim_id.to_string(),
+            keypackage_ref: package.keypackage_ref.to_string(),
+            actor_id: pair.peer_actor(),
+            keypackage: package.keypackage.clone(),
+            capabilities: package.capabilities.clone(),
+            expires_at: expires,
+            revocation_status: Some("active".into()),
+            last_resort: None,
+        }
     };
     record.validate_shape().unwrap();
 
@@ -6028,7 +6029,6 @@ async fn consume_owned_agent_welcome(
 ) {
     use arkret_models_crypto::{
         KeyOperationSignature, KeyPackageConsumeReceipt, RecipientMlsDurableReceipt,
-        RecipientMlsDurableSigner,
     };
     use coland_storage::MlsKeyPackageStore;
     let packages = coland_storage_postgres::PgMlsKeyPackageStore {
@@ -6077,11 +6077,11 @@ async fn consume_owned_agent_welcome(
             .unwrap(),
             claim_request_token: fact.claim_request_token.clone(),
             keypackage_ref: fact.keypackage_ref.clone(),
-            recipient: RecipientMlsDurableSigner::Agent {
-                recipient_agent_id: pair.peer.principal_id.clone(),
-                recipient_agent_verification_method: pair.peer_method.clone(),
-                agent_key_authorize_event_id: fact.authorization_event_ref.clone(),
+            recipient_actor_id: arkret_wire::ActorId::account(pair.peer.clone()),
+            recipient_endpoint: arkret_wire::EndpointId::AgentRuntime {
+                verification_method: pair.peer_method.clone().clone(),
             },
+            authorization_event_id: fact.authorization_event_ref.clone(),
             recipient_id: pair.station.clone(),
             effective_scope: delivery.effective_scope.clone(),
             mls_epoch: recipient_group.epoch(),

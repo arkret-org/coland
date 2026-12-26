@@ -21,8 +21,6 @@ use serde::de::DeserializeOwned;
 
 use super::*;
 
-const CONTACT_OUTCOME_TTL_HOURS: i64 = 24;
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation_kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ContactAction {
@@ -307,7 +305,7 @@ async fn validate_request_acceptance_receipt(
         || record.target_id != receipt.core.peer.contact_actor_id()
         || record.request_event_ref.as_ref() != Some(&receipt.core.request_event_ref)
     {
-        return Err(AppError::conflict(
+        return Err(lineage_conflict(
             "Contact request receipt differs from the durable pending slot",
         ));
     }
@@ -331,15 +329,11 @@ async fn validate_request_acceptance_receipt(
     }
     let (request_event, digest_suite) = if expected_issuer == state.service_id() {
         let stored = state
-        .event_queries()
-        .accepted_event(receipt.core.request_event_ref.as_str())
-        .await
-        .map_err(|error| AppError::internal(format!("Contact request Event lookup: {error}")))?
-        .ok_or_else(|| {
-            crate::app_error!(FailedPrecondition,
-                "request_receipt.core.request_event_ref cannot be verified: the durable accepted source Event is unavailable",
-            )
-        })?;
+            .event_queries()
+            .accepted_event(receipt.core.request_event_ref.as_str())
+            .await
+            .map_err(|error| AppError::internal(format!("Contact request Event lookup: {error}")))?
+            .ok_or_else(|| revision_unavailable("Contact accepted source Event is unavailable"))?;
         let event = serde_json::from_value::<Event>(stored.envelope).map_err(|error| {
             AppError::internal(format!("stored Contact request Event: {error}"))
         })?;
@@ -351,9 +345,7 @@ async fn validate_request_acceptance_receipt(
         let original = &record
             .current_state
             .direction(&receipt.core.holder)
-            .ok_or_else(|| {
-                crate::app_error!(FailedPrecondition, "Contact request original unavailable")
-            })?
+            .ok_or_else(|| revision_unavailable("Contact request original unavailable"))?
             .head_operation;
         let ContactOperationEvidence::Request {
             signed_event,
@@ -493,72 +485,76 @@ fn contact_scope_strings(scopes: &[ContactScope]) -> Vec<String> {
         .collect()
 }
 
-async fn replay<T: DeserializeOwned>(
-    event_kind: &arkret_wire::EventKind,
+async fn replay<
+    T: DeserializeOwned + TryFrom<ContactCommandResult, Error = arkret_wire::WireError>,
+>(
     state: &AppState,
-    principal: &str,
-    operation_id: &str,
-    key: &str,
-    request_hash: &str,
+    binding: &coland_storage::ContactCompletionBinding,
+    event: &Event,
 ) -> Result<Option<T>, AppError> {
-    let principal_id = DidCoreId::new(principal.to_owned())
-        .map_err(|error| AppError::internal(format!("Contact principal id invalid: {error}")))?;
+    if let Some(persisted) = state
+        .consent_requests()
+        .contact_completion_for_request(
+            &binding.authenticated_actor,
+            &binding.idempotency_key,
+            &binding.request_hash,
+        )
+        .await
+        .map_err(contact_admission_error)?
+    {
+        if persisted.event != *event {
+            return Err(crate::app_error!(
+                DuplicateConflict,
+                "Contact key is bound to another Event"
+            ));
+        }
+        let outcome = match persisted.result {
+            Some(result) => completion::frozen_result(result)?,
+            None => Box::pin(completion::resolve_completion(state, binding)).await?,
+        };
+        return T::try_from(outcome)
+            .map(Some)
+            .map_err(|error| AppError::internal(error.to_string()));
+    }
     let Some(record) = state
         .jobs()
         .scoped_idempotency_record(
-            &arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                principal_id,
-                state.service_core_id(),
-            )),
-            operation_id,
-            key,
+            &binding.authenticated_actor,
+            "org.arkret.coland.contact.commit.v1",
+            &binding.idempotency_key,
         )
         .await
-        .map_err(|error| AppError::internal(format!("Contact idempotency lookup: {error}")))?
+        .map_err(contact_admission_error)?
     else {
         return Ok(None);
     };
-    if record.request_hash != request_hash {
+    if record.request_hash != binding.request_hash {
         return Err(crate::app_error!(
             DuplicateConflict,
-            "Contact idempotency key was used for different canonical bytes",
+            "Contact idempotency key was used for different canonical bytes"
         ));
     }
-    let _ = event_kind;
+    if record.response_status != 200 {
+        return Err(crate::app_error!(
+            TemporarilyUnavailable,
+            "Contact command is awaiting confirmed completion"
+        ));
+    }
     serde_json::from_value(record.response_body)
         .map(Some)
         .map_err(|error| AppError::internal(format!("stored Contact outcome: {error}")))
 }
 
-async fn persist_final(
-    state: &AppState,
-    principal: &str,
-    operation: &str,
-    key: &str,
-    request_hash: &str,
-    outcome: &ContactCommandResult,
-) -> Result<(), AppError> {
-    let created_at = now();
-    let principal_id = DidCoreId::new(principal.to_owned())
-        .map_err(|error| AppError::internal(format!("Contact principal id invalid: {error}")))?;
-    state
-        .jobs()
-        .store_idempotency_record(coland_services::jobs::IdempotencyState {
-            authenticated_actor: arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-                principal_id,
-                state.service_core_id(),
-            )),
-            operation: operation.to_owned(),
-            idempotency_key: key.to_owned(),
-            request_hash: request_hash.to_owned(),
-            response_status: StatusCode::OK.as_u16().into(),
-            response_body: serde_json::to_value(outcome)
-                .map_err(|error| AppError::internal(format!("Contact outcome encode: {error}")))?,
-            created_at,
-            expires_at: created_at + jiff::SignedDuration::from_hours(CONTACT_OUTCOME_TTL_HOURS),
-        })
-        .await
-        .map_err(|error| AppError::internal(format!("Contact outcome store: {error}")))
+fn revision_unavailable(message: &str) -> AppError {
+    crate::app_error!(TemporarilyUnavailable, message).with_reason_code("revision_unavailable")
+}
+
+fn lineage_conflict(message: &str) -> AppError {
+    crate::app_error!(FailedPrecondition, message).with_reason_code("contact_lineage_conflict")
+}
+
+fn missing_target() -> AppError {
+    AppError::not_found("Contact target not found")
 }
 
 fn device_authorization_matches_contact_account(
@@ -590,9 +586,7 @@ async fn contact_authority_realm(
             )
             .await
             .map_err(|error| AppError::internal(format!("Contact holder device lookup: {error}")))?
-            .ok_or_else(|| {
-                crate::app_error!(FailedPrecondition, "Contact holder device is unavailable",)
-            })?;
+            .ok_or_else(|| revision_unavailable("Contact holder device is unavailable"))?;
             if device.revoked_at.is_some() || device.verification_state != "verified" {
                 return Err(crate::app_error!(
                     FailedPrecondition,
@@ -619,10 +613,7 @@ async fn contact_authority_realm(
                     AppError::internal(format!("Contact device authorization lookup: {error}"))
                 })?
                 .ok_or_else(|| {
-                    crate::app_error!(
-                        FailedPrecondition,
-                        "Contact holder device authorization Event is unavailable",
-                    )
+                    revision_unavailable("Contact holder device authorization Event is unavailable")
                 })?;
             if !device_authorization_matches_contact_account(&authorize_event.actor_id, account_id)
                 || authorize_event.kind != arkret_wire::event_kind_str::DEVICE_AUTHORIZE
@@ -648,10 +639,7 @@ async fn contact_authority_realm(
                     AppError::internal(format!("Contact holder Agent lookup: {error}"))
                 })?
                 .ok_or_else(|| {
-                    crate::app_error!(
-                        FailedPrecondition,
-                        "Contact holder Agent allocation is unavailable",
-                    )
+                    revision_unavailable("Contact holder Agent allocation is unavailable")
                 })?
                 .principal_control_realm_id
         }
@@ -664,12 +652,7 @@ async fn contact_authority_realm(
         .principal_resolution_for_realm(&realm_id)
         .await
         .map_err(|error| AppError::internal(format!("Contact authority lookup: {error}")))?
-        .ok_or_else(|| {
-            crate::app_error!(
-                FailedPrecondition,
-                "Contact account authority pair is unavailable",
-            )
-        })?;
+        .ok_or_else(|| revision_unavailable("Contact account authority pair is unavailable"))?;
     let holder_actor_id = holder.contact_actor_id();
     let holder_account_id = holder_actor_id.as_account_id().ok_or_else(|| {
         crate::app_error!(
@@ -801,7 +784,7 @@ fn advance_contact_operation_cursor(
         }),
         arkret_wire::EventKind::ContactAccepted => {
             if record.conflicting_contact_request_choice(&event.actor_id, &request_ref()?) {
-                return Err(AppError::conflict(
+                return Err(lineage_conflict(
                     "Contact response candidate is not current",
                 ));
             }
@@ -1151,47 +1134,15 @@ where
         let holder = holder_peer(state, session).await?;
         let authenticated_actor = holder.contact_actor_id();
         let response_binding = coland_storage::ContactCompletionBinding {
-            authenticated_actor: authenticated_actor.clone(),
+            authenticated_actor,
             idempotency_key: format!(
                 "contact:{}:{}",
                 body.signed_event.kind.as_str(),
                 body.idempotency_key.as_str()
             ),
-            request_hash: request_hash.clone(),
+            request_hash,
         };
-        if let Some(persisted) = state
-            .consent_requests()
-            .contact_completion_for_request(
-                &authenticated_actor,
-                &response_binding.idempotency_key,
-                &request_hash,
-            )
-            .await
-            .map_err(|error| AppError::conflict(error.to_string()))?
-        {
-            if persisted.event.event_id != body.signed_event.event_id {
-                return Err(AppError::conflict(
-                    "Contact commit key is bound to another Event",
-                ));
-            }
-            return route_result(
-                Box::pin(completion::resolve_completion(state, &response_binding)).await?,
-            );
-        }
-        if let Some(outcome) = replay::<R>(
-            &body.signed_event.kind,
-            state,
-            &session.actor,
-            "org.arkret.coland.contact.commit.v1",
-            &format!(
-                "contact:{}:{}",
-                body.signed_event.kind.as_str(),
-                body.idempotency_key.as_str()
-            ),
-            &request_hash,
-        )
-        .await?
-        {
+        if let Some(outcome) = replay::<R>(state, &response_binding, &body.signed_event).await? {
             return json_ok(outcome);
         }
         let command = validate_command(state, session, &body, holder).await?;
@@ -1210,7 +1161,7 @@ where
                     .contact_any(&peer.contact_actor_id(), &command.holder.contact_actor_id())
                     .await
                     .map_err(|error| AppError::internal(error.to_string()))?
-                    .ok_or_else(|| AppError::not_found("pending Contact request not found"))?;
+                    .ok_or_else(missing_target)?;
                 validate_request_acceptance_receipt(
                     state,
                     &record,
@@ -1232,20 +1183,25 @@ where
         let accepted_at = arkret_canonical::normalize_timestamp_canonical(now());
         let (mut contact_projection, action, local_mirror_target) =
             match plan_contact_commit(state, &command, &body.signed_event, accepted_at).await? {
-                ContactCommitPlan::Failed(failed) => {
-                    let outcome = ContactCommandResult::Failed {
-                        reason_code: failed,
-                    };
-                    persist_final(
-                        state,
-                        &session.actor,
-                        "org.arkret.coland.contact.commit.v1",
-                        &response_binding.idempotency_key,
-                        &request_hash,
-                        &outcome,
-                    )
-                    .await?;
-                    return route_result(outcome);
+                ContactCommitPlan::Failed(reason_code, expected) => {
+                    if let Err(error) = state
+                        .consent_requests()
+                        .record_contact_failure(
+                            &response_binding,
+                            &command.branch.peer().contact_actor_id(),
+                            expected,
+                            reason_code,
+                        )
+                        .await
+                    {
+                        if let Some(outcome) =
+                            replay::<R>(state, &response_binding, &body.signed_event).await?
+                        {
+                            return json_ok(outcome);
+                        }
+                        return Err(contact_admission_error(error));
+                    }
+                    return route_result(ContactCommandResult::Failed { reason_code });
                 }
                 ContactCommitPlan::Ready {
                     projection,
@@ -1264,11 +1220,23 @@ where
         .await?
         .bind_producer(producer.signer)
         .map_err(|error| AppError::internal(error.to_string()))?;
+        if intent.plan.local_mirror_target.is_some() {
+            let target = contact_projection
+                .record
+                .target_id
+                .as_account_id()
+                .ok_or_else(|| {
+                    AppError::internal("same-service Contact target is not an Account")
+                })?;
+            intent.local_request_quota = Some(crate::routing::invites::effective_new_source_quota(
+                state, target,
+            )?);
+        }
         intent
             .freeze_acceptance_time(accepted_at)
             .map_err(|error| AppError::internal(error.to_string()))?;
         contact_projection.completion_intent = Some(intent);
-        Box::pin(crate::state::commit_contact_event_unit(
+        if let Err(error) = Box::pin(crate::state::commit_contact_event_unit(
             state,
             &arkret_wire::EventAdmissionSubmission::new(body.signed_event.clone()),
             producer.guard,
@@ -1276,7 +1244,13 @@ where
             accepted_at,
         ))
         .await
-        .map_err(contact_admission_error)?;
+        {
+            if let Some(outcome) = replay::<R>(state, &response_binding, &body.signed_event).await?
+            {
+                return json_ok(outcome);
+            }
+            return Err(contact_admission_error(error));
+        }
         route_result(Box::pin(completion::resolve_completion(state, &response_binding)).await?)
     })
 }
@@ -1292,8 +1266,11 @@ fn contact_admission_error(error: coland_services::ServiceError) -> AppError {
             if let Some(mapped) = coland_http::error::ErrorCode::from_wire(code) {
                 return AppError::from_rejection(mapped, message.to_owned());
             }
-            if code.starts_with("contact_") {
-                return AppError::conflict(detail.clone()).with_wire_code(code);
+            if matches!(
+                code,
+                "contact_lineage_conflict" | "contact_scope_stale" | "revision_unavailable"
+            ) {
+                return AppError::conflict(message.to_owned()).with_rejection_code(code);
             }
             AppError::capability_denied(detail.clone())
         }
@@ -1304,7 +1281,7 @@ fn contact_admission_error(error: coland_services::ServiceError) -> AppError {
 }
 
 enum ContactCommitPlan {
-    Failed(ContactOperationRejectReason),
+    Failed(ContactOperationRejectReason, arkret_canonical::Timestamp),
     Ready {
         projection: Box<coland_services::events::CommitContactProjection>,
         action: Box<coland_storage::ContactCompletionAction>,
@@ -1362,8 +1339,9 @@ fn plan_contact_commit<'a>(
                                 .iter()
                                 .any(|q| q.core.holder.contact_actor_id() == holder))
                 }) {
-                    return Ok(ContactCommitPlan::Failed(
-                        ContactOperationRejectReason::ContactRoundConflict,
+                    return Err(crate::app_error!(
+                        FailedPrecondition,
+                        "Contact already has an active round or outgoing request"
                     ));
                 }
                 let (
@@ -1405,7 +1383,7 @@ fn plan_contact_commit<'a>(
                     .as_ref()
                     .map(|i| i.round.contact_round_digest.clone());
                 if initial_contact_round_digest != &expected_initial {
-                    return Err(AppError::conflict(
+                    return Err(lineage_conflict(
                         "Contact request changes fixed first identity",
                     ));
                 }
@@ -1416,26 +1394,15 @@ fn plan_contact_commit<'a>(
                     direction.scope_grants.clear();
                     direction.current_proof = None;
                 }
-                let pending_incoming_admitted = if same_service_target {
-                    let target_account_id = peer.as_account_id().ok_or_else(|| {
-                        AppError::internal("same-service Contact target is not an Account")
-                    })?;
-                    crate::routing::invites::admit_quarantine_new_source(
-                        state,
-                        target_account_id,
-                        holder.require_signing_principal_id()?.as_str(),
-                        now(),
-                    )
-                    .await?
-                } else {
-                    false
-                };
+                // The accepting transaction charges the target's source ledger
+                // and sets both the admitted bit and final mirror destination.
+                let pending_incoming_admitted = false;
                 // Same-service delivery is a fact about the target account's
                 // current host, not about the requester_id's introduction-evidence
                 // trust tier. A DID without URL components legitimately uses `explicit_address`,
                 // but its local recipient still needs the exact privately
                 // resolvable request Event required to author a response.
-                local_mirror_target = (same_service_target && pending_incoming_admitted)
+                local_mirror_target = same_service_target
                     .then(|| contact_mirror_target_holder_key(&peer))
                     .flatten();
                 projection = Some(coland_services::events::CommitContactProjection {
@@ -1471,7 +1438,7 @@ fn plan_contact_commit<'a>(
                             .unwrap_or(event.created_at),
                     }),
                     expected_updated_at,
-                    conflict_code: "contact_round_conflict".to_owned(),
+                    conflict_code: "contact_lineage_conflict".to_owned(),
                     verified_mirror: None,
                     invite_policy: None,
                 });
@@ -1491,7 +1458,7 @@ fn plan_contact_commit<'a>(
                     .await
                     .map_err(|error| AppError::internal(error.to_string()))?
                 else {
-                    return Err(AppError::not_found("pending Contact request not found"));
+                    return Err(missing_target());
                 };
                 validate_request_acceptance_receipt(
                     state,
@@ -1500,15 +1467,16 @@ fn plan_contact_commit<'a>(
                     request_receipt,
                 )
                 .await?;
-                require_request_current(state, &record, &command.holder, request_receipt).await?;
                 validate_normal_response_slot(&record, &command.holder, request_receipt)?;
                 let (_, expected_contact_round_digest) = normal_basis(request_receipt)?;
                 if &expected_contact_round_digest != contact_round_digest {
-                    return Err(AppError::conflict(
-                        "Contact response contact_round does not match the accepted request receipt",
+                    return Ok(ContactCommitPlan::Failed(
+                        ContactOperationRejectReason::ContactRoundConflict,
+                        record.updated_at,
                     ));
                 }
                 let expected_updated_at = record.updated_at;
+                require_request_current(state, &record, &command.holder, request_receipt).await?;
                 record.status = "accepted".to_owned();
                 record.request_receipts.clear();
                 record.request_mirror_receipts.clear();
@@ -1537,7 +1505,7 @@ fn plan_contact_commit<'a>(
                     .await
                     .map_err(|error| AppError::internal(error.to_string()))?
                 else {
-                    return Err(AppError::not_found("pending Contact request not found"));
+                    return Err(missing_target());
                 };
                 validate_request_acceptance_receipt(
                     state,
@@ -1547,9 +1515,7 @@ fn plan_contact_commit<'a>(
                 )
                 .await?;
                 if record.status != "pending" {
-                    return Err(AppError::conflict(
-                        "Contact request slot is already consumed",
-                    ));
+                    return Err(lineage_conflict("Contact request slot is already consumed"));
                 }
                 let expected_updated_at = record.updated_at;
                 record.status = "rejected".to_owned();
@@ -1578,17 +1544,21 @@ fn plan_contact_commit<'a>(
             } => {
                 let Some(mut record) = contact_record_for_lineage(state, &holder, &peer).await?
                 else {
-                    return Err(AppError::not_found("accepted Contact round not found"));
+                    return Err(missing_target());
                 };
-                validate_lineage_head(
+                if let Some(reason) = validate_lineage_head(
                     state,
                     &record,
                     &holder,
                     contact_round_digest,
                     *version,
                     predecessor_event_ref,
+                    Some(granted_to_peer_scopes),
                 )
-                .await?;
+                .await?
+                {
+                    return Ok(ContactCommitPlan::Failed(reason, record.updated_at));
+                }
                 require_widening_current(state, &record, &command.holder, granted_to_peer_scopes)
                     .await?;
                 let expected_updated_at = record.updated_at;
@@ -1621,17 +1591,21 @@ fn plan_contact_commit<'a>(
             } => {
                 let Some(mut record) = contact_record_for_lineage(state, &holder, &peer).await?
                 else {
-                    return Err(AppError::not_found("accepted Contact round not found"));
+                    return Err(missing_target());
                 };
-                validate_lineage_head(
+                if let Some(reason) = validate_lineage_head(
                     state,
                     &record,
                     &holder,
                     contact_round_digest,
                     *version,
                     predecessor_event_ref,
+                    None,
                 )
-                .await?;
+                .await?
+                {
+                    return Ok(ContactCommitPlan::Failed(reason, record.updated_at));
+                }
                 let expected_updated_at = record.updated_at;
                 record.status = "tombstoned".to_owned();
                 record.request_receipts.clear();
@@ -1869,35 +1843,75 @@ async fn validate_lineage_head(
     contact_round_digest: &Hash,
     version: u64,
     predecessor: &EventId,
-) -> Result<(), AppError> {
-    // Each issuer direction carries its own lineage version: the next Event
-    // extends the holder's own committed head by exactly one
-    // (contact-and-direct-conversation.md section 3).
-    let current = local_direction_current(state, record, holder).await?;
-    if record.contact_round_digest.as_ref() != Some(contact_round_digest)
-        || current
-            .as_ref()
-            .and_then(|(_, current)| current.checked_add(1))
-            != Some(version)
-        || current.as_ref().map(|(head, _)| head) != Some(predecessor)
+    requested_scopes: Option<&[ContactScope]>,
+) -> Result<Option<ContactOperationRejectReason>, AppError> {
+    let (head, current) = local_direction_current(state, record, holder)
+        .await?
+        .ok_or_else(|| revision_unavailable("Contact accepted direction is unavailable"))?;
+    if current.checked_add(1) != Some(version)
+        || &head != predecessor
         || holder_head(record, holder) != Some(predecessor)
     {
-        return Err(AppError::conflict("Contact lineage CAS mismatch")
-            .with_rejection_code("contact_lineage_conflict"));
+        return Err(lineage_conflict("Contact lineage CAS mismatch"));
     }
-    if record.status != "accepted"
-        || record.current_state.initial_identity.is_none()
+    classify_round(record, holder, contact_round_digest, requested_scopes)
+}
+
+fn classify_round(
+    record: &ContactRecord,
+    holder: &arkret_wire::ActorId,
+    contact_round_digest: &Hash,
+    requested_scopes: Option<&[ContactScope]>,
+) -> Result<Option<ContactOperationRejectReason>, AppError> {
+    // A peer closing the round is distinct from this holder reusing its
+    // own tombstone or attempting to widen an already closed grant.
+    if record.status == "tombstoned" || record.status == "rejected" {
+        let close = if record.status == "tombstoned" {
+            record.tombstone_event_ref.as_ref()
+        } else {
+            record.response_event_ref.as_ref()
+        };
+        let closed_by = record
+            .request_slot_states
+            .iter()
+            .find(|slot| Some(&slot.head_event_ref) == close)
+            .ok_or_else(|| revision_unavailable("Contact closure is unconfirmed"))?;
+        let own_scopes = if holder == &record.requester_id {
+            &record.granted_to_target_scopes
+        } else {
+            &record.granted_to_requester_scopes
+        };
+        let widening = requested_scopes.is_some_and(|scopes| {
+            contact_scope_strings(scopes)
+                .iter()
+                .any(|scope| !own_scopes.contains(scope))
+        });
+        if &closed_by.owner_id == holder || (record.status == "tombstoned" && widening) {
+            return Err(lineage_conflict(
+                "Contact operation revives a closed direction",
+            ));
+        }
+        return Ok(Some(ContactOperationRejectReason::ContactTerminal));
+    }
+    if record.status != "accepted" {
+        return Err(missing_target());
+    }
+    let active = record
+        .contact_round_digest
+        .as_ref()
+        .ok_or_else(|| revision_unavailable("Contact active round is unavailable"))?;
+    if record.current_state.initial_identity.is_none()
         || record
             .current_state
             .round_basis
             .as_ref()
             .map(|r| &r.contact_round_digest)
-            != Some(contact_round_digest)
+            != Some(active)
     {
-        return Err(AppError::conflict("Contact round not established")
-            .with_rejection_code("contact_scope_stale"));
+        return Err(revision_unavailable("Contact round is unconfirmed"));
     }
-    Ok(())
+    Ok((active != contact_round_digest)
+        .then_some(ContactOperationRejectReason::ContactRoundConflict))
 }
 
 async fn require_widening_current(
@@ -1909,7 +1923,7 @@ async fn require_widening_current(
     let own = record
         .current_state
         .direction(holder)
-        .ok_or_else(|| AppError::conflict("Contact original direction missing"))?;
+        .ok_or_else(|| revision_unavailable("Contact original direction missing"))?;
     if scopes.iter().all(|scope| {
         own.scope_instances
             .iter()
@@ -1971,10 +1985,9 @@ async fn require_request_current(
         &record.current_state,
     )
     .await?;
-    Err(
-        AppError::conflict("Contact acceptance requires current exact request")
-            .with_rejection_code("contact_scope_stale"),
-    )
+    Err(revision_unavailable(
+        "Contact acceptance requires current exact request",
+    ))
 }
 
 fn contact_revision_after(
@@ -1990,12 +2003,7 @@ fn fixed_initial(record: &ContactRecord) -> Result<Hash, AppError> {
         .initial_identity
         .as_ref()
         .map(|i| i.round.contact_round_digest.clone())
-        .ok_or_else(|| {
-            crate::app_error!(
-                TemporarilyUnavailable,
-                "Contact fixed first identity is unavailable"
-            )
-        })
+        .ok_or_else(|| revision_unavailable("Contact fixed first identity is unavailable"))
 }
 fn validate_normal_response_slot(
     record: &coland_services::identity::ContactRecord,
@@ -2005,23 +2013,21 @@ fn validate_normal_response_slot(
     if record.status != "pending"
         || record.request_event_ref.as_ref() != Some(&request_receipt.core.request_event_ref)
     {
-        return Err(AppError::conflict(
-            "Contact request slot is already consumed",
-        ));
+        return Err(lineage_conflict("Contact request slot is already consumed"));
     }
     if record.requester_id != request_receipt.core.holder.contact_actor_id()
         || record.target_id != responder.contact_actor_id()
         || request_receipt.core.peer != *responder
         || record.request_receipts.len() != 1
     {
-        return Err(AppError::conflict(
+        return Err(lineage_conflict(
             "Contact response requires one verified incoming candidate",
         ));
     }
     if canonical_contact_digest(&record.request_receipts[0])?
         != canonical_contact_digest(request_receipt)?
     {
-        return Err(AppError::conflict(
+        return Err(lineage_conflict(
             "Contact response does not match the retained request receipt",
         ));
     }
@@ -2041,7 +2047,7 @@ fn retained_incoming_receipt(
         || record.request_event_ref.as_ref() != Some(request_event_ref)
         || record.request_receipts.len() != 1
     {
-        return Err(AppError::conflict(
+        return Err(lineage_conflict(
             "Contact proposal is not currently respondable",
         ));
     }
@@ -2050,7 +2056,7 @@ fn retained_incoming_receipt(
         || receipt.core.holder != *peer
         || receipt.core.peer != *holder
     {
-        return Err(AppError::conflict(
+        return Err(lineage_conflict(
             "Contact proposal does not match retained evidence",
         ));
     }
@@ -2551,6 +2557,34 @@ mod device_authorization_account_tests {
             updated_at: at,
         };
         let original = record.request_slot_states.clone();
+        let holder = &original[0].owner_id;
+        let round = hash('a');
+        assert_eq!(
+            super::classify_round(&record, holder, &round, None)
+                .unwrap_err()
+                .reason_code
+                .as_deref(),
+            Some("revision_unavailable")
+        );
+        record.tombstone_event_ref = Some(original[0].head_event_ref.clone());
+        assert_eq!(
+            super::classify_round(&record, holder, &round, None)
+                .unwrap_err()
+                .reason_code
+                .as_deref(),
+            Some("contact_lineage_conflict")
+        );
+        assert_eq!(
+            super::classify_round(&record, &bob, &round, None).unwrap(),
+            Some(super::ContactOperationRejectReason::ContactTerminal)
+        );
+        assert_eq!(
+            super::classify_round(&record, &bob, &round, Some(&[ContactScope::Presence]))
+                .unwrap_err()
+                .reason_code
+                .as_deref(),
+            Some("contact_lineage_conflict")
+        );
         for event in [
             cursor_event(7, Some(original[0].head_event_ref.clone()), &bob),
             cursor_event(
@@ -2562,7 +2596,12 @@ mod device_authorization_account_tests {
                 &bob,
             ),
         ] {
-            assert!(super::advance_contact_operation_cursor(&mut record, &event).is_err());
+            let error = super::advance_contact_operation_cursor(&mut record, &event).unwrap_err();
+            assert_eq!(error.wire_code(), "failed_precondition");
+            assert_eq!(
+                error.reason_code.as_deref(),
+                Some("contact_lineage_conflict")
+            );
             assert_eq!(record.request_slot_states, original);
         }
         super::advance_contact_operation_cursor(
@@ -2905,6 +2944,24 @@ async fn validate_command(
     materialize_contact_completions(state).await?;
     let record = contact_record_for_lineage(state, &holder_actor, &peer.contact_actor_id()).await?;
     let prior = record.as_ref();
+    if event.kind != EventKind::ContactRequested {
+        let record = prior.ok_or_else(missing_target)?;
+        if matches!(
+            event.kind,
+            EventKind::ContactAccepted | EventKind::ContactRejected
+        ) {
+            if !record.pending_incoming_admitted
+                || record.target_id != holder_actor
+                || record.requester_id != peer.contact_actor_id()
+            {
+                return Err(missing_target());
+            }
+        } else if record.current_state.initial_identity.is_none()
+            && record.current_state.initial_root_floor.is_none()
+        {
+            return Err(missing_target());
+        }
+    }
     if let Some(record) = prior {
         check_confirmed(record, &holder)?;
     }
@@ -2976,15 +3033,12 @@ async fn validate_command(
                 p.predecessor_event_ref.as_ref(),
             )?;
             let request_receipt = retained_incoming_receipt(
-                prior.ok_or_else(stale)?,
+                prior.ok_or_else(missing_target)?,
                 &holder,
                 &peer,
                 &p.request_event_ref,
             )?;
-            let (_, contact_round_digest) = normal_basis(&request_receipt)?;
-            if p.contact_round_digest != contact_round_digest
-                || p.initial_contact_round_digest
-                    != request_receipt.core.initial_contact_round_digest
+            if p.initial_contact_round_digest != request_receipt.core.initial_contact_round_digest
                 || p.request_acceptance_receipt_digest
                     != canonical_contact_digest(&request_receipt)?
             {
@@ -2993,7 +3047,7 @@ async fn validate_command(
             ContactAction::Response {
                 peer,
                 request_receipt,
-                contact_round_digest,
+                contact_round_digest: p.contact_round_digest,
                 granted_to_peer_scopes: p.granted_to_peer_scopes,
             }
         }
@@ -3007,7 +3061,7 @@ async fn validate_command(
                 p.predecessor_event_ref.as_ref(),
             )?;
             let request_receipt = retained_incoming_receipt(
-                prior.ok_or_else(stale)?,
+                prior.ok_or_else(missing_target)?,
                 &holder,
                 &peer,
                 &p.request_event_ref,
@@ -3032,7 +3086,7 @@ async fn validate_command(
                 p.revision,
                 Some(&p.predecessor_event_ref),
             )?;
-            if p.initial_contact_round_digest != fixed_initial(prior.ok_or_else(stale)?)? {
+            if p.initial_contact_round_digest != fixed_initial(prior.ok_or_else(missing_target)?)? {
                 return Err(stale());
             }
             ContactAction::ScopeUpdate {
@@ -3052,7 +3106,7 @@ async fn validate_command(
                 p.revision,
                 Some(&p.predecessor_event_ref),
             )?;
-            if p.initial_contact_round_digest != fixed_initial(prior.ok_or_else(stale)?)? {
+            if p.initial_contact_round_digest != fixed_initial(prior.ok_or_else(missing_target)?)? {
                 return Err(stale());
             }
             ContactAction::Tombstone {
@@ -3091,9 +3145,8 @@ fn check_confirmed(record: &ContactRecord, holder: &ContactPeer) -> Result<(), A
                     .is_none_or(|d| d.head_operation.event().event_id != slot.head_event_ref)
             })
     {
-        return Err(crate::app_error!(
-            TemporarilyUnavailable,
-            "Contact source confirmation is incomplete"
+        return Err(revision_unavailable(
+            "Contact source confirmation is incomplete",
         ));
     }
     Ok(())

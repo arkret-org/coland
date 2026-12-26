@@ -765,10 +765,14 @@ pub struct MlsGroupCurrentRecord {
     /// base the next transition is verified from. Never a wire value.
     pub public_state: Vec<u8>,
 }
-/// Both transports authenticate a real device. Session signatures are
+/// Authenticate the exact device or Agent runtime. Session signatures are
 /// verified on ingress and the same authorization is locked on commit.
 #[derive(Clone, Copy)]
 pub enum MlsKeyPackageRevokeSigner<'a> {
+    Agent {
+        actor: &'a arkret_wire::ActorId,
+        controller: &'a arkret_wire::ActorId,
+    },
     Session(&'a crate::DeviceRevocationGateSelector),
     Managed {
         authority: &'a crate::AppletManagedDeviceAuthority,
@@ -871,9 +875,9 @@ pub trait MlsKeyPackageStore: Send + Sync {
         _body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> PersistenceResult<bool>;
 
-    /// Revoke original own material under the current PCR Device cut, even
+    /// Revoke original own material under the current endpoint authority, even
     /// after an installation fence. No new business material is returned.
-    async fn revoke_for_device(
+    async fn revoke_for_endpoint(
         &self,
         _body: &arkret_models_crypto::KeyPackagesRevokeRequestBody,
         _signer: MlsKeyPackageRevokeSigner<'_>,

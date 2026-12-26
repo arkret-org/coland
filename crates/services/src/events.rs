@@ -1249,7 +1249,7 @@ pub trait MlsKeyPackageMaintenancePort: Send + Sync {
         body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> ServiceResult<bool>;
 
-    async fn revoke_for_device(
+    async fn revoke_for_endpoint(
         &self,
         body: &arkret_models_crypto::KeyPackagesRevokeRequestBody,
         signer: coland_storage::MlsKeyPackageRevokeSigner<'_>,
@@ -1437,12 +1437,12 @@ impl MlsKeyPackageService {
             .store_key_package_for_applet_device(record, guard, expires_at, body)
             .await
     }
-    pub async fn revoke_for_device(
+    pub async fn revoke_for_endpoint(
         &self,
         body: &arkret_models_crypto::KeyPackagesRevokeRequestBody,
         signer: coland_storage::MlsKeyPackageRevokeSigner<'_>,
     ) -> ServiceResult<coland_storage::MlsKeyPackageRevocation> {
-        self.key_packages.revoke_for_device(body, signer).await
+        self.key_packages.revoke_for_endpoint(body, signer).await
     }
     pub async fn key_package(&self, id: &str) -> ServiceResult<Option<MlsKeyPackageState>> {
         self.key_packages.key_package(id).await

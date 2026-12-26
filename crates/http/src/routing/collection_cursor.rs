@@ -175,7 +175,8 @@ async fn check_revocation(
 
 pub(super) fn cursor_error(error: CursorAuthorityError) -> AppError {
     match error {
-        CursorAuthorityError::ParamInvalid(message) => crate::app_error!(InvalidRequest, message),
+        CursorAuthorityError::ParamInvalid(message) => crate::app_error!(InvalidRequest, message)
+            .with_reason_code(arkret_wire::ReasonCode::CURSOR_INVALID),
         CursorAuthorityError::Expired => {
             crate::app_error!(StreamResyncRequired, "cursor has expired")
                 .with_reason_code(arkret_wire::ReasonCode::CURSOR_EXPIRED)

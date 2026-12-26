@@ -520,10 +520,15 @@ async fn admit_service_update(
         let status: RealmActorStatusSetPayload =
             serde_json::from_value(json!(event.payload)).map_err(invalid)?;
         if status.gate != RealmActorStatusSetPayloadGate::Owner
-            || status.expected_commit_id != source.commit_id
             || status.state == state.owner_status
         {
             return Err(invalid("Bot owner status predecessor differs"));
+        }
+        if status.expected_commit_id != source.commit_id {
+            return Err(PersistenceError::Conflict(
+                "commit_revision_mismatch: Bot owner predecessor differs".into(),
+            )
+            .into());
         }
         state.owner_status = status.state;
     } else {
@@ -537,7 +542,10 @@ async fn admit_service_update(
                 ..
             } => {
                 if expected_commit_id != &source.commit_id {
-                    return Err(invalid("Bot predecessor differs"));
+                    return Err(PersistenceError::Conflict(
+                        "commit_revision_mismatch: Bot predecessor differs".into(),
+                    )
+                    .into());
                 }
                 arkret_identity::verify_realm_actor_update_keys(&event.scope_ref, &update)
                     .map_err(invalid)?;

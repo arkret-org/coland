@@ -2434,20 +2434,21 @@ fn signed_claim_batch(
                 )
                 .unwrap();
             }
-            let record = KeyPackageClaimRecord {
-                claim_attestation: proof,
-                claim_id: delivery.keypackage_claim_ref.to_string(),
-                keypackage_ref: keypackage.keypackage_ref.to_string(),
-                actor_id: delivery.recipient_actor_id.clone(),
-                device_id: Some(device_id),
-                agent_verification_method: None,
-                keypackage: keypackage.keypackage.clone(),
-                capabilities: keypackage.capabilities.clone(),
-                device_authorize_event_id: Some(authorization_event_ref.clone()),
-                agent_key_authorize_event_id: None,
-                expires_at,
-                revocation_status: None,
-                last_resort: None,
+            let record = {
+                let claim_attestation = proof;
+                KeyPackageClaimRecord {
+                    endpoint: claim_attestation.endpoint.clone(),
+                    authorization_event_id: claim_attestation.authorization_event_ref.clone(),
+                    claim_attestation,
+                    claim_id: delivery.keypackage_claim_ref.to_string(),
+                    keypackage_ref: keypackage.keypackage_ref.to_string(),
+                    actor_id: delivery.recipient_actor_id.clone(),
+                    keypackage: keypackage.keypackage.clone(),
+                    capabilities: keypackage.capabilities.clone(),
+                    expires_at,
+                    revocation_status: None,
+                    last_resort: None,
+                }
             };
             record.validate_shape().unwrap();
             let mut receipt = PeerKeyPackageClaimReceipt {
@@ -2488,10 +2489,7 @@ fn signed_claim_batch(
     let record = &outcome.claims[0];
     assert_eq!(record.claim_id, delivery.keypackage_claim_ref.as_str());
     assert_eq!(record.keypackage, keypackage.keypackage);
-    assert_eq!(
-        record.device_authorize_event_id.as_ref(),
-        Some(&authorization_event_ref)
-    );
+    assert_eq!(record.authorization_event_id, authorization_event_ref);
     outcome
 }
 

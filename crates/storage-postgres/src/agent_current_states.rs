@@ -417,7 +417,7 @@ pub(crate) async fn project_agent_status_in_connection(
         };
         if prev.current_commit_id != expected_commit_id.as_str() {
             return Err(PersistenceError::Conflict(
-                "cas_conflict: Agent status revision changed".to_owned(),
+                "commit_revision_mismatch: Agent status revision changed".to_owned(),
             ));
         }
     }

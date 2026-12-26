@@ -80,7 +80,9 @@ pub(crate) fn consent_error(error: coland_services::ServiceError) -> AppError {
     let code = match &error {
         ServiceError::NotFound(_) => ErrorCode::NotFound,
         ServiceError::SchemaViolation(_) => ErrorCode::SchemaViolation,
-        ServiceError::MlsApprovalShortfall(_) => ErrorCode::ClaimRequired,
+        ServiceError::MlsApprovalShortfall(problem) => {
+            return AppError::from_frozen_problem((**problem).clone());
+        }
         ServiceError::UnsupportedEventKind(_) => ErrorCode::Unsupported,
         ServiceError::Conflict(detail) => detail
             .split_once(':')

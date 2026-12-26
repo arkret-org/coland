@@ -73,7 +73,7 @@ pub fn call_request(
     let mut envelope = arkret_wire::SignalEnvelope {
         scope_ref: arkret_wire::ScopeRef::Realm { realm_id: f.unit.transactions[0].event.require_realm_id().expect("Realm fixture").clone() },
         sender_actor_id: peer.clone(),
-        sender_device_id: Some(f.history.founding_device_id.clone()),
+        sender_endpoint: arkret_wire::EndpointId::Device { device_id: f.history.founding_device_id.clone() },
         authority_commit_id: f.unit.transactions[2].commit.commit_id.clone(),
         signal_class: arkret_wire::SignalClass::Setup,
         sent_at: at,

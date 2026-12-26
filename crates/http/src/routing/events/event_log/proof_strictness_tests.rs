@@ -479,9 +479,9 @@ fn event_payload_validator_enforces_strand_update_patch_schema() {
             "strand_id": strand_id,
             "expected_commit_id": expected_commit_id,
             "patch": {
-                "fields.document": {
+                "metadata.title": {
                     "$op": "set",
-                    "value": { "blocks": [] }
+                    "value": "Updated title"
                 }
             }
         }),
@@ -501,9 +501,9 @@ fn event_payload_validator_enforces_strand_update_patch_schema() {
             "strand_id": strand_id,
             "expected_commit_id": expected_commit_id,
             "patch": {
-                "fields.document": {
+                "metadata.title": {
                     "$op": "replace",
-                    "value": { "blocks": [] }
+                    "value": "Updated title"
                 }
             }
         }),

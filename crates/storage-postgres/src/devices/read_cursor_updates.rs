@@ -40,6 +40,9 @@ pub(crate) async fn stage_read_cursor_updates(
     advance: &coland_storage::ReadCursorAdvance,
     previous: Option<&str>,
 ) -> Result<(), PgTransactionError> {
+    let arkret_wire::EndpointId::Device { device_id } = &advance.cursor.endpoint else {
+        return Ok(());
+    };
     let account = &advance.owner;
     let principal = account.principal_id.as_str();
     let targets = sql_query(
@@ -50,7 +53,7 @@ pub(crate) async fn stage_read_cursor_updates(
     )
     .bind::<Text, _>(principal)
     .bind::<Text, _>(account.station_id.as_str())
-    .bind::<Text, _>(advance.cursor.device_id.as_str())
+    .bind::<Text, _>(device_id.as_str())
     .load::<Target>(&mut *conn)
     .await?;
     let mut bindings = Vec::with_capacity(targets.len());
@@ -132,7 +135,8 @@ impl Pending {
     ) -> PersistenceResult<DeviceMessageRecord> {
         let marker: ReadCursorMarker =
             serde_json::from_value(self.outcome.clone()).map_err(PersistenceError::database)?;
-        if marker.device_id.as_str() == binding.device_id {
+        if !matches!(&marker.endpoint, arkret_wire::EndpointId::Device {device_id} if device_id.as_str() != binding.device_id)
+        {
             return Err(PersistenceError::SchemaViolation(
                 "unbound read cursor update".into(),
             ));

@@ -1,7 +1,7 @@
 //! Realm-owned outbound recovery, separate from recipient allocation/consume.
 use arkret_models_crypto::{
     KeyPackagesClaimRequestBody as Request, PeerKeyPackagesClaimQueryResponseBody as Outcome,
-    PeerKeyPackagesClaimQueryState as State, RecipientMlsDurableSigner,
+    PeerKeyPackagesClaimQueryState as State,
 };
 use arkret_models_identity::AuthenticatedServiceResolution;
 use arkret_wire::{DidCoreId, RealmId};
@@ -160,38 +160,28 @@ async fn validate_result(
             return Err(invalid("consume has no unique claim"));
         };
         let durable = &consume.recipient_durable_receipt;
-        let recipient = match &durable.recipient {
-            RecipientMlsDurableSigner::Device {
-                recipient_account_id,
-                recipient_device_id,
-                ..
-            } => {
-                claim.actor_id.as_account_id() == Some(recipient_account_id)
-                    && request.target_account_id.as_ref() == Some(recipient_account_id)
-                    && claim.device_id.as_ref() == Some(recipient_device_id)
-            }
-            RecipientMlsDurableSigner::RealmDevice {
-                recipient_actor_id,
-                recipient_device_id,
-                ..
-            } => {
-                &claim.actor_id == recipient_actor_id
-                    && request.target_actor_id.as_ref() == Some(recipient_actor_id)
-                    && claim.device_id.as_ref() == Some(recipient_device_id)
-            }
-            RecipientMlsDurableSigner::Agent {
-                recipient_agent_id,
-                recipient_agent_verification_method,
-                agent_key_authorize_event_id,
-            } => {
-                request.target_agent_id.as_ref() == Some(recipient_agent_id)
-                    && claim.actor_id.signing_principal_id() == Some(recipient_agent_id)
-                    && claim.agent_verification_method.as_ref()
-                        == Some(recipient_agent_verification_method)
-                    && claim.agent_key_authorize_event_id.as_ref()
-                        == Some(agent_key_authorize_event_id)
-            }
-        };
+        let recipient = durable.recipient_actor_id == claim.actor_id
+            && durable.recipient_endpoint == claim.endpoint
+            && durable.authorization_event_id == claim.authorization_event_id
+            && match &claim.endpoint {
+                arkret_wire::EndpointId::AgentRuntime {
+                    verification_method,
+                } => {
+                    request.target_agent_account_id.as_ref() == claim.actor_id.as_account_id()
+                        && request.target_agent_verification_method.as_ref()
+                            == Some(verification_method)
+                        && request.target_agent_key_authorize_event_id.as_ref()
+                            == Some(&claim.authorization_event_id)
+                }
+                arkret_wire::EndpointId::Device { .. }
+                    if claim.actor_id.as_account_id().is_some() =>
+                {
+                    request.target_account_id.as_ref() == claim.actor_id.as_account_id()
+                }
+                arkret_wire::EndpointId::Device { .. } => {
+                    request.target_actor_id.as_ref() == Some(&claim.actor_id)
+                }
+            };
         let issuer = signer(&consume.signature)?;
         if !recipient
             || consume.recipient_durable_receipt.claim_id.as_str() != claim.claim_id

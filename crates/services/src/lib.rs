@@ -153,6 +153,9 @@ impl From<coland_storage::PersistenceError> for ServiceError {
     fn from(error: coland_storage::PersistenceError) -> Self {
         match error {
             coland_storage::PersistenceError::NotFound(detail) => Self::NotFound(detail),
+            coland_storage::PersistenceError::ApprovalShortfall(problem) => {
+                Self::MlsApprovalShortfall(problem)
+            }
             coland_storage::PersistenceError::Conflict(detail) => Self::Conflict(detail),
             coland_storage::PersistenceError::Database(detail) => Self::Database(detail),
             coland_storage::PersistenceError::SchemaViolation(detail) => {

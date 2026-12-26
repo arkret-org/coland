@@ -1201,8 +1201,8 @@ pub(crate) async fn admit_in_connection(
         })
         .transpose()?;
     if current != payload.expected_commit_id {
-        return Err(precondition(
-            "Agent mode expected_commit_id differs from current",
+        return Err(PersistenceError::Conflict(
+            "commit_revision_mismatch: Agent mode expected_commit_id differs from current".into(),
         ));
     }
     if payload.interaction_mode == AgentInteractionMode::Public {

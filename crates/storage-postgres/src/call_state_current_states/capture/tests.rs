@@ -412,7 +412,11 @@ async fn concurrent_result_writer_observes_committed_checkpoint_after_axis_lock(
         .unwrap()
         .unwrap()
         .unwrap_err();
-    assert!(loser.to_string().contains("revision changed"), "{loser}");
+    assert_eq!(
+        loser.conflict_code(),
+        Some(coland_storage::ConflictCode::RecordingStateTransitionInvalid),
+        "{loser}"
+    );
 }
 
 #[tokio::test]
@@ -689,7 +693,7 @@ async fn ready_result_is_terminal_and_rejects_resigned_or_retention_mutations_wi
             transition.to = CallRecordingState::Failed;
             transition.capture_metadata = Some(
                 serde_json::from_value(json!({
-                    "failure_code": "capture_upload_failed"
+                    "failure_reason_code": "storage_failed"
                 }))
                 .unwrap(),
             );

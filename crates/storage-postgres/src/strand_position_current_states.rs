@@ -71,6 +71,9 @@ struct CountRow {
 
 fn refused(reason: &str) -> PersistenceError {
     let code = match reason {
+        arkret_wire::ReasonCode::RANK_REBALANCE_STALE_SNAPSHOT => {
+            coland_storage::ConflictCode::RankRebalanceStaleSnapshot
+        }
         arkret_wire::ReasonCode::SPACE_NOT_ACTIVE => coland_storage::ConflictCode::SpaceNotActive,
         arkret_wire::ReasonCode::SPACE_REALM_MISMATCH => {
             coland_storage::ConflictCode::SpaceRealmMismatch

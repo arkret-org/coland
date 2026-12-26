@@ -174,7 +174,7 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
         let store = PgAuthorityCommitStore { pool: pool.clone() };
         use arkret_models_crypto::{
             KeyOperationSignature, KeyPackageConsumeReceipt, MlsGovernanceBindingPayload,
-            RecipientMlsDurableReceipt, RecipientMlsDurableSigner,
+            RecipientMlsDurableReceipt,
         };
         use arkret_wire::{ActorId, ScopeRef};
         use diesel::sql_types::{BigInt, Jsonb, Text};
@@ -610,11 +610,9 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
                 claim_request_token: request_id,
                 keypackage_ref: arkret_wire::NonEmptyString::new(package.keypackage_ref.to_string())
                     .unwrap(),
-                recipient: RecipientMlsDurableSigner::Agent {
-                    recipient_agent_id: agent.principal_id.clone(),
-                    recipient_agent_verification_method: method.clone(),
-                    agent_key_authorize_event_id: key_event.event_id.clone(),
-                },
+                recipient_actor_id:arkret_wire::ActorId::account(agent.clone()),
+recipient_endpoint:arkret_wire::EndpointId::AgentRuntime { verification_method: method.clone().clone() },
+authorization_event_id:key_event.event_id.clone(),
                 recipient_id: controller.station_id.clone(),
                 effective_scope: scope.clone(),
                 mls_epoch: base.epoch + 1,

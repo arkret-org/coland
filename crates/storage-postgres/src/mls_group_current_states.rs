@@ -2091,14 +2091,7 @@ async fn checked_claim_deadline(
     outcome
         .validate_for_request(request)
         .map_err(|error| failed_precondition(format!("Add original target differs: {error}")))?;
-    let endpoint_matches = match &delivery.recipient_endpoint {
-        arkret_wire::EndpointId::Device { device_id } => {
-            record.device_id.as_ref() == Some(device_id)
-        }
-        arkret_wire::EndpointId::AgentRuntime {
-            verification_method,
-        } => record.agent_verification_method.as_ref() == Some(verification_method),
-    };
+    let endpoint_matches = record.endpoint == delivery.recipient_endpoint;
     let package = arkret_canonical::base64url_decode(&record.keypackage)
         .map_err(PersistenceError::database)?;
     if record.actor_id != delivery.recipient_actor_id

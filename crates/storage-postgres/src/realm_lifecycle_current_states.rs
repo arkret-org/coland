@@ -132,7 +132,7 @@ pub(crate) async fn commit_in_connection(
                     .map(|id| id.as_str())
             {
                 return Err(PersistenceError::Conflict(
-                    "cas_conflict: lifecycle revision changed".into(),
+                    "commit_revision_mismatch: lifecycle revision changed".into(),
                 ));
             }
             let value = serde_json::to_value(body.to_current_value())
@@ -154,7 +154,7 @@ pub(crate) async fn commit_in_connection(
                 != body.expected_commit_id.as_ref().map(|id| id.as_str())
             {
                 return Err(PersistenceError::Conflict(
-                    "cas_conflict: lifecycle revision changed".into(),
+                    "commit_revision_mismatch: lifecycle revision changed".into(),
                 ));
             }
             (

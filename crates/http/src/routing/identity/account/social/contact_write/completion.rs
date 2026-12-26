@@ -22,18 +22,26 @@ pub(super) async fn resolve_completion(
         .map_err(|error| AppError::internal(error.to_string()))?
         .and_then(|state| state.result);
     match result {
-        Some(ContactCompletionResult::Accepted { outcome }) => Ok(ContactCommandResult::Accepted {
-            outcome: outcome
-                .response()
-                .map_err(|e| AppError::internal(e.to_string()))?,
-        }),
-        Some(ContactCompletionResult::Rejected { problem }) => {
-            Err(AppError::from_frozen_problem(problem))
-        }
+        Some(result) => frozen_result(result),
         None => Err(crate::app_error!(
             TemporarilyUnavailable,
             "Contact command is awaiting confirmed completion"
         )),
+    }
+}
+
+pub(super) fn frozen_result(
+    result: ContactCompletionResult,
+) -> Result<ContactCommandResult, AppError> {
+    match result {
+        ContactCompletionResult::Accepted { outcome } => Ok(ContactCommandResult::Accepted {
+            outcome: outcome
+                .response()
+                .map_err(|e| AppError::internal(e.to_string()))?,
+        }),
+        ContactCompletionResult::Rejected { problem } => {
+            Err(AppError::from_frozen_problem(problem))
+        }
     }
 }
 

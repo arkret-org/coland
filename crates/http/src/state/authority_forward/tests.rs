@@ -232,15 +232,26 @@ fn relayed_governance_refusals_keep_their_registered_codes() {
         "signature_invalid",
         "failed_precondition",
         "epoch_mismatch",
+        "commit_revision_mismatch",
+        "member_identity_state_mismatch",
+        "moderation_state_conflict",
+        "policy_revision_rollback",
     ] {
-        let error =
-            relay_governance_response(&request, answer(409, problem(code, None))).unwrap_err();
+        let body = problem(code, None);
+        let status = u16::try_from(body["status"].as_u64().unwrap()).unwrap();
+        let error = relay_governance_response(&request, answer(status, body)).unwrap_err();
         assert_eq!(
             error.conflict_code().map(ConflictCode::as_str),
             Some(code),
             "{error:?}"
         );
     }
+    assert_eq!(
+        relay_governance_response(&request, answer(503, problem("revision_unavailable", None)))
+            .unwrap_err()
+            .conflict_code(),
+        Some(ConflictCode::RevisionUnavailable)
+    );
     // A registered reason travels with its code, so a relayed pending
     // key-access Commit is still distinguishable from a plain precondition.
     assert_eq!(

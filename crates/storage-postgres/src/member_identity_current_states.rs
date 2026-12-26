@@ -56,7 +56,7 @@ pub(crate) async fn commit_in_connection(
     }.map_err(PersistenceError::database)?;
     if written != 1 {
         return Err(PersistenceError::Conflict(
-            "cas_conflict: member identity revision changed".into(),
+            "member_identity_state_mismatch: member identity revision changed".into(),
         ));
     }
     Ok(())

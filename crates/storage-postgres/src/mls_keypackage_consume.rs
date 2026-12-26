@@ -1,5 +1,5 @@
 //! Original native receipt cleanup under one current Realm control and claim transaction.
-use arkret_models_crypto::{KeyPackageConsumeReceipt, RecipientMlsDurableSigner};
+use arkret_models_crypto::KeyPackageConsumeReceipt;
 use coland_storage::{AppletDeviceKeyPackageConsume, MlsKeyPackageConsumption};
 use diesel_async::AsyncConnection;
 
@@ -201,12 +201,7 @@ async fn verified_original(
     receipt: &KeyPackageConsumeReceipt,
 ) -> PersistenceResult<arkret_models_crypto::KeyPackageConsumeSigningKey> {
     let request = &receipt.recipient_durable_receipt;
-    let RecipientMlsDurableSigner::RealmDevice {
-        recipient_actor_id, ..
-    } = &request.recipient
-    else {
-        return Err(conflict("Realm consume original has another signer branch"));
-    };
+    let recipient_actor_id = &request.recipient_actor_id;
     if recipient_actor_id
         .as_realm_actor_id()
         .map(|id| &id.realm_id)
@@ -312,16 +307,17 @@ pub(crate) async fn consume(
     body.validate_shape()
         .map_err(|error| PersistenceError::SchemaViolation(error.into()))?;
     let receipt = body;
-    let RecipientMlsDurableSigner::RealmDevice {
-        recipient_actor_id,
-        recipient_device_id,
-        device_verification_method,
-    } = &receipt.recipient
+    let recipient_actor_id = &receipt.recipient_actor_id;
+    let device_verification_method = &receipt.signature.kid;
+    let arkret_wire::EndpointId::Device {
+        device_id: recipient_device_id,
+    } = &receipt.recipient_endpoint
     else {
         return Err(denied("native consume has no Device signer"));
     };
     if recipient_actor_id != &authority.actor_id
         || recipient_device_id != &authority.device_id
+        || receipt.authorization_event_id != authority.authorization_ref.event_id
         || !matches!(scope, arkret_wire::ScopeRef::Realm { .. })
         || !authority.scopes.contains_scope(scope)
         || receipt
@@ -406,9 +402,8 @@ pub(crate) async fn consume(
             || outcome.claim_receipt.destination_id!=receipt.recipient_id
             || receipt.claim_request_token!=outcome.claim_receipt.claim_request_token
             || claim.actor_id!=authority.actor_id
-            || claim.device_id.as_ref()!=Some(&authority.device_id)
-            || claim.device_authorize_event_id.as_ref()!=Some(&authority.authorization_ref.event_id)
-            || claim.agent_verification_method.is_some() || claim.agent_key_authorize_event_id.is_some()
+            || claim.endpoint!=receipt.recipient_endpoint
+            || claim.authorization_event_id!=receipt.authorization_event_id
             || claim.keypackage_ref!=package.keypackage_ref
             || claim.keypackage!=arkret_canonical::base64url_encode(&package.key_package_bytes)
             || claim.capabilities!=package.capabilities || claim.last_resort.unwrap_or(false)!=package.last_resort
@@ -465,7 +460,7 @@ pub(crate) async fn consume(
                 || ledger.expires_at<=at.as_second() || package.lifetime_not_after<=at.as_second()))
             || (!reusable && (package.claimed_by_mls_group_id.as_deref()!=Some(receipt.effective_scope.canonical_mls_group_id().map_err(PersistenceError::database)?.as_str()) || package.consumed_at.is_some()
                 || package.claim_expires_at_unix_ms!=ledger.claim_expires_at_unix_ms))
-            || (reusable && (package.claimed_by_mls_group_id.is_some() || package.consumed_at.is_some() || package.last_resort_realm_id.as_deref()!=Some(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()))) {
+            || (reusable && (!matches!(package.claimed_by_mls_group_id.as_deref(), None | Some("revoked")) || package.consumed_at.is_some() || package.last_resort_realm_id.as_deref()!=Some(scope.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?.as_str()))) {
             return Err(conflict("consume has no live original claim").into());
         }
         if !reusable {

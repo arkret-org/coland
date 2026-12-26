@@ -902,7 +902,7 @@ async fn commit_message_revise_current_state_in_connection_inner(
         .await?;
     if target.current_commit_id != typed.expected_commit_id.as_str() {
         return Err(PersistenceError::Conflict(
-            "cas_conflict: Message revision changed".to_owned(),
+            "commit_revision_mismatch: Message revision changed".to_owned(),
         ));
     }
     if encrypted {

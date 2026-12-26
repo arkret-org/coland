@@ -303,7 +303,7 @@ pub(crate) async fn apply_cross_object_redaction(
             .map_err(PersistenceError::database)?;
         if changed != 1 {
             return Err(PersistenceError::Conflict(
-                "cas_conflict: redaction target moved".into(),
+                "failed_precondition: redaction target moved".into(),
             ));
         }
     }

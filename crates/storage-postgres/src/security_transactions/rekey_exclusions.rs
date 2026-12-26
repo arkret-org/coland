@@ -486,7 +486,7 @@ pub(crate) async fn guard_transition(
                         c.claim_id == welcome.delivery.keypackage_claim_ref.as_str()
                             && c.actor_id == old.actor_id
                     })
-                    .and_then(|c| c.device_authorize_event_id.as_ref());
+                    .and_then(|c| c.endpoint.device_id().map(|_| &c.authorization_event_id));
                 if fresh.is_none_or(|auth| auth == &old.authorization_event_ref) {
                     return Err(PersistenceError::Conflict(
                         "failed_precondition: excluded recovery endpoint authorization".into(),

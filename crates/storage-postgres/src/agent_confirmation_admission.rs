@@ -743,67 +743,78 @@ pub(crate) async fn settle_governed_agent_action_request(
             request_event_id: attestation.request_event_id.clone(),
         }),
     };
-    let result = crate::self_current_reads::exact_current_state_in_connection(
-        conn,
-        &request,
-        &attestation.controller_account_id,
-        governor_service_id,
-    )
-    .await
-    .map_err(crate::PgTransactionError::into_persistence)?;
-    match result {
-        SelfExactCurrentRead::Answer(ExactCurrentStateReadResponseBody::Present {
-            current_state: ExactCurrentState::AgentActionRequestDecision(row),
-            ..
-        }) => {
-            let prior = load_terminal_for_update(
-                conn,
-                realm_id,
-                &controller_actor_key,
-                attestation.request_event_id.as_str(),
-            )
-            .await?
-            .and_then(|entry| entry.attestation)
-            .ok_or_else(|| invalid("missing Home proof"))?;
-            let original = prior.get("attestation").unwrap_or(&prior);
-            if original != &serde_json::to_value(attestation).map_err(PersistenceError::database)? {
+    // Recheck the exact authorized view once if a concurrent terminal won.
+    // Never disclose a decision from a raw unique-key collision.
+    let mut raced = false;
+    loop {
+        let result = crate::self_current_reads::exact_current_state_in_connection(
+            conn,
+            &request,
+            &attestation.controller_account_id,
+            governor_service_id,
+        )
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)?;
+        match result {
+            SelfExactCurrentRead::Answer(ExactCurrentStateReadResponseBody::Present {
+                current_state: ExactCurrentState::AgentActionRequestDecision(row),
+                ..
+            }) => {
+                let prior = load_terminal_for_update(
+                    conn,
+                    realm_id,
+                    &controller_actor_key,
+                    attestation.request_event_id.as_str(),
+                )
+                .await?
+                .and_then(|entry| entry.attestation)
+                .ok_or_else(|| invalid("missing Home proof"))?;
+                let original = prior.get("attestation").unwrap_or(&prior);
+                if original
+                    != &serde_json::to_value(attestation).map_err(PersistenceError::database)?
+                {
+                    return Err(PersistenceError::NotFound(
+                        "Agent action request not found".into(),
+                    ));
+                }
+                return Ok(row.value);
+            }
+            SelfExactCurrentRead::Answer(ExactCurrentStateReadResponseBody::NeverWritten {
+                ..
+            }) => (),
+            SelfExactCurrentRead::NotFound => {
                 return Err(PersistenceError::NotFound(
                     "Agent action request not found".into(),
                 ));
             }
-            return Ok(row.value);
+            _ => {
+                return Err(PersistenceError::Conflict(
+                    "revision_unavailable: incomplete request coverage".into(),
+                ));
+            }
         }
-        SelfExactCurrentRead::Answer(ExactCurrentStateReadResponseBody::NeverWritten {
-            ..
-        }) => (),
-        SelfExactCurrentRead::NotFound => {
-            return Err(PersistenceError::NotFound(
-                "Agent action request not found".into(),
-            ));
-        }
-        _ => {
+        if raced {
             return Err(PersistenceError::Conflict(
-                "revision_unavailable: incomplete request coverage".into(),
+                "cas_conflict: settlement slot changed".into(),
             ));
         }
-    }
-    let settle_committed_at = arkret_canonical::Timestamp::now();
-    if settle_committed_at <= attestation.request_expires_at {
-        return Err(invalid("agent_request_not_expired: request is still open"));
-    }
-    let decision = AgentActionRequestDecision::ClosedExpired {
-        request_event_id: attestation.request_event_id.clone(),
-        committed_at: settle_committed_at,
-    };
-    let decision_json = serde_json::to_value(&decision).map_err(PersistenceError::database)?;
-    let att_json = serde_json::to_value(attestation).map_err(PersistenceError::database)?;
+        let settle_committed_at = arkret_canonical::Timestamp::now();
+        if settle_committed_at <= attestation.request_expires_at {
+            return Err(invalid("agent_request_not_expired: request is still open"));
+        }
+        let decision = AgentActionRequestDecision::ClosedExpired {
+            request_event_id: attestation.request_event_id.clone(),
+            committed_at: settle_committed_at,
+        };
+        let decision_json = serde_json::to_value(&decision).map_err(PersistenceError::database)?;
+        let att_json = serde_json::to_value(attestation).map_err(PersistenceError::database)?;
 
-    sql_query(
+        let written = sql_query(
         "INSERT INTO agent_action_request_terminals(\
             realm_id,controller_actor_key,request_event_id,agent_id,request_id,\
             attestation,decision_kind,approve_event_id,commit_id,stream_position,\
             committed_at,decision\
-         ) VALUES($1,$2,$3,$4,NULL,$5,'closed_expired',NULL,NULL,NULL,$6,$7)",
+         ) VALUES($1,$2,$3,$4,NULL,$5,'closed_expired',NULL,NULL,NULL,$6,$7) ON CONFLICT (realm_id,controller_actor_key,request_event_id) DO NOTHING",
     )
     .bind::<Text, _>(realm_id.as_str())
     .bind::<Text, _>(&controller_actor_key)
@@ -816,7 +827,11 @@ pub(crate) async fn settle_governed_agent_action_request(
     .await
     .map_err(PersistenceError::database)?;
 
-    Ok(decision)
+        if written == 1 {
+            return Ok(decision);
+        }
+        raced = true;
+    }
 }
 
 pub(crate) async fn sync_local_request_terminal(
@@ -851,7 +866,9 @@ pub(crate) async fn sync_local_request_terminal(
             .bind::<Jsonb,_>(serde_json::to_value(decision).map_err(PersistenceError::database)?)
             .get_result::<BoolRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
         if !matched {
-            return Err(invalid("local workflow changed during settlement"));
+            return Err(PersistenceError::Conflict(
+                "cas_conflict: settlement slot changed".into(),
+            ));
         }
     }
     Ok(())

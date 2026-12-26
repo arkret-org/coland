@@ -718,7 +718,7 @@ pub(crate) async fn materialize_profile_at_with_source(
                 .map_err(|error| rejected(ConflictCode::SchemaViolation, &error.to_string()))?;
             if update.expected_commit_id != revision {
                 return Err(rejected(
-                    ConflictCode::CasConflict,
+                    ConflictCode::CommitRevisionMismatch,
                     "profile revision changed",
                 ));
             }
@@ -1130,7 +1130,8 @@ impl coland_storage::ActorProfileStore for PgActorProfileStore {
             .await
         })
         .await
-        .map_err(PgTransactionError::into_persistence)
+        .map_err(PgTransactionError::into_persistence)?
+        .outcome()
     }
 
     async fn admit_agent_same_key_renewal(
@@ -1154,7 +1155,8 @@ impl coland_storage::ActorProfileStore for PgActorProfileStore {
             .await
         })
         .await
-        .map_err(PgTransactionError::into_persistence)
+        .map_err(PgTransactionError::into_persistence)?
+        .outcome()
     }
 
     async fn agent_control_commit_id(

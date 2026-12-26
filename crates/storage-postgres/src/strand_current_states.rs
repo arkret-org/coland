@@ -478,7 +478,7 @@ pub(crate) async fn commit_strand_transition_in_connection(
         }
         if row.current_commit_id != body.expected_commit_id.as_str() {
             return Err(PersistenceError::Conflict(
-                "cas_conflict: Strand revision changed".into(),
+                "commit_revision_mismatch: Strand revision changed".into(),
             ));
         }
         if row.value.get("stage").and_then(Value::as_str) != Some(body.stage.as_str()) {
@@ -510,7 +510,7 @@ pub(crate) async fn commit_strand_transition_in_connection(
         }
         if row.current_commit_id != expected_commit_id.as_str() {
             return Err(PersistenceError::Conflict(
-                "cas_conflict: Strand revision changed".into(),
+                "commit_revision_mismatch: Strand revision changed".into(),
             ));
         }
         post["state"] = Value::String(next.to_owned());
@@ -837,7 +837,7 @@ async fn lock_active_patch_target(
     }
     if expected_commit_id.is_some_and(|expected| expected.as_str() != row.current_commit_id) {
         return Err(PersistenceError::Conflict(
-            "cas_conflict: target revision changed".into(),
+            "commit_revision_mismatch: target revision changed".into(),
         ));
     }
     Ok((row, current, position))

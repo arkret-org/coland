@@ -36,7 +36,7 @@ pub(crate) async fn read(
         let recovery_fenced = crate::content_recovery_fence::locked_active(conn, &owner.actor_id).await?;
         let package = sql_query("SELECT jsonb_build_object('id',id,'receipt',disposal_receipt,
             'allocated',claimed_at IS NOT NULL OR consumed_at IS NOT NULL OR last_resort_realm_id IS NOT NULL,
-            'closed',lifetime_not_after<=extract(epoch FROM clock_timestamp()) OR (NOT last_resort AND claimed_by_mls_group_id IS NOT NULL)) AS payload
+            'closed',lifetime_not_after<=extract(epoch FROM clock_timestamp()) OR claimed_by_mls_group_id='revoked' OR (NOT last_resort AND claimed_by_mls_group_id IS NOT NULL)) AS payload
             FROM mls_key_packages WHERE keypackage_ref=$1 AND actor_id=$2
             AND (($3 IS NOT NULL AND device_id=$3 AND owner_actor_id=$4 AND device_authorize_event_id=$5)
                OR ($6 IS NOT NULL AND endpoint_verification_method=$6 AND agent_key_authorize_event_id=$5))

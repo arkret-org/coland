@@ -38,8 +38,16 @@ pub(super) async fn native_reply_key_revoke_request(
         .max(key.commit.committed_at + jiff::SignedDuration::from_millis(1));
     let payload = arkret_models_collaboration::events_payloads::agent::AgentKeyRevokePayload {
         agent_id: agent.account.principal_id.clone(),
-        key_id: arkret_wire::NonEmptyString::new(agent.endpoint.verification_method.as_str())
-            .unwrap(),
+        key_id: arkret_wire::AgentKeyId::new(
+            agent
+                .endpoint
+                .verification_method
+                .as_str()
+                .split_once('#')
+                .unwrap()
+                .1,
+        )
+        .unwrap(),
         revoked_by: fixture
             .original
             .controller

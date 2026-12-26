@@ -208,7 +208,7 @@ async fn install_preview_endpoint(
         || basis.install_actor_id != session_actor
     {
         return Err(crate::app_error!(
-            CasConflict,
+            FailedPrecondition,
             "installation actor or Station mismatch"
         ));
     }
@@ -251,7 +251,7 @@ async fn install_endpoint(
         || basis.target_station_id.as_str() != state.service_id()
     {
         return Err(crate::app_error!(
-            CasConflict,
+            FailedPrecondition,
             "installation actor or Station mismatch"
         ));
     }

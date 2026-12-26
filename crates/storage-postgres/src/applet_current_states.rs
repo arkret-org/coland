@@ -62,7 +62,7 @@ pub(crate) async fn project_applet_event_in_connection(
             .transpose()?;
         if payload.expected_commit_id != actual_revision {
             return Err(PersistenceError::Conflict(
-                "cas_conflict: Applet registration revision changed".into(),
+                "commit_revision_mismatch: Applet registration revision changed".into(),
             ));
         }
         let instance = prior

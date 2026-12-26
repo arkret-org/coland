@@ -46,14 +46,12 @@ pub(crate) async fn record_attempt(
                     .map_err(PersistenceError::database)?
             )
         }
-        (
-            None,
-            PeerKeyPackageRequesterAuthorization::Agent {
-                requester_agent_id, ..
-            },
-        ) => {
-            format!("agent:{requester_agent_id}")
-        }
+        (Some(account), PeerKeyPackageRequesterAuthorization::Agent { .. }) => format!(
+            "agent:{}",
+            account
+                .canonical_key()
+                .map_err(PersistenceError::database)?
+        ),
         (None, PeerKeyPackageRequesterAuthorization::RealmDevice { .. }) => {
             let actor = body
                 .requester_actor_id
@@ -71,14 +69,17 @@ pub(crate) async fn record_attempt(
             ));
         }
     };
-    let target = match (&body.target_account_id, &body.target_agent_id) {
+    let target = match (&body.target_account_id, &body.target_agent_account_id) {
         (Some(account), None) => format!(
             "account:{}",
             account
                 .canonical_key()
                 .map_err(PersistenceError::database)?
         ),
-        (None, Some(agent)) => format!("agent:{agent}"),
+        (None, Some(agent)) => format!(
+            "agent:{}",
+            agent.canonical_key().map_err(PersistenceError::database)?
+        ),
         (None, None) if body.target_actor_id.is_some() => {
             format!(
                 "realm:{}",

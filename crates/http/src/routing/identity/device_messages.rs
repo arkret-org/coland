@@ -235,7 +235,10 @@ async fn sending_endpoint(
         }
         return Ok(SendingEndpoint {
             sender: DeviceMessageSender::Agent {
-                sender_agent_id: agent_id.clone(),
+                sender_agent_account_id: actor
+                    .as_account_id()
+                    .ok_or_else(|| denied("Agent sender must be an Account"))?
+                    .clone(),
                 sender_agent_verification_method: verification_method.clone(),
                 sender_agent_key_authorize_event_id: agent_key_authorization_ref.clone(),
             },
@@ -291,9 +294,9 @@ async fn sending_endpoint(
 
 /// The closed-sender idempotency identity of one logical message
 /// (device-lifecycle §7): `(sender_account_id, sender_device_id,
-/// device_message_id)` for a human device, `(sender_agent_id,
-/// device_message_id)` for an Agent and `(sender_id, device_message_id)` for
-/// the Station materializer. An Agent key rotation keeps the same identity.
+/// device_message_id)` for a human device, `(sender_agent_account_id,
+/// sender_agent_verification_method, device_message_id)` for an Agent and `(sender_station_id,
+/// device_message_id)` for the Station materializer. A new Agent method starts a distinct identity.
 fn sender_idempotency_identity(
     sender: &DeviceMessageSender,
     device_message_id: &arkret_wire::DeviceMessageId,
@@ -308,9 +311,12 @@ fn sender_idempotency_identity(
             "device_message_id": device_message_id,
         }),
         DeviceMessageSender::Agent {
-            sender_agent_id, ..
+            sender_agent_account_id,
+            sender_agent_verification_method,
+            ..
         } => json!({
-            "sender_agent_id": sender_agent_id,
+            "sender_agent_account_id": sender_agent_account_id,
+            "sender_agent_verification_method": sender_agent_verification_method,
             "device_message_id": device_message_id,
         }),
         DeviceMessageSender::Station { sender_station_id } => json!({
@@ -360,7 +366,7 @@ async fn send_device_messages(
     let idempotency_key = idempotency_key.to_owned();
     let request_digest = arkret_canonical::canonical_sha256(&body)
         .map_err(|error| AppError::internal(error.to_string()))?;
-    let request_key = arkret_canonical::canonical_sha256(&json!([session.actor, idempotency_key,]))
+    let request_key = arkret_canonical::canonical_sha256(&json!([sender, idempotency_key]))
         .map_err(|error| AppError::internal(error.to_string()))?;
     // The queue materializes one `sent_at` for every envelope of this batch;
     // expiry admission is judged against exactly that value.

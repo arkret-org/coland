@@ -31,15 +31,15 @@ pub(super) fn claim_outcome(
         "claim_request_token":request_id,"requester_account_id":controller,"intended_scope":scope,
         "mls_group_id":scope.canonical_mls_group_id().unwrap(),"claim_kind":"realm_membership",
         "required_capabilities":package.capabilities,"expires_at":arkret_canonical::format_timestamp_canonical(expires_at),
-        "target_agent_id":agent.principal_id,"target_agent_verification_method":method,"target_agent_key_authorize_event_id":authorization,
+        "target_agent_account_id":agent,"target_agent_verification_method":method,"target_agent_key_authorize_event_id":authorization,
     })).unwrap(), |request| request.unsigned_request());
     let request_digest = arkret_wire::Hash::new(match signed_request {
         Some(command) => arkret_canonical::canonical_sha256(command).unwrap(),
         None => arkret_canonical::canonical_sha256(&request).unwrap(),
     })
     .unwrap();
-    let record = KeyPackageClaimRecord {
-        claim_attestation: coland_test_support::signed_claim::issue(
+    let record = {
+        let claim_attestation = coland_test_support::signed_claim::issue(
             arkret_mls::endpoint_bundle_ref_from_key_package_bytes(
                 &arkret_canonical::base64url_decode(&package.keypackage).unwrap(),
             )
@@ -63,19 +63,20 @@ pub(super) fn claim_outcome(
             expires_at,
             &kid,
             &[83; 32],
-        ),
-        claim_id: claim_id.to_string(),
-        keypackage_ref: package.keypackage_ref.to_string(),
-        actor_id: arkret_wire::ActorId::account(agent.clone()),
-        device_id: None,
-        agent_verification_method: Some(method.clone()),
-        keypackage: package.keypackage.clone(),
-        capabilities: package.capabilities.clone(),
-        device_authorize_event_id: None,
-        agent_key_authorize_event_id: Some(authorization.clone()),
-        expires_at,
-        revocation_status: None,
-        last_resort: None,
+        );
+        KeyPackageClaimRecord {
+            endpoint: claim_attestation.endpoint.clone(),
+            authorization_event_id: claim_attestation.authorization_event_ref.clone(),
+            claim_attestation,
+            claim_id: claim_id.to_string(),
+            keypackage_ref: package.keypackage_ref.to_string(),
+            actor_id: arkret_wire::ActorId::account(agent.clone()),
+            keypackage: package.keypackage.clone(),
+            capabilities: package.capabilities.clone(),
+            expires_at,
+            revocation_status: None,
+            last_resort: None,
+        }
     };
     record.validate_shape().unwrap();
     let mut receipt = PeerKeyPackageClaimReceipt {

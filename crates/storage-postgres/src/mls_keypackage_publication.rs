@@ -208,8 +208,7 @@ pub(crate) async fn require_native_publication(
 ) -> PersistenceResult<()> {
     body.validate_shape().map_err(denied)?;
     if body.actor_id != record.owner_actor_id.clone()
-        || body.device_id.as_ref().map(|value| value.as_str()) != record.device_id.as_deref()
-        || body.agent_verification_method.is_some()
+        || body.endpoint.device_id().map(|value| value.as_str()) != record.device_id.as_deref()
         || body.agent_key_authorize_event_id.is_some()
     {
         return Err(denied(

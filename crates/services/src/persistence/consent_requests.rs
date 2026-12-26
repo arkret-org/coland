@@ -174,6 +174,20 @@ impl ConsentRequests<'_> {
             .await
     }
 
+    pub async fn record_contact_failure(
+        &self,
+        binding: &coland_storage::ContactCompletionBinding,
+        peer: &arkret_wire::ActorId,
+        expected: arkret_canonical::Timestamp,
+        reason: arkret_models_collaboration::contact_operations::ContactOperationRejectReason,
+    ) -> crate::ServiceResult<()> {
+        Ok(self
+            .persistence
+            .contacts()
+            .record_contact_failure(binding, peer, expected, reason)
+            .await?)
+    }
+
     pub async fn contact_completion_for_request(
         &self,
         actor: &arkret_wire::ActorId,

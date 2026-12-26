@@ -20,9 +20,9 @@ fn contact_event_ref(
 pub(crate) async fn commit_contact_projection(
     conn: &mut AsyncPgConnection,
     committed_ref: Option<&arkret_wire::CommittedEventRef>,
-    commit: coland_storage::ContactProjectionCommit,
+    mut commit: coland_storage::ContactProjectionCommit,
 ) -> PersistenceResult<()> {
-    if let Some(intent) = commit.completion_intent.as_ref() {
+    if let Some(intent) = commit.completion_intent.as_mut() {
         let committed_ref = committed_ref.ok_or_else(|| {
             PersistenceError::SchemaViolation(
                 "a Contact completion intent needs its accepting Commit".to_owned(),
@@ -64,6 +64,52 @@ pub(crate) async fn commit_contact_projection(
             return Err(conflict(commit.conflict_code.clone()));
         }
         intent.validate_slot_cas(pre_state.as_ref(), &commit.record)?;
+        if let Some(quota) = intent.local_request_quota.take() {
+            let target = commit.record.target_id.as_account_id().ok_or_else(|| {
+                PersistenceError::SchemaViolation("Contact local target must be an Account".into())
+            })?;
+            if intent.plan.event.kind != arkret_wire::EventKind::ContactRequested
+                || intent.requires_delivery()
+                || intent
+                    .plan
+                    .target
+                    .contact_address
+                    .recipient
+                    .contact_actor_id()
+                    != commit.record.target_id
+                || intent.plan.local_mirror_target.as_deref() != Some(target.principal_id.as_str())
+            {
+                return Err(PersistenceError::SchemaViolation(
+                    "Contact local quota target mismatch".into(),
+                ));
+            }
+            crate::pcr_private_authority::lock_holder(conn, target, Some(&target.station_id))
+                .await?;
+            let digest = crate::invite_new_source_ledger::source_digest_in_connection(
+                conn,
+                target,
+                intent
+                    .plan
+                    .event
+                    .actor_id
+                    .require_signing_principal_id()
+                    .map_err(PersistenceError::wire_validation)?,
+            )
+            .await?;
+            commit.record.pending_incoming_admitted =
+                crate::invite_new_source_ledger::admit_in_connection(
+                    conn,
+                    target,
+                    &digest,
+                    intent.accepted_at()?,
+                    &quota,
+                )
+                .await?
+                    != coland_storage::NewSourceAdmission::Denied;
+            if !commit.record.pending_incoming_admitted {
+                intent.plan.local_mirror_target = None;
+            }
+        }
         crate::contacts::completion::stage_in_transaction(conn, committed_ref, intent).await?;
     }
     let conflict_code = commit.conflict_code;

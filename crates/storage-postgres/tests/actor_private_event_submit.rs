@@ -173,6 +173,14 @@ async fn participation_replays_the_signed_events_own_revision() {
     };
     let first = change(0, ParticipationBits::ALL, 1);
     let second = change(1, ParticipationBits::NONE, 2);
+    assert_eq!(
+        refused(store.submit(&second).await.unwrap()),
+        ActorPrivateEventRefusal::ParticipationConflict {
+            revision: 0,
+            selection: None,
+        }
+    );
+    assert_eq!(count(&pool, "actor_private_events").await, 0);
     for (input, expected, replay) in [(&first, 1, false), (&second, 2, false), (&first, 1, true)] {
         let request = ActorPrivateEventSubmitRequestBody::new(input.event.clone());
         request.validate().unwrap();
@@ -219,7 +227,16 @@ async fn participation_replays_the_signed_events_own_revision() {
         (loser, ActorPrivateEventSubmitResult::Accepted(receipt)) => (&right, receipt, loser),
         other => panic!("expected one last write: {other:?}"),
     };
-    assert_eq!(refused(loser), ActorPrivateEventRefusal::CasConflict);
+    let ActorPrivateEventEffect::AgentParticipationSet(payload) = &winner.effect else {
+        unreachable!()
+    };
+    assert_eq!(
+        refused(loser),
+        ActorPrivateEventRefusal::ParticipationConflict {
+            revision: i64::MAX as u64,
+            selection: Some(payload.selection)
+        }
+    );
     let request = ActorPrivateEventSubmitRequestBody::new(winner.event.clone());
     request.validate().unwrap();
     receipt.validate_for_request(&request).unwrap();
@@ -597,7 +614,10 @@ async fn action_request_and_rejection_are_create_once_and_the_target_state_is_te
     let terminal = reject("rejection-2", req_1, 7);
     assert!(matches!(
         refused(store.submit(&terminal).await.unwrap()),
-        ActorPrivateEventRefusal::FailedPrecondition(_)
+        ActorPrivateEventRefusal::WorkflowConflict {
+            revision: 2,
+            state: "rejected"
+        }
     ));
     assert_eq!(count(&pool, "agent_action_rejections").await, 1);
     assert_eq!(count(&pool, "actor_private_events").await, 2);

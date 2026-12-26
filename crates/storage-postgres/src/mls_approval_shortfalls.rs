@@ -1,6 +1,6 @@
 //! Private per-attempt MLS approval decisions. No canonical Event row is needed.
+use arkret_wire::Event;
 use arkret_wire::problem_details::Problem;
-use arkret_wire::{ErrorCode, Event, ReasonCode};
 use coland_storage::{MlsApprovalAttempt, PersistenceError, PersistenceResult};
 use diesel::sql_types::{Bool, Jsonb, Text};
 use diesel::{QueryableByName, sql_query};
@@ -94,22 +94,10 @@ pub(crate) async fn retain(
     attempt: &MlsApprovalAttempt,
     error: PersistenceError,
 ) -> PersistenceResult<Problem> {
-    let PersistenceError::Conflict(detail) = error else {
+    let PersistenceError::ApprovalShortfall(problem) = error else {
         return Err(error);
     };
-    let code = ErrorCode::ClaimRequired;
-    let problem = Problem::from_code(
-        code.as_str(),
-        detail
-            .strip_prefix("approval_required: ")
-            .unwrap_or(&detail),
-    )
-    .with_status(code.http_status())
-    .with_instance(arkret_identifiers::new_prefixed_uuid7("ak:request:"))
-    .with_extension(
-        "reason_code",
-        serde_json::json!(ReasonCode::APPROVAL_REQUIRED),
-    );
+    let problem = *problem;
     sql_query(
         "INSERT INTO mls_approval_shortfalls
         (realm_id,event_id,actor_key,operation,idempotency_key,request_hash,comparison_hash,problem)

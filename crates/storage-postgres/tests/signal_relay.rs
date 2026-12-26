@@ -22,7 +22,9 @@ fn record() -> SignalRelayRecord {
     let envelope = SignalEnvelope {
         scope_ref: ScopeRef::Realm { realm_id: realm },
         sender_actor_id: actor,
-        sender_device_id: Some(device.clone()),
+        sender_endpoint: arkret_wire::EndpointId::Device {
+            device_id: device.clone(),
+        },
         authority_commit_id: StreamCommitId::from_digest([32; 32]),
         signal_class: SignalClass::Session,
         sent_at: at,

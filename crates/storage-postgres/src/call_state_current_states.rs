@@ -1497,7 +1497,9 @@ async fn commit_state(
                 if current.roster_revision.as_ref().map(|r| &r.commit_id)
                     != Some(expected_commit_id)
                 {
-                    return Err(conflict("roster revision changed"));
+                    return Err(PersistenceError::Conflict(
+                        "commit_revision_mismatch: roster revision changed".into(),
+                    ));
                 }
             }
         }
@@ -1507,13 +1509,19 @@ async fn commit_state(
         expected_commit_id,
         ..
     }) = &payload.moderation_delta
-        && (current.moderation_revision.as_ref().map(|r| &r.commit_id) != Some(expected_commit_id)
-            || !current
-                .moderation
-                .iter()
-                .any(|r| &r.actor_id == actor_id && r.action == CallParticipantRemovalAction::Ban))
     {
-        return Err(conflict("active ban or moderation revision changed"));
+        if !current
+            .moderation
+            .iter()
+            .any(|r| &r.actor_id == actor_id && r.action == CallParticipantRemovalAction::Ban)
+        {
+            return Err(conflict("active ban changed"));
+        }
+        if current.moderation_revision.as_ref().map(|r| &r.commit_id) != Some(expected_commit_id) {
+            return Err(PersistenceError::Conflict(
+                "commit_revision_mismatch: call moderation revision changed".into(),
+            ));
+        }
     }
     if let Some(CallRosterDelta::Leave {
         end_if_empty: Some(flag),

@@ -949,15 +949,7 @@ fn default_query_rows() -> Vec<Value> {
 const CONFORMANCE_QUERY_CURSOR_TTL_MS: i64 = 60 * 60 * 1000;
 
 fn conformance_cursor_error(error: CursorAuthorityError) -> AppError {
-    match error {
-        CursorAuthorityError::ParamInvalid(message) => crate::app_error!(InvalidRequest, message),
-        CursorAuthorityError::Expired => {
-            crate::app_error!(StreamResyncRequired, "cursor has expired")
-        }
-        CursorAuthorityError::IntegrityInvalid => {
-            crate::app_error!(StreamResyncRequired, "cursor integrity check failed",)
-        }
-    }
+    crate::routing::collection_cursor::cursor_error(error)
 }
 
 fn query_cursor_context(state: &AppState, query_digest: &str) -> CursorBindingContext {
@@ -1247,14 +1239,15 @@ mod tests {
         let err = resolve_query_cursor(&state, &cursor_token, &second_digest)
             .await
             .expect_err("cursor must be bound to the canonical query shape");
-        assert_eq!(err.wire_code(), "cursor_integrity_invalid");
+        assert_eq!(err.wire_code(), "stream_resync_required");
+        assert_eq!(err.reason_code.as_deref(), Some("cursor_integrity_invalid"));
 
-        // Syntax failures surface top-level `cursor_invalid`.
+        // Syntax failures retain the invalid_request parent.
         let err = resolve_query_cursor(&state, "ak:cursor:!!!not-base64url", &first_digest)
             .await
             .expect_err("malformed cursor must fail the syntax gate");
-        assert_eq!(err.wire_code(), "cursor_invalid");
-        assert_eq!(err.reason_code.as_deref(), None);
+        assert_eq!(err.wire_code(), "invalid_request");
+        assert_eq!(err.reason_code.as_deref(), Some("cursor_invalid"));
 
         // Barrier mint keeps the canonical shape and the barrier purpose.
         let barrier = mint_query_barrier_cursor(&state, 3, &first_digest)

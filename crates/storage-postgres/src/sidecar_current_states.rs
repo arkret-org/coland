@@ -1090,7 +1090,7 @@ async fn validate_control<'a>(
                 .bind::<Text,_>(permission.admission_generation.to_string()).get_result::<SourceValue>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
             if previous.map(|r| r.value) != permission.expected_commit_id.map(|id| json!(id)) {
                 return Err(conflict(
-                    ConflictCode::CasConflict,
+                    ConflictCode::CommitRevisionMismatch,
                     "private permission changed",
                 ));
             }

@@ -54,7 +54,9 @@ fn with_event(
 ) -> ReadCursorAdvance {
     let cursor = arkret_models_collaboration::objects::read_receipts::BoundReadCursor::from_event(
         &event,
-        arkret_wire::DeviceId::new(device).unwrap(),
+        arkret_wire::EndpointId::Device {
+            device_id: arkret_wire::DeviceId::new(device).unwrap(),
+        },
     )
     .unwrap();
     ReadCursorAdvance {
@@ -79,7 +81,10 @@ fn accepted(outcome: ReadCursorAdvanceOutcome) -> (arkret_wire::EventId, String,
             candidate_won,
         } => (
             marker.position.event_id,
-            marker.device_id.to_string(),
+            match marker.endpoint {
+                arkret_wire::EndpointId::Device { device_id } => device_id.to_string(),
+                _ => panic!("expected device endpoint"),
+            },
             candidate_won,
         ),
         other => panic!("expected an accepted advance, got {other:?}"),
@@ -179,7 +184,9 @@ async fn causal_position_wins_over_hlc_and_exact_retry_returns_the_first_outcome
     match store.advance(&high_hlc_earlier).await.unwrap() {
         ReadCursorAdvanceOutcome::Replayed(marker) => {
             assert_eq!(marker.position.event_id, second);
-            assert_eq!(marker.device_id.as_str(), DEVICE_A);
+            assert!(
+                matches!(&marker.endpoint, arkret_wire::EndpointId::Device {device_id} if device_id.as_str() == DEVICE_A)
+            );
             assert_eq!(marker.winner_sequence, 1);
         }
         other => panic!("expected the first outcome, got {other:?}"),
@@ -235,7 +242,9 @@ async fn causal_position_wins_over_hlc_and_exact_retry_returns_the_first_outcome
     let restarted = PgReadCursorStore::new(pool.clone());
     let markers = restarted.list(&owner_id, None).await.unwrap();
     assert_eq!(markers.len(), 1);
-    assert_eq!(markers[0].device_id.as_str(), DEVICE_C);
+    assert!(
+        matches!(&markers[0].endpoint, arkret_wire::EndpointId::Device {device_id} if device_id.as_str() == DEVICE_C)
+    );
     assert_eq!(markers[0].position.event_id, second);
     assert_eq!(markers[0].updated_at, tie.event.created_at);
     assert_eq!(markers[0].winner_sequence, 3);

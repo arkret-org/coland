@@ -51,8 +51,8 @@ pub(crate) fn map_persistence_error(error: PersistenceError) -> AppError {
                 crate::app_error!(TemporarilyUnavailable, rest.trim())
             } else if let Some(rest) = message.strip_prefix("dependency_missing:") {
                 crate::app_error!(StreamResyncRequired, rest.trim())
-            } else if let Some(rest) = message.strip_prefix("cas_conflict:") {
-                crate::app_error!(CasConflict, rest.trim())
+            } else if message.starts_with("cas_conflict:") {
+                crate::app_error!(CasConflict, "Agent settlement slot changed")
             } else {
                 AppError::conflict(message)
             }
@@ -623,12 +623,25 @@ async fn peer_answer<T: serde::de::DeserializeOwned>(
         return Err(AppError::not_found("Agent action request not found"));
     }
     if response.status != 200 {
-        if let Ok(problem) =
-            serde_json::from_slice::<arkret_wire::problem_details::Problem>(&response.body)
-            && problem.diagnostic_code() == ReasonCode::AGENT_REQUEST_NOT_EXPIRED
-            && problem.retry_after_ms().is_some()
+        if path == PEER_SETTLE_PATH
+            && response.status == 409
+            && let Ok(problem) =
+                serde_json::from_slice::<arkret_wire::problem_details::Problem>(&response.body)
+            && problem.status == response.status
         {
-            return Err(AppError::from_frozen_problem(problem));
+            if problem.code() == arkret_wire::ErrorCode::CAS_CONFLICT
+                && problem.extensions.is_empty()
+            {
+                return Err(crate::app_error!(
+                    CasConflict,
+                    "Agent settlement slot changed"
+                ));
+            }
+            if problem.diagnostic_code() == ReasonCode::AGENT_REQUEST_NOT_EXPIRED
+                && problem.retry_after_ms().is_some()
+            {
+                return Err(AppError::from_frozen_problem(problem));
+            }
         }
         return Err(revision_unavailable());
     }
@@ -713,5 +726,22 @@ async fn reconcile_remote(
         }
         ExactCurrentStateReadResponseBody::NeverWritten { .. } => Err(not_expired()),
         _ => Err(revision_unavailable()),
+    }
+}
+
+#[cfg(test)]
+mod settlement_errors {
+    use super::*;
+
+    #[test]
+    fn slot_race_returns_a_base_conflict_without_private_state() {
+        let race = map_persistence_error(PersistenceError::Conflict(
+            "cas_conflict: private workflow details".into(),
+        ));
+        assert_eq!(race.http_status().as_u16(), 409);
+        assert_eq!(race.wire_code(), "cas_conflict");
+        assert!(race.reason_code.is_none());
+        assert!(race.wire_details.is_none());
+        assert!(!race.message.contains("private workflow details"));
     }
 }

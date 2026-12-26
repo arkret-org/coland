@@ -3484,13 +3484,18 @@ mod tests {
             ),
         ];
         for (position, strand_id, patch, refusal) in cases {
+            let expected = if position == 9 && strand_id == &active_id {
+                arkret_wire::StreamCommitId::from_digest([8; 32])
+            } else {
+                head.commit_id.clone()
+            };
             let mut event = arkret_wire::test_support::raw_event_for_actor_at(
                 arkret_wire::EventKind::StrandTracksUpdate.as_str(),
                 arkret_wire::ScopeRef::Realm {
                     realm_id: realm_id.clone(),
                 },
                 actor.clone(),
-                json!({"strand_id": strand_id, "expected_commit_id": head.commit_id, "patch": patch}),
+                json!({"strand_id": strand_id, "expected_commit_id": expected, "patch": patch}),
                 at,
             )
             .unwrap();

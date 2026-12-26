@@ -355,7 +355,7 @@ pub(crate) async fn commit_space_transition_in_connection(
     };
     if row.current_commit_id != expected_commit_id.as_str() {
         return Err(PersistenceError::Conflict(
-            "cas_conflict: Space revision changed".into(),
+            "commit_revision_mismatch: Space revision changed".into(),
         ));
     }
     let lifecycle_time = Value::String(arkret_canonical::format_timestamp_canonical(
@@ -452,7 +452,7 @@ pub(crate) async fn commit_space_update_in_connection(
     }
     if payload.expected_commit_id.as_str() != row.current_commit_id {
         return Err(PersistenceError::Conflict(
-            "cas_conflict: target revision changed".into(),
+            "commit_revision_mismatch: target revision changed".into(),
         ));
     }
     let patch = &payload.patch;

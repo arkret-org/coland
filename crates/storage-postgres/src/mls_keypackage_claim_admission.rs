@@ -135,11 +135,11 @@ pub(crate) async fn personal_claim(
         return Ok(Some(false));
     }
     Ok(Some({
-        match (&request.target_account_id, &request.target_agent_id) {
+        match (&request.target_account_id, &request.target_agent_account_id) {
             (Some(account), None) => account == owner,
             (None, Some(agent)) => {
                 if !cut.desired_agents.iter().any(|a| {
-                    &a.agent_account_id.principal_id == agent
+                    &a.agent_account_id == agent
                         && a.agent_account_id.station_id == owner.station_id
                 }) {
                     return Ok(Some(false));
@@ -152,7 +152,7 @@ pub(crate) async fn personal_claim(
                 };
                 let endpoint = crate::mls_keypackage_claim_endpoints::agent(
                     conn,
-                    agent,
+                    &agent.principal_id,
                     method,
                     authorization,
                 )
@@ -247,15 +247,11 @@ fn claim_participants(
         (Some(account), PeerKeyPackageRequesterAuthorization::Device { .. }) => {
             ActorId::account(account.clone())
         }
-        (
-            None,
-            PeerKeyPackageRequesterAuthorization::Agent {
-                requester_agent_id, ..
-            },
-        ) => ActorId::account(arkret_wire::AccountId::new(
-            requester_agent_id.clone(),
-            request.service_binding.source_id.clone(),
-        )),
+        (Some(account), PeerKeyPackageRequesterAuthorization::Agent { .. })
+            if account.station_id == request.service_binding.source_id =>
+        {
+            ActorId::account(account.clone())
+        }
         (None, PeerKeyPackageRequesterAuthorization::RealmDevice { .. }) => request
             .requester_actor_id
             .clone()
@@ -264,14 +260,11 @@ fn claim_participants(
     };
     let target = match (
         &request.target_account_id,
-        &request.target_agent_id,
+        &request.target_agent_account_id,
         &request.target_actor_id,
     ) {
         (Some(account), None, None) => ActorId::account(account.clone()),
-        (None, Some(agent), None) => ActorId::account(arkret_wire::AccountId::new(
-            agent.clone(),
-            request.service_binding.destination_id.clone(),
-        )),
+        (None, Some(agent), None) => ActorId::account(agent.clone()),
         (None, None, Some(actor)) => actor.clone(),
         _ => return Err(denied("claim target routing branch is incomplete")),
     };
@@ -489,14 +482,11 @@ pub(crate) async fn prepare_source(
     let target = match (
         &request.target_actor_id,
         &request.target_account_id,
-        &request.target_agent_id,
+        &request.target_agent_account_id,
     ) {
         (Some(actor), None, None) => actor.clone(),
         (None, Some(account), None) => ActorId::account(account.clone()),
-        (None, None, Some(agent)) => ActorId::account(arkret_wire::AccountId::new(
-            agent.clone(),
-            request.service_binding.destination_id.clone(),
-        )),
+        (None, None, Some(agent)) => ActorId::account(agent.clone()),
         _ => return Err(denied("outbound claim target is incomplete")),
     };
     member(conn, &source.effective_scope, &target).await?;
@@ -576,12 +566,10 @@ async fn require_held_join(
         .clone()
         .or_else(|| request.target_account_id.clone().map(ActorId::account))
         .or_else(|| {
-            request.target_agent_id.clone().map(|id| {
-                ActorId::account(arkret_wire::AccountId::new(
-                    id,
-                    request.service_binding.destination_id.clone(),
-                ))
-            })
+            request
+                .target_agent_account_id
+                .clone()
+                .map(ActorId::account)
         })
         .ok_or_else(|| denied("missing target for held membership"))?;
     require_current_generation(
@@ -1210,21 +1198,21 @@ fn outcome_matches_row(
             .signing_principal_id()
             .is_some_and(|id| id.as_str() != row.actor_id)
         || claim.actor_id != recipient
-        || claim.device_id.as_ref().map(|id| id.as_str()) != row.device_id.as_deref()
+        || claim.endpoint.device_id().map(|id| id.as_str()) != row.device_id.as_deref()
         || claim
-            .device_authorize_event_id
-            .as_ref()
-            .map(|id| id.as_str())
+            .endpoint
+            .device_id()
+            .map(|_| claim.authorization_event_id.as_str())
             != row.device_authorize_event_id.as_deref()
         || claim
-            .agent_key_authorize_event_id
-            .as_ref()
-            .map(|id| id.as_str())
+            .endpoint
+            .agent_verification_method()
+            .map(|_| claim.authorization_event_id.as_str())
             != row.agent_key_authorize_event_id.as_deref()
         || claim
-            .agent_verification_method
-            .as_ref()
-            .map(|id| id.as_str())
+            .endpoint
+            .agent_verification_method()
+            .map(|m| m.as_str())
             != row.endpoint_verification_method.as_deref()
         || claim.keypackage != arkret_canonical::base64url_encode(&row.key_package_bytes)
         || claim.capabilities != row.capabilities
@@ -1297,7 +1285,7 @@ pub(crate) fn finalize_claim_ledger(
             || leaf.signature_key.as_slice() != allocation.target_key
             || target.actor_id != record.actor_id
             || target.endpoint != record.claim_attestation.endpoint
-            || record.device_authorize_event_id.as_ref() != Some(&target.authorization_event_ref)
+            || record.authorization_event_id != target.authorization_event_ref
             || record
                 .claim_attestation
                 .leaf_signature_key_base64url
@@ -1523,12 +1511,11 @@ pub(crate) async fn require_stored_outcome(
                 .iter()
                 .find(|endpoint| {
                     claim.actor_id == endpoint.authority.actor_id
-                        && claim.device_id.as_ref() == Some(&endpoint.authority.device_id)
+                        && claim.endpoint.device_id() == Some(&endpoint.authority.device_id)
                 })
                 .ok_or_else(|| denied("claim omits its true native target proof"))?;
             if &guard.effective_scope != scope
-                || claim.device_authorize_event_id.as_ref()
-                    != Some(&guard.authority.authorization_ref.event_id)
+                || claim.authorization_event_id != guard.authority.authorization_ref.event_id
             {
                 return Err(denied(
                     "claim target authorization instance or scope changed",
@@ -1541,7 +1528,7 @@ pub(crate) async fn require_stored_outcome(
         if request.requester_actor_id.as_ref() != Some(&endpoint.authority.actor_id)
             && !outcome.claims.iter().any(|claim| {
                 claim.actor_id == actor
-                    && claim.device_id.as_ref() == Some(&endpoint.authority.device_id)
+                    && claim.endpoint.device_id() == Some(&endpoint.authority.device_id)
             })
         {
             return Err(denied(

@@ -529,7 +529,7 @@ pub(crate) async fn endpoint_delivery_in_connection(
     current_epoch: u64,
     require_consume: bool,
 ) -> coland_storage::PersistenceResult<bool> {
-    use arkret_models_crypto::http_bodies::{KeyPackageConsumeReceipt, RecipientMlsDurableSigner};
+    use arkret_models_crypto::http_bodies::KeyPackageConsumeReceipt;
     use coland_storage::PersistenceError;
     let invalid = |message: &str| PersistenceError::SchemaViolation(message.to_owned());
     let scope_key = crate::mls_group_current_states::scope_key(scope)?;
@@ -655,31 +655,9 @@ pub(crate) async fn endpoint_delivery_in_connection(
         {
             continue;
         }
-        let signer_matches = match (&durable.recipient, endpoint) {
-            (
-                RecipientMlsDurableSigner::Device {
-                    recipient_account_id,
-                    recipient_device_id,
-                    ..
-                },
-                EndpointId::Device { device_id },
-            ) => recipient_account_id == account && recipient_device_id == device_id,
-            (
-                RecipientMlsDurableSigner::Agent {
-                    recipient_agent_id,
-                    recipient_agent_verification_method,
-                    agent_key_authorize_event_id,
-                },
-                EndpointId::AgentRuntime {
-                    verification_method,
-                },
-            ) => {
-                recipient_agent_id == &account.principal_id
-                    && recipient_agent_verification_method == verification_method
-                    && agent_key_authorize_event_id == authorization_ref
-            }
-            _ => false,
-        };
+        let signer_matches = durable.recipient_actor_id == *actor
+            && durable.recipient_endpoint == *endpoint
+            && durable.authorization_event_id == *authorization_ref;
         if delivery.effective_scope == *scope
             && delivery.recipient_actor_id == *actor
             && delivery.recipient_endpoint == *endpoint

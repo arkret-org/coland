@@ -1043,20 +1043,27 @@ fn cursor_issuance_error(error: coland_services::ServiceError) -> SyncCursorErro
 pub(super) fn issuance_problem(error: SyncCursorError) -> Box<arkret_wire::Problem> {
     let error = cursor_revoke_error(error);
     Box::new(arkret_wire::Problem::from_code(
-        error.wire_code(),
+        error
+            .reason_code
+            .as_deref()
+            .unwrap_or_else(|| error.wire_code()),
         "Account read input authority changed during issuance",
     ))
 }
 
 pub(crate) fn cursor_revoke_error(error: SyncCursorError) -> coland_http::error::AppError {
     match error {
-        SyncCursorError::Expired => crate::app_error!(StreamResyncRequired, "cursor has expired"),
         SyncCursorError::Unavailable(message) => crate::app_error!(TemporarilyUnavailable, message),
-        SyncCursorError::Revoked => {
+        SyncCursorError::Expired | SyncCursorError::Revoked => {
             crate::app_error!(StreamResyncRequired, "cursor has expired")
+                .with_reason_code(arkret_wire::ReasonCode::CURSOR_EXPIRED)
         }
-        SyncCursorError::Invalid(message) => crate::app_error!(InvalidRequest, message),
-        _ => crate::app_error!(StreamResyncRequired, "invalid cursor issuance or ownership"),
+        SyncCursorError::Invalid(message) => crate::app_error!(InvalidRequest, message)
+            .with_reason_code(arkret_wire::ReasonCode::CURSOR_INVALID),
+        SyncCursorError::Mismatch(_) | SyncCursorError::Integrity(_) => {
+            crate::app_error!(StreamResyncRequired, "cursor integrity check failed")
+                .with_reason_code(arkret_wire::ReasonCode::CURSOR_INTEGRITY_INVALID)
+        }
     }
 }
 

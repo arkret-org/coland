@@ -2911,7 +2911,10 @@ async fn profile_update_commits_actor_profile_current_and_rejects_forbidden_patc
         "patch": {"display_name": "Alice C."},
         "expected_commit_id": arkret_wire::StreamCommitId::from_digest([0; 32])
     }));
-    assert_eq!(refusal(&stale).await, Some(ConflictCode::CasConflict));
+    assert_eq!(
+        refusal(&stale).await,
+        Some(ConflictCode::CommitRevisionMismatch)
+    );
 
     // A guarded delta commits with its derived update members.
     let delta = update(serde_json::json!({
@@ -4194,7 +4197,7 @@ async fn agent_control_footprint(pool: &PgPool, realm: &RealmId) -> AgentControl
         "SELECT (SELECT COUNT(*) FROM canonical_events WHERE realm_id=$1) AS events, \
                 (SELECT COUNT(*) FROM agent_key_current_states k, \
                    jsonb_array_elements(jsonb_build_array(k.value)) a \
-                  WHERE k.realm_id=$1 AND a->'value' ? 'verification_method') AS active_keys, \
+                  WHERE k.realm_id=$1 AND a->'value'->'public_key' ? 'verification_method') AS active_keys, \
                 (SELECT value #>> '{}' FROM agent_status_current_states WHERE realm_id=$1) \
                   AS status",
     )
@@ -4618,38 +4621,58 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             Some(arkret_wire::AuthorizationRef::new(genesis.event_id.to_string()).unwrap());
         device_history_fixture::sign_event(event, signer_method.clone(), signing_seed)
     };
+    let installation = arkret_wire::RuntimeInstallationId::new(
+        "ak:runtime_installation:01964137-1000-7000-8000-000000000011",
+    )
+    .unwrap();
+    let other_installation = arkret_wire::RuntimeInstallationId::new(
+        "ak:runtime_installation:01964137-1000-7000-8000-000000000012",
+    )
+    .unwrap();
+    let admit_at =
+        async |event: &arkret_wire::Event,
+               previous: &arkret_wire::StreamCommit,
+               runtime_seed: Option<[u8; 32]>,
+               installation: Option<arkret_wire::RuntimeInstallationId>| {
+            let transaction = tx(
+                event.clone(),
+                station_successor(previous, event, &station_did, 1),
+            );
+            historical_control_source::stage_registered_signed_candidate(&pool, &transaction).await;
+            let agent_runtime_key_claim = runtime_seed.map(|seed| {
+                arkret_signatures::agent::build_agent_runtime_key_claim_with_installation(
+                    &SigningKey::from_bytes(&seed),
+                    agent.clone(),
+                    event
+                        .executed_by
+                        .as_ref()
+                        .unwrap()
+                        .as_account_id()
+                        .unwrap()
+                        .clone(),
+                    agent_pcr.clone(),
+                    installation,
+                    t0,
+                    t0 + jiff::SignedDuration::from_mins(5),
+                )
+                .unwrap()
+            });
+            profiles
+                .admit_agent_control_event(AgentControlAdmissionWrite {
+                    commit: transaction,
+                    queued_at: previous.committed_at,
+                    agent_runtime_key_claim,
+                })
+                .await
+        };
     let admit = async |event: &arkret_wire::Event,
                        previous: &arkret_wire::StreamCommit,
                        runtime_seed: Option<[u8; 32]>| {
-        let transaction = tx(
-            event.clone(),
-            station_successor(previous, event, &station_did, 1),
-        );
-        historical_control_source::stage_registered_signed_candidate(&pool, &transaction).await;
-        let agent_runtime_key_claim = runtime_seed.map(|seed| {
-            arkret_signatures::agent::build_agent_runtime_key_claim(
-                &SigningKey::from_bytes(&seed),
-                agent.clone(),
-                event
-                    .executed_by
-                    .as_ref()
-                    .unwrap()
-                    .as_account_id()
-                    .unwrap()
-                    .clone(),
-                agent_pcr.clone(),
-                t0,
-                t0 + jiff::SignedDuration::from_mins(5),
-            )
-            .unwrap()
-        });
-        profiles
-            .admit_agent_control_event(AgentControlAdmissionWrite {
-                commit: transaction,
-                queued_at: previous.committed_at,
-                agent_runtime_key_claim,
-            })
-            .await
+        let installation = event
+            .payload
+            .get("runtime_installation_id")
+            .map(|id| serde_json::from_value(id.clone()).unwrap());
+        admit_at(event, previous, runtime_seed, installation).await
     };
     let committed =
         |outcome: Result<AgentControlAdmissionOutcome, PersistenceError>| match outcome.unwrap() {
@@ -4661,12 +4684,8 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     assert_eq!(founded.active_keys, 0);
 
     // The first runtime key.
-    let first = control(
-        &controller,
-        &method,
-        seed,
-        EventKind::AgentKeyAuthorize,
-        agent_key_authorization(
+    let first = control(&controller, &method, seed, EventKind::AgentKeyAuthorize, {
+        let mut payload = agent_key_authorization(
             &agent_did,
             &controller,
             &controller_device,
@@ -4675,8 +4694,41 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             [0x61; 32],
             t0,
             &genesis_commit,
-        ),
+        );
+        payload["runtime_installation_id"] = serde_json::json!(installation);
+        payload
+    });
+    for claim_id in [None, Some(other_installation.clone())] {
+        let err = admit_at(&first, &genesis_commit, Some([0x61; 32]), claim_id)
+            .await
+            .unwrap_err();
+        assert_eq!(err.conflict_code(), Some(ConflictCode::SchemaViolation));
+    }
+    let mut absent = serde_json::to_value(&first.payload).unwrap();
+    absent
+        .as_object_mut()
+        .unwrap()
+        .remove("runtime_installation_id");
+    let absent = control(
+        &controller,
+        &method,
+        seed,
+        EventKind::AgentKeyAuthorize,
+        absent,
     );
+    assert_eq!(
+        admit_at(
+            &absent,
+            &genesis_commit,
+            Some([0x61; 32]),
+            Some(installation.clone())
+        )
+        .await
+        .unwrap_err()
+        .conflict_code(),
+        Some(ConflictCode::SchemaViolation)
+    );
+    assert_eq!(agent_control_footprint(&pool, &agent_pcr).await, founded);
     let first_commit = committed(admit(&first, &genesis_commit, Some([0x61; 32])).await);
     assert!(
         coland_storage::ProducerPort::historical_self_pcr_producer_signer_key(
@@ -4697,6 +4749,36 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     let keyed = agent_control_footprint(&pool, &agent_pcr).await;
     assert_eq!(keyed.active_keys, 1);
 
+    for changed in [None, Some(other_installation.clone())] {
+        let mut payload = agent_key_authorization(
+            &agent_did,
+            &controller,
+            &controller_device,
+            seed,
+            "runtime-1",
+            [0x61; 32],
+            t0,
+            &first_commit,
+        );
+        if let Some(id) = changed {
+            payload["runtime_installation_id"] = serde_json::json!(id);
+        }
+        let renewal = control(
+            &controller,
+            &method,
+            seed,
+            EventKind::AgentKeyAuthorize,
+            payload,
+        );
+        assert_eq!(
+            admit(&renewal, &first_commit, None)
+                .await
+                .unwrap_err()
+                .conflict_code(),
+            Some(ConflictCode::FailedPrecondition)
+        );
+        assert_eq!(agent_control_footprint(&pool, &agent_pcr).await, keyed);
+    }
     // A second key naming a stale control revision, a key the
     // controller's device did not sign, and an Event executed by another
     // account the provision does not bind all write nothing.
@@ -4721,7 +4803,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             .await
             .unwrap_err()
             .conflict_code(),
-        Some(ConflictCode::CasConflict)
+        Some(ConflictCode::CommitRevisionMismatch)
     );
     let forged = control(
         &controller,
@@ -4772,12 +4854,8 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
     assert_eq!(agent_control_footprint(&pool, &agent_pcr).await, keyed);
 
     // Replacement names the exact active set and swaps the key atomically.
-    let second = control(
-        &controller,
-        &method,
-        seed,
-        EventKind::AgentKeyAuthorize,
-        agent_key_authorization(
+    let second = control(&controller, &method, seed, EventKind::AgentKeyAuthorize, {
+        let mut payload = agent_key_authorization(
             &agent_did,
             &controller,
             &controller_device,
@@ -4786,8 +4864,10 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             [0x62; 32],
             t0,
             &first_commit,
-        ),
-    );
+        );
+        payload["runtime_installation_id"] = serde_json::json!(installation);
+        payload
+    });
     let second_commit = committed(admit(&second, &first_commit, Some([0x62; 32])).await);
     assert_eq!(
         agent_control_footprint(&pool, &agent_pcr).await.active_keys,
@@ -4804,7 +4884,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
             EventKind::AgentKeyRevoke,
             serde_json::json!({
                 "agent_id": agent_id,
-                "key_id": format!("{agent_did}#{key}"),
+                "key_id": key,
                 "revoked_by": controller.principal_id,
                 "revoked_at": arkret_canonical::format_timestamp_canonical(t0)
             }),
@@ -4822,6 +4902,46 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         agent_control_footprint(&pool, &agent_pcr).await.active_keys,
         0
     );
+
+    let revoked = agent_control_footprint(&pool, &agent_pcr).await;
+    assert!(
+        matches!(admit(&revoke("runtime-2"), &revoked_commit, None).await.unwrap(),
+        AgentControlAdmissionOutcome::Duplicate(stored) if stored == revoked_commit)
+    );
+    // A superseded fragment, a revoked fragment, and either raw key remain
+    // reserved by original authorizations even when no current key survives.
+    for (fragment, runtime_seed) in [
+        ("runtime-1", [0x63; 32]),
+        ("runtime-2", [0x63; 32]),
+        ("runtime-3", [0x61; 32]),
+        ("runtime-3", [0x62; 32]),
+    ] {
+        let payload = agent_key_authorization(
+            &agent_did,
+            &controller,
+            &controller_device,
+            seed,
+            fragment,
+            runtime_seed,
+            t0,
+            &revoked_commit,
+        );
+        let reused = control(
+            &controller,
+            &method,
+            seed,
+            EventKind::AgentKeyAuthorize,
+            payload,
+        );
+        assert_eq!(
+            admit(&reused, &revoked_commit, Some(runtime_seed))
+                .await
+                .unwrap_err()
+                .conflict_code(),
+            Some(ConflictCode::FailedPrecondition)
+        );
+        assert_eq!(agent_control_footprint(&pool, &agent_pcr).await, revoked);
+    }
 
     // The lifecycle follows the registered FSM from its accepted status.
     let status = |kind: EventKind,
@@ -4863,7 +4983,7 @@ async fn agent_key_and_lifecycle_commit_only_through_the_control_unit() {
         .await
         .unwrap_err()
         .conflict_code(),
-        Some(ConflictCode::CasConflict)
+        Some(ConflictCode::CommitRevisionMismatch)
     );
     assert_eq!(
         admit(

@@ -254,12 +254,8 @@ pub(super) async fn owned_welcome_held_delivery_scenario(
             .max(key_commit.committed_at + jiff::SignedDuration::from_millis(1));
         let payload = arkret_models_collaboration::events_payloads::agent::AgentKeyRevokePayload {
             agent_id: agent.principal_id.clone(),
-            key_id: arkret_wire::NonEmptyString::new(
-                key_event.payload["public_key"]["verification_method"]
-                    .as_str()
-                    .unwrap(),
-            )
-            .unwrap(),
+            key_id: arkret_wire::AgentKeyId::new(key_event.payload["key_id"].as_str().unwrap())
+                .unwrap(),
             revoked_by: controller.principal_id.clone(),
             revoked_at: at,
             reason: None,

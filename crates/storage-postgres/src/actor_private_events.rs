@@ -53,6 +53,8 @@ struct RevisionRow {
 
 #[derive(QueryableByName)]
 struct RequestStateRow {
+    #[diesel(sql_type = BigInt)]
+    workflow_revision: i64,
     #[diesel(sql_type = Text)]
     workflow_state: String,
 }
@@ -277,6 +279,46 @@ struct ParticipationVersionRow {
     version: i64,
 }
 
+async fn participation_conflict(
+    conn: &mut AsyncPgConnection,
+    agent_id: &str,
+    scope_key: &str,
+) -> PersistenceResult<ActorPrivateEventRefusal> {
+    #[derive(QueryableByName)]
+    struct Current {
+        #[diesel(sql_type = BigInt)]
+        version: i64,
+        #[diesel(sql_type = Jsonb)]
+        selection: serde_json::Value,
+    }
+    let current = sql_query(
+        "SELECT version,jsonb_build_object(
+        'message_creation_allowed',message_creation_allowed,
+        'reaction_addition_allowed',reaction_addition_allowed,
+        'reaction_removal_allowed',reaction_removal_allowed,
+        'third_party_mention_delivery_allowed',third_party_mention_delivery_allowed,
+        'acting_on_behalf_allowed',acting_on_behalf_allowed) AS selection
+        FROM agent_participation WHERE agent_id=$1 AND scope_key=$2 FOR SHARE",
+    )
+    .bind::<Text, _>(agent_id)
+    .bind::<Text, _>(scope_key)
+    .get_result::<Current>(conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?;
+    let (revision, selection) = match current {
+        Some(row) => (
+            u64::try_from(row.version).map_err(internal)?,
+            Some(serde_json::from_value(row.selection).map_err(internal)?),
+        ),
+        None => (0, None),
+    };
+    Ok(ActorPrivateEventRefusal::ParticipationConflict {
+        revision,
+        selection,
+    })
+}
+
 async fn participation_set(
     conn: &mut AsyncPgConnection,
     submission: &ActorPrivateEventSubmission,
@@ -309,7 +351,9 @@ async fn participation_set(
             .optional()
             .map_err(PersistenceError::database)?;
     if present.map(|row| row.version).unwrap_or(0) != expected_version {
-        return Ok(Err(ActorPrivateEventRefusal::CasConflict));
+        return Ok(Err(
+            participation_conflict(conn, agent_id, &scope_key).await?
+        ));
     }
     crate::realm_identity::ensure_realm_pk(conn, realm_id).await?;
     let written = sql_query(
@@ -344,7 +388,9 @@ async fn participation_set(
     .get_result::<ParticipationVersionRow>(&mut *conn)
     .await.optional()?;
     let Some(written) = written else {
-        return Ok(Err(ActorPrivateEventRefusal::CasConflict));
+        return Ok(Err(
+            participation_conflict(conn, agent_id, &scope_key).await?
+        ));
     };
     Ok(Ok(
         ActorPrivateEventSubmitResponseBody::AgentParticipationSet {
@@ -385,7 +431,11 @@ async fn push_route(
         ServerRevisionCasDecision::Accepted { next_revision } => {
             match i64::try_from(next_revision) {
                 Ok(revision) => revision,
-                Err(_) => return Ok(Err(ActorPrivateEventRefusal::CasConflict)),
+                Err(_) => {
+                    return Ok(Err(ActorPrivateEventRefusal::PushRevisionConflict(
+                        current.unwrap_or(0),
+                    )));
+                }
             }
         }
         ServerRevisionCasDecision::Conflict => {
@@ -394,7 +444,9 @@ async fn push_route(
             )));
         }
         ServerRevisionCasDecision::Overflow => {
-            return Ok(Err(ActorPrivateEventRefusal::CasConflict));
+            return Ok(Err(ActorPrivateEventRefusal::PushRevisionConflict(
+                current.unwrap_or(0),
+            )));
         }
     };
     let revoked = matches!(payload, DevicePushRoutePayload::Revoked(_));
@@ -492,7 +544,7 @@ async fn reject(
         )));
     }
     let Some(target) = sql_query(
-        "SELECT workflow_state FROM agent_action_requests \
+        "SELECT workflow_state,workflow_revision FROM agent_action_requests \
          WHERE controller_account_key=$1 AND agent_id=$2 AND request_id=$3 FOR UPDATE",
     )
     .bind::<Text, _>(owner_key)
@@ -507,9 +559,16 @@ async fn reject(
         )));
     };
     if target.workflow_state != "requested" {
-        return Ok(Err(ActorPrivateEventRefusal::FailedPrecondition(
-            "the rejection target is already terminal",
-        )));
+        let state = match target.workflow_state.as_str() {
+            "approved" => "approved",
+            "rejected" => "rejected",
+            "closed_expired" => "closed_expired",
+            _ => return Err(internal("invalid action workflow state").into()),
+        };
+        return Ok(Err(ActorPrivateEventRefusal::WorkflowConflict {
+            revision: u64::try_from(target.workflow_revision).map_err(internal)?,
+            state,
+        }));
     }
     // Local rejection remains available for a pending workflow even after
     // expiry or loss of Realm read access. It never edits the governor slot.

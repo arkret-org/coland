@@ -101,12 +101,17 @@ async fn commit_inner(
     let payload: RealmActorStatusSetPayload = decode(json!(event.payload))?;
     if event.applet_id.as_ref() != Some(&state.applet_id)
         || payload.gate != RealmActorStatusSetPayloadGate::Governance
-        || payload.expected_commit_id != source.commit_id
         || state.governance_status == RealmActorStatusSetPayloadState::Retired
         || (state.owner_status == RealmActorStatusSetPayloadState::Retired
             && payload.state != RealmActorStatusSetPayloadState::Retired)
     {
-        return Err(invalid("governance gate, CAS or terminal state differs"));
+        return Err(invalid("governance gate or terminal state differs"));
+    }
+    if payload.expected_commit_id != source.commit_id {
+        return Err(PersistenceError::Conflict(
+            "commit_revision_mismatch: governance predecessor differs".into(),
+        )
+        .into());
     }
     state.governance_status = payload.state;
     write_current(conn, &actor, selector, json!(state), commit).await?;

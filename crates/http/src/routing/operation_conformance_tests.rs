@@ -458,7 +458,6 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                     "created_at": "2026-05-20T00:00:00.000Z",
                     "signature": "A".repeat(86)
                 },
-                "created_at": "2026-05-20T00:00:00.000Z",
             }),
             valid: true,
         },
@@ -518,7 +517,6 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                     "created_at": "2026-05-20T00:00:00.000Z",
                     "signature": "A".repeat(86)
                 },
-                "created_at": "2026-05-20T00:00:00.000Z",
             }),
             valid: false,
         },

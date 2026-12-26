@@ -178,7 +178,21 @@ pub(crate) async fn commit_settings(
         frozen,
         |_| true,
     )
-    .map_err(|err| PersistenceError::Conflict(err.to_string()))?;
+    .map_err(|err| match err {
+        arkret_wire::WireError::Protocol(reason)
+            if matches!(
+                reason.as_str(),
+                arkret_wire::ReasonCode::COMMIT_REVISION_MISMATCH
+                    | arkret_wire::ReasonCode::POLICY_REVISION_ROLLBACK
+                    | arkret_wire::ReasonCode::POLICY_REVISION_GAP
+                    | "realm_frozen"
+                    | "capability_denied"
+            ) =>
+        {
+            PersistenceError::Conflict(reason)
+        }
+        other => PersistenceError::Conflict(other.to_string()),
+    })?;
     // During bootstrap the initial Strand is a later member of the same
     // validated atomic unit. All subsequent candidates must already exist.
     if current.is_some() {
@@ -237,7 +251,7 @@ pub(crate) async fn commit_realm_profile_current_state_in_connection(
         != body.expected_commit_id.as_ref().map(|id| id.as_str())
     {
         return Err(PersistenceError::Conflict(
-            "cas_conflict: Realm profile revision changed".to_owned(),
+            "commit_revision_mismatch: Realm profile revision changed".to_owned(),
         ));
     }
     let value = body.profile.to_value().map_err(|error| {

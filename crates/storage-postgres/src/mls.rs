@@ -558,6 +558,8 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
         )>,
         body: &arkret_models_crypto::KeyPackagesUploadRequestBody,
     ) -> PersistenceResult<Vec<MlsKeyPackageRow>> {
+        body.validate_shape()
+            .map_err(|error| PersistenceError::SchemaViolation(error.into()))?;
         if records.is_empty() || records.len() != body.keypackages.len() {
             return Err(PersistenceError::SchemaViolation(
                 "incomplete KeyPackage batch".into(),
@@ -568,6 +570,13 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             let first = &records[0];
+            if first.device_id.as_deref() != body.endpoint.device_id().map(|device| device.as_str())
+                || first.endpoint_verification_method.as_deref() != body.endpoint.agent_verification_method().map(|method|method.as_str())
+                || first.agent_key_authorize_event_id.as_deref() != body.agent_key_authorize_event_id.as_ref().map(|event|event.as_str())
+                || first.actor_id != actor_index(&body.actor_id)?
+            {
+                return Err(PersistenceError::SchemaViolation("KeyPackage publication endpoint differs from its records".into()).into());
+            }
             let refs = records.iter().map(|r| r.keypackage_ref.as_str()).collect::<Vec<_>>();
             if records.iter().zip(&body.keypackages).any(|(r, entry)| {
                 r.owner_actor_id != first.owner_actor_id || r.actor_id != first.actor_id || r.id != entry.keypackage_id
@@ -579,7 +588,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             }) {
                 return Err(PersistenceError::SchemaViolation("KeyPackage upload does not match its authorization or body".into()).into());
             }
-            let publisher = if let (Some(method), Some(event)) = (&body.agent_verification_method, &body.agent_key_authorize_event_id) {
+            let publisher = if let (Some(method), Some(event)) = (body.endpoint.agent_verification_method(), &body.agent_key_authorize_event_id) {
                 let authority = crate::mls_keypackage_claim_endpoints::agent(
                     conn, body.actor_id.require_signing_principal_id()?, method, event,
                 ).await?;
@@ -660,7 +669,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .await
     }
 
-    async fn revoke_for_device(
+    async fn revoke_for_endpoint(
         &self,
         body: &arkret_models_crypto::KeyPackagesRevokeRequestBody,
         signer: coland_storage::MlsKeyPackageRevokeSigner<'_>,
@@ -853,7 +862,8 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                         WHERE id=$1 AND last_resort AND last_resort_realm_id=$2
                         AND owner_actor_id->>'kind'<>'realm' AND keypackage_ref=$3
                         AND disposal_receipt IS NULL AND consumed_at IS NULL
-                        AND claimed_by_mls_group_id IS NULL AND lifetime_not_after>$4 FOR UPDATE")
+                        AND (claimed_by_mls_group_id IS NULL OR claimed_by_mls_group_id='revoked')
+                        AND lifetime_not_after>$4 FOR UPDATE")
                         .bind::<Text,_>(id).bind::<Text,_>(realm.as_str())
                         .bind::<Text,_>(evidence.request.keypackage_ref.as_str())
                         .bind::<BigInt,_>(now_unix_ms.div_euclid(1000))
@@ -865,7 +875,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 (None, None) => return Ok(None),
             };
             if let Some(consumption) = consumption {
-                if matches!(&consumption.request.recipient, arkret_models_crypto::RecipientMlsDurableSigner::RealmDevice { .. }) {
+                if consumption.request.recipient_actor_id.as_realm_actor_id().is_some() {
                     return Err(PersistenceError::SchemaViolation("Realm consume requires its native authority".into()).into());
                 }
                 arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_consume_receipt_signature(

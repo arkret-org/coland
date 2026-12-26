@@ -212,7 +212,7 @@ async fn commit_profile_realm_override_inner(
             != existing.as_ref().map(|row| row.current_commit_id.as_str())
     {
         return Err(PersistenceError::Conflict(
-            "cas_conflict: profile override revision changed".into(),
+            "commit_revision_mismatch: profile override revision changed".into(),
         ));
     }
     let previous = existing.map_or_else(|| json!({}), |row| row.value);

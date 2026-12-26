@@ -345,10 +345,8 @@ async fn material_deadline(
         || package.device_authorize_event_id.as_deref()
             != Some(authority.authorization_ref.event_id.as_str())
         || claim.actor_id != authority.actor_id
-        || claim.device_id.as_ref() != Some(&authority.device_id)
-        || claim.device_authorize_event_id.as_ref() != Some(&authority.authorization_ref.event_id)
-        || claim.agent_verification_method.is_some()
-        || claim.agent_key_authorize_event_id.is_some()
+        || claim.endpoint.device_id() != Some(&authority.device_id)
+        || claim.authorization_event_id != authority.authorization_ref.event_id
         || claim.keypackage != arkret_canonical::base64url_encode(&package.key_package_bytes)
         || claim.capabilities != package.capabilities
         || claim.last_resort.unwrap_or(false) != package.last_resort

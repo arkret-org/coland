@@ -81,7 +81,7 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                     config.account_authority_url = Some("https://principal.example/auth/".to_owned());
                     config.trust_domain = arkret_wire::TrustDomainId::new("ak:trust_domain:example.net").unwrap();
                     config.register_test_internal_authority_channel("prefix-test-credential");
-                    let state = coland_test_support::app_state(config);
+                    let state = coland_test_support::app_state(config.clone());
                     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
                     let fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new_with(
                         state.service_did(),
@@ -97,21 +97,27 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                     let app = coland_http::service(state.clone());
                     let endpoint = "http://server/_coland/account-authority/principal-genesis/admit";
 
+                    // Keep the proof and founding policy internally consistent when
+                    // exercising the deployment's independent trust-domain check.
+                    config.trust_domain = arkret_wire::TrustDomainId::new("ak:trust_domain:other.example").unwrap();
+                    let other_domain = coland_http::service(
+                        coland_test_support::app_state_with_persistence(config, persistence.clone()).await,
+                    );
                     for origin in [Some("http://principal.example"), Some("https://other.example"), Some("https://principal.example:8443"), None] {
                         let mut substituted = request.clone();
-                        let proof = substituted.identity_creation_control_proof.as_mut().unwrap();
-                        if let Some(origin) = origin {
-                            proof.origin = arkret_wire::WebOrigin::new(origin).unwrap();
+                        let target = if let Some(origin) = origin {
+                            substituted.identity_creation_control_proof.as_mut().unwrap().origin = arkret_wire::WebOrigin::new(origin).unwrap();
+                            &app
                         } else {
-                            proof.trust_domain = arkret_wire::TrustDomainId::new("ak:trust_domain:other.example").unwrap();
-                        }
+                            &other_domain
+                        };
                         let body = arkret_canonical::canonical_json_bytes(&substituted).unwrap();
                         let mut response = TestClient::post(endpoint)
                             .add_header("Authorization", "Bearer prefix-test-credential", true)
                             .add_header("Idempotency-Key", request.idempotency_key.as_str(), true)
                             .add_header("Content-Type", "application/json", true)
                             .body(body.clone())
-                            .send(&app)
+                            .send(target)
                             .await;
                         let status = response.status_code;
                         let problem = response.take_string().await.unwrap();
@@ -120,7 +126,7 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                         assert!(persistence.authority_commits().pcr_genesis_replay(&substituted, &body).await.unwrap().is_none());
                     }
 
-                    for field in ["account_subject", "identity_creation_lease_handle", "lease_fence", "initial_session", "audience_id", "branch"] {
+                    for field in ["account_subject", "identity_creation_lease_handle", "lease_fence", "initial_session", "audience_id", "trust_domain", "branch"] {
                         let mut altered = serde_json::to_value(request).unwrap();
                         match field {
                             "account_subject" => altered[field] = serde_json::json!(request.control_key_digest),
@@ -128,6 +134,7 @@ fn prefixed_authority_genesis_admits_its_origin_and_rejects_substituted_origins(
                             "lease_fence" => altered[field] = serde_json::json!(2),
                             "initial_session" => altered[field]["audience_id"] = serde_json::json!("ak:did_core:web:other.example"),
                             "audience_id" => altered["identity_creation_control_proof"][field] = serde_json::json!("ak:did_core:web:other.example"),
+                            "trust_domain" => altered["identity_creation_control_proof"][field] = serde_json::json!("ak:trust_domain:other.example"),
                             _ => altered["registration_did_evidence"]["validated_at"] = serde_json::json!(now),
                         }
                         let mut response = TestClient::post(endpoint)

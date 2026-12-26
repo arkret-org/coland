@@ -70,7 +70,7 @@ pub(super) async fn claim_owned_welcome_package(
         target_keypackage_ref: Some(
             arkret_wire::KeyPackageRef::new(package.keypackage_ref.to_string()).unwrap(),
         ),
-        target_agent_id: Some(agent.principal_id.clone()),
+        target_agent_account_id: Some(agent.clone()),
         target_agent_verification_method: Some(method.clone()),
         target_agent_key_authorize_event_id: Some(key_event.event_id.clone()),
         timeout_ms: None,

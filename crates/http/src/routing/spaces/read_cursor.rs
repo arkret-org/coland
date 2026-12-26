@@ -7,7 +7,7 @@
 //! protocol surface at `/_arkret/self/read-cursors*`.
 
 use arkret_models_collaboration::objects::read_receipts::{BoundReadCursor, ReadCursorPage};
-use arkret_wire::{ActorPrivateEventSubmitResponseBody, Event};
+use arkret_wire::{ActorPrivateEventSubmitResponseBody, EndpointId, Event};
 use coland_http::error::AppError;
 use coland_storage::{ReadCursorAdvanceOutcome, ReadCursorAdvanceRefusal};
 use salvo::extract::QueryParam;
@@ -24,10 +24,27 @@ pub(super) async fn submit_read_cursor(
 ) -> Result<ActorPrivateEventSubmitResponseBody, AppError> {
     let actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, session)?;
-    let device_id = session.human_device_id().ok_or_else(|| {
-        AppError::capability_denied("read cursor advance requires a human device session")
-    })?;
-    let cursor = validate_caller_signed_read_cursor(&actor, device_id, &event)?;
+    let cursor = if let Some(device_id) = session.human_device_id() {
+        validate_caller_signed_read_cursor(&actor, device_id, &event)?
+    } else if session.agent_session().is_some() && event.actor_id == actor {
+        // verify_self_event_producer authenticates the exact grant, method and
+        // committed authorization before this projection reaches storage.
+        let proof = event
+            .producer_proof
+            .as_ref()
+            .ok_or_else(|| AppError::capability_denied("missing Agent producer proof"))?;
+        BoundReadCursor::from_event(
+            &event,
+            EndpointId::AgentRuntime {
+                verification_method: proof.verification_method.clone(),
+            },
+        )
+        .map_err(|e| AppError::param_invalid(e.to_string()))?
+    } else {
+        return Err(AppError::capability_denied(
+            "read cursor requires the authenticated account endpoint",
+        ));
+    };
     let owner = cursor
         .actor_id
         .as_account_id()
@@ -64,7 +81,7 @@ pub(super) async fn submit_read_cursor(
             marker,
             candidate_won,
         } => {
-            if candidate_won {
+            if candidate_won && matches!(advance.cursor.endpoint, EndpointId::Device { .. }) {
                 // Latency hint only. The winner transaction already recorded
                 // every eligible sibling's pending projection.
                 let _ = state.publish_event_notification(crate::state::EventNotification::account(
@@ -138,7 +155,7 @@ fn validate_caller_signed_read_cursor(
             "signed producer must match the session device",
         ));
     }
-    let cursor = BoundReadCursor::from_event(event, device_id)
+    let cursor = BoundReadCursor::from_event(event, EndpointId::Device { device_id })
         .map_err(|e| AppError::param_invalid(e.to_string()))?;
     // No payload/envelope timestamp comparison: the cursor object carries no
     // `updated_at` at all (read-receipts.md §6.1). A payload that still ships
@@ -167,6 +184,10 @@ pub(super) async fn get_read_cursors(
 ) -> JsonResult<ReadCursorPage> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = aa.authenticated_session(state, req).await?;
+    crate::routing::events::require_agent_session_scope(
+        &session,
+        arkret_wire::ServiceOperationId::SELF_READ_CURSOR_READ_LIST_V1,
+    )?;
     let actor =
         crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
     let Some(owner) = actor.as_account_id() else {
@@ -283,7 +304,9 @@ mod tests {
             cursor.actor_id.signing_principal_id().unwrap().as_str(),
             ACTOR_ID
         );
-        assert_eq!(cursor.device_id.as_str(), DEVICE_ID);
+        assert!(
+            matches!(cursor.endpoint, EndpointId::Device {device_id} if device_id.as_str() == DEVICE_ID)
+        );
         assert_eq!(cursor.realm_id.as_str(), REALM_ID);
     }
 

@@ -2166,7 +2166,9 @@ async fn record_forward_result(
     result: &ServiceResult<AuthoritySubmitResponseBody>,
     governing_accepted: bool,
 ) -> ServiceResult<()> {
-    if matches!(result, Err(ServiceError::MlsApprovalShortfall(_))) {
+    if event.kind == arkret_wire::EventKind::MlsCommit
+        && matches!(result, Err(ServiceError::MlsApprovalShortfall(_)))
+    {
         // The authenticated negative already belongs to its exact attempt. A
         // late response must not overwrite the status of a newer supplement.
         return Ok(());
@@ -2275,6 +2277,16 @@ pub(super) fn relayed_refusal(status: u16, body: &[u8]) -> ServiceError {
     let (Some(problem), Some(code)) = (problem, code) else {
         return temporarily_unavailable(format!("governance Station answered HTTP {status}"));
     };
+    if status == 503
+        && problem.status == status
+        && problem.diagnostic_code() == arkret_wire::ReasonCode::REVISION_UNAVAILABLE
+    {
+        return ServiceError::Conflict(format!(
+            "{}: {}",
+            ConflictCode::RevisionUnavailable,
+            problem.detail
+        ));
+    }
     if status >= 500 {
         #[cfg(feature = "conformance-harness")]
         tracing::warn!(status, peer_code = %code, peer_detail = %problem.detail, "governing forward returned a registered failure");

@@ -211,17 +211,7 @@ struct EventsQueryParts {
 }
 
 pub(super) fn events_query_cursor_error(error: SyncCursorError) -> coland_http::error::AppError {
-    match error {
-        SyncCursorError::Unavailable(message) => crate::app_error!(TemporarilyUnavailable, message),
-        SyncCursorError::Expired => crate::app_error!(StreamResyncRequired, "cursor has expired",),
-        SyncCursorError::Invalid(message) => crate::app_error!(InvalidRequest, message),
-        SyncCursorError::Mismatch(message) | SyncCursorError::Integrity(message) => {
-            crate::app_error!(StreamResyncRequired, message,)
-        }
-        SyncCursorError::Revoked => {
-            crate::app_error!(StreamResyncRequired, "cursor has expired",)
-        }
-    }
+    super::cursor::cursor_revoke_error(error)
 }
 
 #[cfg(test)]

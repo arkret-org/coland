@@ -712,9 +712,10 @@ pub(crate) async fn require_list_wip(
         }
     }
     if accepted.is_empty() {
-        return Err(error(
-            "approval_required",
-            "action=ak.strand.move effective_min_approver_count=1 counted_approvals=0",
+        return Err(PersistenceError::approval_shortfall(
+            CapabilityActionId::StrandMove,
+            1,
+            0,
         ));
     }
     Ok(accepted)
@@ -805,14 +806,10 @@ pub(crate) async fn require_governance(
         }
     }
     if (accepted.len() as u64) < quorum {
-        return Err(error(
-            "approval_required",
-            format!(
-                "action={} effective_min_approver_count={} counted_approvals={}",
-                action.as_str(),
-                quorum,
-                accepted.len()
-            ),
+        return Err(PersistenceError::approval_shortfall(
+            action,
+            quorum,
+            accepted.len(),
         ));
     }
     Ok(accepted)

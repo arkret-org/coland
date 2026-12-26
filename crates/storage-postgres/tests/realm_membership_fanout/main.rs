@@ -2961,7 +2961,7 @@ async fn capability_revoke_and_relinquish_follow_their_target_guards_case() {
                 &bob_grant,
                 &stale,
             ),
-            ConflictCode::CasConflict,
+            ConflictCode::CommitRevisionMismatch,
         )
     })
     .await;
@@ -2986,7 +2986,7 @@ async fn capability_revoke_and_relinquish_follow_their_target_guards_case() {
                 &bob_grant,
                 &revision,
             ),
-            ConflictCode::CasConflict,
+            ConflictCode::CommitRevisionMismatch,
         )
     })
     .await;
@@ -5334,8 +5334,8 @@ fn recipient_claim_source(
         signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
     };
     let keypackage_ref = arkret_canonical::sha256_digest([1_u8]);
-    let record = KeyPackageClaimRecord {
-        claim_attestation: signed_claim::issue(
+    let record = {
+        let claim_attestation = signed_claim::issue(
             None,
             &delivery.effective_scope,
             &commit.authority_commit.event.actor_id,
@@ -5351,22 +5351,20 @@ fn recipient_claim_source(
             at + jiff::SignedDuration::from_mins(4),
             &verification_method,
             &RECIPIENT_SEED,
-        ),
-        claim_id: delivery.keypackage_claim_ref.to_string(),
-        keypackage_ref,
-        actor_id: delivery.recipient_actor_id.clone(),
-        device_id: Some(match &delivery.recipient_endpoint {
-            arkret_wire::EndpointId::Device { device_id } => device_id.clone(),
-            _ => unreachable!("fixture uses a device"),
-        }),
-        agent_verification_method: None,
-        keypackage: "AQ".to_owned(),
-        capabilities: vec![arkret_models_crypto::ARKRET_CONTENT_V1.to_owned()],
-        device_authorize_event_id: Some(authorization_event_ref.clone()),
-        agent_key_authorize_event_id: None,
-        expires_at: at + jiff::SignedDuration::from_mins(4),
-        revocation_status: None,
-        last_resort: None,
+        );
+        KeyPackageClaimRecord {
+            endpoint: claim_attestation.endpoint.clone(),
+            authorization_event_id: claim_attestation.authorization_event_ref.clone(),
+            claim_attestation,
+            claim_id: delivery.keypackage_claim_ref.to_string(),
+            keypackage_ref,
+            actor_id: delivery.recipient_actor_id.clone(),
+            keypackage: "AQ".to_owned(),
+            capabilities: vec![arkret_models_crypto::ARKRET_CONTENT_V1.to_owned()],
+            expires_at: at + jiff::SignedDuration::from_mins(4),
+            revocation_status: None,
+            last_resort: None,
+        }
     };
     record.validate_shape().unwrap();
     let request: PeerKeyPackagesClaimFields = serde_json::from_value(serde_json::json!({
@@ -5376,7 +5374,7 @@ fn recipient_claim_source(
         "claim_kind": "realm_membership",
         "requester_account_id": commit.authority_commit.event.actor_id.as_account_id().unwrap(),
         "target_account_id": delivery.recipient_actor_id.as_account_id().unwrap(),
-        "target_device_ids": [record.device_id.as_ref().unwrap()],
+        "target_device_ids": [record.endpoint.device_id().unwrap()],
         "required_capabilities": [arkret_models_crypto::ARKRET_CONTENT_V1],
         "expires_at": arkret_canonical::format_timestamp_canonical(at + jiff::SignedDuration::from_mins(4)),
     }))

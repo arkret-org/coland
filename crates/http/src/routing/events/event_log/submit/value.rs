@@ -10,10 +10,14 @@ pub(in crate::routing) fn guarded_unit_error(
     let (status, code) = match &error {
         ServiceError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
         ServiceError::SchemaViolation(_) => (StatusCode::UNPROCESSABLE_ENTITY, "schema_violation"),
-        ServiceError::MlsApprovalShortfall(_) => (
-            crate::error::error_http_status(arkret_wire::ErrorCode::ClaimRequired),
-            arkret_wire::ErrorCode::CLAIM_REQUIRED,
-        ),
+        ServiceError::MlsApprovalShortfall(problem) => {
+            return SubmitOneError::Rejected {
+                error: Box::new(crate::error::AppError::from_frozen_problem(
+                    (**problem).clone(),
+                )),
+                details: None,
+            };
+        }
         ServiceError::UnsupportedEventKind(_) => (
             StatusCode::NOT_IMPLEMENTED,
             arkret_wire::ReasonCode::UNSUPPORTED_EVENT_KIND,

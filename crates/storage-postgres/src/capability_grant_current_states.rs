@@ -253,7 +253,9 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
                 .await?
                 .ok_or_else(|| conflict("realm_authority_root_missing"))?;
             if revision.as_deref() != payload.expected_commit_id.as_ref().map(|id| id.as_str()) {
-                return Err(conflict("cas_conflict: authority root revision changed"));
+                return Err(conflict(
+                    "commit_revision_mismatch: authority root revision changed",
+                ));
             }
             current.controller_actor_id = payload.patch.controller_actor_id;
             current.controller_epoch = arkret_models_kernel::events_payloads::realm::RealmOwnerTransferPayload::successor_controller_epoch(current.controller_epoch)
@@ -273,7 +275,9 @@ pub(crate) async fn commit_realm_authority_root_current_state_in_connection(
                 .await?
                 .ok_or_else(|| conflict("realm_authority_root_missing"))?;
             if revision.as_deref() != payload.expected_commit_id.as_ref().map(|id| id.as_str()) {
-                return Err(conflict("cas_conflict: authority root revision changed"));
+                return Err(conflict(
+                    "commit_revision_mismatch: authority root revision changed",
+                ));
             }
             current.authority_generation = arkret_models_kernel::events_payloads::realm::RealmAuthorityResetPayload::successor_authority_generation(current.authority_generation)
                 .map_err(|_| conflict("realm_authority_root_conflict"))?;
@@ -1839,11 +1843,14 @@ async fn commit_capability_grant_current_state_inner(
                 }
                 CapabilityGrantCurrentStatus::Active => {}
             }
-            if current.status != CapabilityGrantCurrentStatus::Active
-                || current.revision.commit_id != expected_commit_id
-            {
+            if current.revision.commit_id != expected_commit_id {
                 return Err(conflict(
-                    "cas_conflict: Capability Grant current revision does not match",
+                    "commit_revision_mismatch: Capability Grant current revision does not match",
+                ));
+            }
+            if current.status != CapabilityGrantCurrentStatus::Active {
+                return Err(conflict(
+                    "failed_precondition: Capability Grant is no longer active",
                 ));
             }
             let mut value = current.value.clone();

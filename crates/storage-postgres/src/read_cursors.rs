@@ -10,7 +10,7 @@
 use arkret_models_collaboration::objects::read_receipts::{
     BoundReadCursor, ReadCursor, ReadCursorMarker, merge_read_cursors,
 };
-use arkret_wire::{AccountId, ActorId, RealmId, StreamRef};
+use arkret_wire::{AccountId, ActorId, EndpointId, RealmId, StreamRef};
 use coland_storage::{
     ReadCursorAdvance, ReadCursorAdvanceOutcome, ReadCursorAdvanceRefusal, ReadCursorStore,
 };
@@ -89,14 +89,13 @@ struct WinnerRow {
     position_stream_position: i64,
 }
 
-// Preserve the historical SQL shape while keeping redundant coordinates
-// outside the signed wire payload.
+// Keep the authenticated endpoint outside the signed payload.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredReadCursor {
     schema: String,
     actor_id: ActorId,
-    device_id: arkret_wire::DeviceId,
+    endpoint: EndpointId,
     realm_id: RealmId,
     read_scope: arkret_wire::ReadCursorScope,
     position: arkret_wire::ReadCursorPosition,
@@ -106,7 +105,7 @@ impl From<&BoundReadCursor> for StoredReadCursor {
         Self {
             schema: "ak.schema.read_cursor.v1".into(),
             actor_id: c.actor_id.clone(),
-            device_id: c.device_id.clone(),
+            endpoint: c.endpoint.clone(),
             realm_id: c.realm_id.clone(),
             read_scope: c.read_scope.clone(),
             position: c.position.clone(),
@@ -122,7 +121,7 @@ fn stored_cursor(row: serde_json::Value) -> PersistenceResult<BoundReadCursor> {
     }
     Ok((
         c.actor_id,
-        c.device_id,
+        c.endpoint,
         c.realm_id,
         ReadCursor {
             read_scope: c.read_scope,
@@ -146,7 +145,7 @@ fn marker(
 ) -> ReadCursorMarker {
     ReadCursorMarker {
         realm_id: cursor.realm_id.clone(),
-        device_id: cursor.device_id.clone(),
+        endpoint: cursor.endpoint.clone(),
         read_scope: cursor.read_scope.clone(),
         position: cursor.position.clone(),
         updated_at,
@@ -186,19 +185,68 @@ async fn prove_position(
         )));
     };
     let is_governing_station = tenure.service_id == advance.station_id.as_str();
-    let owner = ActorId::account(advance.owner.clone()).to_string();
-    let Some(_membership) = sql_query(
-        "SELECT current_stream_position FROM member_state_current_states \
+    let sidecar = crate::sidecar_authority_cut::private_id(conn, &advance.event.scope_ref).await?;
+    let caller = ActorId::account(advance.owner.clone());
+    let runtime = matches!(&advance.cursor.endpoint, EndpointId::AgentRuntime { .. });
+    let mut controller = None;
+    let sidecar_floor = if let Some(id) = &sidecar {
+        if !is_governing_station {
+            return Ok(Err(ReadCursorAdvanceRefusal::NotMember));
+        }
+        let source = crate::sidecar_authority_cut::source_project(conn, id).await?;
+        if runtime {
+            let Some(owner) =
+                crate::sidecar_access::controller_account_in_connection(conn, &source, id).await?
+            else {
+                return Ok(Err(ReadCursorAdvanceRefusal::NotMember));
+            };
+            if owner.station_id != advance.station_id
+                || owner == advance.owner
+                || crate::sidecar_authority_cut::locked_in_connection(conn, &source, id, &owner)
+                    .await?
+                    .is_none()
+            {
+                return Ok(Err(ReadCursorAdvanceRefusal::NotMember));
+            }
+            crate::pcr_private_authority::require_active_account_owner(conn, &owner).await?;
+            controller = Some(ActorId::account(owner));
+        }
+        let Some(floor) =
+            crate::sidecar_authority_cut::caller_floor_in_connection(conn, &source, id, &caller)
+                .await?
+        else {
+            return Ok(Err(ReadCursorAdvanceRefusal::NotMember));
+        };
+        Some(floor)
+    } else {
+        if runtime {
+            let Some(owner) = crate::realm_authorization_cut::owned_controller_in_connection(
+                conn,
+                &advance.cursor.realm_id,
+                &caller,
+                advance.accepted_at,
+            )
+            .await?
+            else {
+                return Ok(Err(ReadCursorAdvanceRefusal::NotMember));
+            };
+            controller = Some(owner);
+        }
+        let owner = caller.to_string();
+        let Some(_membership) = sql_query(
+            "SELECT current_stream_position FROM member_state_current_states \
          WHERE realm_id=$1 AND member_id=$2 AND membership='join' \
          AND NOT EXISTS (SELECT 1 FROM sidecars WHERE realm_id=$1) FOR SHARE",
-    )
-    .bind::<Text, _>(realm_id)
-    .bind::<Text, _>(&owner)
-    .get_result::<JoinFloorRow>(&mut *conn)
-    .await
-    .optional()?
-    else {
-        return Ok(Err(ReadCursorAdvanceRefusal::NotMember));
+        )
+        .bind::<Text, _>(realm_id)
+        .bind::<Text, _>(&owner)
+        .get_result::<JoinFloorRow>(&mut *conn)
+        .await
+        .optional()?
+        else {
+            return Ok(Err(ReadCursorAdvanceRefusal::NotMember));
+        };
+        None
     };
     let token =
         ids::parse_event_id(advance.cursor.position.event_id.as_str()).ok_or_else(|| {
@@ -237,8 +285,8 @@ async fn prove_position(
         )
         .into());
     }
-    let caller = ActorId::account(advance.owner.clone());
     let floor = match &stream {
+        StreamRef::Realm { .. } if sidecar_floor.is_some() => sidecar_floor,
         StreamRef::Realm { realm_id } => {
             sql_query("SELECT 1 FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings' FOR SHARE")
                 .bind::<Text, _>(realm_id.as_str()).execute(&mut *conn).await?;
@@ -290,6 +338,28 @@ async fn prove_position(
     {
         return Ok(Err(ReadCursorAdvanceRefusal::PositionNotReadable));
     }
+    if let Some(owner) = &controller {
+        let owner_floor = if let Some(id) = &sidecar {
+            let source = crate::sidecar_authority_cut::source_project(conn, id).await?;
+            crate::sidecar_authority_cut::controller_floor_in_connection(conn, &source, id, owner)
+                .await?
+        } else {
+            crate::account_stream_scan::snapshot_realm_floor_in_connection(
+                conn,
+                &advance.cursor.realm_id,
+                owner,
+            )
+            .await?
+        };
+        let Some(owner_floor) = owner_floor else {
+            return Ok(Err(ReadCursorAdvanceRefusal::PositionNotReadable));
+        };
+        if position.stream_position
+            < i64::try_from(owner_floor.oldest_position).map_err(PersistenceError::database)?
+        {
+            return Ok(Err(ReadCursorAdvanceRefusal::PositionNotReadable));
+        }
+    }
     // The target may be anywhere in the Realm stream, but a named track
     // must be registered on a Strand visible to this account at this cut.
     if let Some(track) = advance.cursor.read_scope.track.as_deref() {
@@ -302,18 +372,20 @@ async fn prove_position(
                 .unwrap_or_default(),
         )
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
-        let visible = crate::object_projection_reads::visible_strand_in_connection(
-            conn,
-            &advance.cursor.realm_id,
-            &strand_id,
-            &advance.cursor.actor_id,
-        )
-        .await?;
-        if !visible.is_some_and(|strand| strand.tracks.contains_key(track)) {
-            return Err(PersistenceError::SchemaViolation(
-                "read cursor track is not registered on a visible Strand".into(),
+        for reader in std::iter::once(&caller).chain(controller.iter()) {
+            let visible = crate::object_projection_reads::visible_strand_in_connection(
+                conn,
+                &advance.cursor.realm_id,
+                &strand_id,
+                reader,
             )
-            .into());
+            .await?;
+            if !visible.is_some_and(|strand| strand.tracks.contains_key(track)) {
+                return Err(PersistenceError::SchemaViolation(
+                    "read cursor track is not registered on a visible Strand".into(),
+                )
+                .into());
+            }
         }
     }
     Ok(Ok(ProvedPosition {
@@ -343,6 +415,15 @@ async fn advance_in_connection(
         ))
         .execute(&mut *conn)
         .await?;
+    if let Some(guard) = &advance.producer_guard {
+        crate::authority_commit::check_self_producer_guard_in_connection(
+            conn,
+            &advance.event,
+            guard,
+            advance.accepted_at,
+        )
+        .await?;
+    }
     if let Some(row) = sql_query(
         "SELECT kind, canonical_event_digest, outcome FROM actor_private_events \
          WHERE event_id=$1",
@@ -365,15 +446,6 @@ async fn advance_in_connection(
             })?,
             "read cursor advance outcome",
         )?));
-    }
-    if let Some(guard) = &advance.producer_guard {
-        crate::authority_commit::check_self_producer_guard_in_connection(
-            conn,
-            &advance.event,
-            guard,
-            advance.accepted_at,
-        )
-        .await?;
     }
     let candidate = match prove_position(conn, advance).await? {
         Ok(position) => position,
@@ -508,7 +580,7 @@ async fn advance_in_connection(
     .bind::<Timestamptz, _>(advance.accepted_at)
     .execute(&mut *conn)
     .await?;
-    if candidate_won {
+    if candidate_won && matches!(advance.cursor.endpoint, EndpointId::Device { .. }) {
         crate::devices::stage_read_cursor_updates(conn, advance, previous.as_deref()).await?;
     }
     Ok(ReadCursorAdvanceOutcome::Accepted {
@@ -523,7 +595,28 @@ impl ReadCursorStore for PgReadCursorStore {
         &self,
         advance: &ReadCursorAdvance,
     ) -> PersistenceResult<ReadCursorAdvanceOutcome> {
-        let bound = BoundReadCursor::from_event(&advance.event, advance.cursor.device_id.clone())
+        match (&advance.cursor.endpoint, &advance.producer_guard) {
+            (
+                EndpointId::AgentRuntime {
+                    verification_method,
+                },
+                Some(coland_storage::SelfProducerCommitGuard::Agent {
+                    verification_method: method,
+                    ..
+                }),
+            ) if verification_method == method => {}
+            (EndpointId::Device { device_id }, Some(guard))
+                if guard
+                    .human_device_selector()
+                    .is_some_and(|s| s.device_id == device_id.as_str()) => {}
+            (EndpointId::Device { .. }, None) => {}
+            _ => {
+                return Err(PersistenceError::SchemaViolation(
+                    "read cursor endpoint differs from authenticated signer".into(),
+                ));
+            }
+        }
+        let bound = BoundReadCursor::from_event(&advance.event, advance.cursor.endpoint.clone())
             .map_err(PersistenceError::wire_validation)?;
         if serde_json::to_value(&bound.cursor).map_err(PersistenceError::database)?
             != serde_json::to_value(&advance.cursor.cursor).map_err(PersistenceError::database)?

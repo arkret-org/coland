@@ -66,7 +66,7 @@ fn request(
             arkret_wire::DeviceId::new("ak:device:01964137-0000-7000-8000-000000000001").unwrap(),
         ],
         target_keypackage_ref: None,
-        target_agent_id: None,
+        target_agent_account_id: None,
         target_agent_verification_method: None,
         target_agent_key_authorize_event_id: None,
         timeout_ms: None,
@@ -534,13 +534,12 @@ fn agent_request(
     let method = format!("did:web:{requester_agent}.example#runtime-{index}");
     let signed_at =
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    body.requester_account_id = None;
+    body.requester_account_id = Some(arkret_wire::AccountId::new(
+        arkret_wire::DidCoreId::new(format!("ak:did_core:web:{requester_agent}.example")).unwrap(),
+        body.service_binding.source_id.clone(),
+    ));
     body.requester_authorization = PeerKeyPackageRequesterAuthorization::Agent {
         verification_method: arkret_wire::DidUrl::new(&method).unwrap(),
-        requester_agent_id: arkret_wire::DidCoreId::new(format!(
-            "ak:did_core:web:{requester_agent}.example"
-        ))
-        .unwrap(),
         agent_key_authorize_event_id: event.clone(),
         signed_at,
         signature: arkret_signatures::keypackages::keypackage_signature_from_bytes(
@@ -550,9 +549,10 @@ fn agent_request(
     };
     body.target_account_id = None;
     body.target_device_ids.clear();
-    body.target_agent_id = Some(
+    body.target_agent_account_id = Some(arkret_wire::AccountId::new(
         arkret_wire::DidCoreId::new(format!("ak:did_core:web:{target_agent}.example")).unwrap(),
-    );
+        body.service_binding.destination_id.clone(),
+    ));
     body.target_agent_verification_method = Some(
         arkret_wire::DidUrl::new(format!("did:web:{target_agent}.example#runtime-{index}"))
             .unwrap(),

@@ -19,12 +19,13 @@ pub(crate) struct SatisfiedGrantApproval {
 }
 
 fn missing(action: CapabilityActionId, quorum: u64, count: usize) -> PersistenceError {
-    PersistenceError::Conflict(format!(
-        "approval_required: action={} effective_min_approver_count={} counted_approvals={}",
-        action.as_str(),
-        quorum,
-        count
-    ))
+    if quorum == 0 {
+        // No proven roster. Do not fabricate a vote count (spec-open 0840).
+        return PersistenceError::Conflict(
+            "approval_required: approval eligibility unavailable".into(),
+        );
+    }
+    PersistenceError::approval_shortfall(action, quorum, count)
 }
 
 pub(crate) fn is_approval_constraint(constraint: &GrantConstraint) -> bool {

@@ -1339,6 +1339,7 @@ fn map_storage(error: PersistenceError) -> OrganizationRegistrationError {
             }
             _ => internal(detail),
         },
+        PersistenceError::ApprovalShortfall(_) => internal("unexpected approval gate"),
         PersistenceError::SchemaViolation(detail) => schema(detail),
         PersistenceError::Database(detail) | PersistenceError::Internal(detail) => internal(detail),
     }

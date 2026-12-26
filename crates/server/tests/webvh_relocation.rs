@@ -2,12 +2,21 @@
 
 use std::sync::Arc;
 
+use arkret_identity::service_identity::DidCoreIdentityState;
+use arkret_models_identity::{
+    DidOperationSubmitRequestBody, IdentityResolveRequestBody, ResolutionCommitment,
+};
+use arkret_signatures::http_signature::{
+    ContentDigest, ContentDigestAlgorithm, HttpSignatureScenario, SignedRequestParts,
+    sign_http_message_for_scenario,
+};
 use arkret_signatures::webvh::{
     PrincipalInceptionInput, WebvhRelocationInput, prepare_portable_principal_inception,
     prepare_webvh_relocation,
 };
 use coland_http::config::AppConfig;
 use coland_http::service;
+use coland_http::state::AppState;
 use coland_storage::{PersistenceStore, WebvhDocumentRecord, WebvhLogCommitOutcome};
 use coland_storage_postgres::PgPersistenceStore;
 use coland_storage_postgres::test_database::TestDatabase;
@@ -32,40 +41,117 @@ fn config(host: &str) -> AppConfig {
     }
 }
 
-async fn submit(
-    app: &salvo::Service,
-    body: &arkret_models_identity::DidOperationSubmitRequestBody,
-) -> Value {
-    let mut response = TestClient::post("https://a.example/_arkret/root/identity/did-operations")
-        .add_header("Content-Type", "application/json", true)
-        .body(arkret_canonical::canonical_json_bytes(body).unwrap())
-        .send(app)
-        .await;
+const SUBMIT: &str = "/_arkret/root/identity/did-operations";
+const RESOLVE: &str = "/_arkret/root/identity/resolve";
+
+struct Registry {
+    app: salvo::Service,
+    state: AppState,
+}
+
+impl Registry {
+    async fn open(host: &str, store: Arc<dyn PersistenceStore>) -> Self {
+        // Reopening with a different business endpoint must not mint another
+        // Station or choose its signing key from the new endpoint's hostname.
+        let original = config("a.example");
+        let state = if let Some(stored) = store.service_identity().get().await.unwrap() {
+            let identity = DidCoreIdentityState::Ready {
+                identity: stored.identity,
+            };
+            let seed = coland_test_support::fixture_signing_seed(&original, &identity);
+            let state =
+                coland_test_support::app_state_with_identity(config(host), store, identity, seed);
+            let receipt = stored.registration_receipt;
+            state.replace_service_resolution_commitment(ResolutionCommitment {
+                did: receipt.did,
+                method_history_head: receipt.log_head_digest,
+                version_id: receipt.version_id,
+            });
+            state
+        } else {
+            assert_eq!(host, "a.example");
+            coland_test_support::app_state_with_persistence(original, store).await
+        };
+        Self {
+            app: service(state.clone()),
+            state,
+        }
+    }
+
+    async fn post(&self, path: &str, body: &impl serde::Serialize) -> salvo::Response {
+        let target = format!("{}{path}", self.state.config().public_base_url);
+        let uri: salvo::http::uri::Uri = target.parse().unwrap();
+        let bytes = arkret_canonical::canonical_json_bytes(body).unwrap();
+        let digest = ContentDigest::compute(&bytes, ContentDigestAlgorithm::Sha256).wire_value;
+        let headers = vec![
+            (
+                "source-service-id".to_owned(),
+                self.state.service_id().clone(),
+            ),
+            (
+                "destination-service-id".to_owned(),
+                self.state.service_id().clone(),
+            ),
+            ("content-digest".to_owned(), digest.clone()),
+        ];
+        let (_, method) = self.state.current_service_receipt_binding().await.unwrap();
+        // A duplicate inner operation still needs its own fresh HTTP nonce.
+        let signature = sign_http_message_for_scenario(
+            &SignedRequestParts {
+                method: "POST".into(),
+                target_uri: target.clone(),
+                authority: uri.authority().unwrap().as_str().to_owned(),
+                path: uri.path().to_owned(),
+                headers: headers.clone(),
+                body_digest: Some(digest),
+            },
+            HttpSignatureScenario::ServiceToServiceV1,
+            &["content-digest"],
+            "sig1",
+            method.as_str(),
+            arkret_canonical::Timestamp::now().as_second(),
+            &self.state.station_signing_key(),
+        )
+        .unwrap();
+        let mut request = TestClient::post(target)
+            .add_header("Content-Type", "application/json", true)
+            .add_header("Signature-Input", signature.signature_input_header, true)
+            .add_header("Signature", signature.signature_header, true);
+        for (name, value) in headers {
+            request = request.add_header(
+                name.parse::<salvo::http::header::HeaderName>().unwrap(),
+                value,
+                true,
+            );
+        }
+        request.body(bytes).send(&self.app).await
+    }
+}
+
+async fn submit(app: &Registry, body: &DidOperationSubmitRequestBody) -> Value {
+    let mut response = app.post(SUBMIT, body).await;
     let status = response.status_code;
     let value: Value = response.take_json().await.unwrap();
     assert_eq!(status, Some(StatusCode::OK), "{value}");
     value
 }
 
-async fn assert_alias(app: &salvo::Service, did: &str, head: &str, entries: &[Value]) {
-    let mut response = TestClient::post("https://a.example/_arkret/root/identity/resolve")
-        .add_header("Content-Type", "application/json", true)
-        .body(
-            arkret_canonical::canonical_json_bytes(
-                &arkret_models_identity::IdentityResolveRequestBody {
-                    did: did.parse().unwrap(),
-                    requested_evidence_kinds: Default::default(),
-                },
-            )
-            .unwrap(),
+async fn assert_alias(registry: &Registry, did: &str, head: &str, entries: &[Value]) {
+    let mut response = registry
+        .post(
+            RESOLVE,
+            &IdentityResolveRequestBody {
+                did: did.parse().unwrap(),
+                requested_evidence_kinds: Default::default(),
+            },
         )
-        .send(app)
         .await;
     let status = response.status_code;
     let resolved: Value = response.take_json().await.unwrap();
     assert_eq!(status, Some(StatusCode::OK), "{resolved}");
     assert_eq!(resolved["did_document"]["id"], head);
     assert_eq!(resolved["sequence"], entries.len());
+    let app = &registry.app;
     let mut response = TestClient::get("https://a.example/webvh/alice/did.json")
         .send(app)
         .await;
@@ -144,9 +230,7 @@ fn history_document(did: &str, entries: &[Value]) -> WebvhDocumentRecord {
 async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_ingestion() {
     let database = Arc::new(TestDatabase::lease().await);
     let source: Arc<dyn PersistenceStore> = Arc::new(PgPersistenceStore::leased(database.clone()));
-    let state =
-        coland_test_support::app_state_with_persistence(config("a.example"), source.clone()).await;
-    let app = service(state);
+    let app = Registry::open("a.example", source.clone()).await;
     let endpoint = "https://a.example".parse().unwrap();
     let at = arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_mins(5);
     let inception = prepare_portable_principal_inception(&PrincipalInceptionInput {
@@ -199,12 +283,7 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
                  CREATE TRIGGER refuse_relocation_document BEFORE INSERT OR UPDATE ON webvh_documents \
                  FOR EACH ROW EXECUTE FUNCTION refuse_relocation_document()"
             ).await.unwrap();
-            let response =
-                TestClient::post("https://a.example/_arkret/root/identity/did-operations")
-                    .add_header("Content-Type", "application/json", true)
-                    .body(arkret_canonical::canonical_json_bytes(&moved.submit_body).unwrap())
-                    .send(&app)
-                    .await;
+            let response = app.post(SUBMIT, &moved.submit_body).await;
             assert_eq!(
                 response.status_code,
                 Some(StatusCode::INTERNAL_SERVER_ERROR)
@@ -234,9 +313,7 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
     }
     assert_alias(&app, &inception.did, &c, &entries).await;
     drop(app);
-    let reopened = service(
-        coland_test_support::app_state_with_persistence(config("b.example"), source.clone()).await,
-    );
+    let reopened = Registry::open("b.example", source.clone()).await;
     for alias in [&inception.did, &b, &c] {
         assert_alias(&reopened, alias, &c, &entries).await;
     }
@@ -288,10 +365,7 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
             .unwrap(),
         WebvhLogCommitOutcome::Accepted
     );
-    let imported = service(
-        coland_test_support::app_state_with_persistence(config("a.example"), destination.clone())
-            .await,
-    );
+    let imported = Registry::open("a.example", destination.clone()).await;
     assert_alias(&imported, &inception.did, &c, &entries).await;
     let events = destination.webvh().list_log_events(&c).await.unwrap();
     assert_eq!(
@@ -354,24 +428,17 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
             .unwrap(),
         WebvhLogCommitOutcome::Accepted
     );
-    let cold_app =
-        service(coland_test_support::app_state_with_persistence(config("a.example"), cold).await);
+    let cold_app = Registry::open("a.example", cold).await;
     assert_alias(&cold_app, &inception.did, &c, &entries).await;
     let mut cache_only = history_document(&c, &entries);
     cache_only.did = unknown.clone();
     cache_only.did_document["id"] = json!(unknown);
     cache_only.sequence = 1_000;
     destination.webvh().put_document(cache_only).await.unwrap();
-    let poisoned_app = service(
-        coland_test_support::app_state_with_persistence(
-            config("unknown.example"),
-            destination.clone(),
-        )
-        .await,
-    );
+    let poisoned_app = Registry::open("unknown.example", destination.clone()).await;
     for path in ["did.json", "did.jsonl", "did-witness.json"] {
         let response = TestClient::get(format!("https://unknown.example/webvh/alice/{path}"))
-            .send(&poisoned_app)
+            .send(&poisoned_app.app)
             .await;
         assert_eq!(
             response.status_code,
@@ -402,10 +469,7 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
         "an unaccepted cache alias must not choose the native writer's head"
     );
     entries.push(returned.log_entry);
-    let returned_app = service(
-        coland_test_support::app_state_with_persistence(config("a.example"), destination.clone())
-            .await,
-    );
+    let returned_app = Registry::open("a.example", destination.clone()).await;
     assert_alias(&returned_app, &c, &inception.did, &entries).await;
     let same_url_alias = inception.did.replace(":a.example:", ":A.EXAMPLE:");
     assert_ne!(same_url_alias, inception.did);
@@ -442,17 +506,14 @@ async fn root_relocation_serves_current_and_historical_aliases_after_reopen_and_
     entries.push(same_url.log_entry);
     assert_alias(&returned_app, &c, &same_url_alias, &entries).await;
     // Metadata hosting survives an independently changed business base.
-    let split_host_app = service(
-        coland_test_support::app_state_with_persistence(config("api.example"), destination.clone())
-            .await,
-    );
+    let split_host_app = Registry::open("api.example", destination.clone()).await;
     assert_alias(&split_host_app, &c, &same_url_alias, &entries).await;
     for path in ["did.json", "did.jsonl", "did-witness.json"] {
         let response = TestClient::get(format!(
             "https://not-an-accepted-host.example/webvh/alice/{path}"
         ))
         .add_header("x-forwarded-host", "a.example", true)
-        .send(&split_host_app)
+        .send(&split_host_app.app)
         .await;
         assert_eq!(
             response.status_code,

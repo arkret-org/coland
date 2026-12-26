@@ -29,6 +29,7 @@ impl Handler for OperationBindingMiddleware {
             ctrl.call_next(req, depot, res).await;
             return;
         }
+        let has_body = req.method() == Method::POST;
         let method = req.method().as_str();
         let path = req.uri().path();
         if !depot
@@ -89,6 +90,19 @@ impl Handler for OperationBindingMiddleware {
                     }
                 };
                 rejection.write(req, depot, res).await;
+                ctrl.skip_rest();
+                return;
+            }
+            // On registry calls the authenticated service forwards the request.
+            // Operation-specific proofs and permissions are checked separately.
+            if operation.as_str().starts_with("ak.root.identity.")
+                && operation != arkret_wire::ServiceOperationId::RootIdentityReadDescribeV1
+                && let Err(error) = crate::routing::federation::verify_inbound_peer_http_signature(
+                    state, req, has_body,
+                )
+                .await
+            {
+                error.write(req, depot, res).await;
                 ctrl.skip_rest();
                 return;
             }
@@ -839,6 +853,53 @@ mod tests {
                 body["type"], "https://arkret.org/problems/unauthenticated",
                 "{operation}: {body}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn did_operations_reject_bearers_and_forged_service_headers_before_decoding() {
+        use salvo::test::TestClient;
+        let state = AppState::new(crate::config::AppConfig::test_default(), None);
+        let id = state.service_core_id();
+        let service = crate::service(state);
+        for path in [
+            "did-operations",
+            "resolve",
+            "service-registrations/resolve",
+            "service-registrations/ensure",
+            "organization-registrations/prepare",
+            "organization-registrations/ensure",
+            "organization-registrations/revoke",
+            "organization-registrations/ak:did_core:web:organization.example",
+            "documents/resolve",
+            "logs",
+            "receipts",
+        ] {
+            let url = format!("http://server/_arkret/root/identity/{path}");
+            let request = || match path {
+                "documents/resolve"
+                | "logs"
+                | "receipts"
+                | "organization-registrations/ak:did_core:web:organization.example" => {
+                    TestClient::get(&url)
+                }
+                _ => TestClient::post(&url).json(&serde_json::json!({})),
+            };
+            for builder in [
+                request().add_header("Authorization", "Bearer invalid", true),
+                request()
+                    .add_header("Source-Service-ID", id.as_str(), true)
+                    .add_header("Destination-Service-ID", id.as_str(), true)
+                    .add_header("Signature", "invalid", true)
+                    .add_header("Signature-Input", "invalid", true),
+            ] {
+                let response = builder.send(&service).await;
+                assert_eq!(
+                    response.status_code,
+                    Some(StatusCode::UNAUTHORIZED),
+                    "{path}"
+                );
+            }
         }
     }
 

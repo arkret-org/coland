@@ -627,10 +627,14 @@ fn signature_error_with_code(message: impl Into<String>, code: ErrorCode) -> App
         "federation request authentication failed"
     );
     let error = AppError::from_rejection(code, FEDERATION_AUTH_FAILURE_MESSAGE);
-    if code == ErrorCode::SignatureInvalid {
-        error.with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID)
-    } else {
-        error
+    match code {
+        ErrorCode::SignatureInvalid => {
+            error.with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID)
+        }
+        ErrorCode::AuthExpired => {
+            error.with_rejection_code(arkret_wire::ReasonCode::SIGNATURE_WINDOW_INVALID)
+        }
+        _ => error,
     }
 }
 
@@ -739,6 +743,10 @@ mod tests {
             );
             for error in [current_key, invalid_signature] {
                 assert_eq!(error.code, expected);
+                assert_eq!(
+                    error.reason_code.as_deref(),
+                    Some(arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID)
+                );
                 assert_eq!(error.http_status(), salvo::http::StatusCode::UNAUTHORIZED);
                 assert_eq!(error.message.as_ref(), FEDERATION_AUTH_FAILURE_MESSAGE);
             }
@@ -749,6 +757,10 @@ mod tests {
             true,
         );
         assert_eq!(expired.code, ErrorCode::AuthExpired);
+        assert_eq!(
+            expired.reason_code.as_deref(),
+            Some(arkret_wire::ReasonCode::SIGNATURE_WINDOW_INVALID)
+        );
         assert_eq!(expired.http_status(), salvo::http::StatusCode::UNAUTHORIZED);
         assert_eq!(expired.message.as_ref(), FEDERATION_AUTH_FAILURE_MESSAGE);
     }

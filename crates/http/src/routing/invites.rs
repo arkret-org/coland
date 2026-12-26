@@ -297,11 +297,23 @@ async fn peer_invites_submit(
     super::events::peer::validate_peer_request(state, req, true).await?;
     let invalid =
         || AppError::json_invalid("invalid ak.peer.invites.command.submit.v1 request body");
-    let body = arkret_canonical::parse_json_rejecting_duplicate_keys_within(
-        req.payload().await.map_err(|_| invalid())?,
-        16 * 1024 * 1024,
-    )
-    .map_err(|_| invalid())?;
+    let raw_payload = req.payload().await.map_err(|_| invalid())?;
+    if raw_payload.len() > 8 * 1024 * 1024 {
+        return Err(AppError::payload_too_large(
+            "ak.peer.invites.command.submit.v1 request exceeds 8388608 bytes",
+        ));
+    }
+    let body =
+        arkret_canonical::parse_json_rejecting_duplicate_keys_within(raw_payload, 8 * 1024 * 1024)
+            .map_err(|_| invalid())?;
+    if let Some(entries) = body.get("endpoint_auth_bundles").and_then(Value::as_array)
+        && entries.len() == 1
+        && canonical::canonical_json_bytes(&entries[0]).is_ok_and(|bytes| bytes.len() > 262_144)
+    {
+        return Err(AppError::payload_too_large(
+            "invite endpoint_auth_bundles entry exceeds 262144 canonical bytes",
+        ));
+    }
     let schema_error = || {
         super::events::peer::schema_violation(
             "private Invite delivery violates the declared schema",
@@ -412,7 +424,8 @@ async fn receive_private_invite_delivery(
     {
         arkret_event_draft::validate_event_for_submit(&delivery.invite_event)
             .map_err(|_| super::events::peer::schema_violation("invalid invite Event"))?;
-        verify_invite_commit(state, delivery).await?;
+        let verified = verify_invite_commit(state, delivery).await?;
+        cache_verified_invite_endpoint_bundle(state, delivery, &verified).await?;
         let key_digest = Hash::new(
             canonical::canonical_sha256(&(&source, idempotency_key))
                 .map_err(|_| AppError::param_invalid("invalid invite key"))?,
@@ -540,6 +553,7 @@ pub(crate) async fn prepare_native_invite(
             "invalid or expired private invite source",
         ));
     }
+    cache_verified_invite_endpoint_bundle(state, delivery, &verified).await?;
     // H has locked and bound this issuance. The H-authenticated proxy is the
     // only authority for that local fact. G independently checks its original.
     let locator_verified = matches!(
@@ -767,6 +781,26 @@ async fn self_invites_dispatch(
                 "original accepted Invite Human signer fact is unavailable",
             )
         })?;
+    let endpoint_auth_bundle = state
+        .persistence()
+        .endpoint_authority()
+        .endpoint_auth_bundle_by_id(&producer_signer_fact.endpoint_bundle_ref)
+        .await
+        .map_err(|error| {
+            AppError::from_rejection(
+                coland_http::error::ErrorCode::TemporarilyUnavailable,
+                format!("original accepted Invite endpoint auth bundle is unavailable: {error}"),
+            )
+        })?;
+    if canonical::canonical_json_bytes(&endpoint_auth_bundle)
+        .map_err(|error| AppError::internal(format!("invite bundle canonical bytes: {error}")))?
+        .len()
+        > 262_144
+    {
+        return Err(AppError::payload_too_large(
+            "invite endpoint_auth_bundles entry exceeds 262144 canonical bytes",
+        ));
+    }
     let delivery = InviteDeliveryRequestBody::new(
         invite_event,
         invite_commit,
@@ -779,6 +813,7 @@ async fn self_invites_dispatch(
         }],
         dispatch.invite_address,
         evidence,
+        vec![endpoint_auth_bundle],
     )
     .map_err(|e| AppError::internal(format!("invite submission encoding: {e}")))?;
     delivery
@@ -786,6 +821,15 @@ async fn self_invites_dispatch(
         .map_err(|error| AppError::internal(format!("invite delivery is malformed: {error}")))?;
     let delivery_body = serde_json::to_value(&delivery)
         .map_err(|error| AppError::internal(format!("invite delivery encoding failed: {error}")))?;
+    if canonical::canonical_json_bytes(&delivery_body)
+        .map_err(|error| AppError::internal(format!("invite delivery canonical bytes: {error}")))?
+        .len()
+        > 8 * 1024 * 1024
+    {
+        return Err(AppError::payload_too_large(
+            "invite delivery request exceeds 8388608 bytes",
+        ));
+    }
 
     let hop_key = canonical::canonical_sha256(&(op, &session_actor, &key))
         .map_err(|e| AppError::internal(e.to_string()))?;
@@ -1037,6 +1081,11 @@ async fn enqueue_remote_invite_delivery(
         .map_err(|error| {
             AppError::internal(format!("invite delivery body is not utf8: {error}"))
         })?;
+    if payload_json.len() > 8 * 1024 * 1024 {
+        return Err(AppError::payload_too_large(
+            "invite delivery request exceeds 8388608 bytes",
+        ));
+    }
     let payload_json = if let Some(until) = locator_deadline {
         private_retry::seal(
             state,
@@ -1386,6 +1435,12 @@ async fn verify_invite_commit(
     })?;
     {
         let fact = &delivery.producer_signer_fact;
+        let [entry] = delivery.endpoint_auth_bundles.as_slice() else {
+            return Err(AppError::from_rejection(
+                coland_http::error::ErrorCode::SchemaViolation,
+                "invite delivery requires exact single-entry endpoint_auth_bundles",
+            ));
+        };
         let suite = delivery
             .invite_event
             .require_realm_id()
@@ -1398,6 +1453,29 @@ async fn verify_invite_commit(
                 commit: delivery.invite_commit.clone(),
             },
             suite,
+        )
+        .map_err(|error| {
+            AppError::from_rejection(
+                coland_http::error::ErrorCode::SignatureInvalid,
+                error.to_string(),
+            )
+        })?;
+        if let Ok(cached) = state
+            .persistence()
+            .endpoint_authority()
+            .endpoint_auth_bundle_by_id(&fact.endpoint_bundle_ref)
+            .await
+            && cached != *entry
+        {
+            return Err(AppError::from_rejection(
+                coland_http::error::ErrorCode::SignatureInvalid,
+                "delivered endpoint_auth_bundles entry conflicts with verified archive",
+            ));
+        }
+        arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain(
+            fact,
+            entry,
+            fact.accepted_at,
         )
         .map_err(|error| {
             AppError::from_rejection(
@@ -1456,16 +1534,24 @@ async fn verify_invite_commit(
         coland_services::committed_receipt::ReceivedProducer::GovernanceCommittedHumanDevice
         | coland_services::committed_receipt::ReceivedProducer::HostedHumanDevice(_) => {
             let fact = &delivery.producer_signer_fact;
-            let entry = state
+            let [entry] = delivery.endpoint_auth_bundles.as_slice() else {
+                return Err(AppError::from_rejection(
+                    coland_http::error::ErrorCode::SchemaViolation,
+                    "invite delivery requires exact single-entry endpoint_auth_bundles",
+                ));
+            };
+            if let Ok(cached) = state
                 .persistence()
                 .endpoint_authority()
                 .endpoint_auth_bundle_by_id(&fact.endpoint_bundle_ref)
                 .await
-                .map_err(|error| {
-                    unavailable(format!(
-                        "invite producer endpoint auth bundle is unavailable: {error}"
-                    ))
-                })?;
+                && cached != *entry
+            {
+                return Err(AppError::from_rejection(
+                    coland_http::error::ErrorCode::SignatureInvalid,
+                    "delivered endpoint_auth_bundles entry conflicts with verified archive",
+                ));
+            }
             let suite = delivery
                 .invite_event
                 .require_realm_id()
@@ -1478,7 +1564,7 @@ async fn verify_invite_commit(
                     commit: delivery.invite_commit.clone(),
                 },
                 fact,
-                &entry,
+                entry,
                 &located.authority,
                 &located.keys,
                 suite,
@@ -1496,6 +1582,40 @@ async fn verify_invite_commit(
                 .to_owned(),
         )),
     }
+}
+
+async fn cache_verified_invite_endpoint_bundle(
+    state: &AppState,
+    delivery: &InviteDeliveryRequestBody,
+    verified: &arkret_identity::account_device_signer_evidence::VerifiedAccountDeviceHistoricalSignerFact,
+) -> Result<(), AppError> {
+    let fact = verified.fact();
+    let Some(account) = fact.actor.as_account_id() else {
+        return Ok(());
+    };
+    if account.station_id == state.service_core_id() {
+        return Ok(());
+    }
+    let [entry] = delivery.endpoint_auth_bundles.as_slice() else {
+        return Ok(());
+    };
+    state
+        .persistence()
+        .endpoint_authority()
+        .verify_and_store_remote_endpoint_bundle(
+            entry,
+            account,
+            &fact.device_id,
+            &fact.key.authorization_ref.event_id,
+            fact.accepted_at,
+        )
+        .await
+        .map_err(|error| {
+            AppError::from_rejection(
+                coland_http::error::ErrorCode::SignatureInvalid,
+                error.to_string(),
+            )
+        })
 }
 
 fn invite_authority_nonce() -> arkret_wire::Base64UrlString {
@@ -2154,6 +2274,11 @@ mod invite_locator_security_tests {
             },
         )
         .unwrap();
+        let bundle = sender
+            .test_persistence()
+            .endpoint_auth_bundle_by_id(&fact.endpoint_bundle_ref)
+            .await
+            .unwrap();
         let valid = InviteDeliveryRequestBody::new(
             accepted.event,
             accepted.commit,
@@ -2161,6 +2286,7 @@ mod invite_locator_security_tests {
             serde_json::from_value(template["authority_locator_hints"].clone()).unwrap(),
             serde_json::from_value(template["invite_address"].clone()).unwrap(),
             serde_json::from_value(template["introduction_evidence"].clone()).unwrap(),
+            vec![bundle.clone()],
         )
         .unwrap();
         assert!(
@@ -2178,6 +2304,28 @@ mod invite_locator_security_tests {
             .unwrap()
             .remove("producer_signer_fact");
         assert!(serde_json::from_value::<InviteDeliveryRequestBody>(missing).is_err());
+        let mut missing_bundles = serde_json::to_value(&valid).unwrap();
+        missing_bundles
+            .as_object_mut()
+            .unwrap()
+            .remove("endpoint_auth_bundles");
+        assert!(serde_json::from_value::<InviteDeliveryRequestBody>(missing_bundles).is_err());
+        let mut empty_bundles = valid.clone();
+        empty_bundles.endpoint_auth_bundles.clear();
+        let mut extra_bundles = valid.clone();
+        extra_bundles.endpoint_auth_bundles.push(bundle.clone());
+        let mut mismatched_bundle_ref = valid.clone();
+        mismatched_bundle_ref
+            .producer_signer_fact
+            .endpoint_bundle_ref = arkret_wire::EndpointBundleRef::from_digest([0x55; 32]);
+        mismatched_bundle_ref
+            .invite_commit
+            .producer_signer_fact_digest =
+            Some(mismatched_bundle_ref.producer_signer_fact.digest().unwrap());
+        coland_test_support::historical_human::seal_commit(
+            &mut mismatched_bundle_ref.invite_commit,
+            &pcr.history.station_did,
+        );
         let mut wrong_digest = valid.clone();
         wrong_digest.invite_commit.producer_signer_fact_digest =
             Some(arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"another fact")).unwrap());
@@ -2202,6 +2350,13 @@ mod invite_locator_security_tests {
             &pcr.history.station_did,
         );
         for (name, delivery, code) in [
+            ("empty_bundles", empty_bundles, "schema_violation"),
+            ("extra_bundles", extra_bundles, "schema_violation"),
+            (
+                "mismatched_bundle_ref",
+                mismatched_bundle_ref,
+                "signature_invalid",
+            ),
             ("wrong_digest", wrong_digest, "signature_invalid"),
             ("wrong_real_key", wrong_key, "signature_invalid"),
             ("missing_digest", legacy, "schema_violation"),
@@ -2246,6 +2401,14 @@ mod invite_locator_security_tests {
                     .unwrap()
                     .is_none(),
                 "{name}: receipt does not admit target Event/Commit"
+            );
+            assert!(
+                state
+                    .test_persistence()
+                    .endpoint_auth_bundle_by_id(&valid.producer_signer_fact.endpoint_bundle_ref)
+                    .await
+                    .is_err(),
+                "{name}: zero remote bundle cache writes on rejection"
             );
         }
     }

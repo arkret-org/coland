@@ -423,7 +423,7 @@ pub(super) async fn register_package_install(
                     operation: "ak.self.applet.command.install".to_owned(),
                     idempotency_key: idempotency_key.clone(),
                     request_hash: body_digest.clone(),
-                    response_status: 201,
+                    response_status: i32::from(StatusCode::OK.as_u16()),
                     response_body: response_body.clone(),
                     created_at: now,
                     expires_at: now + jiff::SignedDuration::from_hours((1) * 24),
@@ -460,11 +460,9 @@ pub(super) async fn register_package_install(
         "accepted",
     )
     .await;
-    res.status_code(if accepted.replayed {
-        StatusCode::OK
-    } else {
-        StatusCode::CREATED
-    });
+    // The install operation has a single success binding for both first
+    // acceptance and exact replay, including the durable idempotency record.
+    res.status_code(StatusCode::OK);
     Ok(response)
 }
 

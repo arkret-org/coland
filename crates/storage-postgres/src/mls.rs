@@ -366,6 +366,63 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             .transpose()
     }
 
+    async fn pending_submitted_join_grant(
+        &self,
+        realm_id: &arkret_wire::RealmId,
+        target_account_id: &arkret_wire::AccountId,
+        target_device_id: &arkret_wire::DeviceId,
+        join: &arkret_wire::StreamCommitId,
+    ) -> PersistenceResult<Option<arkret_wire::MlsJoinKeypackageGrant>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        let account_json =
+            serde_json::to_value(target_account_id).map_err(PersistenceError::database)?;
+        let row = sql_query(
+            "SELECT f.original_submission_json->'mls_join_keypackage_grant' AS payload \
+             FROM authority_forward_attempts f \
+             WHERE f.original_submission_json ? 'mls_join_keypackage_grant' \
+               AND f.original_submission_json#>>'{mls_join_keypackage_grant,realm_id}'=$1 \
+               AND f.original_submission_json#>'{mls_join_keypackage_grant,target,actor_id,account_id}'=$2 \
+               AND f.original_submission_json#>>'{mls_join_keypackage_grant,target,endpoint,device_id}'=$3 \
+               AND (f.terminal_outcome_json IS NULL \
+                    OR (COALESCE(f.terminal_outcome_json->>'status','') <> 'rejected' \
+                        AND f.terminal_outcome_json#>>'{commit,commit_id}'=$4)) \
+             ORDER BY f.attempted_at DESC LIMIT 1",
+        )
+        .bind::<Text, _>(realm_id.as_str())
+        .bind::<Jsonb, _>(account_json)
+        .bind::<Text, _>(target_device_id.as_str())
+        .bind::<Text, _>(join.as_str())
+        .get_result::<crate::JsonPayloadRow>(&mut conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?;
+        row.map(|r| serde_json::from_value(r.payload).map_err(PersistenceError::database))
+            .transpose()
+    }
+
+    async fn ordinary_human_join_replication_state(
+        &self,
+        realm_id: &arkret_wire::RealmId,
+        target_actor: &arkret_wire::ActorId,
+        join: &arkret_wire::StreamCommitId,
+        station: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<coland_storage::OrdinaryHumanJoinReplicationState> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            crate::mls_keypackage_claim_admission::ordinary_human_join_replication_state_in_connection(
+                conn,
+                realm_id,
+                target_actor,
+                join,
+                station,
+            )
+            .await
+            .map_err(PgTransactionError::from)
+        })
+        .await
+        .map_err(|error| error.into_persistence())
+    }
+
     async fn claim_source_for_add(
         &self,
         claim: &arkret_wire::KeypackageClaimId,
@@ -1122,7 +1179,9 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                         AND (SELECT count(*) FROM peer_keypackage_claims l
                             WHERE l.keypackage_id=$3 AND l.terminal_receipt IS NULL) < 16) AS payload")
                         .bind::<Text,_>(&candidate.actor_id)
-                        .bind::<Nullable<Text>,_>(candidate.device_authorize_event_id.as_deref())
+                        .bind::<Nullable<Binary>,_>(parse_authorize_event_id(
+                            candidate.device_authorize_event_id.as_deref(),
+                        )?)
                         .bind::<Text,_>(attempt.keypackage_id)
                         .get_result::<crate::JsonPayloadRow>(&mut *conn).await?;
                     if budget.payload != true {

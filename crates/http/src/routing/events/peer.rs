@@ -32,7 +32,7 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 
-use super::{render_error, validate_did};
+use super::validate_did;
 use crate::state::AppState;
 
 const HEADER_SOURCE_SERVICE_ID: &str = "source-service-id";
@@ -1321,6 +1321,10 @@ mod peer_event_submission_parse_tests {
         for body in [b"{".as_slice(), b"not-json".as_slice()] {
             let error = parse_peer_event_submission(body, None).unwrap_err();
             assert_eq!(error.wire_code(), "invalid_request");
+            assert_eq!(
+                error.reason_code.as_deref(),
+                Some(arkret_wire::ReasonCode::JSON_INVALID)
+            );
         }
     }
 }
@@ -1336,7 +1340,7 @@ async fn peer_events_submit(depot: &mut Depot, req: &mut Request, res: &mut Resp
     let peer = match authenticated_peer_context(state, req, true).await {
         Ok(peer) => peer,
         Err(error) => {
-            render_app_error(res, error);
+            error.write(req, depot, res).await;
             return;
         }
     };
@@ -1345,24 +1349,23 @@ async fn peer_events_submit(depot: &mut Depot, req: &mut Request, res: &mut Resp
     ) {
         Ok(key) => key,
         Err(error) => {
-            render_app_error(res, schema_violation(error));
+            schema_violation(error).write(req, depot, res).await;
             return;
         }
     };
     let exact_body = match req.payload().await {
         Ok(body) => body,
         Err(_) => {
-            render_app_error(
-                res,
-                AppError::json_invalid("unable to read peer Event body"),
-            );
+            AppError::json_invalid("unable to read peer Event body")
+                .write(req, depot, res)
+                .await;
             return;
         }
     };
     let submission = match parse_peer_event_submission(exact_body, key) {
         Ok(body) => body,
         Err(error) => {
-            render_app_error(res, error);
+            error.write(req, depot, res).await;
             return;
         }
     };
@@ -1767,10 +1770,6 @@ pub(in crate::routing) fn schema_violation(message: impl Into<String>) -> AppErr
 
 pub(in crate::routing) fn cross_domain_replay(message: impl Into<String>) -> AppError {
     AppError::conflict(message).with_reason_code("cross_domain_replay_rejected")
-}
-
-fn render_app_error(res: &mut Response, error: AppError) {
-    render_error(res, error.http_status(), error.wire_code(), &error.message);
 }
 
 #[cfg(test)]

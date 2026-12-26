@@ -583,6 +583,76 @@ async fn require_held_join(
     .await
 }
 
+pub(crate) async fn ordinary_human_join_replication_state_in_connection(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    actor: &ActorId,
+    join: &arkret_wire::StreamCommitId,
+    station: &arkret_wire::DidCoreId,
+) -> PersistenceResult<coland_storage::OrdinaryHumanJoinReplicationState> {
+    use coland_storage::OrdinaryHumanJoinReplicationState as State;
+    let stream = arkret_wire::StreamRef::Realm {
+        realm_id: realm.clone(),
+    };
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
+    let local = sql_query(
+        "SELECT EXISTS (SELECT 1 FROM realm_authorities WHERE realm_id=$1 AND service_id=$2) AS present",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .bind::<Text, _>(station.as_str())
+    .get_result::<ExistsRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?
+    .present;
+    if local {
+        return Ok(State::LocalGovernor);
+    }
+    let stream_key = crate::authority_commit::stream_key(&stream)?;
+    let anchored = sql_query(
+        "SELECT EXISTS (SELECT 1 FROM replica_stream_anchors WHERE stream_key=$1 AND anchor_commit_id IS NOT NULL) AS present",
+    )
+    .bind::<Text, _>(&stream_key)
+    .get_result::<ExistsRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?
+    .present;
+    if !anchored {
+        return Ok(State::AwaitingReplication);
+    }
+    let selector = arkret_wire::CurrentSelector::MemberState {
+        actor_id: actor.clone(),
+    };
+    let Some((head, rows)) =
+        crate::replica_authorization::exact_current_evidence(conn, &stream, &[selector]).await?
+    else {
+        return Ok(State::AwaitingReplication);
+    };
+    let [row] = rows.as_slice() else {
+        return Ok(State::AwaitingReplication);
+    };
+    if row
+        .active_realm_member_revision(realm, actor)
+        .is_some_and(|revision| revision.commit_id == *join)
+    {
+        return Ok(State::CoveredActiveJoin);
+    }
+    let covers_join = sql_query(
+        "SELECT EXISTS(SELECT 1 FROM stream_commits \
+         WHERE stream_key=$1 AND commit_id=$2 AND stream_position<=$3) AS present",
+    )
+    .bind::<Text, _>(&stream_key)
+    .bind::<Text, _>(join.as_str())
+    .bind::<BigInt, _>(i64::try_from(head.stream_position).map_err(PersistenceError::database)?)
+    .get_result::<ExistsRow>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?
+    .present;
+    if !covers_join {
+        return Ok(State::AwaitingReplication);
+    }
+    Ok(State::CoveredSupersededOrDeparted)
+}
+
 pub(super) async fn require_current_generation(
     conn: &mut AsyncPgConnection,
     realm: &arkret_wire::RealmId,
@@ -611,6 +681,12 @@ pub(super) async fn require_current_generation(
             .bind::<Text,_>(crate::authority_commit::stream_key(&stream)?)
             .get_result::<ExistsRow>(&mut *conn).await.map_err(PersistenceError::database)?.present;
         if !anchored && needs_anchor {
+            if actor.as_account_id().is_some() {
+                return Err(PersistenceError::Conflict(
+                    "temporarily_unavailable: post-join allocation awaits anchored member replica"
+                        .into(),
+                ));
+            }
             return Err(denied(
                 "post-join allocation requires an anchored member replica",
             ));

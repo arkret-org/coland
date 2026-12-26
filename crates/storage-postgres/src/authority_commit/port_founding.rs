@@ -242,6 +242,13 @@ impl FoundingPort for PgAuthorityCommitStore {
                 stored.validate_against(submission).map_err(invalid)?;
                 return Ok(PcrGenesisCommitOutcome::Duplicate(stored));
             }
+            // The origin exists only for a newly admitted local PCR. A duplicate
+            // registration can never backfill a missing history.
+            sql_query("INSERT INTO erasure_history_origins (principal_id,station_id,pcr_realm_id) VALUES ($1,$2,$3)")
+                .bind::<Text,_>(submission.principal_id.as_str())
+                .bind::<Text,_>(submission.account_authority_id.as_str())
+                .bind::<Text,_>(realm_id)
+                .execute(&mut *conn).await?;
             let authority_inserted = sql_query(
                 "INSERT INTO realm_authorities \
                  (realm_id,generation,service_id,authority_ref,last_handoff_ref) \

@@ -5149,12 +5149,17 @@ mod operation_fact_tests {
             .applies_to_actions = vec![CapabilityActionId::EventRead.as_str().to_owned()];
         // Per-action gates belong to temporal constraints; a scope-list
         // refusal cannot become EventRead-only by adding that unrelated field.
-        cut.grants
+        let refusal = cut
+            .grants
             .get_mut(&refusal_id)
             .unwrap()
             .constraints
             .as_option_mut()
-            .unwrap()[0] = serde_json::from_value(json!({
+            .unwrap()
+            .iter_mut()
+            .find(|constraint| constraint.constraint_kind == GrantConstraintKind::ScopeLimitation)
+            .expect("the global scope refusal");
+        *refusal = serde_json::from_value(json!({
             "constraint_kind":"temporal",
             "effect":"deny",
             "applies_to_actions":["ak.event.read"],

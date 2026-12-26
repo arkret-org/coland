@@ -855,11 +855,18 @@ impl FederationOutboxRecord {
                 }
             }
             None => {
-                if matches!(
-                    self.state,
-                    FederationOutboxState::PendingRoute
-                        | FederationOutboxState::CancelledAuthorityLost
-                ) || self.leased_from_state == Some(FederationOutboxState::PendingRoute)
+                let feedback_cancelled = self.state
+                    == FederationOutboxState::CancelledAuthorityLost
+                    && self.endpoint == "/_arkret/peer/erasure-receipts"
+                    && self
+                        .idempotency_key
+                        .starts_with(crate::EVENT_ERASURE_FEEDBACK_PREFIX)
+                    && serde_json::from_str::<serde_json::Value>(&self.payload_json)
+                        .is_ok_and(|value| value["trigger"]["kind"] == "event");
+                if self.state == FederationOutboxState::PendingRoute
+                    || (self.state == FederationOutboxState::CancelledAuthorityLost
+                        && !feedback_cancelled)
+                    || self.leased_from_state == Some(FederationOutboxState::PendingRoute)
                 {
                     return Err(
                         "generic federation row carries a Realm-only lifecycle state".to_owned(),

@@ -266,7 +266,7 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
         .build()
         .unwrap();
     let (state, pool, _lease) = station("https://bootstrap-default-stack.internal/".into());
-    let (human, session) = runtime.block_on(async {
+    let (mut human, session) = runtime.block_on(async {
         let mut human = historical_human::HumanFixture::new(&pool, state.service_did()).await;
         let event = &human.unit.submission.events[1].event;
         let provisional =
@@ -450,6 +450,11 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
             let mut previous = human.unit.transactions.last().unwrap().clone();
             previous.commit = committed.commit;
             previous.event = committed.event;
+            // CAS uses the revision actually committed by the live authority.
+            let profile = human.unit.transactions.iter_mut()
+                .find(|tx| tx.event.kind == arkret_wire::EventKind::RealmProfile).unwrap();
+            profile.commit = first.commits.iter()
+                .find(|commit| commit.event_ref == profile.event.event_id).unwrap().clone();
             let next = human.next(&previous, human.pcr.history.founding_device_signing_seed);
             let submission = SelfAuthoritySubmitRequestBody::Event(EventAdmissionSubmission::new(
                 next.authority_commit.event,

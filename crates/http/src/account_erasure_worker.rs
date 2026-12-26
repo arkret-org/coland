@@ -200,6 +200,15 @@ pub async fn run_once(state: &AppState) -> Result<usize, AppError> {
         if state.is_draining() {
             break;
         }
+        // A terminal admission can survive a crash before the home signs
+        // its history. Leave that intent pending without stalling other jobs.
+        if record.account_id.station_id == state.service_core_id()
+            && state.account_lifecycle().erasure_home_seal(&record).await
+                .map_err(|error| AppError::internal(format!("home seal lookup: {error}")))?
+                .is_none()
+        {
+            continue;
+        }
         run_execution(
             state,
             &record.account_id,

@@ -3,7 +3,7 @@ use arkret_models_kernel::governance::erasure::{
     ErasureAttemptOutcome, ErasureReceipt, ErasureReceiptAcceptance,
     ErasureReceiptAcceptanceStatus, ErasureReceiptPackage, ErasureReceiptRejection,
     ErasureReceiptRejectionReason, ErasureReceiptRejectionStatus, ErasureReceiptSubmitResponseBody,
-    ErasureStorageBoundary, ErasureSubjectKind,
+    ErasureSubjectKind,
 };
 use arkret_wire::{DidCoreId, ReceiptId};
 use coland_http::error::AppError;
@@ -60,15 +60,18 @@ async fn submit(
     }
     let request_hash = arkret_canonical::canonical_sha256(&body)
         .map_err(|error| AppError::internal(format!("erasure receipt request digest: {error}")))?;
-    if let Some(stored) = state
-        .jobs()
-        .scoped_idempotency_record(
-            &arkret_wire::ActorId::service(source_id.clone()),
-            arkret_wire::ServiceOperationId::PEER_ERASURE_RECEIPT_COMMAND_SUBMIT_V1,
-            &key,
-        )
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
+    // An event feedback replay, including a previously rejected request, must
+    // cross the same tenure lock as admission. Account receipts have no tenure.
+    if !matches!(&body.receipt.trigger, ErasureTrigger::Event { .. })
+        && let Some(stored) = state
+            .jobs()
+            .scoped_idempotency_record(
+                &arkret_wire::ActorId::service(source_id.clone()),
+                arkret_wire::ServiceOperationId::PEER_ERASURE_RECEIPT_COMMAND_SUBMIT_V1,
+                &key,
+            )
+            .await
+            .map_err(|error| AppError::internal(error.to_string()))?
     {
         if stored.request_hash != request_hash {
             return Err(
@@ -82,8 +85,30 @@ async fn submit(
     }
 
     let receipt = &body.receipt;
+    let governor = if let ErasureTrigger::Event { event_id } = &receipt.trigger {
+        let realm = state
+            .authority_commits()
+            .committed_event(event_id)
+            .await
+            .map_err(|_| tenure_unavailable())?
+            .and_then(|item| item.event.require_realm_id().ok());
+        if let Some(realm) = realm {
+            Some(
+                state
+                    .authority_commits()
+                    .current_authority(&realm)
+                    .await
+                    .map_err(|_| tenure_unavailable())?
+                    .ok_or_else(tenure_unavailable)?,
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let (authority, proof) = if receipt.issuer_id == source_id {
-        verify_issuer(state, receipt).await?
+        verify_issuer(state, receipt, governor.as_ref()).await?
     } else {
         (false, false)
     };
@@ -108,7 +133,7 @@ async fn submit(
     };
     let now = arkret_canonical::Timestamp::now();
     let response_record = IdempotencyState {
-        authenticated_actor: arkret_wire::ActorId::service(source_id),
+        authenticated_actor: arkret_wire::ActorId::service(source_id.clone()),
         operation: arkret_wire::ServiceOperationId::PEER_ERASURE_RECEIPT_COMMAND_SUBMIT_V1
             .to_owned(),
         idempotency_key: key,
@@ -121,17 +146,37 @@ async fn submit(
     };
     // The receipt partition is never consulted for an unauthorized sender.
     // Within the lock an existing resource takes precedence over proof errors.
-    let lookup = if authority {
+    let lookup = if authority || (governor.is_some() && receipt.issuer_id == source_id) {
         Some(lookup_record(state, &body, acceptance, None)?)
     } else {
         None
     };
+    let tenure = governor.map(|current| coland_storage::ErasureReceiptTenure {
+        current,
+        local: state.service_core_id(),
+        issuer: receipt.issuer_id.clone(),
+        replay: lookup.clone(),
+    });
     let landed = state
         .request_receipts()
-        .record_erasure_submission(&response_record, lookup.as_ref())
+        .record_erasure_submission(
+            &response_record,
+            lookup.as_ref().filter(|_| authority),
+            tenure.as_ref(),
+        )
         .await
         .map_err(|error| {
-            if error.conflict_code() == Some(coland_storage::ConflictCode::DuplicateConflict) {
+            if error.conflict_code() == Some(coland_storage::ConflictCode::RevisionUnavailable) {
+                tenure_unavailable()
+            } else if tenure.is_some()
+                && error.conflict_code() == Some(coland_storage::ConflictCode::FailedPrecondition)
+            {
+                AppError::conflict("erasure feedback requires the current governor")
+                    .with_rejection_code(
+                        arkret_wire::ReasonCode::ERASURE_FEEDBACK_ORIGIN_SUPERSEDED,
+                    )
+            } else if error.conflict_code() == Some(coland_storage::ConflictCode::DuplicateConflict)
+            {
                 AppError::conflict(error.to_string()).with_wire_code("duplicate_conflict")
             } else {
                 AppError::internal(error.to_string())
@@ -328,9 +373,18 @@ async fn verify_receipt_signatures(
     Ok((authorized_method, verified))
 }
 
+fn tenure_unavailable() -> AppError {
+    crate::app_error!(
+        TemporarilyUnavailable,
+        "erasure feedback tenure is not active"
+    )
+    .with_rejection_code(arkret_wire::ReasonCode::REVISION_UNAVAILABLE)
+}
+
 async fn verify_issuer(
     state: &AppState,
     receipt: &ErasureReceipt,
+    governor: Option<&coland_storage::CurrentRealmAuthority>,
 ) -> Result<(bool, bool), AppError> {
     let (authorized_method, mut verified) = verify_receipt_signatures(state, receipt).await?;
     if !authorized_method {
@@ -357,21 +411,22 @@ async fn verify_issuer(
                 return Ok((false, false));
             };
             let issuer = &receipt.issuer_id;
-            let authority = issuer == &record.account_authority_id
-                || (record.account_authority_id == state.service_core_id()
-                    && state
-                        .content_authority()
-                        .erasure_feedback_target(&state.service_core_id(), receipt)
-                        .await
-                        .map_err(|e| AppError::internal(e.to_string()))?);
+            // The authenticated frozen roster is independent of the lifetime
+            // and ordering of individual outbound scheduling rows.
+            let authority = if record.account_id.station_id==state.service_core_id() {
+                let Some(seal) = state.account_lifecycle().erasure_home_seal(&record).await
+                    .map_err(|_|tenure_unavailable())? else {return Ok((false,false))};
+                seal.peers.iter().any(|peer| &peer.service_id==issuer)
+            } else {
+                issuer==&record.account_authority_id || issuer==&record.account_id.station_id
+            };
             verified &= receipt.subject.kind == ErasureSubjectKind::Principal
                 && receipt.subject.subject_ref == record.account_id.principal_id.as_str()
                 && receipt.scope.as_ref().map_or(
                     issuer != &record.account_authority_id
                         && issuer != &record.account_id.station_id,
                     |scope| {
-                        scope.storage_boundary == ErasureStorageBoundary::AccountPrivateStore
-                            && scope.realm_id.is_none()
+                        scope.realm_id.is_none()
                             && scope.target_refs.is_none()
                     },
                 )
@@ -393,12 +448,7 @@ async fn verify_issuer(
             else {
                 return Ok((false, false));
             };
-            let governor = state
-                .authority_commits()
-                .current_authority(&realm)
-                .await
-                .map_err(|e| AppError::internal(e.to_string()))?;
-            let Some(governor) = governor else {
+            let Some(governor) = governor.filter(|g| g.realm_id == realm) else {
                 return Ok((false, false));
             };
             let authority = governor.service_id == receipt.issuer_id
@@ -412,53 +462,67 @@ async fn verify_issuer(
                 return Ok((false, false));
             }
             verified &= original.is_some_and(|original| {
-                let event = original.event;
-                if receipt.scope.as_ref().map_or(
+                matches_event_trigger(
+                    receipt,
+                    &original.event,
+                    &realm,
                     receipt.issuer_id == governor.service_id,
-                    |scope| {
-                        scope.realm_id.as_ref() != Some(&realm)
-                            || scope.target_refs.as_ref().is_some_and(|refs| {
-                                refs.iter()
-                                    .any(|target| target != &receipt.subject.subject_ref)
-                            })
-                    },
-                ) || receipt
-                    .verification_linkage
-                    .as_ref()
-                    .and_then(|link| link.redaction_authorization_ref.as_ref())
-                    .is_some_and(|id| id != event_id.as_str())
-                {
-                    return false;
-                }
-                let subject = receipt.subject.subject_ref.as_str();
-                match (event.kind, receipt.subject.kind) {
-                    (arkret_wire::EventKind::MessageRedact, ErasureSubjectKind::Event) => {
-                        arkret_wire::EventId::new(subject).is_ok_and(|target| {
-                            event
-                                .payload
-                                .get("message_id")
-                                .and_then(serde_json::Value::as_str)
-                                == Some(arkret_wire::MessageId::from_event_id(&target).as_str())
-                        })
-                    }
-                    (
-                        arkret_wire::EventKind::Redaction,
-                        ErasureSubjectKind::Event | ErasureSubjectKind::Blob,
-                    ) => {
-                        event
-                            .payload
-                            .get("target_ref")
-                            .and_then(serde_json::Value::as_str)
-                            == Some(subject)
-                    }
-                    (arkret_wire::EventKind::RealmTombstone, ErasureSubjectKind::Space) => {
-                        subject == realm.as_str()
-                    }
-                    _ => false,
-                }
+                )
             });
             Ok((authority, verified))
         }
+    }
+}
+
+fn matches_event_trigger(
+    receipt: &ErasureReceipt,
+    event: &arkret_wire::Event,
+    realm: &arkret_wire::RealmId,
+    is_origin: bool,
+) -> bool {
+    if !matches!(&receipt.trigger, ErasureTrigger::Event { event_id } if event_id == &event.event_id)
+    {
+        return false;
+    }
+    if receipt.scope.as_ref().map_or(is_origin, |scope| {
+        scope.realm_id.as_ref() != Some(realm)
+            || scope.target_refs.as_ref().is_some_and(|refs| {
+                refs.iter()
+                    .any(|target| target != &receipt.subject.subject_ref)
+            })
+    }) || receipt
+        .verification_linkage
+        .as_ref()
+        .and_then(|link| link.redaction_authorization_ref.as_ref())
+        .is_some_and(|id| id != event.event_id.as_str())
+    {
+        return false;
+    }
+    let subject = receipt.subject.subject_ref.as_str();
+    match (event.kind, receipt.subject.kind) {
+        (arkret_wire::EventKind::MessageRedact, ErasureSubjectKind::Event) => {
+            arkret_wire::EventId::new(subject).is_ok_and(|target| {
+                event
+                    .payload
+                    .get("message_id")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(arkret_wire::MessageId::from_event_id(&target).as_str())
+            })
+        }
+        (
+            arkret_wire::EventKind::Redaction,
+            ErasureSubjectKind::Event | ErasureSubjectKind::Blob,
+        ) => {
+            event
+                .payload
+                .get("target_ref")
+                .and_then(serde_json::Value::as_str)
+                == Some(subject)
+        }
+        (arkret_wire::EventKind::RealmTombstone, ErasureSubjectKind::Space) => {
+            subject == realm.as_str()
+        }
+        _ => false,
     }
 }
 
@@ -526,6 +590,28 @@ pub(crate) async fn persist_issued_package(
         acceptance,
         Some(authorized_requester_id.clone()),
     )?;
+    if let ErasureTrigger::Event { event_id } = &package.receipt.trigger {
+        let original = state
+            .authority_commits()
+            .committed_event(event_id)
+            .await
+            .map_err(|_| tenure_unavailable())?
+            .ok_or_else(tenure_unavailable)?;
+        let realm = original
+            .event
+            .require_realm_id()
+            .map_err(|_| tenure_unavailable())?;
+        if !matches_event_trigger(&package.receipt, &original.event, &realm, false) {
+            return Err(AppError::internal(
+                "issued erasure trigger does not bind its subject",
+            ));
+        }
+        return state
+            .content_authority()
+            .seal_event_erasure(&realm, &lookup)
+            .await
+            .map_err(|error| AppError::internal(error.to_string()));
+    }
     state
         .request_receipts()
         .record_idempotency(&lookup)

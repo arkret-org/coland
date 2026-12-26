@@ -395,6 +395,14 @@ pub(super) async fn request_peer_preview(
         "destination-trust-domain",
         &peer_target.trust_domain,
     );
+    crate::routing::federation::erasure_history::before_send(
+        state,
+        governance.as_str(),
+        PEER_PREVIEW_PATH,
+        &body,
+    )
+    .await
+    .map_err(governance_unavailable)?;
     let headers = rfc9421_sign(state, headers, "POST", &url);
     let mut response = client
         .post(url)

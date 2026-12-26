@@ -33,9 +33,10 @@ fn compatible_receipts(
         || (b_follows && a.outcome == BlockedByLegalHold && b.completed_at >= a.completed_at)
 }
 
-async fn compatible_erasure_history(
+pub(crate) async fn compatible_erasure_history(
     conn: &mut diesel_async::AsyncPgConnection,
     lookup: &IdempotencyRecord,
+    locally_issued: bool,
 ) -> PersistenceResult<bool> {
     use arkret_models_kernel::governance::erasure::ErasureReceipt;
     #[derive(QueryableByName)]
@@ -73,9 +74,16 @@ async fn compatible_erasure_history(
     .load::<Original>(&mut *conn)
     .await
     .map_err(PersistenceError::database)?;
+    // A receiver may learn H2 before H1. The issuing Station itself must
+    // already hold the named original and may not mint a replacement for it.
+    let mut predecessor_present = receipt.supersedes_receipt_id.is_none();
     for row in prior {
         let existing: ErasureReceipt =
             serde_json::from_value(row.package).map_err(PersistenceError::database)?;
+        if locally_issued && existing == receipt {
+            continue;
+        }
+        predecessor_present |= receipt.supersedes_receipt_id.as_ref() == Some(&existing.receipt_id);
         if (receipt.supersedes_receipt_id.is_some()
             && receipt.supersedes_receipt_id == existing.supersedes_receipt_id)
             || !compatible_receipts(&receipt, &existing)
@@ -83,7 +91,7 @@ async fn compatible_erasure_history(
             return Ok(false);
         }
     }
-    Ok(true)
+    Ok(!locally_issued || predecessor_present)
 }
 
 /// Write one idempotency reservation on a caller-owned connection.
@@ -308,6 +316,68 @@ pub(crate) async fn preparation_record(
         .map(IdempotencyRecord::try_from).transpose()
 }
 
+/// Check the handoff fence under the writer lock, before installing a slot.
+/// A retired receiver may replay an already accepted exact original, but it
+/// cannot freeze even a rejection for fresh feedback to its former tenure.
+async fn guard_erasure_tenure(
+    conn: &mut diesel_async::AsyncPgConnection,
+    cut: &coland_storage::ErasureReceiptTenure,
+    response: &IdempotencyRecord,
+) -> Result<Option<IdempotencyRecord>, super::PgTransactionError> {
+    use arkret_models_kernel::governance::erasure::{
+        ErasureReceiptAcceptance, ErasureReceiptAcceptanceStatus,
+    };
+    let unavailable = || {
+        PersistenceError::Conflict(
+            "revision_unavailable: erasure feedback requires active authority".into(),
+        )
+    };
+    let current = crate::authority_commit::locked_authority(conn, &cut.current.realm_id)
+        .await?
+        .ok_or_else(unavailable)?;
+    if current != cut.current {
+        return Err(unavailable().into());
+    }
+    if current.service_id == cut.issuer {
+        return Ok(None);
+    }
+    let frozen = crate::federation::erasure_feedback::is_frozen(conn, &current).await?;
+    if !frozen && current.service_id == cut.local {
+        return Ok(None);
+    }
+    if let Some(candidate) = &cut.replay
+        && response.authenticated_actor == arkret_wire::ActorId::service(cut.issuer.clone())
+        && let Some(original) = preparation_record(conn, candidate).await?
+        && original.request_hash == candidate.request_hash
+        && original.response_body["package"] == candidate.response_body["package"]
+    {
+        if let Some(saved) = preparation_record(conn, response).await? {
+            if saved.request_hash == response.request_hash
+                && serde_json::from_value::<ErasureReceiptAcceptance>(saved.response_body.clone())
+                    .is_ok()
+            {
+                return Ok(Some(saved));
+            }
+        } else {
+            let mut ack: ErasureReceiptAcceptance =
+                serde_json::from_value(original.response_body["acceptance"].clone())
+                    .map_err(PersistenceError::database)?;
+            ack.status = ErasureReceiptAcceptanceStatus::Duplicate;
+            let mut duplicate = response.clone();
+            duplicate.response_body =
+                serde_json::to_value(ack).map_err(PersistenceError::database)?;
+            return Ok(Some(duplicate));
+        }
+    }
+    if frozen {
+        return Err(unavailable().into());
+    }
+    Err(PersistenceError::Conflict(
+        "failed_precondition: erasure_feedback_origin_superseded".into(),
+    )
+    .into())
+}
+
 #[async_trait]
 impl IdempotencyStore for PgIdempotencyStore {
     async fn record_preparation(
@@ -401,10 +471,11 @@ impl IdempotencyStore for PgIdempotencyStore {
         .map_err(super::PgTransactionError::into_persistence)
     }
 
-    async fn record_erasure_submission(
+    async fn record_erasure_submission_at_cut(
         &self,
         response: &IdempotencyRecord,
         lookup: Option<&IdempotencyRecord>,
+        tenure: Option<&coland_storage::ErasureReceiptTenure>,
     ) -> PersistenceResult<IdempotencyRecord> {
         use arkret_models_kernel::governance::erasure::{
             ErasureReceiptAcceptance, ErasureReceiptAcceptanceStatus,
@@ -413,6 +484,11 @@ impl IdempotencyStore for PgIdempotencyStore {
         use diesel_async::AsyncConnection as _;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, super::PgTransactionError, _>(async |conn| {
+            if let Some(cut) = tenure
+                && let Some(replay) = guard_erasure_tenure(conn, cut, response).await?
+            {
+                return Ok(replay);
+            }
             let mut landed = response.clone();
             // Always serialize the request first. Two different retry keys can
             // still race for the same issuer-scoped immutable receipt.
@@ -459,7 +535,7 @@ impl IdempotencyStore for PgIdempotencyStore {
                 let lookup = lookup.ok_or_else(|| {
                     PersistenceError::Internal("accepted erasure receipt lacks a lookup".into())
                 })?;
-                if compatible_erasure_history(conn, lookup).await? {
+                if compatible_erasure_history(conn, lookup, false).await? {
                     record_exact_idempotency_in_connection(conn, lookup).await?;
                 } else {
                     landed.response_body = serde_json::json!({
@@ -664,6 +740,298 @@ mod erasure_tests {
             }}),
             ..request.clone()
         }
+    }
+
+    #[tokio::test]
+    async fn pending_origin_feedback_recovers_once_or_settles_on_verified_local_activation() {
+        use arkret_models_kernel::governance::erasure::ErasureReceiptPackage;
+        use coland_storage::{FederationOutboxState, FederationOutboxStore};
+        let db = crate::TestDatabase::lease().await;
+        let outbox = crate::federation::PgFederationOutboxStore { pool: db.pool() };
+        let local: DidCoreId = "ak:did_core:web:receiver.example".parse().unwrap();
+        let origin: DidCoreId = "ak:did_core:web:current.example".parse().unwrap();
+        let realm = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [0x73; 32],
+        ));
+        let current = coland_storage::CurrentRealmAuthority {
+            realm_id: realm.clone(),
+            generation: 0,
+            service_id: origin.clone(),
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
+                realm.event_id(),
+            ),
+            last_handoff_ref: None,
+        };
+        let make = |id: &str| {
+            let mut lookup = resource(&record(local.as_str(), "local", id), local.as_str(), id);
+            lookup.response_body["package"]["scope"]["realm_id"] = json!(realm);
+            let package: ErasureReceiptPackage =
+                serde_json::from_value(lookup.response_body["package"].clone()).unwrap();
+            lookup.request_hash = package.computed_receipt_digest().unwrap().to_string();
+            lookup
+        };
+        let id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
+        let sealed = make(&id);
+        let mut wrong = sealed.clone();
+        wrong.request_hash.clear();
+        assert!(outbox.seal_event_erasure(&realm, &wrong).await.is_err());
+        assert!(
+            outbox
+                .due_origin_feedback(&local, 4)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        for _ in 0..2 {
+            outbox.seal_event_erasure(&realm, &sealed).await.unwrap();
+        }
+        let expected = vec![(realm.clone(), id.clone())];
+        assert_eq!(
+            outbox.due_origin_feedback(&local, 4).await.unwrap(),
+            expected
+        );
+        assert!(
+            outbox
+                .due_origin_feedback(&local, 4)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            outbox
+                .erasure_receipt_deliveries(&local, &id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // Simulate a crash after claiming an intent but before resolving its origin.
+        let mut conn = pg_conn(&outbox.pool).await.unwrap();
+        sql_query("UPDATE pending_origin_feedback SET next_attempt_at=clock_timestamp() WHERE issuer_id=$1")
+            .bind::<Text,_>(local.as_str()).execute(&mut conn).await.unwrap();
+        drop(conn);
+        let restarted = crate::federation::PgFederationOutboxStore { pool: db.pool() };
+        assert_eq!(
+            restarted.due_origin_feedback(&local, 4).await.unwrap(),
+            expected
+        );
+        for _ in 0..2 {
+            restarted
+                .settle_origin_feedback(&local, &id, &current)
+                .await
+                .unwrap();
+            restarted.seal_event_erasure(&realm, &sealed).await.unwrap();
+        }
+        let rows = restarted
+            .erasure_receipt_deliveries(&local, &id)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].peer_id, origin);
+        assert_eq!(rows[0].state, FederationOutboxState::Pending);
+        assert_eq!(
+            rows[0].payload_json,
+            arkret_canonical::canonical_json_string(&sealed.response_body["package"]).unwrap()
+        );
+        assert_eq!(
+            rows[0].idempotency_key,
+            coland_storage::event_erasure_feedback_key(&id, &origin).unwrap()
+        );
+
+        let second = format!("ak:receipt:{}", uuid::Uuid::now_v7());
+        let mut receipt = make(&second);
+        // A new receipt id is not permission to reopen a completed boundary.
+        assert!(
+            restarted
+                .seal_event_erasure(&realm, &receipt)
+                .await
+                .is_err()
+        );
+        let independent =
+            arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [0x96; 32]);
+        receipt.response_body["package"]["trigger"]["event_id"] = json!(independent);
+        let refresh = |lookup: &mut IdempotencyRecord| {
+            let package: ErasureReceiptPackage =
+                serde_json::from_value(lookup.response_body["package"].clone()).unwrap();
+            lookup.request_hash = package.computed_receipt_digest().unwrap().to_string();
+        };
+        let mut orphan = receipt.clone();
+        orphan.response_body["package"]["supersedes_receipt_id"] =
+            json!(format!("ak:receipt:{}", uuid::Uuid::now_v7()));
+        refresh(&mut orphan);
+        assert!(restarted.seal_event_erasure(&realm, &orphan).await.is_err());
+        refresh(&mut receipt);
+        restarted
+            .seal_event_erasure(&realm, &receipt)
+            .await
+            .unwrap();
+        let takeover = coland_storage::CurrentRealmAuthority {
+            service_id: local.clone(),
+            ..current
+        };
+        // The public bundle alone is insufficient proof of local activation.
+        assert!(
+            restarted
+                .settle_origin_feedback(&local, &second, &takeover)
+                .await
+                .is_err()
+        );
+        let mut conn = pg_conn(&outbox.pool).await.unwrap();
+        sql_query("INSERT INTO realm_authorities(realm_id,generation,service_id,authority_ref) VALUES($1,0,$2,$3)")
+            .bind::<Text,_>(realm.as_str()).bind::<Text,_>(local.as_str())
+            .bind::<Jsonb,_>(json!(takeover.authority_ref)).execute(&mut conn).await.unwrap();
+        drop(conn);
+        restarted
+            .settle_origin_feedback(&local, &second, &takeover)
+            .await
+            .unwrap();
+        restarted
+            .seal_event_erasure(&realm, &receipt)
+            .await
+            .unwrap();
+        assert!(
+            restarted
+                .due_origin_feedback(&local, 4)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            restarted
+                .erasure_receipt_deliveries(&local, &second)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn former_governor_replays_only_sealed_receipts_and_moves_one_feedback_intent() {
+        use coland_storage::{
+            ErasureReceiptTenure, FederationOutboxRecord, FederationOutboxState,
+            FederationOutboxStore,
+        };
+        let db = crate::TestDatabase::lease().await;
+        let store = PgIdempotencyStore { pool: db.pool() };
+        let local: DidCoreId = "ak:did_core:web:receiver.example".parse().unwrap();
+        let previous: DidCoreId = "ak:did_core:web:previous.example".parse().unwrap();
+        let origin: DidCoreId = "ak:did_core:web:current.example".parse().unwrap();
+        let realm = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [0x74; 32],
+        ));
+        let current = coland_storage::CurrentRealmAuthority {
+            realm_id: realm.clone(),
+            generation: 0,
+            service_id: origin.clone(),
+            authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
+                realm.event_id(),
+            ),
+            last_handoff_ref: None,
+        };
+        let mut conn = pg_conn(&store.pool).await.unwrap();
+        sql_query("INSERT INTO realm_authorities(realm_id,generation,service_id,authority_ref) VALUES($1,0,$2,$3)")
+            .bind::<Text,_>(realm.as_str()).bind::<Text,_>(origin.as_str())
+            .bind::<Jsonb,_>(json!(current.authority_ref)).execute(&mut conn).await.unwrap();
+        drop(conn);
+        let id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
+        let req = record(previous.as_str(), "pre-handoff", &id);
+        let lookup = resource(&req, previous.as_str(), &id);
+        let cut = ErasureReceiptTenure {
+            local: local.clone(),
+            current: current.clone(),
+            issuer: previous.clone(),
+            replay: Some(lookup.clone()),
+        };
+        let refusal = store
+            .record_erasure_submission_at_cut(&req, None, Some(&cut))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refusal.conflict_code(),
+            Some(coland_storage::ConflictCode::FailedPrecondition)
+        );
+        assert!(
+            store
+                .get(
+                    &req.authenticated_actor,
+                    &req.operation,
+                    &req.idempotency_key
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // Install the pre-existing acceptance as fixture history, without granting
+        // the retired station any new capability to persist a response.
+        store.record(&lookup).await.unwrap();
+        let duplicate = store
+            .record_erasure_submission_at_cut(&req, None, Some(&cut))
+            .await
+            .unwrap();
+        assert_eq!(duplicate.response_body["status"], "duplicate");
+        assert!(
+            store
+                .get(
+                    &req.authenticated_actor,
+                    &req.operation,
+                    &req.idempotency_key
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let outbox = crate::federation::PgFederationOutboxStore { pool: db.pool() };
+        let local_copy = resource(
+            &record(local.as_str(), "feedback", &id),
+            local.as_str(),
+            &id,
+        );
+        store.record(&local_copy).await.unwrap();
+        let bytes =
+            arkret_canonical::canonical_json_string(&local_copy.response_body["package"]).unwrap();
+        let old = FederationOutboxRecord::pending_without_locator(
+            uuid::Uuid::new_v4().to_string(),
+            previous.clone(),
+            "/_arkret/peer/erasure-receipts".into(),
+            coland_storage::event_erasure_feedback_key(&id, &previous).unwrap(),
+            bytes.clone(),
+            1,
+        );
+        assert!(outbox.enqueue(&old).await.unwrap());
+        let claim = coland_storage::FederationOutboxClaim {
+            now_unix_secs: arkret_canonical::Timestamp::now().as_second(),
+            limit: 1,
+            lease_owner: "test".into(),
+            lease_token: "test-lease".into(),
+            lease_duration_secs: 120,
+        };
+        let leased = outbox.claim_due(&claim).await.unwrap();
+        assert_eq!(leased[0].id, old.id);
+        for _ in 0..2 {
+            outbox
+                .rebase_erasure_feedback(&old.id, &claim.lease_token, &local, &current)
+                .await
+                .unwrap();
+        }
+        let rows = outbox
+            .erasure_receipt_deliveries(&local, &id)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        let moved = rows.iter().find(|row| row.peer_id == origin).unwrap();
+        assert_eq!(moved.payload_json, bytes);
+        assert_eq!(moved.state, FederationOutboxState::Pending);
+        assert_eq!(
+            moved.idempotency_key,
+            coland_storage::event_erasure_feedback_key(&id, &origin).unwrap()
+        );
+        assert_ne!(moved.idempotency_key, old.idempotency_key);
+        assert_eq!(
+            outbox.get(&old.id).await.unwrap().unwrap().state,
+            FederationOutboxState::CancelledAuthorityLost
+        );
     }
 
     #[tokio::test]

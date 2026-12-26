@@ -315,6 +315,7 @@ pub(crate) async fn relay_signal_once(
             .await
             .map_err(|error| error.to_string())?;
     }
+    super::erasure_history::before_send(state, peer_id, route, &body).await?;
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
         reqwest::header::CONTENT_TYPE,
@@ -435,6 +436,7 @@ pub(crate) async fn submit_authority_forward_with_key(
             "destination-trust-domain",
             &peer_target.trust_domain,
         );
+        super::erasure_history::before_send(state, peer_id, route, body).await?;
         let headers = rfc9421_sign(state, headers, "POST", &parsed_url);
         let response = match client
             .post(parsed_url.clone())
@@ -681,6 +683,7 @@ pub(in crate::routing) async fn signed_peer_exchange_to_target(
             reqwest::header::HeaderValue::from_str(key).map_err(|error| error.to_string())?,
         );
     }
+    super::erasure_history::before_send(state, peer_id, path, body).await?;
     let headers = rfc9421_sign(state, headers, "POST", &parsed_url);
     let request_signature = headers.get("signature").cloned();
     let mut response = client
@@ -1053,6 +1056,26 @@ fn peer_requested_retry_at(
     }
 }
 
+fn superseded_feedback(status: i32, body: &str) -> bool {
+    use arkret_wire::problem_details::{Problem, RecoveryClass};
+    status == 409
+        && serde_json::from_str::<Problem>(body).is_ok_and(|problem| {
+            problem.status == 409
+                && problem.error_code() == Some(arkret_wire::ErrorCode::FailedPrecondition)
+                && problem.diagnostic_code()
+                    == arkret_wire::ReasonCode::ERASURE_FEEDBACK_ORIGIN_SUPERSEDED
+                && problem.recovery_class == RecoveryClass::ResyncStateAndRebase
+        })
+}
+
+fn is_event_feedback(row: &PendingFederationDelivery) -> bool {
+    row.delivery.endpoint == ERASURE_RECEIPT_ENDPOINT
+        && row
+            .delivery
+            .idempotency_key
+            .starts_with(coland_storage::EVENT_ERASURE_FEEDBACK_PREFIX)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum ReceiptFailure {
     Retry,
@@ -1065,7 +1088,7 @@ enum ReceiptFailure {
 fn receipt_failure(status: i32, body: &str, refreshed: bool) -> ReceiptFailure {
     use arkret_wire::error_codes::ErrorCode;
     use arkret_wire::problem_details::{Problem, RecoveryClass};
-    if status == 429 || (500..600).contains(&status) {
+    if status == 429 || (500..600).contains(&status) || superseded_feedback(status, body) {
         return ReceiptFailure::Retry;
     }
     let problem = serde_json::from_str::<Problem>(body)
@@ -1176,6 +1199,7 @@ impl FederationDispatcher {
         if self.state.is_draining() {
             return Ok(());
         }
+        self.recover_origin_feedback().await;
         self.revalidate_policy_suppressed().await;
         if self.state.is_draining() {
             return Ok(());
@@ -1371,6 +1395,148 @@ impl FederationDispatcher {
         }
     }
 
+    async fn recover_origin_feedback(&self) {
+        let local = self.state.service_core_id();
+        let due = match self
+            .state
+            .content_authority()
+            .due_origin_feedback(&local, 4)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(%error,"Event feedback recovery scan unavailable");
+                return;
+            }
+        };
+        // Each claimed intent remains recoverable even if the process exits
+        // during verification. Bound the whole pass independently of peer count.
+        let checks = due.into_iter().map(|(realm, id)| async move {
+            if let Err(error) = self.resolve_origin_feedback(&realm, &id).await {
+                tracing::warn!(%error, "Event feedback still awaits verified origin");
+            }
+        });
+        futures_util::future::join_all(checks).await;
+    }
+
+    async fn resolve_origin_feedback(
+        &self,
+        realm: &arkret_wire::RealmId,
+        id: &str,
+    ) -> Result<(), String> {
+        use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
+        let signed = super::erasure_receipts::local_erasure_receipt(&self.state, id)
+            .await
+            .map_err(|_| "local feedback unavailable")?
+            .ok_or("local feedback not retained")?;
+        let ErasureTrigger::Event { event_id } = &signed.trigger else {
+            return Err("event feedback expected".into());
+        };
+        let original = self
+            .state
+            .authority_commits()
+            .committed_event(event_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("missing committed feedback trigger")?;
+        if original.event.require_realm_id().ok().as_ref() != Some(realm)
+            || original.event.event_id != *event_id
+        {
+            return Err("feedback trigger binding mismatch".into());
+        }
+        let (controller, _) = original
+            .commit
+            .signature
+            .verification_method
+            .as_str()
+            .rsplit_once('#')
+            .ok_or("missing trigger signer controller")?;
+        let did = arkret_identifiers::Did::new(controller.to_owned()).map_err(|e| e.to_string())?;
+        let hint = arkret_wire::project_did_to_core_id(&did).map_err(|e| e.to_string())?;
+        let located = tokio::time::timeout(
+            Duration::from_secs(5),
+            crate::state::authority_locator::feedback_authority(&self.state, realm, &hint),
+        )
+        .await
+        .map_err(|_| "feedback authority resolution timed out")?
+        .map_err(|e| e.to_string())?;
+        self.state
+            .content_authority()
+            .settle_origin_feedback(
+                &self.state.service_core_id(),
+                id,
+                &located.current_authority(),
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Never follow an unauthenticated redirect. The full nonce-bound chain
+    /// identifies the new governor and must contain the previous destination.
+    async fn rebase_feedback(
+        &self,
+        row: &PendingFederationDelivery,
+        lease: &str,
+    ) -> Result<bool, String> {
+        use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
+        use arkret_models_kernel::governance::erasure::ErasureReceiptPackage;
+        let package: ErasureReceiptPackage =
+            serde_json::from_str(&row.delivery.payload_json).map_err(|e| e.to_string())?;
+        let receipt = &package.receipt;
+        let ErasureTrigger::Event { event_id } = &receipt.trigger else {
+            return Err("event feedback expected".into());
+        };
+        let local = self.state.service_core_id();
+        if receipt.issuer_id != local
+            || coland_storage::event_erasure_feedback_key(
+                &receipt.receipt_id,
+                &row.delivery.peer_id,
+            )
+            .map_err(|e| e.to_string())?
+                != row.delivery.idempotency_key
+            || super::erasure_receipts::local_erasure_receipt(&self.state, &receipt.receipt_id)
+                .await
+                .map_err(|_| "local feedback unavailable")?
+                .as_ref()
+                != Some(receipt)
+        {
+            return Err("feedback does not match its local signed original".into());
+        }
+        let realm = self
+            .state
+            .authority_commits()
+            .committed_event(event_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .and_then(|original| original.event.require_realm_id().ok())
+            .ok_or("missing committed feedback trigger")?;
+        let located = crate::state::authority_locator::feedback_authority(
+            &self.state,
+            &realm,
+            &row.delivery.peer_id,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let current = located.current_authority();
+        if current.service_id == row.delivery.peer_id {
+            return Ok(false);
+        }
+        if !located
+            .bundle
+            .authority_transitions
+            .iter()
+            .any(|transition| transition.handoff.from_service_id == row.delivery.peer_id)
+        {
+            return Err("verified chain does not include previous feedback origin".into());
+        }
+        self.state
+            .content_authority()
+            .rebase_erasure_feedback(&row.delivery.id, lease, &local, &current)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
     /// Deliver a single claimed row and apply its transition under the lease.
     async fn deliver_one(&self, row: PendingFederationDelivery) {
         let Some(lease_token) = row.lease_token.clone() else {
@@ -1382,6 +1548,26 @@ impl FederationDispatcher {
             );
             return;
         };
+        if is_event_feedback(&row) {
+            match Box::pin(self.rebase_feedback(&row, &lease_token)).await {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    let command = self.transport_retry(
+                        &row,
+                        &lease_token,
+                        row.attempts.saturating_add(1),
+                        None,
+                        "revision_unavailable",
+                        excerpt(&error),
+                        None,
+                        now_unix_secs(),
+                    );
+                    self.commit(command).await;
+                    return;
+                }
+            }
+        }
         let owed = match realm_fanout_still_owed(&self.state, &row).await {
             Ok(owed) => owed,
             Err(error) => {
@@ -1703,6 +1889,18 @@ impl FederationDispatcher {
         );
         // A transport retry keeps the body and the key but always re-signs:
         // the signature window is short-lived and the old one has expired.
+        if let Err(error) = super::erasure_history::before_send(
+            &self.state,
+            row.delivery.peer_id.as_str(),
+            &row.delivery.endpoint,
+            &body_bytes,
+        )
+        .await
+        {
+            tracing::warn!(%error,"peer history registration refused outbound delivery");
+            self.release_unattempted_row(&row).await;
+            return;
+        }
         let headers = rfc9421_sign(&self.state, headers, "POST", &parsed_url);
 
         if !lease_covers_request(row.lease_expires_at, now_unix_secs()) {
@@ -1724,6 +1922,15 @@ impl FederationDispatcher {
                 let status = resp.status().as_u16() as i32;
                 let response_headers = resp.headers().clone();
                 let body_text = resp.text().await.unwrap_or_default();
+                if is_event_feedback(&row)
+                    && superseded_feedback(status, &body_text)
+                    && matches!(
+                        Box::pin(self.rebase_feedback(&row, &lease_token)).await,
+                        Ok(true)
+                    )
+                {
+                    return;
+                }
                 let account_status_resubmission = if (200..300).contains(&status) {
                     self.account_status_resubmission(
                         &row,
@@ -2694,6 +2901,29 @@ fn is_retryable_status(status: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn superseded_feedback_requires_the_registered_problem_and_keeps_the_row_recoverable() {
+        let body = serde_json::to_string(
+            &arkret_wire::problem_details::Problem::try_new(
+                arkret_wire::ReasonCode::ERASURE_FEEDBACK_ORIGIN_SUPERSEDED,
+                409,
+                "retired",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(superseded_feedback(409, &body));
+        assert_eq!(receipt_failure(409, &body, true), ReceiptFailure::Retry);
+        assert!(!superseded_feedback(503, &body));
+        assert!(!superseded_feedback(
+            409,
+            "erasure_feedback_origin_superseded"
+        ));
+        let mut malformed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        malformed["recovery_class"] = serde_json::json!("fail_terminal_no_retry");
+        assert!(!superseded_feedback(409, &malformed.to_string()));
+    }
 
     #[test]
     fn receipt_transport_only_refreshes_one_exact_signature_window_problem() {

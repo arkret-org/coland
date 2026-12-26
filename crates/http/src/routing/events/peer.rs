@@ -265,11 +265,34 @@ async fn peer_account_status_submit(
         "invalid ak.peer.account_status.command.submit.v1 request body",
     )
     .await?;
+    if request.record().account_id.station_id == state.service_core_id()
+        && request.record().status
+            == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+    {
+        return Err(AppError::capability_denied(
+            "home erasure requires private Account Authority admission",
+        ));
+    }
+    admit_status(state, &source_id, request, None)
+        .await
+        .map(|result| Json(result.outcome))
+}
+
+mod home_admission;
+use home_admission::HomeAdmission;
+pub(super) use home_admission::{admit_home_erasure, read_home_receipt};
+
+async fn admit_status(
+    state: &AppState,
+    source_id: &str,
+    request: AccountStatusPublicationRequestBody,
+    home: Option<home_admission::HomeContext>,
+) -> Result<HomeAdmission, AppError> {
     request
         .validate_shape()
         .map_err(|error| schema_violation(error.to_string()))?;
     let record = request.record();
-    validate_account_status_publication(state, &source_id, &request).await?;
+    validate_account_status_publication(state, source_id, &request).await?;
     // The durable replica head decides every replay, including stale submissions.
     let append = append_validated_account_status_record(state, record).await?;
     let (status, current, required_status_sequence, receipt) = match append {
@@ -296,7 +319,10 @@ async fn peer_account_status_submit(
                 Some(required_status_sequence),
                 None,
             );
-            return json_ok(outcome);
+            return Ok(HomeAdmission {
+                outcome,
+                seal: None,
+            });
         }
         coland_storage::AccountStatusReplicaAppend::Stale { current_material } => {
             return Err(crate::app_error!(
@@ -345,6 +371,11 @@ async fn peer_account_status_submit(
         )
         .await?;
     }
+    let seal = if let Some(home) = home {
+        Some(home_admission::seal(state, record, &receipt, home).await?)
+    } else {
+        None
+    };
     let (propagation_state, pending_destination_count) =
         enqueue_account_status_fanout(state, record).await?;
     let outcome = AccountStatusPublicationResponseBody {
@@ -365,7 +396,7 @@ async fn peer_account_status_submit(
     outcome
         .validate_for_request(&request)
         .map_err(|e| AppError::internal(e.to_string()))?;
-    json_ok(outcome)
+    Ok(HomeAdmission { outcome, seal })
 }
 
 // Both publication ingress and authenticated issuer refresh use this original
@@ -502,7 +533,13 @@ async fn refresh_current_account_status_inner(
                 )
                 .await?;
             }
-            enqueue_account_status_fanout(state, record).await?;
+            // A refresh may install the barrier ahead of the private admission.
+            // Only the latter can supply the retention horizon and freeze fanout.
+            if record.status
+                != arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+            {
+                enqueue_account_status_fanout(state, record).await?;
+            }
             expected = Some(record.clone());
         }
         if outcome.has_more {
@@ -551,59 +588,51 @@ async fn peer_account_status_resolve(
         .validate()
         .map_err(|error| schema_violation(error.to_string()))?;
 
-    // All relationship checks precede ledger access so unknown accounts and
-    // unrelated callers collapse into the same non-enumerating response.
-    let local_authority = trusted_account_authority_id(state).await?;
-    let affected_services = crate::routing::identity::account::lifecycle::
-        durable_deactivation_peer_service_targets_for_account(state, &request.account_id)
-        .await?;
-    if request.account_authority_id != local_authority
-        || !account_status_resolve_source_authorized(
-            &source_id,
-            &request.account_authority_id,
-            &request.account_id,
-            &affected_services,
-        )
+    use coland_storage::PeerAccountStatusPage;
+    if request.account_id.station_id != state.service_core_id()
+        || request.account_authority_id != trusted_account_authority_id(state).await?
     {
         return Err(account_status_resolve_not_found());
     }
-
-    if state
-        .principal_directory()
-        .principal_resolution_by_account_id(&request.account_id)
+    // A terminal seal survives loss of membership, directory and private state.
+    // Check it first without querying the ledger or expanding the historical index.
+    let lifecycle = state.account_lifecycle();
+    let page = lifecycle
+        .peer_status_page(&request, &source_id, false)
         .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-        .is_none()
-    {
-        return Err(account_status_resolve_not_found());
-    }
-    // This public Station endpoint may front a split local AA. A freshness
-    // read must finish that authoritative resolve before exposing its replica.
-    refresh_current_account_status(state, &request.account_id).await?;
-    let current_exists = state
-        .account_lifecycle()
-        .current_account_status_record(request.account_authority_id.as_str(), &request.account_id)
-        .await
-        .map_err(|error| {
-            AppError::internal(format!("account-status resolve unavailable: {error}"))
-        })?
-        .is_some();
-    if !current_exists {
-        return Err(account_status_resolve_not_found());
-    }
-    let fetch_limit = request.limit.saturating_add(1);
-    let mut records = state
-        .account_lifecycle()
-        .resolve_account_status_records(
-            request.account_authority_id.as_str(),
-            &request.account_id,
-            request.from_status_sequence,
-            fetch_limit,
-        )
-        .await
-        .map_err(|error| {
-            AppError::internal(format!("account-status resolve unavailable: {error}"))
-        })?;
+        .map_err(|_| account_status_revision_unavailable())?;
+    let mut records = match page {
+        PeerAccountStatusPage::Hidden => return Err(account_status_resolve_not_found()),
+        PeerAccountStatusPage::Records(records) => records,
+        PeerAccountStatusPage::RequiresActiveRelationship => {
+            let targets = crate::routing::identity::account::lifecycle::
+                deactivation_peer_service_targets_for_account(state, &request.account_id);
+            if !account_status_resolve_source_authorized(
+                &source_id,
+                &request.account_authority_id,
+                &request.account_id,
+                &targets,
+            ) || state
+                .principal_directory()
+                .principal_resolution_by_account_id(&request.account_id)
+                .await
+                .map_err(|_| account_status_revision_unavailable())?
+                .is_none()
+            {
+                return Err(account_status_resolve_not_found());
+            }
+            refresh_current_account_status(state, &request.account_id).await?;
+            // Recheck inside the same transaction as the read: refresh can seal E.
+            let PeerAccountStatusPage::Records(records) = lifecycle
+                .peer_status_page(&request, &source_id, true)
+                .await
+                .map_err(|_| account_status_revision_unavailable())?
+            else {
+                return Err(account_status_resolve_not_found());
+            };
+            records
+        }
+    };
     let has_more = records.len() > usize::from(request.limit);
     records.truncate(usize::from(request.limit));
     let next_status_sequence = if has_more {
@@ -657,27 +686,42 @@ async fn enqueue_account_status_fanout(
     if record.account_id.station_id.as_str() != state.service_id() {
         return Ok((AccountStatusPropagationState::NotRequired, None));
     }
-    let targets = crate::routing::identity::account::lifecycle::
+    let target_ids = if record.status
+        == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+    {
+        state
+            .account_lifecycle()
+            .erasure_home_seal(record)
+            .await
+            .map_err(|_| account_status_revision_unavailable())?
+            .ok_or_else(account_status_revision_unavailable)?
+            .peers
+            .into_iter()
+            .map(|peer| peer.service_id)
+            .collect::<Vec<_>>()
+    } else {
+        let targets = crate::routing::identity::account::lifecycle::
         durable_deactivation_peer_service_targets_for_account(state, &record.account_id)
         .await?;
-    let target_ids = targets
-        .iter()
-        .map(|target| {
-            target
-                .get("service_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    AppError::internal(
-                        "account-status affected-service projection has no service_id",
-                    )
-                })
-                .and_then(|service_id| {
-                    arkret_wire::DidCoreId::new(service_id.to_owned()).map_err(|error| {
-                        AppError::internal(format!("affected service id is invalid: {error}"))
+        targets
+            .iter()
+            .map(|target| {
+                target
+                    .get("service_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        AppError::internal(
+                            "account-status affected-service projection has no service_id",
+                        )
                     })
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+                    .and_then(|service_id| {
+                        arkret_wire::DidCoreId::new(service_id.to_owned()).map_err(|error| {
+                            AppError::internal(format!("affected service id is invalid: {error}"))
+                        })
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    };
     let now = arkret_canonical::Timestamp::now();
     let window_ms = i64::try_from(state.config().deactivation_propagation_window_ms)
         .map_err(|_| AppError::internal("deactivation propagation window exceeds i64"))?;
@@ -936,24 +980,128 @@ async fn verify_foreign_account_status(
     .map_err(|_| AppError::capability_denied("foreign Account Authority proof is invalid"))
 }
 
+fn account_status_revision_unavailable() -> AppError {
+    crate::app_error!(
+        TemporarilyUnavailable,
+        "Account status evidence unavailable"
+    )
+    .with_rejection_code(arkret_wire::ReasonCode::REVISION_UNAVAILABLE)
+}
+
+async fn erasure_gap_page(
+    state: &AppState,
+    terminal: &arkret_models_kernel::account_status::AccountStatusRecord,
+    from_status_sequence: u64,
+    limit: u16,
+) -> Result<AccountStatusResolveResponseBody, AppError> {
+    let request = AccountStatusResolveRequestBody {
+        account_authority_id: terminal.account_authority_id.clone(),
+        account_id: terminal.account_id.clone(),
+        from_status_sequence,
+        limit,
+    };
+    let body = arkret_canonical::canonical_json_bytes(&request)
+        .map_err(|_| account_status_revision_unavailable())?;
+    let response = crate::routing::federation::outbox::signed_peer_request(
+        state,
+        terminal.account_id.station_id.as_str(),
+        "/_arkret/peer/account-status/resolve",
+        &body,
+        2 * 1024 * 1024,
+    )
+    .await
+    .map_err(|_| account_status_revision_unavailable())?;
+    if response.status == 404 || response.status == 403 {
+        return Err(AppError::capability_denied(
+            "no sealed relationship with this Account",
+        ));
+    }
+    if response.status != 200 {
+        return Err(account_status_revision_unavailable());
+    }
+    let page: AccountStatusResolveResponseBody = serde_json::from_slice(&response.body)
+        .map_err(|_| account_status_revision_unavailable())?;
+    if page.records.is_empty()
+        || page.records.iter().any(|r| r.status_sequence == u64::MAX)
+        || from_status_sequence
+            .checked_add(page.records.len() as u64)
+            .is_none()
+        || page.validate_for_request(&request).is_err()
+    {
+        return Err(account_status_revision_unavailable());
+    }
+    Ok(page)
+}
+
+async fn recover_erasure_gap(
+    state: &AppState,
+    terminal: &arkret_models_kernel::account_status::AccountStatusRecord,
+    mut next: u64,
+) -> Result<(), AppError> {
+    let end = terminal.status_sequence;
+    let proof = erasure_gap_page(state, terminal, end, 1).await?;
+    if proof.has_more || proof.records.as_slice() != std::slice::from_ref(terminal) {
+        return Err(AppError::capability_denied(
+            "Account erasure seal does not match publication",
+        ));
+    }
+    // The ordinary submission owns E. Append only missing predecessors and
+    // let the existing replica transaction enforce sequence, binding and chain.
+    while next < end {
+        let page = erasure_gap_page(state, terminal, next, (end - next).min(128) as u16).await?;
+        if !page.has_more {
+            return Err(account_status_revision_unavailable());
+        }
+        for prior in &page.records {
+            if prior.status
+                == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+            {
+                return Err(AppError::capability_denied(
+                    "earlier erasure terminal in status chain",
+                ));
+            }
+            verify_foreign_account_status(state, &terminal.account_id, prior).await?;
+            match append_validated_account_status_record(state, prior).await? {
+                coland_storage::AccountStatusReplicaAppend::Accepted(_)
+                | coland_storage::AccountStatusReplicaAppend::Duplicate(_) => next += 1,
+                _ => return Err(account_status_revision_unavailable()),
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn require_affected_account_status_receiver(
     state: &AppState,
-    account: &arkret_wire::AccountId,
+    record: &arkret_models_kernel::account_status::AccountStatusRecord,
 ) -> Result<(), AppError> {
+    let account = &record.account_id;
     let local = state.service_core_id();
     // An already accepted replica remains affected after a terminal record
     // removes the original membership or private data. An unverified claim
     // in the incoming request cannot establish that first relationship.
     let lifecycle = state.account_lifecycle();
-    if lifecycle
+    let head = lifecycle
         .current_account_status_record(account.station_id.as_str(), account)
         .await
-        .map_err(|_| AppError::internal("account-status replica unavailable"))?
-        .is_some_and(|head| {
-            head.account_id == *account && head.account_authority_id == account.station_id
-        })
-    {
+        .map_err(|_| account_status_revision_unavailable())?;
+    let terminal = record.status
+        == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending;
+    if let Some(head) = head {
+        if head.account_id != *account || head.account_authority_id != account.station_id {
+            return Err(AppError::capability_denied(
+                "foreign account-status head differs",
+            ));
+        }
+        if terminal && head.status_sequence.saturating_add(1) < record.status_sequence {
+            return recover_erasure_gap(state, record, head.status_sequence + 1).await;
+        }
         return Ok(());
+    }
+    if terminal {
+        // Even a validly signed terminal message cannot create its own relation.
+        // H must disclose the exact same E to this Station over a verified route.
+        return recover_erasure_gap(state, record, 1).await;
     }
     let observed = lifecycle
         .discover_account_status_affected_services(
@@ -992,8 +1140,13 @@ async fn validate_account_status_publication(
                 "account-status fanout source is not the origin Station",
             ));
         }
-        require_affected_account_status_receiver(state, &record.account_id).await?;
-        return verify_foreign_account_status(state, &record.account_id, record).await;
+        verify_foreign_account_status(state, &record.account_id, record).await?;
+        return tokio::time::timeout(
+            crate::routing::federation::outbox::REQUEST_TIMEOUT,
+            require_affected_account_status_receiver(state, record),
+        )
+        .await
+        .map_err(|_| account_status_revision_unavailable())?;
     }
     let (configured, authority_url) = trusted_account_authority_binding(state).await?;
     if configured != record.account_authority_id || source_id != configured.as_str() {

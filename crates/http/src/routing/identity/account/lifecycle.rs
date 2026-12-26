@@ -560,8 +560,13 @@ pub(crate) async fn fanout_erasure_receipt(
             ));
         }
         if governor.service_id != state.service_core_id() {
-            return enqueue_erasure_receipt_to_targets(state, &[governor.service_id], package)
-                .await;
+            return enqueue_erasure_receipt_to_targets(
+                state,
+                &[governor.service_id],
+                package,
+                true,
+            )
+            .await;
         }
         if receipt.scope.is_none() {
             return Err(AppError::capability_denied(
@@ -603,37 +608,37 @@ pub(crate) async fn fanout_erasure_receipt(
                 "the AA and home cannot issue empty inventories",
             ));
         }
-        if record.account_authority_id != state.service_core_id() {
+        if record.account_id.station_id != state.service_core_id() {
             // A non-origin execution is feedback to exactly the verified AA.
             return enqueue_erasure_receipt_to_targets(
                 state,
                 &[record.account_authority_id],
                 package,
+                false,
             )
             .await;
         }
-        let mut targets = state
-            .content_authority()
-            .historical_content_holders_for_actor(&arkret_wire::ActorId::account(account.clone()))
+        let targets = state
+            .account_lifecycle()
+            .erasure_home_seal(&record)
             .await
-            .map_err(|error| AppError::internal(error.to_string()))?;
-        for target in durable_deactivation_peer_service_targets_for_account(state, account).await? {
-            let peer: arkret_wire::DidCoreId = serde_json::from_value(target["service_id"].clone())
-                .map_err(|error| AppError::internal(error.to_string()))?;
-            if !targets.contains(&peer) {
-                targets.push(peer);
-            }
-        }
-        return enqueue_erasure_receipt_to_targets(state, &targets, package).await;
+            .map_err(|error| AppError::internal(error.to_string()))?
+            .ok_or_else(|| AppError::internal("home erasure remains unsealed"))?
+            .peers
+            .into_iter()
+            .map(|peer| peer.service_id)
+            .collect::<Vec<_>>();
+        return enqueue_erasure_receipt_to_targets(state, &targets, package, false).await;
     }
     .map_err(|error| AppError::internal(format!("historical erasure holders: {error}")))?;
-    enqueue_erasure_receipt_to_targets(state, &peers, package).await
+    enqueue_erasure_receipt_to_targets(state, &peers, package, false).await
 }
 
 async fn enqueue_erasure_receipt_to_targets(
     state: &AppState,
     peers: &[arkret_wire::DidCoreId],
     package: &ErasureReceiptPackage,
+    event_feedback: bool,
 ) -> Result<(), AppError> {
     if package.receipt.issuer_id != state.service_core_id() {
         return Err(AppError::capability_denied(
@@ -650,12 +655,18 @@ async fn enqueue_erasure_receipt_to_targets(
         .iter()
         .filter(|peer| peer.as_str() != state.service_id())
     {
+        let key = if event_feedback {
+            coland_storage::event_erasure_feedback_key(&body.receipt.receipt_id, peer)
+                .map_err(|e| AppError::internal(e.to_string()))?
+        } else {
+            format!("ak:outbox:erasure-receipt:{}", body.receipt.receipt_id)
+        };
         crate::routing::federation::outbox::enqueue_outbound_with_lane(
             state,
             None,
             peer.as_str(),
             "/_arkret/peer/erasure-receipts",
-            &format!("ak:outbox:erasure-receipt:{}", body.receipt.receipt_id),
+            &key,
             &payload,
             None,
         )

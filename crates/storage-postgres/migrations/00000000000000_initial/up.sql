@@ -483,6 +483,42 @@ CREATE TABLE public.account_status_replica_records (
     PRIMARY KEY (account_authority_id, account_id, status_sequence)
 );
 
+-- A missing PCR history origin is distinct from a complete empty history.
+-- Never backfill an origin by looking at current members or outbox contents.
+CREATE TABLE public.erasure_history_origins (
+    principal_id text NOT NULL,
+    station_id text NOT NULL,
+    pcr_realm_id text NOT NULL,
+    PRIMARY KEY (principal_id, station_id)
+);
+
+CREATE TABLE public.erasure_peer_history (
+    principal_id text NOT NULL,
+    station_id text NOT NULL,
+    service_id text NOT NULL CHECK (service_id LIKE 'ak:did_core:%' AND service_id <> station_id),
+    mandatory_storage_boundaries jsonb NOT NULL DEFAULT '[]'
+        CHECK (jsonb_typeof(mandatory_storage_boundaries) = 'array'),
+    PRIMARY KEY (principal_id, station_id, service_id),
+    FOREIGN KEY (principal_id, station_id) REFERENCES public.erasure_history_origins
+);
+
+-- The home Station retains the original signed cut across retries and restarts.
+CREATE TABLE public.erasure_home_seals (
+    account_authority_id text NOT NULL,
+    principal_id text NOT NULL,
+    station_id text NOT NULL,
+    account_status_record_id text NOT NULL UNIQUE REFERENCES public.account_status_replica_records(record_id),
+    home_seal jsonb NOT NULL,
+    retention_expires_at timestamptz,
+    PRIMARY KEY (account_authority_id, principal_id, station_id, account_status_record_id),
+    UNIQUE (account_authority_id, principal_id, station_id),
+    CHECK (jsonb_typeof(home_seal->'peers') IS NOT DISTINCT FROM 'array'
+        AND (home_seal#>>'{manifest,account_status_record_id}') IS NOT DISTINCT FROM account_status_record_id
+        AND (home_seal#>>'{manifest,account_authority_id}') IS NOT DISTINCT FROM account_authority_id
+        AND (home_seal#>>'{manifest,account_id,principal_id}') IS NOT DISTINCT FROM principal_id
+        AND (home_seal#>>'{manifest,account_id,station_id}') IS NOT DISTINCT FROM station_id)
+);
+
 -- Receiver evidence is independent of the scheduling row, including gap repair.
 CREATE TABLE public.account_status_delivery_receipts (
     record_id text NOT NULL REFERENCES public.account_status_replica_records(record_id),
@@ -2189,6 +2225,29 @@ CREATE INDEX federation_operations_object_type_idx ON public.federation_operatio
 
 CREATE INDEX federation_operations_space_idx ON public.federation_operations USING btree (realm_id, created_at);
 
+CREATE TABLE public.pending_origin_feedback (
+    issuer_id text NOT NULL,
+    local_receipt_id text NOT NULL,
+    realm_id text NOT NULL,
+    trigger_ref jsonb NOT NULL,
+    subject jsonb NOT NULL,
+    payload_json text NOT NULL,
+    state text NOT NULL CHECK (state IN ('awaiting_origin_verification','pending_delivery','settled_local')),
+    destination_id text,
+    next_attempt_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (issuer_id,local_receipt_id),
+    CHECK ((payload_json::jsonb->>'issuer_id') IS NOT DISTINCT FROM issuer_id
+        AND (payload_json::jsonb->>'receipt_id') IS NOT DISTINCT FROM local_receipt_id
+        AND (payload_json::jsonb->'trigger') IS NOT DISTINCT FROM trigger_ref
+        AND (trigger_ref->>'kind') IS NOT DISTINCT FROM 'event'
+        AND (payload_json::jsonb->'subject') IS NOT DISTINCT FROM subject),
+    CHECK ((state='awaiting_origin_verification') = (destination_id IS NULL)
+        AND (state <> 'settled_local' OR destination_id=issuer_id)
+        AND (state <> 'pending_delivery' OR destination_id<>issuer_id))
+);
+CREATE INDEX pending_origin_feedback_due ON public.pending_origin_feedback(issuer_id,next_attempt_at)
+    WHERE state='awaiting_origin_verification';
+
 CREATE TABLE public.federation_outbox (
     id text PRIMARY KEY,
     peer_id text NOT NULL CHECK (peer_id LIKE 'ak:did_core:%'),
@@ -2223,6 +2282,10 @@ CREATE TABLE public.federation_outbox (
     ),
     CONSTRAINT federation_outbox_realm_lifecycle_check CHECK (
         (realm_fanout IS NULL AND state NOT IN ('pending_route', 'cancelled_authority_lost'))
+        OR (realm_fanout IS NULL AND state='cancelled_authority_lost'
+            AND endpoint='/_arkret/peer/erasure-receipts'
+            AND idempotency_key LIKE 'ak:outbox:erasure-feedback:%'
+            AND (payload_json::jsonb#>>'{trigger,kind}') IS NOT DISTINCT FROM 'event')
         OR
         (realm_fanout IS NOT NULL AND state IN ('pending', 'pending_route', 'leased', 'delivered', 'cancelled_authority_lost'))
     ),
@@ -3889,6 +3952,11 @@ CREATE TABLE public.idempotency_keys (
     created_at timestamp with time zone NOT NULL,
     CONSTRAINT idempotency_keys_pkey PRIMARY KEY (actor_key, operation, idempotency_key)
 );
+
+CREATE INDEX idempotency_keys_erasure_account_trigger_idx
+    ON public.idempotency_keys (authenticated_actor, (response_body#>'{package,trigger}'))
+    WHERE operation='coland://internal/idempotency'
+      AND response_body#>>'{package,subject,kind}'='principal';
 
 CREATE INDEX idempotency_keys_erasure_blob_lookup_idx
     ON public.idempotency_keys ((response_body#>>'{package,issuer_id}'), (response_body#>>'{package,receipt_id}'))

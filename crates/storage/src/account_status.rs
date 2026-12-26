@@ -173,6 +173,22 @@ pub type AccountErasureCompletionSigner<'a> = &'a (
             + Sync
     );
 
+/// The erasure authorization cut is checked before any public ledger read.
+pub enum PeerAccountStatusPage {
+    RequiresActiveRelationship,
+    Hidden,
+    Records(Vec<AccountStatusRecord>),
+}
+
+pub type ErasureSealSigner<'a> = &'a (
+        dyn Fn(
+    Vec<arkret_models_kernel::governance::erasure::AccountErasureAffectedPeerEntry>,
+) -> PersistenceResult<
+    arkret_models_kernel::governance::erasure::AccountErasureHomeSeal,
+> + Send
+            + Sync
+    );
+
 #[async_trait]
 pub trait AccountStatusReplicaStore: Send + Sync {
     async fn append(
@@ -194,6 +210,34 @@ pub trait AccountStatusReplicaStore: Send + Sync {
         from_status_sequence: u64,
         limit: u16,
     ) -> PersistenceResult<Vec<AccountStatusRecord>>;
+
+    async fn peer_status_page(
+        &self,
+        request: &arkret_models_kernel::account_lifecycle::AccountStatusResolveRequestBody,
+        caller: &str,
+        active_relationship: bool,
+    ) -> PersistenceResult<PeerAccountStatusPage>;
+
+    async fn register_erasure_peer(
+        &self,
+        accounts: &[arkret_wire::AccountId],
+        peer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<()>;
+
+    async fn erasure_evidence(&self,record:&AccountStatusRecord) -> PersistenceResult<Vec<arkret_models_kernel::governance::erasure::ErasureReceiptPackage>>;
+
+    async fn erasure_home_seal(
+        &self,
+        record: &AccountStatusRecord,
+    ) -> PersistenceResult<Option<arkret_models_kernel::governance::erasure::AccountErasureHomeSeal>>;
+
+    async fn seal_erasure_history(
+        &self,
+        record: &AccountStatusRecord,
+        receipt: &AccountStatusReceipt,
+        retention: Option<arkret_canonical::Timestamp>,
+        sign: ErasureSealSigner<'_>,
+    ) -> PersistenceResult<arkret_models_kernel::governance::erasure::AccountErasureHomeSeal>;
 
     async fn erasure_account_record(
         &self,

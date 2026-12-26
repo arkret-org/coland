@@ -1,4 +1,6 @@
 mod erasure;
+pub(crate) mod home_seal;
+mod peer_status;
 
 use arkret_models_kernel::account_status::{AccountStatusReceipt, AccountStatusRecord};
 use coland_storage::{
@@ -230,6 +232,14 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
                 return Ok(outcome);
             }
 
+            if record.status == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+                && receipt.receiver_id == record.account_id.station_id
+            {
+                // From this lock until commit, registration cannot cross the
+                // terminal barrier. Missing histories still receive the
+                // reject-only projection but cannot produce a signed seal.
+                let _ = home_seal::lock_origin(conn, &record.account_id).await?;
+            }
             sql_query(
                 "INSERT INTO account_status_replica_records \
                  (account_authority_id, account_id, status_sequence, record_id, record, receipt) \
@@ -317,6 +327,51 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         .await
         .map_err(PersistenceError::database)?;
         rows.into_iter().map(|row| decode_record(&row)).collect()
+    }
+
+    async fn peer_status_page(
+        &self,
+        request: &arkret_models_kernel::account_lifecycle::AccountStatusResolveRequestBody,
+        caller: &str,
+        active_relationship: bool,
+    ) -> PersistenceResult<coland_storage::PeerAccountStatusPage> {
+        peer_status::read(&self.pool, request, caller, active_relationship).await
+    }
+
+    async fn register_erasure_peer(
+        &self,
+        accounts: &[arkret_wire::AccountId],
+        peer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<()> {
+        if accounts.is_empty() {
+            return Ok(());
+        }
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            home_seal::register(conn, accounts, peer).await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
+    async fn erasure_evidence(&self,record:&AccountStatusRecord) -> PersistenceResult<Vec<arkret_models_kernel::governance::erasure::ErasureReceiptPackage>> {home_seal::evidence(&self.pool,record).await}
+
+    async fn erasure_home_seal(
+        &self,
+        record: &AccountStatusRecord,
+    ) -> PersistenceResult<Option<arkret_models_kernel::governance::erasure::AccountErasureHomeSeal>>
+    {
+        home_seal::load(&self.pool, record).await
+    }
+
+    async fn seal_erasure_history(
+        &self,
+        record: &AccountStatusRecord,
+        receipt: &AccountStatusReceipt,
+        retention: Option<arkret_canonical::Timestamp>,
+        sign: coland_storage::ErasureSealSigner<'_>,
+    ) -> PersistenceResult<arkret_models_kernel::governance::erasure::AccountErasureHomeSeal> {
+        home_seal::freeze(&self.pool, record, receipt, retention, sign).await
     }
 
     async fn erasure_account_record(
@@ -984,6 +1039,158 @@ mod tests {
             .await
             .unwrap();
         record
+    }
+
+    #[tokio::test]
+    async fn sealed_status_gap_is_account_bound_capped_and_expires_without_relation_fallback() {
+        use arkret_models_kernel::account_lifecycle::AccountStatusResolveRequestBody;
+        use coland_storage::PeerAccountStatusPage;
+        let store = PgAccountStatusReplicaStore {
+            pool: test_pool().await,
+        };
+        let prior = propagation_record(&store, &unique_namespace()).await;
+        let account = &prior.account_id;
+        let authority = &prior.account_authority_id;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[18; 32]);
+        let terminal = arkret_signatures::account_status::sign_account_status_record(
+            UnsignedAccountStatusRecord {
+                schema: SchemaId::ACCOUNT_STATUS_RECORD_V1.to_owned(),
+                account_authority_id: authority.clone(),
+                account_id: account.clone(),
+                principal_control_realm_id: prior.principal_control_realm_id.clone(),
+                binding_revision: prior.binding_revision,
+                status_sequence: 3,
+                previous_account_status_record_id: Some(prior.account_status_record_id.clone()),
+                status: AccountStatus::ErasurePending,
+                reason_code: None,
+                reason: None,
+                issued_at: prior.issued_at + jiff::SignedDuration::from_secs(1),
+                expires_at: None,
+            },
+            DidUrl::new("did:web:authority.example#account-status-key").unwrap(),
+            &key,
+        )
+        .unwrap();
+        let caller = "ak:did_core:web:in-flight.example";
+        let receiver: arkret_wire::DidCoreId = caller.parse().unwrap();
+        let mut conn = pg_conn(&store.pool).await.unwrap();
+        sql_query("INSERT INTO erasure_history_origins(principal_id,station_id,pcr_realm_id) VALUES($1,$2,$3)")
+            .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
+            .bind::<Text,_>(terminal.principal_control_realm_id.as_str()).execute(&mut conn).await.unwrap();
+        drop(conn);
+        for _ in 0..2 {
+            store
+                .register_erasure_peer(std::slice::from_ref(account), &receiver)
+                .await
+                .unwrap();
+        }
+        let receipt = signed_receipt(&terminal, &account.station_id);
+        store.append(&terminal, &receipt).await.unwrap();
+        // Simulate interruption between terminal acceptance and sealing.
+        for destination in [&receiver, &"ak:did_core:web:late.example".parse().unwrap()] {
+            assert!(matches!(
+                store.register_erasure_peer(std::slice::from_ref(account), destination).await,
+                Err(PersistenceError::Conflict(reason)) if reason.contains("account_erased")
+            ));
+        }
+        let request = AccountStatusResolveRequestBody {
+            account_authority_id: authority.clone(),
+            account_id: account.clone(),
+            from_status_sequence: 1,
+            limit: 128,
+        };
+        assert!(matches!(
+            store
+                .peer_status_page(&request, caller, true)
+                .await
+                .unwrap(),
+            PeerAccountStatusPage::Hidden
+        ));
+        let horizon = Some(
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())
+                + jiff::SignedDuration::from_secs(3600),
+        );
+        let signer = |peers| {
+            arkret_signatures::account_status::sign_erasure_home_seal(
+                &terminal,
+                &receipt,
+                peers,
+                &ed25519_dalek::SigningKey::from_bytes(&[17; 32]),
+            )
+            .map_err(|e| PersistenceError::Internal(e.to_string()))
+        };
+        let seal = store
+            .seal_erasure_history(&terminal, &receipt, horizon, &signer)
+            .await
+            .unwrap();
+        assert_eq!(seal.peers.len(), 1);
+        assert_eq!(seal.peers[0].service_id, receiver);
+        assert!(matches!(
+            store.register_erasure_peer(std::slice::from_ref(account), &receiver).await,
+            Err(PersistenceError::Conflict(reason)) if reason.contains("account_erased")
+        ));
+        assert!(seal.peers[0].mandatory_storage_boundaries.is_empty());
+        let reopened = PgAccountStatusReplicaStore {
+            pool: store.pool.clone(),
+        };
+        assert_eq!(
+            reopened
+                .seal_erasure_history(&terminal, &receipt, horizon, &|_| panic!("signed twice"))
+                .await
+                .unwrap(),
+            seal
+        );
+        assert!(
+            reopened
+                .seal_erasure_history(&terminal, &receipt, None, &signer)
+                .await
+                .is_err()
+        );
+        assert!(
+            reopened
+                .register_erasure_peer(
+                    std::slice::from_ref(account),
+                    &"ak:did_core:web:late.example".parse().unwrap()
+                )
+                .await
+                .is_err()
+        );
+        let PeerAccountStatusPage::Records(records) = store
+            .peer_status_page(&request, caller, false)
+            .await
+            .unwrap()
+        else {
+            panic!("sealed in-flight peer was denied");
+        };
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[2], terminal);
+        assert!(matches!(
+            store
+                .peer_status_page(&request, "ak:did_core:web:other.example", true)
+                .await
+                .unwrap(),
+            PeerAccountStatusPage::Hidden
+        ));
+        let mut foreign = request.clone();
+        foreign.account_id.station_id = "ak:did_core:web:other.example".parse().unwrap();
+        assert!(matches!(
+            store
+                .peer_status_page(&foreign, caller, false)
+                .await
+                .unwrap(),
+            PeerAccountStatusPage::RequiresActiveRelationship
+        ));
+        let mut conn = pg_conn(&store.pool).await.unwrap();
+        sql_query("UPDATE erasure_home_seals SET retention_expires_at=clock_timestamp() WHERE account_status_record_id=$1")
+            .bind::<Text,_>(terminal.account_status_record_id.as_str()).execute(&mut conn).await.unwrap();
+        drop(conn);
+        assert!(matches!(
+            store
+                .peer_status_page(&request, caller, true)
+                .await
+                .unwrap(),
+            PeerAccountStatusPage::Hidden
+        ));
     }
 
     #[tokio::test]

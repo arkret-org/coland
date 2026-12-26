@@ -12,6 +12,8 @@ use super::{
     classify_federation_outbox_completion, ids, pg_conn, sql_query, sql_types,
 };
 
+pub(crate) mod erasure_feedback;
+
 /// Every column of `federation_outbox`, aliased to the record field names.
 pub(crate) const OUTBOX_COLUMNS: &str = "id, peer_id, peer_url, endpoint, idempotency_key, \
      payload_json, coalescing_key, coalescing_position, state, leased_from_state, realm_fanout, attempts, semantic_attempts, next_attempt_at, last_http_status, \
@@ -259,6 +261,84 @@ impl FederationOutboxStore for PgFederationOutboxStore {
                 ))
             })
             .collect()
+    }
+
+    async fn seal_event_erasure(
+        &self,
+        realm: &arkret_wire::RealmId,
+        lookup: &coland_storage::IdempotencyRecord,
+    ) -> PersistenceResult<()> {
+        erasure_feedback::seal(&self.pool, realm, lookup).await
+    }
+
+    async fn due_origin_feedback(
+        &self,
+        local: &DidCoreId,
+        limit: u16,
+    ) -> PersistenceResult<Vec<(arkret_wire::RealmId, String)>> {
+        erasure_feedback::due(&self.pool, local, limit).await
+    }
+
+    async fn settle_origin_feedback(
+        &self,
+        local: &DidCoreId,
+        receipt_id: &str,
+        current: &coland_storage::CurrentRealmAuthority,
+    ) -> PersistenceResult<()> {
+        erasure_feedback::settle(&self.pool, local, receipt_id, current).await
+    }
+
+    async fn rebase_erasure_feedback(
+        &self,
+        id: &str,
+        lease: &str,
+        local: &arkret_wire::DidCoreId,
+        current: &coland_storage::CurrentRealmAuthority,
+    ) -> PersistenceResult<()> {
+        use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
+        use arkret_models_kernel::governance::erasure::ErasureReceiptPackage;
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            let unavailable = || PersistenceError::Conflict(
+                "revision_unavailable: feedback handoff cannot be verified".into());
+            erasure_feedback::lock_current(conn,local,current).await?;
+            let Some(row) = sql_query(format!("SELECT {OUTBOX_COLUMNS} FROM federation_outbox WHERE id=$1 AND state='leased' AND lease_token=$2 FOR UPDATE"))
+                .bind::<Text,_>(id).bind::<Text,_>(lease)
+                .get_result::<FederationOutboxRow>(&mut *conn).await.optional()? else {
+                    // A prior worker already advanced this lease.
+                    return Ok(());
+                };
+            let old = FederationOutboxRecord::try_from(row)?;
+            let package: ErasureReceiptPackage = serde_json::from_str(&old.payload_json)
+                .map_err(PersistenceError::database)?;
+            let receipt = &package.receipt;
+            if old.endpoint != "/_arkret/peer/erasure-receipts"
+                || old.peer_id == current.service_id
+                || receipt.issuer_id != *local
+                || !matches!(&receipt.trigger, ErasureTrigger::Event { .. })
+                || package.validate_bindings().is_err()
+                || old.idempotency_key != coland_storage::event_erasure_feedback_key(&receipt.receipt_id, &old.peer_id)?
+            {
+                return Err(unavailable().into());
+            }
+            // The local accepted lookup is the sealed original. Never cancel a
+            // self-takeover until that exact original exists in the local ledger.
+            let original = sql_query("SELECT true AS present FROM idempotency_keys WHERE operation='coland://internal/idempotency' AND idempotency_key=$1 AND authenticated_actor=$2 AND response_body->'package'=$3 AND response_body#>>'{acceptance,status}'='accepted' AND response_body#>>'{acceptance,receipt_id}'=$4 FOR SHARE")
+                .bind::<Text,_>(format!("erasure-receipt:lookup:{local}:{}",receipt.receipt_id))
+                .bind::<Jsonb,_>(serde_json::json!(arkret_wire::ActorId::service(local.clone())))
+                .bind::<Jsonb,_>(serde_json::to_value(&package).map_err(PersistenceError::database)?)
+                .bind::<Text,_>(&receipt.receipt_id)
+                .get_result::<ExistsRow>(&mut *conn).await.optional()?;
+            if original.is_none() {
+                return Err(unavailable().into());
+            }
+            let now = arkret_canonical::Timestamp::now().as_second();
+            erasure_feedback::land(conn, local, &receipt.receipt_id, &old.payload_json, current, Some(&old.id)).await?;
+            sql_query("UPDATE federation_outbox SET state='cancelled_authority_lost',completed_at=$3,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,leased_from_state=NULL,last_error_code='erasure_feedback_origin_superseded' WHERE id=$1 AND lease_token=$2")
+                .bind::<Text,_>(id).bind::<Text,_>(lease).bind::<BigInt,_>(now)
+                .execute(&mut *conn).await?;
+            Ok(())
+        }).await.map_err(PgTransactionError::into_persistence)
     }
 
     async fn erasure_feedback_target(

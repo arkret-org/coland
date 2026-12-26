@@ -35,6 +35,53 @@ impl ContentAuthority<'_> {
             .await
     }
 
+    pub async fn seal_event_erasure(
+        &self,
+        realm: &arkret_wire::RealmId,
+        lookup: &coland_storage::IdempotencyRecord,
+    ) -> PersistenceResult<()> {
+        self.persistence
+            .federation_outbox()
+            .seal_event_erasure(realm, lookup)
+            .await
+    }
+
+    pub async fn due_origin_feedback(
+        &self,
+        local: &arkret_wire::DidCoreId,
+        limit: u16,
+    ) -> PersistenceResult<Vec<(arkret_wire::RealmId, String)>> {
+        self.persistence
+            .federation_outbox()
+            .due_origin_feedback(local, limit)
+            .await
+    }
+
+    pub async fn settle_origin_feedback(
+        &self,
+        local: &arkret_wire::DidCoreId,
+        receipt_id: &str,
+        current: &coland_storage::CurrentRealmAuthority,
+    ) -> PersistenceResult<()> {
+        self.persistence
+            .federation_outbox()
+            .settle_origin_feedback(local, receipt_id, current)
+            .await
+    }
+
+    pub async fn rebase_erasure_feedback(
+        &self,
+        id: &str,
+        lease: &str,
+        local: &arkret_wire::DidCoreId,
+        current: &coland_storage::CurrentRealmAuthority,
+    ) -> PersistenceResult<()> {
+        self.persistence
+            .federation_outbox()
+            .rebase_erasure_feedback(id, lease, local, current)
+            .await
+    }
+
     pub async fn erasure_feedback_target(
         &self,
         local: &arkret_wire::DidCoreId,

@@ -268,6 +268,20 @@ mod tests {
         let error = AppError::new(ErrorCode::FailedPrecondition, "denied")
             .with_status_context(arkret_wire::ErrorStatusContext::SessionIssuanceOrRefresh)
             .with_rejection_code(arkret_wire::ReasonCode::ACCOUNT_DEACTIVATED);
+        for reason in [
+            arkret_wire::ReasonCode::ACCOUNT_LOCKED,
+            arkret_wire::ReasonCode::ACCOUNT_DEACTIVATED,
+            arkret_wire::ReasonCode::ACCOUNT_ERASED,
+        ] {
+            let protected = AppError::from_rejection(ErrorCode::InternalError, "denied")
+                .with_rejection_code(reason)
+                .with_status_context(arkret_wire::ErrorStatusContext::ProtectedResource);
+            assert_eq!(
+                protected.http_status(),
+                StatusCode::UNAUTHORIZED,
+                "{reason}"
+            );
+        }
         assert_eq!(error.http_status(), StatusCode::FORBIDDEN);
     }
 
@@ -550,7 +564,16 @@ impl AppError {
                     .filter(|(code, ..)| *code == self.code)
                     .map_or_else(|| self.code.http_status(), |(_, status, _)| status)
             },
-            |context| self.code.http_status_in(context),
+            |context| {
+                self.reason_code
+                    .as_deref()
+                    .filter(|reason| {
+                        arkret_wire::error_codes::problem_projection(reason)
+                            .is_some_and(|(code, ..)| code == self.code)
+                    })
+                    .and_then(|reason| arkret_wire::error_codes::problem_status_in(reason, context))
+                    .unwrap_or_else(|| self.code.http_status_in(context))
+            },
         );
         StatusCode::from_u16(status).expect("registry status codes are valid HTTP statuses")
     }

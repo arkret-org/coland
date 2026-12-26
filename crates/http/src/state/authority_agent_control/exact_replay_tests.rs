@@ -55,6 +55,7 @@ struct Fixture {
     agent: arkret_wire::AccountId,
     agent_did: Did,
     delegation: String,
+    provision_event_id: arkret_wire::EventId,
     genesis: Event,
     originals: Vec<(Event, StreamCommit)>,
 }
@@ -286,6 +287,7 @@ impl Fixture {
             agent,
             agent_did,
             delegation,
+            provision_event_id: provision.event_id,
             genesis: genesis.clone(),
             originals: Vec::new(),
         };
@@ -427,7 +429,35 @@ impl Fixture {
 
 #[tokio::test]
 async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and_pause() {
+    use arkret_models_collaboration::agent_operations::AgentLifecycleState;
     let mut f = Fixture::new().await;
+    assert!(
+        f.state
+            .agent_principals()
+            .agent(f.agent.principal_id.as_str())
+            .await
+            .unwrap()
+            .is_none(),
+        "the serving pairing pin is absent despite actual immutable provision/genesis acceptance"
+    );
+    // The first authorization updates the projection only after the store
+    // has checked the accepted controller and the Agent's exact PCR.
+    let mut principal = coland_storage::AgentPrincipalRecord::new(
+        f.agent.principal_id.to_string(),
+        f.pcr.history.account.principal_id.to_string(),
+        f.genesis.require_realm_id().unwrap().to_string(),
+        AgentLifecycleState::Active,
+        f.originals[0].1.committed_at,
+    );
+    principal.provision_event_refs = Some(serde_json::json!({
+        "provision_event_id": f.provision_event_id,
+        "initial_resolution": f.genesis.payload["object"]["initial_resolution"],
+    }));
+    f.state
+        .agent_principals()
+        .save_agent(principal)
+        .await
+        .unwrap();
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let payload = coland_test_support::sidecar_agent::runtime_key_authorization(
         &f.agent_did,
@@ -454,14 +484,21 @@ async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and
         }),
     );
     f.accept(pause).await;
-    assert!(
-        f.state
-            .agent_principals()
-            .agent(f.agent.principal_id.as_str())
-            .await
-            .unwrap()
-            .is_none(),
-        "the serving pairing pin is absent despite actual immutable provision/genesis acceptance"
+    let paused = f
+        .state
+        .agent_principals()
+        .agent(f.agent.principal_id.as_str())
+        .await
+        .unwrap()
+        .expect("the accepted Agent principal is retained");
+    assert_eq!(paused.state, AgentLifecycleState::Paused);
+    assert_eq!(
+        paused.genesis_event_id().as_ref(),
+        Some(&f.genesis.event_id)
+    );
+    assert_eq!(
+        paused.controller_principal_id,
+        f.pcr.history.account.principal_id.as_str()
     );
     let before = coland_test_support::native_control_source_footprint(&f.pool).await;
     for (event, commit) in &f.originals {
@@ -782,6 +819,18 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         old_authority_signature: tail.signature.clone(),
         new_authority_acceptance_signature: tail.signature.clone(),
     };
+    let core = arkret_canonical::unsigned_value(
+        &handoff,
+        &[
+            "handoff_id",
+            "old_authority_signature",
+            "new_authority_acceptance_signature",
+        ],
+    )
+    .unwrap();
+    handoff.handoff_id = RealmAuthorityHandoffId::from_digest(arkret_canonical::sha256_bytes(
+        arkret_canonical::canonical_json_bytes(&core).unwrap(),
+    ));
     let unsigned = arkret_canonical::unsigned_value(
         &handoff,
         &[

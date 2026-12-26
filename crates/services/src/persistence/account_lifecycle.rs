@@ -17,6 +17,19 @@ impl AccountLifecycle<'_> {
             .await?)
     }
 
+    pub async fn peer_status_page(
+        &self,
+        request: &arkret_models_kernel::account_lifecycle::AccountStatusResolveRequestBody,
+        caller: &str,
+        active_relationship: bool,
+    ) -> crate::ServiceResult<coland_storage::PeerAccountStatusPage> {
+        Ok(self
+            .persistence
+            .account_status_replicas()
+            .peer_status_page(request, caller, active_relationship)
+            .await?)
+    }
+
     pub async fn resolve_account_status_records(
         &self,
         account_authority_id: &str,
@@ -47,6 +60,43 @@ impl AccountLifecycle<'_> {
             .account_status_replicas()
             .current(account_authority_id, account_id)
             .await?)
+    }
+
+    pub async fn register_erasure_peer(
+        &self,
+        accounts: &[arkret_wire::AccountId],
+        peer: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<()> {
+        self.persistence
+            .account_status_replicas()
+            .register_erasure_peer(accounts, peer)
+            .await
+    }
+
+    pub async fn erasure_evidence(&self,record:&arkret_models_kernel::account_status::AccountStatusRecord) -> PersistenceResult<Vec<arkret_models_kernel::governance::erasure::ErasureReceiptPackage>> {self.persistence.account_status_replicas().erasure_evidence(record).await}
+
+    pub async fn erasure_home_seal(
+        &self,
+        record: &arkret_models_kernel::account_status::AccountStatusRecord,
+    ) -> PersistenceResult<Option<arkret_models_kernel::governance::erasure::AccountErasureHomeSeal>>
+    {
+        self.persistence
+            .account_status_replicas()
+            .erasure_home_seal(record)
+            .await
+    }
+
+    pub async fn seal_erasure_history(
+        &self,
+        record: &arkret_models_kernel::account_status::AccountStatusRecord,
+        receipt: &arkret_models_kernel::account_status::AccountStatusReceipt,
+        retention: Option<arkret_canonical::Timestamp>,
+        sign: coland_storage::ErasureSealSigner<'_>,
+    ) -> PersistenceResult<arkret_models_kernel::governance::erasure::AccountErasureHomeSeal> {
+        self.persistence
+            .account_status_replicas()
+            .seal_erasure_history(record, receipt, retention, sign)
+            .await
     }
 
     pub async fn erasure_account_record(

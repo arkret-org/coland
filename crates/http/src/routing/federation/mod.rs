@@ -6,6 +6,7 @@
 //!
 //! Production gaps: `validation_class` instead of bool and revocation fanout.
 
+pub(crate) mod erasure_history;
 pub(crate) mod erasure_receipts;
 mod outbound;
 pub mod outbox;

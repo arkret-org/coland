@@ -772,6 +772,14 @@ pub(crate) async fn proxy_peer_keys_query(
     ] {
         crate::routing::federation::outbox::insert_header_if_valid(&mut headers, name, &value);
     }
+    crate::routing::federation::erasure_history::before_send(
+        state,
+        destination.as_str(),
+        path,
+        &body,
+    )
+    .await
+    .map_err(AppError::internal)?;
     let headers = crate::routing::federation::outbox::rfc9421_sign(state, headers, "POST", &url);
     let mut response = client
         .post(url)

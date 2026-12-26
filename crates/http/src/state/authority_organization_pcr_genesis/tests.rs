@@ -189,11 +189,43 @@ fn station_at(base: Option<&str>) -> (AppState, PgPool, Arc<dyn coland_storage::
     (state, pool, lease)
 }
 
+struct SignedNonce {
+    source: String,
+    key_id: String,
+    nonce: String,
+}
+
+// A valid service signature consumes its transport nonce before admission.
+// Verify exactly that new row, then compare every other row, including all
+// previously consumed nonces, against the pre-request snapshot.
+fn assert_only_nonce_consumed(
+    before: std::collections::BTreeMap<String, serde_json::Value>,
+    mut after: std::collections::BTreeMap<String, serde_json::Value>,
+    signed: Option<SignedNonce>,
+) {
+    let signed = signed.expect("signed peer submission");
+    let consumed = after
+        .get_mut("federation_signature_nonces")
+        .unwrap()
+        .as_array_mut()
+        .unwrap();
+    let index = consumed
+        .iter()
+        .position(|row| {
+            row["source_service_id"] == signed.source
+                && row["key_id"] == signed.key_id
+                && row["nonce"] == signed.nonce
+        })
+        .expect("the exact RFC 9421 nonce was consumed");
+    consumed.remove(index);
+    assert_eq!(after, before);
+}
+
 async fn submit(
     state: &AppState,
     request: &PeerAuthoritySubmitRequestBody,
     signed: bool,
-) -> salvo::Response {
+) -> (salvo::Response, Option<SignedNonce>) {
     let signer = if signed {
         Some(super::governor_signer(state).await.unwrap())
     } else {
@@ -207,7 +239,7 @@ async fn submit_peer_source(
     request: &PeerAuthoritySubmitRequestBody,
     source: &str,
     signer: Option<(arkret_wire::DidUrl, Arc<ed25519_dalek::SigningKey>)>,
-) -> salvo::Response {
+) -> (salvo::Response, Option<SignedNonce>) {
     let target = format!(
         "{}/_arkret/peer/events",
         state.config().public_base_url.trim_end_matches('/')
@@ -230,6 +262,7 @@ async fn submit_peer_source(
             value.parse().unwrap(),
         );
     }
+    let mut signed = None;
     if let Some((method, signing_key)) = signer {
         let uri: salvo::http::uri::Uri = target.parse().unwrap();
         let parts = arkret_signatures::http_signature::SignedRequestParts {
@@ -253,6 +286,15 @@ async fn submit_peer_source(
             signing_key.as_ref(),
         )
         .unwrap();
+        let input = arkret_signatures::http_signature::parse_signature_input(
+            &signature.signature_input_header,
+        )
+        .unwrap();
+        signed = Some(SignedNonce {
+            source: source.to_owned(),
+            key_id: input.key_id,
+            nonce: input.nonce,
+        });
         headers.insert(
             "signature-input",
             signature.signature_input_header.parse().unwrap(),
@@ -263,7 +305,7 @@ async fn submit_peer_source(
     for (name, value) in &headers {
         builder = builder.add_header(name.clone(), value.to_str().unwrap(), true);
     }
-    builder.send(&crate::service(state.clone())).await
+    (builder.send(&crate::service(state.clone())).await, signed)
 }
 
 #[tokio::test]
@@ -278,10 +320,10 @@ async fn signed_peer_single_create_accepts_original_and_cold_replay_without_huma
         let gets=origin.gets.load(std::sync::atomic::Ordering::SeqCst);
         let request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(fixture.write.request.clone());
         let before = sql_fault_matrix::snapshot(&pool).await;
-        let unsigned = submit(&state, &request, false).await;
+        let (unsigned, _) = submit(&state, &request, false).await;
         assert_eq!(unsigned.status_code, Some(StatusCode::UNAUTHORIZED));
         assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
-        let mut first = submit(&state, &request, true).await;
+        let (mut first, _) = submit(&state, &request, true).await;
         assert_eq!(first.status_code, Some(StatusCode::OK));
         assert!(origin.gets.load(std::sync::atomic::Ordering::SeqCst)>=gets+2,
             "first admission must freshly fetch both native origins despite retained history");
@@ -313,7 +355,7 @@ async fn signed_peer_single_create_accepts_original_and_cold_replay_without_huma
         let cold = AppState::new_with_service_identity(state.config().clone(),
             coland_storage_postgres::Db { pool: pool.clone() }, Arc::new(PgPersistenceStore::new(pool.clone())),
             state.service_identity_state().as_ref().clone(), state.service_resolution_commitment().as_ref().clone(), [83; 32]);
-        let mut again = submit(&cold, &request, true).await;
+        let (mut again, signed) = submit(&cold, &request, true).await;
         assert_eq!(again.status_code, Some(StatusCode::OK));
         let again: PeerAuthoritySubmitResponseBody = again.take_json().await.unwrap();
         assert_eq!(arkret_canonical::canonical_json_bytes(&first).unwrap(), arkret_canonical::canonical_json_bytes(&again).unwrap());
@@ -321,7 +363,7 @@ async fn signed_peer_single_create_accepts_original_and_cold_replay_without_huma
             &fixture.write.request.event_submission.event, commit,
         ).await.unwrap().unwrap();
         assert_eq!(arkret_canonical::canonical_json_bytes(&cold_fact).unwrap(), fact_bytes);
-        assert_eq!(sql_fault_matrix::snapshot(&pool).await, rows);
+        assert_only_nonce_consumed(rows, sql_fault_matrix::snapshot(&pool).await, signed);
     }).await;
 }
 
@@ -341,11 +383,11 @@ async fn authenticated_peer_cannot_use_host_identity_instead_of_organization_roo
         fixture.write.request.event_submission.approval_signatures = None;
         let request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(fixture.write.request);
         let before = sql_fault_matrix::snapshot(&pool).await;
-        let mut response = submit(&state, &request, true).await;
+        let (mut response, signed) = submit(&state, &request, true).await;
         assert_eq!(response.status_code, Some(StatusCode::FORBIDDEN));
         let problem: arkret_wire::Problem = response.take_json().await.unwrap();
         assert_eq!(problem.code(), "capability_denied");
-        assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
+        assert_only_nonce_consumed(before, sql_fault_matrix::snapshot(&pool).await, signed);
     })
     .await;
 }
@@ -377,7 +419,7 @@ async fn current_origin_revocation_overrides_retained_prefix_and_origin_rollback
         let mut before = sql_fault_matrix::snapshot(&pool).await;
         let request =
             PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(fixture.write.request.clone());
-        let mut response = submit(&state, &request, true).await;
+        let (mut response, signed) = submit(&state, &request, true).await;
         assert_eq!(response.status_code, Some(StatusCode::FORBIDDEN));
         let problem: arkret_wire::Problem = response.take_json().await.unwrap();
         assert_eq!(problem.code(), "capability_denied");
@@ -388,7 +430,7 @@ async fn current_origin_revocation_overrides_retained_prefix_and_origin_rollback
             before.remove(table);
             after.remove(table);
         }
-        assert_eq!(after, before);
+        assert_only_nonce_consumed(before, after, signed);
         let durable = state
             .dids()
             .document(fixture.organization_did.as_str())
@@ -407,11 +449,11 @@ async fn current_origin_revocation_overrides_retained_prefix_and_origin_rollback
         );
         origin.publish(&old);
         let before = sql_fault_matrix::snapshot(&pool).await;
-        let mut response = submit(&state, &request, true).await;
+        let (mut response, signed) = submit(&state, &request, true).await;
         assert_eq!(response.status_code, Some(StatusCode::SERVICE_UNAVAILABLE));
         let problem: arkret_wire::Problem = response.take_json().await.unwrap();
         assert_eq!(problem.code(), "temporarily_unavailable");
-        assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
+        assert_only_nonce_consumed(before, sql_fault_matrix::snapshot(&pool).await, signed);
     })
     .await;
 }
@@ -491,7 +533,7 @@ async fn actual_http_organization(
     origin.warm(state, &fixture).await;
     let request =
         PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(fixture.write.request.clone());
-    let mut response = submit(state, &request, true).await;
+    let (mut response, _) = submit(state, &request, true).await;
     assert_eq!(response.status_code, Some(StatusCode::OK));
     let response: PeerAuthoritySubmitResponseBody = response.take_json().await.unwrap();
     (fixture, origin, accepted_native_commit(&response).clone())
@@ -529,17 +571,17 @@ async fn finite_service_successor_authenticates_the_actual_service_source_not_th
         .unwrap();
         assert_ne!(source, state.service_core_id());
         let before = sql_fault_matrix::snapshot(&pool).await;
-        let mut wrong = submit(&state, &request, true).await;
+        let (mut wrong, signed) = submit(&state, &request, true).await;
         let problem: arkret_wire::Problem = wrong.take_json().await.unwrap();
         assert_eq!(problem.code(), "failed_precondition");
-        assert_eq!(sql_fault_matrix::snapshot(&pool).await, before);
+        assert_only_nonce_consumed(before, sql_fault_matrix::snapshot(&pool).await, signed);
         let signer = (
             arkret_wire::DidUrl::new(&fixture.producer.did_key_id).unwrap(),
             Arc::new(ed25519_dalek::SigningKey::from_bytes(
                 &fixture.producer.did_key_seed,
             )),
         );
-        let mut response =
+        let (mut response, _) =
             submit_peer_source(&state, &request, source.as_str(), Some(signer.clone())).await;
         assert_eq!(response.status_code, Some(StatusCode::OK));
         let first: PeerAuthoritySubmitResponseBody = response.take_json().await.unwrap();
@@ -551,14 +593,15 @@ async fn finite_service_successor_authenticates_the_actual_service_source_not_th
         );
         assert!(commit.producer_signer_fact_digest.is_none());
         let rows = sql_fault_matrix::snapshot(&pool).await;
-        let mut again = submit_peer_source(&state, &request, source.as_str(), Some(signer)).await;
+        let (mut again, signed) =
+            submit_peer_source(&state, &request, source.as_str(), Some(signer)).await;
         assert_eq!(again.status_code, Some(StatusCode::OK));
         let again: PeerAuthoritySubmitResponseBody = again.take_json().await.unwrap();
         assert_eq!(
             arkret_canonical::canonical_json_bytes(&first).unwrap(),
             arkret_canonical::canonical_json_bytes(&again).unwrap()
         );
-        assert_eq!(sql_fault_matrix::snapshot(&pool).await, rows);
+        assert_only_nonce_consumed(rows, sql_fault_matrix::snapshot(&pool).await, signed);
     })
     .await;
 }
@@ -600,13 +643,13 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
         super::super::fresh_device_request(&executor,&state.service_core_id(),&mut request).await.unwrap();
         request.validate().unwrap();
         let before=sql_fault_matrix::snapshot(&pool).await;
-        let mut wrong=submit(&state,&request,true).await;
+        let (mut wrong, signed) = submit(&state,&request,true).await;
         let problem:arkret_wire::Problem=wrong.take_json().await.unwrap();
         assert_eq!(problem.code(),"failed_precondition");
-        assert_eq!(sql_fault_matrix::snapshot(&pool).await,before);
+        assert_only_nonce_consumed(before, sql_fault_matrix::snapshot(&pool).await, signed);
         let source=executor.service_core_id();
         let signer=super::governor_signer(&executor).await.unwrap();
-        let mut response=submit_peer_source(&state,&request,source.as_str(),Some(signer.clone())).await;
+        let (mut response, _) = submit_peer_source(&state,&request,source.as_str(),Some(signer.clone())).await;
         assert_eq!(response.status_code,Some(StatusCode::OK));
         let first:PeerAuthoritySubmitResponseBody=response.take_json().await.unwrap();
         let commit=accepted_native_commit(&first);
@@ -616,10 +659,10 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
         let rows=sql_fault_matrix::snapshot(&pool).await;
         assert_eq!(rows["stream_commits"].as_array().unwrap().len(),2);
         assert!(rows["devices"].as_array().unwrap().is_empty(),"an executor Device was borrowed into the Org Account");
-        let mut again=submit_peer_source(&state,&request,source.as_str(),Some(signer)).await;
+        let (mut again, signed) = submit_peer_source(&state,&request,source.as_str(),Some(signer)).await;
         assert_eq!(again.status_code,Some(StatusCode::OK));
         let again:PeerAuthoritySubmitResponseBody=again.take_json().await.unwrap();
         assert_eq!(arkret_canonical::canonical_json_bytes(&first).unwrap(),arkret_canonical::canonical_json_bytes(&again).unwrap());
-        assert_eq!(sql_fault_matrix::snapshot(&pool).await,rows);
+        assert_only_nonce_consumed(rows, sql_fault_matrix::snapshot(&pool).await, signed);
     }).await;
 }

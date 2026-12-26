@@ -5,6 +5,16 @@ use super::{
     PersistenceError, PersistenceResult, ProjectedEventOperation, async_trait,
 };
 
+pub const EVENT_ERASURE_FEEDBACK_PREFIX: &str = "ak:outbox:erasure-feedback:";
+
+/// The destination is part of the operation identity. Retrying an unchanged
+/// destination always reproduces the same key without modifying the receipt.
+pub fn event_erasure_feedback_key(receipt_id: &str, peer: &DidCoreId) -> PersistenceResult<String> {
+    let digest = arkret_canonical::canonical_sha256(&(receipt_id, peer))
+        .map_err(PersistenceError::database)?;
+    Ok(format!("{EVENT_ERASURE_FEEDBACK_PREFIX}{digest}"))
+}
+
 /// One atomic "read due rows and take ownership of them" operation.
 ///
 /// Claiming and reading are deliberately one storage call: a bare `SELECT`
@@ -202,6 +212,32 @@ pub trait FederationOutboxStore: Send + Sync {
         &self,
         actor: &arkret_wire::ActorId,
     ) -> PersistenceResult<Vec<DidCoreId>>;
+    /// Atomically seal the local original and retain a recoverable origin-verification task.
+    async fn seal_event_erasure(
+        &self,
+        realm: &arkret_wire::RealmId,
+        lookup: &crate::IdempotencyRecord,
+    ) -> PersistenceResult<()>;
+    async fn due_origin_feedback(
+        &self,
+        local: &DidCoreId,
+        limit: u16,
+    ) -> PersistenceResult<Vec<(arkret_wire::RealmId, String)>>;
+    async fn settle_origin_feedback(
+        &self,
+        local: &DidCoreId,
+        receipt_id: &str,
+        current: &crate::CurrentRealmAuthority,
+    ) -> PersistenceResult<()>;
+
+    /// Move a leased, signed Event feedback intent only after native bundle verification.
+    async fn rebase_erasure_feedback(
+        &self,
+        id: &str,
+        lease: &str,
+        local: &DidCoreId,
+        current: &crate::CurrentRealmAuthority,
+    ) -> PersistenceResult<()>;
     async fn erasure_feedback_target(
         &self,
         local: &DidCoreId,

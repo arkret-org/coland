@@ -21,12 +21,38 @@ pub(crate) async fn verified_governor(
 
 /// Keep the verified chain and historical keys for replay. A retired
 /// governor may relay the new authority's nonce-bound bundle.
-pub(super) async fn scan_authority(
+pub(crate) async fn scan_authority(
     state: &AppState,
     realm: &arkret_wire::RealmId,
 ) -> ServiceResult<crate::routing::realm_join::LocatedRealmAuthority> {
     let current = state.authority_commits().current_authority(realm).await?;
     verify_locator(state, realm, None, current.as_ref()).await
+}
+
+/// The trigger signer or a prior destination is a locator only. Even when
+/// there is no cached cut the complete nonce-bound authority chain is required.
+pub(crate) async fn feedback_authority(
+    state: &AppState,
+    realm: &arkret_wire::RealmId,
+    hint: &arkret_wire::DidCoreId,
+) -> ServiceResult<crate::routing::realm_join::LocatedRealmAuthority> {
+    use arkret_models_kernel::governance::realm_join_intake::{
+        AuthorityLocatorSource, RealmJoinCandidate, RealmJoinCandidateServiceKind,
+    };
+    let current = state.authority_commits().current_authority(realm).await?;
+    if let Some(cached) = current.as_ref() {
+        let verified = verify_locator(state, realm, None, Some(cached)).await;
+        if verified.is_ok() || cached.service_id == *hint {
+            return verified;
+        }
+    }
+    let candidates = [RealmJoinCandidate {
+        service_kind: RealmJoinCandidateServiceKind::Station,
+        service_id: hint.clone(),
+        endpoint_url: None,
+        source: AuthorityLocatorSource::Cache,
+    }];
+    verify_locator(state, realm, Some(&candidates), current.as_ref()).await
 }
 
 async fn verify_locator(

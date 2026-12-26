@@ -1140,6 +1140,34 @@ pub(super) async fn install_committed_replica_in_connection(
     Ok(outcome)
 }
 
+async fn retain_replica_source(
+    conn: &mut AsyncPgConnection,
+    replica: &CommittedReplica,
+) -> Result<(), PgTransactionError> {
+    let mut accounts = Vec::new();
+    for actor in [&replica.event.actor_id, replica.event.actual_signer()] {
+        if let Some(account) = actor.as_account_id()
+            && account.station_id == replica.local_service_id
+        {
+            accounts.push(account.clone());
+        }
+    }
+    if let (CommittedReplicaRole::OpeningJoin { member_account_id: target }
+        | CommittedReplicaRole::GovernanceTermination { target, .. }) = &replica.role
+        && target.station_id == replica.local_service_id
+    {
+        accounts.push(target.clone());
+    }
+    for welcome in &replica.welcomes {
+        if let Some(recipient) = welcome.delivery.recipient_actor_id.as_account_id()
+            && recipient.station_id == replica.local_service_id
+        {
+            accounts.push(recipient.clone());
+        }
+    }
+    crate::account_status::home_seal::register(conn, &accounts, &replica.authority.service_id).await
+}
+
 pub(super) async fn install_registered_replica_in_connection(
     conn: &mut AsyncPgConnection,
     replica: &CommittedReplica,
@@ -1149,6 +1177,7 @@ pub(super) async fn install_registered_replica_in_connection(
         &replica.commit,
         replica.producer_signer_fact.as_ref(),
     )?;
+    retain_replica_source(conn, replica).await?;
     let outcome = install_replica_commit_in_connection(conn, replica).await?;
     match outcome {
         CommittedReplicaOutcome::Stored => {
@@ -1243,6 +1272,7 @@ pub(super) async fn install_committed_peer_replica_in_connection(
         )
         .await?;
     }
+    retain_replica_source(conn, replica).await?;
     let custody = own_terminal::receive(conn, replica).await?;
     if matches!(
         replica.role,

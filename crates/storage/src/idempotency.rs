@@ -23,6 +23,15 @@ pub struct IdempotencyRecord {
     pub expires_at: arkret_canonical::Timestamp,
 }
 
+/// Rechecked under the same authority lock as planned handoff and receipt admission.
+pub struct ErasureReceiptTenure {
+    pub current: crate::CurrentRealmAuthority,
+    pub local: arkret_wire::DidCoreId,
+    pub issuer: arkret_wire::DidCoreId,
+    /// Candidate for an exact pre-handoff replay, never for new admission.
+    pub replay: Option<IdempotencyRecord>,
+}
+
 /// Durable `(authenticated actor, operation, key) -> first response` table.
 #[async_trait]
 pub trait IdempotencyStore: Send + Sync {
@@ -52,6 +61,15 @@ pub trait IdempotencyStore: Send + Sync {
         &self,
         response: &IdempotencyRecord,
         lookup: Option<&IdempotencyRecord>,
+    ) -> PersistenceResult<IdempotencyRecord> {
+        self.record_erasure_submission_at_cut(response, lookup, None)
+            .await
+    }
+    async fn record_erasure_submission_at_cut(
+        &self,
+        response: &IdempotencyRecord,
+        lookup: Option<&IdempotencyRecord>,
+        tenure: Option<&ErasureReceiptTenure>,
     ) -> PersistenceResult<IdempotencyRecord>;
     /// Atomically replace an exact first-writer reservation with its terminal
     /// response. The compare includes the entire expected row, so a worker can

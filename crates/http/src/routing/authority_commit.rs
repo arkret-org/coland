@@ -582,6 +582,16 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                     None,
                 );
             }
+            Some(coland_storage::ConflictCode::SpaceParentUnreadable) => {
+                return crate::error::render_error_with_reason_code(
+                    res,
+                    StatusCode::NOT_FOUND,
+                    ErrorCode::NOT_FOUND,
+                    "Space parent not found",
+                    arkret_wire::ReasonCode::SPACE_PARENT_UNREADABLE,
+                    None,
+                );
+            }
             Some(
                 code @ (coland_storage::ConflictCode::DirectConversationFoundingUnitInvalid
                 | coland_storage::ConflictCode::DirectConversationSpaceForbidden
@@ -608,7 +618,6 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 | coland_storage::ConflictCode::SpaceHasLiveDependents
                 | coland_storage::ConflictCode::SpaceParentMismatch
                 | coland_storage::ConflictCode::SpaceParentCycle
-                | coland_storage::ConflictCode::SpaceParentUnreadable
                 | coland_storage::ConflictCode::SpaceRealmMismatch
                 | coland_storage::ConflictCode::CrossRealmStructuralRelation
                 | coland_storage::ConflictCode::GrantExceedsIssuerAuthority
@@ -2471,8 +2480,8 @@ mod tests {
             ),
             (
                 ConflictCode::SpaceParentUnreadable,
-                StatusCode::CONFLICT,
-                "failed_precondition",
+                StatusCode::NOT_FOUND,
+                "not_found",
                 Some(arkret_wire::ReasonCode::SPACE_PARENT_UNREADABLE),
             ),
             (

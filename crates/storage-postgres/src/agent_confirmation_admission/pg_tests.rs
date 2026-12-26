@@ -366,31 +366,117 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
             .to_string()
             .contains("nonce has already been allocated")
     );
-    // The original request attestation was consumed by the approval.
-    // A direct confirmation isolates its own expiry from the Home request cut.
-    let mut direct = confirmed.clone();
+    sql_query("UPDATE agent_action_requests SET workflow_state='rejected',rejection_handle='rejection-1' WHERE request_id='ak:request:0198ff00-0000-7000-8000-000000000001'").execute(&mut conn).await.unwrap();
+    // A local rejection cannot undo a durable governor approval.
+    require_publication(&mut conn, &target, &covering)
+        .await
+        .unwrap();
+}
+
+// A direct confirmation needs the controller and Agent's current accepted
+// membership generations. The private request fixture only imports history.
+#[tokio::test]
+async fn direct_confirmation_with_joined_members_expires_after_covering_commit_boundary() {
+    use arkret_models_kernel::governance::agent_membership_cascade::AgentControllerMembershipBinding;
+    use arkret_models_kernel::governance::membership_invite::MembershipPayload;
+    use coland_storage::EventCommitUnitOfWork;
+    use coland_storage::authority_ports::*;
+
+    use crate::test_fixtures::ordinary_realm;
+
+    let f = Box::pin(Fixture::new()).await;
+    let pool = &f.origin.pool;
+    let controller = &f.origin.controller.history;
+    ordinary_realm::human_profile::register_fixture_signer(
+        &controller.account,
+        controller.device_verification_method.clone(),
+        controller.founding_device_signing_seed,
+    );
+    let bootstrap = ordinary_realm::bootstrap_unit_for_account_at(
+        "direct-agent-confirmation",
+        &controller.account,
+        &f.origin.station_did,
+        at(&f) - jiff::SignedDuration::from_secs(10),
+    );
+    let unit = Box::pin(ordinary_realm::source_bootstrap(pool, bootstrap)).await;
+    let store = crate::PgAuthorityCommitStore { pool: pool.clone() };
+    Box::pin(
+        store.admit_ordinary_realm_bootstrap_unit(&unit, unit.transactions[0].commit.committed_at),
+    )
+    .await
+    .unwrap();
+    let controller_join = unit
+        .transactions
+        .iter()
+        .find(|tx| tx.event.kind == EventKind::MemberState)
+        .unwrap();
+    let head = unit.transactions.last().unwrap();
+    let realm_id = head.event.require_realm_id().unwrap();
+    let mut membership = MembershipPayload::join(
+        realm_id.clone(),
+        ActorId::account(agent(&f)),
+        "controller-authorized join",
+    );
+    membership.agent_controller_binding = Some(AgentControllerMembershipBinding {
+        controller_account_id: owner(&f),
+        controller_membership_generation_ref: controller_join.event.event_id.clone(),
+        controller_terminal_event_ref: None,
+    });
+    let join = ordinary_realm::next_human_request_for_actor(
+        head,
+        EventKind::MemberState,
+        ActorId::account(owner(&f)),
+        membership.to_value().unwrap(),
+        head.commit.committed_at,
+    );
+    let join = Box::pin(ordinary_realm::source_request(pool, join)).await;
+    let previous = join.authority_commit.commit.clone();
+    Box::pin(crate::PgEventCommitUnitOfWork::new(pool.clone()).commit_event(join))
+        .await
+        .unwrap();
+
+    let mut target = message(&f);
+    target.scope_ref = arkret_wire::ScopeRef::Realm {
+        realm_id: realm_id.clone(),
+    };
+    let target = signed(
+        &f,
+        target,
+        &agent(&f),
+        at(&f) + jiff::SignedDuration::from_secs(10),
+    );
+    let mut direct = approval(&f, &target, "approval-direct", "AAAAAAAAAAAAAAAAAAAAAA");
+    direct.scope_ref = target.scope_ref.clone();
     direct.payload.remove("request_id");
+    direct
+        .payload
+        .insert("target".into(), json!({"kind":"realm","realm_id":realm_id}));
     let direct = signed(
         &f,
         direct,
         &owner(&f),
         at(&f) + jiff::SignedDuration::from_secs(2),
     );
-    let mut expired = commit(&f, &direct, 3);
-    expired.committed_at =
-        at(&f) + jiff::SignedDuration::from_secs(10) + jiff::SignedDuration::from_millis(1);
-    assert!(
-        admit_confirmation(&mut conn, &direct, &expired, None)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("covering committed_at is after expires_at")
-    );
-    sql_query("UPDATE agent_action_requests SET workflow_state='rejected',rejection_handle='rejection-1' WHERE request_id='ak:request:0198ff00-0000-7000-8000-000000000001'").execute(&mut conn).await.unwrap();
-    // A local rejection cannot undo a durable governor approval.
-    require_publication(&mut conn, &target, &covering)
+    let mut covering = commit(&f, &direct, previous.stream_position + 1);
+    covering.previous_commit_ref = Some(previous.commit_id);
+    covering.authority_ref = previous.authority_ref;
+    covering.committed_at = at(&f) + jiff::SignedDuration::from_secs(10);
+    origin_fixture::origin_seal(&mut covering, &f.origin.method, &f.origin.issuer);
+    let mut conn = pool.get().await.unwrap();
+    admit_confirmation(&mut conn, &direct, &covering, None)
         .await
-        .unwrap();
+        .expect("the exact expires_at instant admits");
+    covering.committed_at += jiff::SignedDuration::from_millis(1);
+    origin_fixture::origin_seal(&mut covering, &f.origin.method, &f.origin.issuer);
+    let failure = admit_confirmation(&mut conn, &direct, &covering, None)
+        .await
+        .unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .contains("covering committed_at is after expires_at"),
+        "{failure:?}"
+    );
 }
 
 #[tokio::test]

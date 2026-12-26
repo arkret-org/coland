@@ -20,10 +20,11 @@ impl RequestReceipts<'_> {
         &self,
         response: &coland_storage::IdempotencyRecord,
         lookup: Option<&coland_storage::IdempotencyRecord>,
+        tenure: Option<&coland_storage::ErasureReceiptTenure>,
     ) -> PersistenceResult<coland_storage::IdempotencyRecord> {
         self.persistence
             .idempotency_keys()
-            .record_erasure_submission(response, lookup)
+            .record_erasure_submission_at_cut(response, lookup, tenure)
             .await
     }
 

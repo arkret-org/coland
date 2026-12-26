@@ -521,11 +521,10 @@ fn builtin_operation_conformance_vectors_cover_registry() {
         OperationVector {
             name: "applet bridge error",
             kind: arkret_wire::EventKind::AppletBridgeError,
-            // applet_bridge_error_payload: required {applet_id, realm_id, failed_transaction_ref,
+            // applet_bridge_error_payload: required {applet_id, failed_transaction_ref,
             // error_class, error_code, retriable, visibility_scope}; additionalProperties=false.
             payload: json!({
                 "applet_id": "ak:applet:01904100-0000-7000-8000-aa55aa55aa55",
-                "realm_id": "ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K",
                 "failed_transaction_ref": "ak:event:ASVxAZxIUYM__aicHMtZdYI9scFpXAK99QLzn2_HB7oR",
                 "error_class": "external_network",
                 "error_code": "bridge_unavailable",

@@ -538,7 +538,11 @@ async fn typed_current_and_self_reads_stay_bounded_across_one_hundred_and_one_th
     for realms in [1_i64, 100, 1000] {
         if realms > seeded {
             seed_history(&mut conn, seeded + 1, realms, COLD_HISTORY, true).await;
-            seed_current(&mut conn, seeded + 1, realms, 20).await;
+            // Populate at most 2,000 rows per family per statement. Keep
+            // the full cardinality, planner statistics and read limits intact.
+            for first in (seeded + 1..=realms).step_by(100) {
+                seed_current(&mut conn, first, (first + 99).min(realms), 20).await;
+            }
             seeded = realms;
         }
         conn.batch_execute("ANALYZE").await.unwrap();

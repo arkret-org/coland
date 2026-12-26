@@ -107,6 +107,8 @@ pub fn local_router() -> Router {
 /// Arkret operation bindings and are excluded from protocol OpenAPI/Describe.
 pub fn account_authority_private_router() -> Router {
     Router::with_path("account-authority")
+        .push(Router::with_path("account-status/admit").post(peer::admit_home_erasure))
+        .push(Router::with_path("erasure-receipts/read").post(peer::read_home_receipt))
         .push(
             Router::with_path("agent-session-authority/read")
                 .post(account_authority_private::read_agent_session_authority),

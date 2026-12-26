@@ -74,9 +74,14 @@ pub(super) async fn seal(
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };
+    let window_ms = i64::try_from(state.config().deactivation_propagation_window_ms)
+        .map_err(|_| AppError::internal("deactivation propagation window exceeds i64"))?;
+    let deadline = Timestamp::now()
+        .checked_add(SignedDuration::from_millis(window_ms))
+        .map_err(|_| AppError::internal("deactivation propagation deadline out of range"))?;
     state
         .account_lifecycle()
-        .seal_erasure_history(record, receipt, home.retention_expires_at, &sign)
+        .seal_erasure_history(record, receipt, home.retention_expires_at, deadline, &sign)
         .await
         .map_err(|err| {
             tracing::warn!(%err,"home erasure seal unavailable");

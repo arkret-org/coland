@@ -739,7 +739,12 @@ async fn enqueue_account_status_fanout(
                 "account-status propagation initialization: {error}"
             ))
         })?;
-    if target_ids.is_empty() {
+    // The terminal cut has already committed every outbox row with the
+    // projection. A replay must not recreate an acknowledged delivery.
+    if target_ids.is_empty()
+        || record.status
+            == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+    {
         return Ok((
             account_status_propagation_state(projection.state),
             Some(projection.pending_destination_count),

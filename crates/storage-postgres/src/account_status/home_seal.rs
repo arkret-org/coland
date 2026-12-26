@@ -158,6 +158,7 @@ pub(super) async fn freeze(
     record: &AccountStatusRecord,
     receipt: &AccountStatusReceipt,
     retention: Option<Timestamp>,
+    propagation_deadline: Timestamp,
     sign: coland_storage::ErasureSealSigner<'_>,
 ) -> PersistenceResult<AccountErasureHomeSeal> {
     let mut conn = pg_conn(pool).await?;
@@ -202,8 +203,56 @@ pub(super) async fn freeze(
             .bind::<Text,_>(account.station_id.as_str()).bind::<Text,_>(record.account_status_record_id.as_str())
             .bind::<Jsonb,_>(serde_json::to_value(&seal).map_err(|_|inconsistent())?)
             .bind::<Nullable<Timestamptz>,_>(retention).execute(&mut *conn).await?;
+        enqueue_terminal(conn,record,&seal,propagation_deadline).await?;
         Ok(seal)
     }).await.map_err(PgTransactionError::into_persistence)
+}
+
+/// Publish the terminal state only when every frozen destination has an
+/// outbox row. The local execution intent, keyed by this same record, uses
+/// these immutable peers for primary receipt fanout once a receipt exists.
+async fn enqueue_terminal(
+    conn: &mut AsyncPgConnection,
+    record: &AccountStatusRecord,
+    seal: &AccountErasureHomeSeal,
+    deadline: Timestamp,
+) -> Result<(), PgTransactionError> {
+    use arkret_models_kernel::account_lifecycle::AccountStatusPublicationRequestBody;
+    let now = Timestamp::now();
+    let destinations = seal
+        .peers
+        .iter()
+        .map(|peer| peer.service_id.clone())
+        .collect::<Vec<_>>();
+    begin_propagation_in_connection(conn, record.clone(), &destinations, deadline, now).await?;
+    let payload = arkret_canonical::canonical_json_string(&AccountStatusPublicationRequestBody {
+        record: record.clone(),
+    })
+    .map_err(|_| inconsistent())?;
+    let lane = format!(
+        "account-status:{}:{}",
+        record.account_authority_id, record.account_id
+    );
+    let position = i64::try_from(record.status_sequence).map_err(|_| inconsistent())?;
+    for peer in destinations {
+        let key = format!("{lane}:{peer}:{}", record.account_status_record_id);
+        let mut delivery = coland_storage::FederationOutboxRecord::pending_without_locator(
+            uuid::Uuid::new_v4().to_string(),
+            peer,
+            "/_arkret/peer/account-status".to_owned(),
+            key,
+            payload.clone(),
+            now.as_second(),
+        );
+        delivery.coalescing_key = Some(lane.clone());
+        delivery.coalescing_position = Some(position);
+        if !crate::federation::enqueue_federation_outbox_in_connection(conn, &delivery).await? {
+            // A replay returns the stored seal above. An existing equal or
+            // newer row before the first cut is inconsistent, never success.
+            return Err(inconsistent().into());
+        }
+    }
+    Ok(())
 }
 
 /// Take all issuer and boundary originals at one MVCC statement snapshot.

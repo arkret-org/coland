@@ -100,11 +100,12 @@ impl AccountLifecycle<'_> {
         record: &arkret_models_kernel::account_status::AccountStatusRecord,
         receipt: &arkret_models_kernel::account_status::AccountStatusReceipt,
         retention: Option<arkret_canonical::Timestamp>,
+        propagation_deadline: arkret_canonical::Timestamp,
         sign: coland_storage::ErasureSealSigner<'_>,
     ) -> PersistenceResult<arkret_models_kernel::governance::erasure::AccountErasureHomeSeal> {
         self.persistence
             .account_status_replicas()
-            .seal_erasure_history(record, receipt, retention, sign)
+            .seal_erasure_history(record, receipt, retention, propagation_deadline, sign)
             .await
     }
 

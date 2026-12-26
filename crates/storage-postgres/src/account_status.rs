@@ -179,6 +179,106 @@ fn encode_account_id(account: &arkret_wire::AccountId) -> PersistenceResult<serd
     })
 }
 
+/// Reuse the same projection for ordinary status fanout and the atomic home cut.
+async fn begin_propagation_in_connection(
+    conn: &mut diesel_async::AsyncPgConnection,
+    record: AccountStatusRecord,
+    destinations: &[arkret_wire::DidCoreId],
+    deadline_at: arkret_canonical::Timestamp,
+    now: arkret_canonical::Timestamp,
+) -> Result<AccountStatusPropagationProjection, PgTransactionError> {
+    let account = encode_account_id(&record.account_id)?;
+    let destinations = destinations
+        .iter()
+        .map(ToString::to_string)
+        .collect::<std::collections::BTreeSet<_>>();
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind::<Text, _>(format!(
+            "account-status-propagation:{}",
+            record.account_status_record_id
+        ))
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+    let existing = sql_query(
+                "SELECT p.account_authority_id, p.account_id, p.account_status_record_id, p.status_sequence, \
+                 p.state, (SELECT COUNT(*) FROM account_status_propagation_targets t WHERE \
+                 t.account_status_record_id = p.account_status_record_id AND t.acknowledged_at IS NULL) \
+                 AS pending_destination_count, p.deadline_at, p.updated_at \
+                 FROM account_status_propagations p WHERE p.account_status_record_id = $1",
+            )
+            .bind::<Text, _>(record.account_status_record_id.as_str())
+            .get_result::<PropagationProjectionRow>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?;
+    if let Some(existing) = existing {
+        let existing_destinations = sql_query(
+            "SELECT destination_id AS service_id FROM account_status_propagation_targets \
+                     WHERE account_status_record_id = $1 ORDER BY destination_id",
+        )
+        .bind::<Text, _>(record.account_status_record_id.as_str())
+        .load::<AffectedServiceRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?
+        .into_iter()
+        .map(|row| row.service_id)
+        .collect::<std::collections::BTreeSet<_>>();
+        if existing_destinations != destinations {
+            return Err(PersistenceError::Conflict(
+                "account-status propagation replay target set mismatch".to_owned(),
+            )
+            .into());
+        }
+        return Ok(decode_propagation_projection(existing)?);
+    }
+    let state = if destinations.is_empty() {
+        AccountStatusPropagationProjectionState::Complete
+    } else {
+        AccountStatusPropagationProjectionState::Scheduled
+    };
+    sql_query(
+                "INSERT INTO account_status_propagations \
+                 (account_authority_id, account_id, account_status_record_id, status_sequence, state, \
+                  deadline_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)",
+            )
+            .bind::<Text, _>(record.account_authority_id.as_str())
+            .bind::<Jsonb, _>(&account)
+            .bind::<Text, _>(record.account_status_record_id.as_str())
+            .bind::<BigInt, _>(i64::try_from(record.status_sequence).map_err(|_| {
+                PersistenceError::SchemaViolation(
+                    "account-status propagation sequence exceeds PostgreSQL bigint".to_owned(),
+                )
+            })?)
+            .bind::<Text, _>(state.as_str())
+            .bind::<Timestamptz, _>(deadline_at)
+            .bind::<Timestamptz, _>(now)
+            .execute(&mut *conn)
+            .await
+            .map_err(PersistenceError::database)?;
+    for destination in &destinations {
+        sql_query(
+            "INSERT INTO account_status_propagation_targets \
+                     (account_status_record_id, destination_id) VALUES ($1, $2)",
+        )
+        .bind::<Text, _>(record.account_status_record_id.as_str())
+        .bind::<Text, _>(destination)
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+    }
+    Ok(AccountStatusPropagationProjection {
+        account_authority_id: record.account_authority_id,
+        account_id: record.account_id,
+        account_status_record_id: record.account_status_record_id,
+        status_sequence: record.status_sequence,
+        state,
+        pending_destination_count: destinations.len() as u64,
+        deadline_at,
+        updated_at: now,
+    })
+}
+
 #[async_trait]
 impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
     async fn complete_erasure(
@@ -376,9 +476,18 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         record: &AccountStatusRecord,
         receipt: &AccountStatusReceipt,
         retention: Option<arkret_canonical::Timestamp>,
+        propagation_deadline: arkret_canonical::Timestamp,
         sign: coland_storage::ErasureSealSigner<'_>,
     ) -> PersistenceResult<arkret_models_kernel::governance::erasure::AccountErasureHomeSeal> {
-        home_seal::freeze(&self.pool, record, receipt, retention, sign).await
+        home_seal::freeze(
+            &self.pool,
+            record,
+            receipt,
+            retention,
+            propagation_deadline,
+            sign,
+        )
+        .await
     }
 
     async fn erasure_account_record(
@@ -658,96 +767,11 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         deadline_at: arkret_canonical::Timestamp,
         now: arkret_canonical::Timestamp,
     ) -> PersistenceResult<AccountStatusPropagationProjection> {
-        let destinations = destinations
-            .iter()
-            .map(ToString::to_string)
-            .collect::<std::collections::BTreeSet<_>>();
         let mut conn = pg_conn(&self.pool).await?;
-        let account = encode_account_id(&record.account_id)?;
         let record = record.clone();
+        let destinations = destinations.to_vec();
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind::<Text, _>(format!("account-status-propagation:{}", record.account_status_record_id))
-                .execute(&mut *conn)
-                .await
-                .map_err(PersistenceError::database)?;
-            let existing = sql_query(
-                "SELECT p.account_authority_id, p.account_id, p.account_status_record_id, p.status_sequence, \
-                 p.state, (SELECT COUNT(*) FROM account_status_propagation_targets t WHERE \
-                 t.account_status_record_id = p.account_status_record_id AND t.acknowledged_at IS NULL) \
-                 AS pending_destination_count, p.deadline_at, p.updated_at \
-                 FROM account_status_propagations p WHERE p.account_status_record_id = $1",
-            )
-            .bind::<Text, _>(record.account_status_record_id.as_str())
-            .get_result::<PropagationProjectionRow>(&mut *conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?;
-            if let Some(existing) = existing {
-                let existing_destinations = sql_query(
-                    "SELECT destination_id AS service_id FROM account_status_propagation_targets \
-                     WHERE account_status_record_id = $1 ORDER BY destination_id",
-                )
-                .bind::<Text, _>(record.account_status_record_id.as_str())
-                .load::<AffectedServiceRow>(&mut *conn)
-                .await
-                .map_err(PersistenceError::database)?
-                .into_iter()
-                .map(|row| row.service_id)
-                .collect::<std::collections::BTreeSet<_>>();
-                if existing_destinations != destinations {
-                    return Err(PersistenceError::Conflict(
-                        "account-status propagation replay target set mismatch".to_owned(),
-                    )
-                    .into());
-                }
-                return Ok(decode_propagation_projection(existing)?);
-            }
-            let state = if destinations.is_empty() {
-                AccountStatusPropagationProjectionState::Complete
-            } else {
-                AccountStatusPropagationProjectionState::Scheduled
-            };
-            sql_query(
-                "INSERT INTO account_status_propagations \
-                 (account_authority_id, account_id, account_status_record_id, status_sequence, state, \
-                  deadline_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)",
-            )
-            .bind::<Text, _>(record.account_authority_id.as_str())
-            .bind::<Jsonb, _>(&account)
-            .bind::<Text, _>(record.account_status_record_id.as_str())
-            .bind::<BigInt, _>(i64::try_from(record.status_sequence).map_err(|_| {
-                PersistenceError::SchemaViolation(
-                    "account-status propagation sequence exceeds PostgreSQL bigint".to_owned(),
-                )
-            })?)
-            .bind::<Text, _>(state.as_str())
-            .bind::<Timestamptz, _>(deadline_at)
-            .bind::<Timestamptz, _>(now)
-            .execute(&mut *conn)
-            .await
-            .map_err(PersistenceError::database)?;
-            for destination in &destinations {
-                sql_query(
-                    "INSERT INTO account_status_propagation_targets \
-                     (account_status_record_id, destination_id) VALUES ($1, $2)",
-                )
-                .bind::<Text, _>(record.account_status_record_id.as_str())
-                .bind::<Text, _>(destination)
-                .execute(&mut *conn)
-                .await
-                .map_err(PersistenceError::database)?;
-            }
-            Ok(AccountStatusPropagationProjection {
-                account_authority_id: record.account_authority_id,
-                account_id: record.account_id,
-                account_status_record_id: record.account_status_record_id,
-                status_sequence: record.status_sequence,
-                state,
-                pending_destination_count: destinations.len() as u64,
-                deadline_at,
-                updated_at: now,
-            })
+            begin_propagation_in_connection(conn, record, &destinations, deadline_at, now).await
         })
         .await
         .map_err(PgTransactionError::into_persistence)
@@ -1227,8 +1251,49 @@ mod tests {
             )
             .map_err(|e| PersistenceError::Internal(e.to_string()))
         };
+        let deadline = receipt.accepted_at + jiff::SignedDuration::from_secs(180);
+        // A conflicting delivery must roll back the entire cut, including
+        // the new projection. The admission barrier itself must survive.
+        let collision = coland_storage::FederationOutboxRecord::pending_without_locator(
+            uuid::Uuid::new_v4().to_string(),
+            receiver.clone(),
+            "/_arkret/peer/account-status".to_owned(),
+            format!(
+                "account-status:{authority}:{account}:{receiver}:{}",
+                terminal.account_status_record_id
+            ),
+            "{}".to_owned(),
+            receipt.accepted_at.as_second(),
+        );
+        let mut conn = pg_conn(&store.pool).await.unwrap();
+        assert!(
+            crate::federation::enqueue_federation_outbox_in_connection(&mut conn, &collision)
+                .await
+                .unwrap()
+        );
+        drop(conn);
+        assert!(
+            store
+                .seal_erasure_history(&terminal, &receipt, horizon, deadline, &signer)
+                .await
+                .is_err()
+        );
+        assert!(store.erasure_home_seal(&terminal).await.unwrap().is_none());
+        let mut conn = pg_conn(&store.pool).await.unwrap();
+        assert!(sql_query("SELECT account_authority_id AS service_id FROM account_status_propagations WHERE account_status_record_id=$1")
+            .bind::<Text,_>(terminal.account_status_record_id.as_str())
+            .get_result::<AffectedServiceRow>(&mut conn).await.optional().unwrap().is_none());
+        assert_eq!(
+            sql_query("DELETE FROM federation_outbox WHERE id=$1")
+                .bind::<Text, _>(&collision.id)
+                .execute(&mut conn)
+                .await
+                .unwrap(),
+            1
+        );
+        drop(conn);
         let seal = store
-            .seal_erasure_history(&terminal, &receipt, horizon, &signer)
+            .seal_erasure_history(&terminal, &receipt, horizon, deadline, &signer)
             .await
             .unwrap();
         assert!(
@@ -1250,14 +1315,42 @@ mod tests {
         };
         assert_eq!(
             reopened
-                .seal_erasure_history(&terminal, &receipt, horizon, &|_| panic!("signed twice"))
+                .seal_erasure_history(&terminal, &receipt, horizon, deadline, &|_| panic!(
+                    "signed twice"
+                ))
                 .await
                 .unwrap(),
             seal
         );
+        // No HTTP enqueue or worker has run. The original cut and its replay
+        // must still leave precisely one ready delivery with the signed body.
+        let mut conn = pg_conn(&store.pool).await.unwrap();
+        #[derive(QueryableByName)]
+        struct QueuedPublication {
+            #[diesel(sql_type=Text)]
+            payload_json: String,
+        }
+        let rows = sql_query(
+            "SELECT o.payload_json FROM account_status_propagation_targets t
+             JOIN federation_outbox o ON o.peer_id=t.destination_id
+             WHERE t.account_status_record_id=$1 AND t.acknowledged_at IS NULL
+             AND o.endpoint='/_arkret/peer/account-status' AND o.coalescing_position=$2
+             AND o.payload_json::jsonb->'record'->>'account_status_record_id'=$1",
+        )
+        .bind::<Text, _>(terminal.account_status_record_id.as_str())
+        .bind::<BigInt, _>(terminal.status_sequence as i64)
+        .load::<QueuedPublication>(&mut conn)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&rows[0].payload_json).unwrap(),
+            serde_json::json!({"record":terminal})
+        );
+        drop(conn);
         assert!(
             reopened
-                .seal_erasure_history(&terminal, &receipt, None, &signer)
+                .seal_erasure_history(&terminal, &receipt, None, deadline, &signer)
                 .await
                 .is_err()
         );

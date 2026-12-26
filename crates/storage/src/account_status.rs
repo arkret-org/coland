@@ -239,6 +239,7 @@ pub trait AccountStatusReplicaStore: Send + Sync {
         record: &AccountStatusRecord,
         receipt: &AccountStatusReceipt,
         retention: Option<arkret_canonical::Timestamp>,
+        propagation_deadline: arkret_canonical::Timestamp,
         sign: ErasureSealSigner<'_>,
     ) -> PersistenceResult<arkret_models_kernel::governance::erasure::AccountErasureHomeSeal>;
 

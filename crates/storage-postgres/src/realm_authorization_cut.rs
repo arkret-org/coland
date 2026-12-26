@@ -5017,7 +5017,7 @@ mod operation_fact_tests {
             actor_membership: Some("join".into()),
             lifecycle: RealmLifecycleGates::default(),
             direct_conversation: None,
-            selected_grant: Some(child_id),
+            selected_grant: Some(child_id.clone()),
             ghost_channel: None,
             native_operation: Some((CapabilityActionId::MessageCreate, target.clone())),
             forwarded_message_source: None,
@@ -5188,8 +5188,40 @@ mod operation_fact_tests {
             .issuer_authority_refs = vec![IssuerAuthorityRef::Grant { grant_id: missing }];
         assert!(
             cut.effective_grants(at).is_err(),
-            "an unknown independent source cannot be dropped before another allow"
+            "the complete grant inventory must surface the missing source"
         );
+        // Only EventRead is potentially refused by this unproved branch.
+        // It may neither grant MessageCreate nor suppress the independent path.
+        assert!(matches!(
+            cut.evaluate(
+                &[CapabilityActionId::MESSAGE_CREATE],
+                &target,
+                &OperationFacts::default(),
+                at
+            ),
+            GrantEvaluation::Allowed(paths) if paths.len() == 1 && paths[0].grant.id == child_id
+        ));
+        assert!(matches!(
+            cut.evaluate(
+                &[CapabilityActionId::EVENT_READ],
+                &target,
+                &OperationFacts::default(),
+                at
+            ),
+            GrantEvaluation::Denied
+        ));
+        // A possible refusal for the requested action must still fail closed
+        // even with a second, fully proved positive path.
+        cut.grants
+            .get_mut(&refusal_id)
+            .unwrap()
+            .constraints
+            .as_option_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|rule| rule.effect == GrantConstraintEffect::Deny)
+            .unwrap()
+            .applies_to_actions = vec![CapabilityActionId::MESSAGE_CREATE.to_owned()];
         assert!(matches!(
             cut.evaluate(
                 &[CapabilityActionId::MESSAGE_CREATE],

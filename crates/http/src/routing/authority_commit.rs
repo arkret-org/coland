@@ -2506,7 +2506,14 @@ mod tests {
                 format!("https://arkret.org/problems/{wire_code}"),
                 "{body}"
             );
-            assert_eq!(body["detail"], "gate refused", "{body}");
+            // Unreadable parents share the missing-parent response. Never
+            // expose the storage denial detail through this branch.
+            let expected_detail = if code == ConflictCode::SpaceParentUnreadable {
+                "Space parent not found"
+            } else {
+                "gate refused"
+            };
+            assert_eq!(body["detail"], expected_detail, "{body}");
             if code == ConflictCode::CommitRevisionMismatch {
                 assert_eq!(body["recovery_class"], "resync_state_and_rebase");
                 for key in [

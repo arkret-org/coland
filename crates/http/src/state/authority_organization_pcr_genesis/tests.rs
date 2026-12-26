@@ -74,6 +74,10 @@ impl Drop for NativeOrigin {
 }
 impl NativeOrigin {
     async fn start() -> Self {
+        // The unit-test binary owns a separate egress policy from test-support.
+        let mut config = crate::config::AppConfig::test_default();
+        config.egress_policy.tls_roots = Some(coland_test_support::native_tls::run_tls_roots());
+        crate::security::install_network_policy(&config).expect("consistent native TLS roots");
         let acceptor = salvo::conn::TcpListener::new("127.0.0.1:0")
             .rustls(OriginTls(coland_test_support::native_tls::server_config()))
             .bind()
@@ -558,6 +562,14 @@ async fn finite_service_successor_authenticates_the_actual_service_source_not_th
     crate::boxed_future(|| async {
         let (state, pool, _lease) = station();
         let (fixture, _origin, genesis) = actual_http_organization(&state).await;
+        // A producer DID log alone does not establish the source trust domain.
+        crate::state::test_station_routes::install(
+            &state,
+            vec![(
+                fixture.write.producer_service_resolution.clone().unwrap(),
+                state.config().trust_domain.clone(),
+            )],
+        );
         let submission = live_change(&fixture, &genesis);
         let request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
             arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody::new(
@@ -618,6 +630,10 @@ async fn finite_device_successor_uses_its_accepted_device_station_and_exact_comp
         let arkret_models_identity::ResolutionMethodHistoryEvidence::WebvhLog {log_entries,..}=&resolution.method_history_evidence
             else {panic!("real executor Station must publish native history")};
         executor_origin.publish(log_entries);
+        crate::state::test_station_routes::install(
+            &state,
+            vec![(resolution, executor.config().trust_domain.clone())],
+        );
         super::native_history(&state,&executor.service_did()).await.unwrap();
         let human=accepted_executor_device(&executor,&executor_pool).await;
         let mut event=live_change(&fixture,&genesis).event;

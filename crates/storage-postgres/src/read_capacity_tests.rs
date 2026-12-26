@@ -94,6 +94,8 @@ async fn seed_history(
     let event_kind = if diverse_kinds {
         let kinds = crate::snapshot_disclosure_gate::DISCLOSED_EVENT_KINDS
             .iter()
+            // Keep the negative media probe absent without reducing kind diversity.
+            .filter(|kind| kind.as_str() != "ak.realm.settings.update")
             .take(COLD_HISTORY as usize)
             .map(|kind| format!("'{}'", kind.as_str()))
             .collect::<Vec<_>>();
@@ -407,6 +409,12 @@ async fn seed_snapshot_families(conn: &mut AsyncPgConnection, first: i64, last: 
         ("agent_interaction_current_states", "current_key,agent_account_id", format!("'interaction-' || {key},jsonb_build_object('principal_id','agent-' || {key},'station_id','station')"), "jsonb_build_object('interaction_mode','private')".to_owned()),
         ("agent_status_current_states", "current_key,agent_id,actor_id", format!("'agent-' || {key},'agent-' || {key},'{{}}'::jsonb"), "'\"active\"'::jsonb".to_owned()),
         ("agent_key_current_states", "current_key,agent_id,agent_key_id", format!("'key-' || {key},'agent-' || {key},'key-' || {key}"), "'{}'::jsonb".to_owned()),
+        ("actor_profile_realm_override_current_states", "actor_profile_id", format!("'profile-' || {key}"), format!("jsonb_build_object('display_name','display-' || {key})")),
+        ("realm_link_current_states", "target_realm_id,link_kind,status", format!("'ak:realm:target-' || {key},'governed_by','active'"), format!("jsonb_build_object('target_realm_id','ak:realm:target-' || {key},'link_kind','governed_by','status','active')")),
+        ("agent_provisioning_current_states", "agent_id", format!("'agent-' || {key}"), format!("jsonb_build_object('controller_principal_id','controller-' || r,'principal_control_realm_id','ak:realm:agent-' || {key},'requested_scope_digest','digest-' || {key})")),
+        ("agent_pcr_genesis_declaration_current_states", "principal_control_realm_id", format!("'ak:realm:agent-' || {key}"), format!("jsonb_build_object('agent_id','agent-' || {key})")),
+        ("agent_selector_claim_current_states", "controller_principal_id,agent_slug", format!("'controller-' || r,'slug-' || {key}"), format!("jsonb_build_object('subject_account_id',jsonb_build_object('principal_id','agent-' || {key},'station_id','station'),'visibility','private')")),
+        ("key_backup_active_series_current_states", "current_key,actor_id,backup_kind,current_event_id", format!("'backup-' || {key},jsonb_build_object('actor',m),'secret_storage','event-' || {key}"), "jsonb_build_object('schema','ak.schema.key_backup_active_series.v1','actor_id',jsonb_build_object('actor',m),'backup_kind','secret_storage','series_pointer_revision',1)".to_owned()),
     ] {
         let (covering, position) = if matches!(table, "schema_definition_current_states" | "pin_current_states" | "actor_profile_current_states" | "call_component_current_states") {
             ("'capacity-' || r || '-1'", "1")
@@ -431,6 +439,9 @@ async fn seed_snapshot_families(conn: &mut AsyncPgConnection, first: i64, last: 
          SELECT {realm},'{{}}'::jsonb,0,0,'event',{commit},0,now() FROM generate_series({first},{last}) r;
          INSERT INTO realm_policy_bundle_current_states(realm_id,current_commit_id,current_stream_position,value,updated_at)
          SELECT {realm},{commit},0,'{{}}'::jsonb,now() FROM generate_series({first},{last}) r;
+         INSERT INTO principal_resolution_current_states(principal_id,station_id,pcr_realm_id,genesis_event_id,current_commit_id,current_stream_position,value,updated_at)
+         SELECT 'ak:did_core:web:controller-' || r || '.example','ak:did_core:web:station.example',{realm},'ak:event:capacity-' || r || '-0',{commit},0,
+                jsonb_build_object('resolution_event_ref','ak:event:capacity-' || r || '-0'),now() FROM generate_series({first},{last}) r;
          INSERT INTO direct_conversation_binding_current_states(realm_id,pair_key,current_commit_id,current_stream_position,value,updated_at)
          SELECT {realm},'pair-' || r,'capacity-' || r || '-1',1,jsonb_build_object('pair_key','pair-' || r,'unordered_participant_ids','[{{}},{{}}]'::jsonb,'main_strand_id','strand','founding_unit_digest','digest','authorization_basis','{{}}'::jsonb,'initial_exact_pair_group_state_event_id','event'),now() FROM generate_series({first},{last}) r;"
     )).await.unwrap();
@@ -475,6 +486,18 @@ fn measured_current(plan: Value, label: &str, bound: f64) {
     );
 }
 
+fn snapshot_family_rows(table: &str, width: f64) -> f64 {
+    match table {
+        "realm_bootstrap_current_states" => 4.0,
+        "realm_media_service_current_states"
+        | "realm_authority_root_current_states"
+        | "realm_policy_bundle_current_states"
+        | "direct_conversation_binding_current_states"
+        | "principal_resolution_current_states" => 1.0,
+        _ => width,
+    }
+}
+
 fn assert_each_snapshot_family_bounded(
     node: &Value,
     width: f64,
@@ -487,14 +510,10 @@ fn assert_each_snapshot_family_bounded(
         observed.insert(table.to_owned());
         let genesis_lookup =
             table == "realm_bootstrap_current_states" && node["Alias"].as_str() == Some("g");
-        let output = match table {
-            "realm_bootstrap_current_states" if genesis_lookup => 1.0,
-            "realm_bootstrap_current_states" => 4.0,
-            "realm_media_service_current_states"
-            | "realm_authority_root_current_states"
-            | "realm_policy_bundle_current_states"
-            | "direct_conversation_binding_current_states" => 1.0,
-            _ => width,
+        let output = if genesis_lookup {
+            1.0
+        } else {
+            snapshot_family_rows(table, width)
         };
         let visited = [
             "Actual Rows",
@@ -577,11 +596,13 @@ async fn typed_current_and_self_reads_stay_bounded_across_one_hundred_and_one_th
                 .map(str::to_owned)
                 .collect::<std::collections::BTreeSet<_>>();
             assert_eq!(observed, expected);
-            // Seven singleton tables emit seven bootstrap facets and six other rows.
-            // Each remaining table emits one row per subject, plus its Calendar
-            // selector for each seeded Strand.
-            let per_subject = expected.len() - 7 + 1;
-            let output = per_subject as f64 * width + 13.0;
+            // Count each production table once, plus one Calendar selector
+            // per Strand. Correlated lookups add visits, never output rows.
+            let output = expected
+                .iter()
+                .map(|table| snapshot_family_rows(table, width))
+                .sum::<f64>()
+                + width;
             assert_eq!(plan[0]["Plan"]["Actual Rows"].as_f64(), Some(output));
             // Up to four visited rows per output permits the planner's
             // low-selectivity current-table scan, but never a history scan

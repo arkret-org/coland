@@ -107,7 +107,6 @@ async fn exchange(
         "signature-input",
         "source-service-id",
         "arkret-managed-device",
-        "arkret-realm-actor-control",
     ]
     .iter()
     .any(|name| req.headers().contains_key(*name))

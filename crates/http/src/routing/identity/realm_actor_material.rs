@@ -11,18 +11,25 @@ pub(crate) fn router() -> Router {
 
 #[handler]
 async fn read(req: &mut Request, depot: &mut Depot, res: &mut Response) {
-    if !req.headers().contains_key("source-service-id")
-        && depot
-            .get_typed::<super::applet_managed_device::VerifiedAppletManagedDevice>()
-            .is_err()
-    {
-        return Box::pin(super::realm_actor_account_material::read_account(
-            req, depot, res,
-        ))
-        .await;
+    match (
+        req.headers().contains_key("source-service-id"),
+        req.headers().contains_key("authorization"),
+    ) {
+        (false, true) => {
+            return Box::pin(super::realm_actor_account_material::read_account(
+                req, depot, res,
+            ))
+            .await;
+        }
+        (true, false) => {}
+        _ => {
+            return AppError::unauthenticated("expected Service signature or Account session")
+                .write(req, depot, res)
+                .await;
+        }
     }
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let result = read_material(state, req, depot).await;
+    let result = read_service_material(state, req).await;
     match result {
         Ok(outcome) => {
             res.headers_mut().insert(
@@ -35,10 +42,9 @@ async fn read(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     }
 }
 
-async fn read_material(
+async fn read_service_material(
     state: &AppState,
     req: &mut Request,
-    depot: &Depot,
 ) -> Result<arkret_models_applet::RealmActorMaterialResponseBody, AppError> {
     let operation = arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1;
     if arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
@@ -46,29 +52,14 @@ async fn read_material(
     {
         return Err(AppError::not_found("Realm actor material not found"));
     }
-    let caller = if let Ok(device) =
-        depot.get_typed::<super::applet_managed_device::VerifiedAppletManagedDevice>()
-    {
-        if device.operation != operation {
-            return Err(AppError::not_found("Realm actor material not found"));
-        }
-        coland_storage::RealmActorMaterialCaller::Device {
-            guard: Box::new(super::applet_managed_device::scope_guard(state, device).await?),
-            expires_at: device.transport_expires_at,
-        }
-    } else if req.headers().contains_key("source-service-id") {
-        let service =
-            crate::routing::extensions::applet_bridge::verify_self_control_service(state, req)
-                .await?;
-        coland_storage::RealmActorMaterialCaller::Service {
-            service_id: service.service_id,
-            verification_method: service.verification_method,
-            public_key: service.public_key,
-            authenticated_document: service.authenticated_document,
-            expires_at: service.expires_at,
-        }
-    } else {
-        return Err(AppError::not_found("Realm actor material not found"));
+    let service =
+        crate::routing::extensions::applet_bridge::verify_self_control_service(state, req).await?;
+    let caller = coland_storage::RealmActorMaterialCaller::Service {
+        service_id: service.service_id,
+        verification_method: service.verification_method,
+        public_key: service.public_key,
+        authenticated_document: service.authenticated_document,
+        expires_at: service.expires_at,
     };
     let bytes = req
         .payload()
@@ -122,4 +113,37 @@ pub(super) async fn supply(
                 )
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn private_material_does_not_dispatch_device_or_missing_credentials_to_accounts() {
+        assert!(
+            arkret_wire::applet_managed_device_scope_rule(
+                arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1,
+            )
+            .is_none()
+        );
+        let service = salvo::Service::new(router());
+        for header in [
+            None,
+            Some("arkret-managed-device"),
+            Some("arkret-realm-actor-control"),
+        ] {
+            let mut request =
+                salvo::test::TestClient::post("http://server/realm-actors/material/resolve");
+            if let Some(name) = header {
+                request = request.add_header(name, "unsupported", true);
+            }
+            let response = request.send(&service).await;
+            assert_eq!(
+                response.status_code,
+                Some(StatusCode::UNAUTHORIZED),
+                "{header:?}"
+            );
+        }
+    }
 }

@@ -102,7 +102,7 @@ pub(crate) async fn require_public_bot_publish_policy(
     }
 }
 
-async fn has_active_installation_parent_grant(
+pub(crate) async fn has_active_installation_parent_grant(
     conn: &mut AsyncPgConnection,
     realm_id: &RealmId,
     registration: &AppletRegistrationPayload,

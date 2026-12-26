@@ -25,7 +25,7 @@ impl Handler for OperationBindingMiddleware {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        if req.method() == Method::OPTIONS {
+        if req.method() == Method::OPTIONS || !req.uri().path().starts_with("/_arkret/") {
             ctrl.call_next(req, depot, res).await;
             return;
         }
@@ -63,6 +63,35 @@ impl Handler for OperationBindingMiddleware {
             );
             ctrl.skip_rest();
             return;
+        }
+        // Resolve the registered subject before body decoding, nonce claims
+        // or a lookup of any installation or authenticated account.
+        if let Some(operation) = operation {
+            use arkret_server::http_selector::{self, SelectorError};
+            let selection = http_selector::check(
+                operation,
+                req.headers().keys().map(|name| name.as_str()),
+                req.queries().iter_all().any(|(name, _)| name == "presign"),
+                state.config().sovereign_enclave_enabled,
+            );
+            if let Err(reason) = selection {
+                use crate::error::AppError;
+                let rejection = match reason {
+                    SelectorError::Unauthenticated => {
+                        AppError::unauthenticated("invalid HTTP subject selector")
+                    }
+                    SelectorError::SignatureRequired => {
+                        AppError::unauthenticated("HTTP signature required")
+                            .with_rejection_code(arkret_wire::ReasonCode::HTTP_SIGNATURE_REQUIRED)
+                    }
+                    SelectorError::PresignWithAuthorization => {
+                        AppError::param_invalid("presign conflicts with Authorization")
+                    }
+                };
+                rejection.write(req, depot, res).await;
+                ctrl.skip_rest();
+                return;
+            }
         }
         ctrl.call_next(req, depot, res).await;
         if res.status_code == Some(StatusCode::CONFLICT)
@@ -211,14 +240,16 @@ pub fn router_with_rate_limiter_and_request_size_config(
         // 8 MiB JCS-canonical operation-body bound to valid JSON.
         .hoop(affix_state::inject(state))
         .hoop(affix_state::inject(error_exposure))
-        .hoop(rate_limit_middleware)
-        .hoop(coland_http::canonical_body::CanonicalJsonBodyLimitMiddleware);
+        .hoop(rate_limit_middleware);
     let router = mount_application_routes(router, conformance_harness_enabled, capture_upload);
     let registered_routes =
         collect_registered_routes(&router).expect("production routing tree walks");
-    let router = router.hoop(affix_state::inject(KnownRoutes::from_registered(
-        &registered_routes,
-    )));
+    let router = router
+        .hoop(affix_state::inject(KnownRoutes::from_registered(
+            &registered_routes,
+        )))
+        .hoop(OperationBindingMiddleware)
+        .hoop(coland_http::canonical_body::CanonicalJsonBodyLimitMiddleware);
     #[cfg(feature = "openapi")]
     let router = {
         let doc = std::sync::Arc::new(arkret_openapi_doc(
@@ -332,7 +363,6 @@ fn push_conformance_harness(router: Router, _enabled: bool) -> Router {
 /// here only supplies the shared `_arkret` root.
 fn arkret_protocol_router(conformance_harness_enabled: bool, capture_upload: bool) -> Router {
     let mut router = Router::with_path("_arkret")
-        .hoop(OperationBindingMiddleware)
         .hoop(wait_for_sync_token)
         .push(Router::with_path("ws").get(events::sync::websocket::upgrade))
         // `/_arkret/describe` (root meta). Integration describe is mounted
@@ -700,6 +730,46 @@ mod tests {
 
     /// The route binding admits the core delivery-status read, so the request is
     /// dispatched and authenticates instead of being refused pre-dispatch.
+    #[tokio::test]
+    async fn invalid_selector_precedes_signature_and_body_admission() {
+        use salvo::test::{ResponseExt as _, TestClient};
+        let service = crate::service(AppState::new(
+            crate::config::AppConfig::test_default(),
+            None,
+        ));
+        for extra in [
+            Some("Arkret-Realm-Actor-Control"),
+            Some("X-Arkret-Unknown"),
+            Some("Authorization"),
+            Some("Arkret-Managed-Device"),
+            None,
+        ] {
+            let mut request = TestClient::post("http://server/_arkret/peer/current-state/exact")
+                .add_header("Source-Service-ID", "ak:did_core:web:remote.example", true)
+                .add_header("content-type", "application/json", true)
+                .body("{");
+            if let Some(name) = extra {
+                request = request.add_header(name, "ineligible", true);
+            }
+            let mut response = request.send(&service).await;
+            let problem: serde_json::Value = response.take_json().await.unwrap();
+            assert_eq!(
+                response.status_code,
+                Some(StatusCode::UNAUTHORIZED),
+                "{problem}"
+            );
+            assert_eq!(
+                problem["type"],
+                "https://arkret.org/problems/unauthenticated"
+            );
+            if extra.is_some() {
+                assert!(problem.get("reason_code").is_none(), "{problem}");
+            } else {
+                assert_eq!(problem["reason_code"], "http_signature_required");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn delivery_status_route_dispatches_to_the_authenticated_read() {
         use salvo::test::{ResponseExt as _, TestClient};

@@ -141,7 +141,6 @@ async fn verify_self_service(
     if req.headers().contains_key("authorization")
         || req.headers().contains_key("dpop")
         || req.headers().contains_key("arkret-managed-device")
-        || req.headers().contains_key("arkret-realm-actor-control")
     {
         return Err(AppError::unauthenticated(
             "Service control authentication cannot mix credentials",

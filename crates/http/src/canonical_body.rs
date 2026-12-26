@@ -228,7 +228,6 @@ impl Handler for CanonicalJsonBodyLimitMiddleware {
                         "signature",
                         "signature-input",
                         "arkret-managed-device",
-                        "arkret-realm-actor-control",
                         "source-service-id",
                     ]
                     .iter()

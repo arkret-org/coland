@@ -434,10 +434,6 @@ pub enum RealmActorMaterialCaller {
         authenticated_document: arkret_identity::W3cDidDocument,
         expires_at: Timestamp,
     },
-    Device {
-        guard: Box<crate::AppletManagedDeviceScopeGuard>,
-        expires_at: Timestamp,
-    },
 }
 
 pub type RealmGhostMaterialSigner<'a> = &'a (

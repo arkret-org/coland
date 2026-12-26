@@ -81,7 +81,6 @@ async fn authenticate(state: &AppState, req: &Request) -> Result<Signed, Failure
             "authorization",
             "dpop",
             "arkret-managed-device",
-            "arkret-realm-actor-control",
             "content-encoding",
             "tus-resumable",
         ]

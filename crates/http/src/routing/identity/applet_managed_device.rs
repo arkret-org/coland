@@ -64,12 +64,7 @@ pub(crate) async fn verify(
     state: &AppState,
     req: &mut Request,
 ) -> Result<VerifiedAppletManagedDevice, AppError> {
-    for name in [
-        "authorization",
-        "dpop",
-        "source-service-id",
-        "arkret-realm-actor-control",
-    ] {
+    for name in ["authorization", "dpop", "source-service-id"] {
         if req.headers().contains_key(name) {
             return Err(refused("mixed authentication credentials"));
         }

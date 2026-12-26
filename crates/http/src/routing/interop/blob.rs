@@ -80,9 +80,7 @@ async fn native_blob_credentials(
     res: &mut Response,
     ctrl: &mut FlowCtrl,
 ) {
-    if req.headers().contains_key("arkret-managed-device")
-        || req.headers().contains_key("arkret-realm-actor-control")
-    {
+    if req.headers().contains_key("arkret-managed-device") {
         if req.method() == Method::POST && req.uri().path().ends_with("/blob/upload") {
             // The signature verifier reads and caches the exact multipart
             // body before the upload parser runs.

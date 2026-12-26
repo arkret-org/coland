@@ -1,6 +1,6 @@
 //! Private exact material at one locked Realm cut, with no member-history fallback.
 use arkret_models_applet::*;
-use arkret_wire::{ActorId, CurrentSelector, CurrentState, StreamCommit, StreamRef};
+use arkret_wire::{ActorId, CurrentState, StreamCommit, StreamRef};
 use coland_storage::{PersistenceError, PersistenceResult, RealmActorMaterialCaller};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
@@ -104,17 +104,6 @@ pub(crate) async fn read(
         return Err(unavailable("Realm is governed elsewhere"));
     }
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    let outcome_row = if let RealmActorMaterialRequestBody::RequestStatus {
-        target_request_digest,
-        ..
-    } = request
-    {
-        Some(sql_query("SELECT jsonb_build_object('requester',o.requester_actor_id,'outcome',o.outcome) AS value FROM realm_actor_operation_outcomes o WHERE o.realm_id=$1 AND o.actor_id=$2 AND o.request_digest=$3 FOR SHARE OF o")
-            .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(actor)).bind::<Text,_>(target_request_digest.as_str())
-            .get_result::<Row>(&mut *conn).await.optional().map_err(PersistenceError::database)?)
-    } else {
-        None
-    };
     let (requester, credential_expiry) = match caller {
         RealmActorMaterialCaller::CreationCompletion {
             applet_id,
@@ -153,13 +142,8 @@ pub(crate) async fn read(
             {
                 return Err(hidden());
             }
-            let (manager, _) = crate::realm_actor_control::current_source(
-                conn,
-                actor,
-                json!({"kind":"realm_actor_state","actor_id":actor}),
-            )
-            .await?;
-            if manager["service_id"] != json!(service_id) {
+            let manager = current_manager(conn, actor, service_id).await?;
+            if &manager.applet_id != applet_id {
                 return Err(hidden());
             }
             (
@@ -204,61 +188,10 @@ pub(crate) async fn read(
             if &key.ed25519_bytes().map_err(|_| hidden())? != public_key {
                 return Err(hidden());
             }
-            let requester = ActorId::service(service_id.clone());
-            let own_ledger = outcome_row
-                .as_ref()
-                .and_then(Option::as_ref)
-                .is_some_and(|row| row.value["requester"] == json!(requester));
-            if !own_ledger {
-                let (manager, _) = crate::realm_actor_control::current_source(
-                    conn,
-                    actor,
-                    json!({"kind":"realm_actor_state","actor_id":actor}),
-                )
-                .await
-                .map_err(|_| hidden())?;
-                if manager["service_id"] != json!(service_id) {
-                    return Err(hidden());
-                }
-            }
-            (requester, *expires_at)
-        }
-        RealmActorMaterialCaller::Device { guard, expires_at } => {
-            if &guard.authority.actor_id != actor {
-                return Err(hidden());
-            }
-            match request {
-                RealmActorMaterialRequestBody::Event { target, .. }
-                    if target == &guard.authority.authorization_ref => {}
-                RealmActorMaterialRequestBody::Current { selector, .. } if matches!(selector,CurrentSelector::RealmActorState {actor_id} if actor_id == actor) =>
-                    {}
-                _ => return Err(hidden()),
-            }
-            let current = crate::realm_actor_device_authority::current_in_connection(
-                conn,
-                actor,
-                &guard.authority.device_id,
-                at,
-            )
-            .await
-            .map_err(crate::PgTransactionError::into_persistence)?
-            .ok_or_else(hidden)?;
-            if current != guard.authority || &current.governance_service_id != governor {
-                return Err(hidden());
-            }
-            crate::applet_device_admission::installation_for_keypackage_publication(
-                conn,
-                &current,
-                &guard.effective_scope,
-                &guard.service_did_document,
-                at,
-                false,
-            )
-            .await?;
-            (
-                actor.clone(),
-                std::cmp::min(*expires_at, current.expires_at),
-            )
+            // A retained request is evidence of an outcome, never disclosure authority.
+            let manager = current_manager(conn, actor, service_id).await?;
+            require_current_installation(conn, &subject.realm_id, &manager, document, at).await?;
+            (ActorId::service(service_id.clone()), *expires_at)
         }
     };
     let expires_at = std::cmp::min(at + jiff::SignedDuration::from_secs(60), credential_expiry);
@@ -353,8 +286,19 @@ pub(crate) async fn read(
             target_request_digest,
             ..
         } => {
-            let outcome = match outcome_row.flatten() {
-                Some(row) => decode(row.value["outcome"].clone())?,
+            let outcome_row = sql_query(
+                "SELECT outcome AS value FROM realm_actor_operation_outcomes
+                 WHERE realm_id=$1 AND actor_id=$2 AND request_digest=$3 FOR SHARE",
+            )
+            .bind::<Text, _>(subject.realm_id.as_str())
+            .bind::<Jsonb, _>(json!(actor))
+            .bind::<Text, _>(target_request_digest.as_str())
+            .get_result::<Row>(&mut *conn)
+            .await
+            .optional()
+            .map_err(PersistenceError::database)?;
+            let outcome = match outcome_row {
+                Some(row) => decode(row.value)?,
                 None => RealmActorRequestStatus::Status {
                     status: RealmActorOperationStatus::Unknown,
                 },
@@ -395,6 +339,103 @@ pub(crate) async fn read(
         return Err(unavailable("material signer changed the selected cut"));
     }
     Ok(signed)
+}
+
+fn hide_unauthorized(error: PersistenceError) -> PersistenceError {
+    match error {
+        PersistenceError::Conflict(_) => hidden(),
+        other => other,
+    }
+}
+
+fn check_manager(
+    value: Value,
+    service: &arkret_wire::DidCoreId,
+) -> PersistenceResult<RealmActorStateValue> {
+    let manager: RealmActorStateValue = decode(value)?;
+    if &manager.service_id != service {
+        return Err(hidden());
+    }
+    Ok(manager)
+}
+
+async fn current_manager(
+    conn: &mut AsyncPgConnection,
+    actor: &ActorId,
+    service: &arkret_wire::DidCoreId,
+) -> PersistenceResult<RealmActorStateValue> {
+    let (value, _) = crate::realm_actor_control::current_source(
+        conn,
+        actor,
+        json!({"kind":"realm_actor_state","actor_id":actor}),
+    )
+    .await
+    .map_err(hide_unauthorized)?;
+    check_manager(value, service)
+}
+
+async fn require_current_installation(
+    conn: &mut AsyncPgConnection,
+    realm: &arkret_wire::RealmId,
+    manager: &RealmActorStateValue,
+    document: &arkret_identity::W3cDidDocument,
+    at: arkret_canonical::Timestamp,
+) -> PersistenceResult<()> {
+    let registration = crate::managed_message_actor::registration_for_scope(
+        conn,
+        realm,
+        &manager.applet_id,
+        &manager.service_id,
+    )
+    .await
+    .map_err(hide_unauthorized)?;
+    if registration.applet_id != manager.applet_id || registration.service_id != manager.service_id
+    {
+        return Err(hidden());
+    }
+    registration
+        .manifest
+        .registration_epoch_evidence
+        .validate_against_did_document(document)
+        .map_err(|_| hidden())?;
+
+    // Keep a paused Bot readable by its new manager, without granting Device authority.
+    let installation = sql_query(
+        "SELECT i.record AS value FROM applet_registration_current_states r
+         JOIN applet_registration_instances a
+           ON a.realm_id=r.realm_id AND a.applet_id=r.applet_id AND a.instance_event_ref=r.instance_event_ref
+         JOIN applet_installations i
+           ON i.applet_id=r.applet_id AND i.service_id=r.service_id
+           AND i.record#>>'{registration_event,event_id}'=a.registration_event_ref
+         JOIN applet_managed_identities m
+           ON m.applet_id=i.applet_id AND m.target_station_id=i.record->>'target_station_id'
+         WHERE r.realm_id=$1 AND r.applet_id=$2 AND r.service_id=$3 AND a.registration_event_ref=$4
+           AND i.record#>>'{package,registration_epoch}'=$5 AND i.record->>'status'='installed'
+           AND i.record->>'revoked_at' IS NULL AND m.record->>'globally_fenced_at' IS NULL
+         FOR SHARE OF i,m",
+    )
+    .bind::<Text,_>(realm.as_str())
+    .bind::<Text,_>(manager.applet_id.as_str())
+    .bind::<Text,_>(manager.service_id.as_str())
+    .bind::<Text,_>(manager.registration_ref.as_str())
+    .bind::<Text,_>(registration.registration_epoch.as_str())
+    .get_result::<Row>(&mut *conn)
+    .await
+    .optional()
+    .map_err(PersistenceError::database)?
+    .ok_or_else(hidden)?;
+    if !crate::applet_public_bot_surface::has_active_installation_parent_grant(
+        conn,
+        realm,
+        &registration,
+        &installation.value,
+        at,
+    )
+    .await?
+    {
+        return Err(hidden());
+    }
+    Ok(())
 }
 
 pub(crate) async fn require_account_audit(
@@ -446,4 +487,47 @@ pub(crate) async fn require_account_audit(
         return Err(hidden());
     }
     Ok(cut.audit_material_expiry(&target, at))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previous_requester_loses_material_access_on_manager_transfer() {
+        let previous = arkret_wire::DidCoreId::new("ak:did_core:web:old.example").unwrap();
+        let next = arkret_wire::DidCoreId::new("ak:did_core:web:new.example").unwrap();
+        let registration = |byte| {
+            arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [byte; 32])
+        };
+        let mut current = RealmActorStateValue {
+            applet_id: arkret_wire::AppletId::new("ak:applet:01974100-0000-7000-8000-000000000001")
+                .unwrap(),
+            service_id: previous.clone(),
+            registration_ref: registration(1),
+            control_generation: 0,
+            owner_status: RealmActorStatusSetPayloadState::Paused,
+            governance_status: RealmActorStatusSetPayloadState::Active,
+            active_endpoint_keys: vec![],
+            profile: RealmActorProfile {
+                display_name: "Bot".into(),
+                avatar_blob_ref: None,
+                applet_interaction: None,
+            },
+        };
+        assert!(check_manager(json!(current), &previous).is_ok());
+        current.service_id = next.clone();
+        current.registration_ref = registration(2);
+        current.control_generation += 1;
+        assert!(matches!(
+            check_manager(json!(current), &previous),
+            Err(PersistenceError::NotFound(_))
+        ));
+        assert_eq!(
+            check_manager(json!(current), &next)
+                .unwrap()
+                .registration_ref,
+            registration(2)
+        );
+    }
 }

@@ -759,25 +759,37 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(page.committed_events.len(), 7);
+        // The four-event bootstrap carries its policies in RealmSettingsUpdate.
+        // Only settings and membership must keep the authority signature.
+        use arkret_wire::EventKind;
+        let expected = [
+            (EventKind::RealmCreate, false),
+            (EventKind::RealmProfile, false),
+            (EventKind::RealmSettingsUpdate, true),
+            (EventKind::MemberState, true),
+        ];
+        assert_eq!(page.committed_events.len(), expected.len());
         let full = serde_json::to_value(SelfScan(page.clone(), true)).unwrap();
         assert_eq!(full, serde_json::to_value(&page).unwrap());
         let projected = serde_json::to_value(SelfScan(page.clone(), false)).unwrap();
-        for i in 0..7 {
-            // RealmPolicyBundle and MemberState always keep their originals.
+        for (i, (kind, sensitive)) in expected.iter().enumerate() {
+            assert_eq!(
+                &page.committed_events[i].reducer_input().unwrap().kind,
+                kind
+            );
             assert_eq!(
                 projected["committed_events"][i]["commit"]
                     .get("signature")
                     .is_some(),
-                matches!(i, 2 | 6)
+                *sensitive
             );
         }
         let mut reversed = page.clone();
         reversed.committed_events.reverse();
         let backwards = serde_json::to_value(SelfScan(reversed, false)).unwrap();
-        for i in 0..7 {
+        for i in 0..expected.len() {
             assert_eq!(
-                backwards["committed_events"][6 - i],
+                backwards["committed_events"][expected.len() - 1 - i],
                 projected["committed_events"][i]
             );
         }
@@ -789,7 +801,7 @@ mod tests {
             producer.observe(frame.committed_event().unwrap());
             frame.project_ordinary_event();
             let outgoing = frame;
-            assert_eq!(outgoing.committed_event().is_some(), matches!(i, 2 | 6));
+            assert_eq!(outgoing.committed_event().is_some(), expected[i].1);
             consumer.push(&outgoing).unwrap();
         }
         let mut boundary = control(Kind::Checkpoint, Some("ak:cursor:Yg".into()));

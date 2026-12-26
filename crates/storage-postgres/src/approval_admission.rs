@@ -446,7 +446,7 @@ pub(crate) async fn qualify_principal(
             conn,
             Some(event),
             &event_realm_id,
-            principal,
+            ApproverSearch::Principal(principal),
             action,
             target,
             facts,
@@ -476,7 +476,7 @@ pub(crate) async fn qualify_management_administrator(
         scope
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?,
-        actor.require_signing_principal_id()?,
+        ApproverSearch::Principal(actor.require_signing_principal_id()?),
         CapabilityActionId::RealmAdmin,
         &target,
         &OperationFacts::default(),
@@ -487,6 +487,33 @@ pub(crate) async fn qualify_management_administrator(
     .await
 }
 
+#[derive(Clone, Copy)]
+enum ApproverSearch<'a> {
+    Principal(&'a arkret_wire::DidCoreId),
+    OpenQuorum(u64),
+}
+
+pub(crate) fn quorum_unsatisfiable() -> PersistenceError {
+    error(
+        arkret_wire::ReasonCode::APPROVAL_QUORUM_UNSATISFIABLE,
+        "approval quorum is not attainable",
+    )
+}
+
+pub(crate) fn eligibility_unavailable() -> PersistenceError {
+    error(
+        arkret_wire::ReasonCode::REVISION_UNAVAILABLE,
+        "approval authority unavailable",
+    )
+}
+
+pub(crate) fn qualification_error(cause: PersistenceError) -> PersistenceError {
+    match cause {
+        PersistenceError::Database(_) => eligibility_unavailable(),
+        other => other,
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "The internal exact Actor selector does not change ordinary principal qualification."
@@ -495,7 +522,7 @@ async fn qualify_principal_or_actor(
     conn: &mut AsyncPgConnection,
     event: Option<&Event>,
     realm: &arkret_wire::RealmId,
-    principal: &arkret_wire::DidCoreId,
+    search: ApproverSearch<'_>,
     action: CapabilityActionId,
     target: &WireResourceSelector,
     facts: &OperationFacts,
@@ -503,9 +530,8 @@ async fn qualify_principal_or_actor(
     allow_owner: bool,
     exact_actor: Option<&ActorId>,
 ) -> PersistenceResult<Option<serde_json::Value>> {
-    if event.is_some_and(|event| Some(principal) == event.actor_id.signing_principal_id()) {
-        return Ok(None);
-    }
+    let initiator = event.and_then(|event| event.actor_id.signing_principal_id());
+    let mut eligible = std::collections::BTreeSet::new();
     // Approval qualification may require a different explicit capability from
     // the action being approved. The original vote and candidate stay bound
     // to `action`; the registry alone selects the approver's current authority.
@@ -518,7 +544,12 @@ async fn qualify_principal_or_actor(
         let actor: ActorId = serde_json::from_str(&member.member_id).map_err(|e| {
             PersistenceError::Database(format!("stored membership ActorId is invalid: {e}"))
         })?;
-        if actor.signing_principal_id() != Some(principal)
+        let Some(principal) = actor.signing_principal_id() else {
+            continue;
+        };
+        if Some(principal) == initiator
+            || matches!(search, ApproverSearch::Principal(expected) if expected != principal)
+            || eligible.contains(principal)
             || exact_actor.is_some_and(|expected| expected != &actor)
         {
             continue;
@@ -554,6 +585,14 @@ async fn qualify_principal_or_actor(
             _ => false,
         };
         if qualified {
+            // A single pass over current members proves the open quorum. A
+            // principal with multiple eligible accounts still counts once.
+            if let ApproverSearch::OpenQuorum(required) = search {
+                eligible.insert(principal.clone());
+                if (eligible.len() as u64) < required {
+                    continue;
+                }
+            }
             let root_basis =
                 crate::management_review_pins::authority_root(conn, realm, false).await?;
             let grants = authorization
@@ -648,6 +687,43 @@ pub(crate) async fn consume_and_audit(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Check the same authority cut and capability as the submitted votes."
+)]
+async fn ensure_open_quorum(
+    conn: &mut AsyncPgConnection,
+    event: &Event,
+    action: CapabilityActionId,
+    target: &WireResourceSelector,
+    facts: &OperationFacts,
+    at: arkret_canonical::Timestamp,
+    threshold: u64,
+    allow_owner: bool,
+) -> PersistenceResult<()> {
+    let realm = event
+        .require_realm_id()
+        .map_err(PersistenceError::wire_validation)?;
+    crate::boxed_future(|| {
+        qualify_principal_or_actor(
+            conn,
+            Some(event),
+            &realm,
+            ApproverSearch::OpenQuorum(threshold),
+            action,
+            target,
+            facts,
+            at,
+            allow_owner,
+            None,
+        )
+    })
+    .await
+    .map_err(qualification_error)?
+    .ok_or_else(quorum_unsatisfiable)?;
+    Ok(())
+}
+
 /// List WIP is an independent fixed one-vote gate; votes from other contexts
 /// cannot satisfy it. A stale revision never reaches nonce consumption.
 pub(crate) async fn require_list_wip(
@@ -681,14 +757,18 @@ pub(crate) async fn require_list_wip(
         ) {
             continue;
         }
-        vote.input
+        if vote
+            .input
             .validate_list_wip_binding(
                 event,
                 arkret_wire::ServiceOperationId::SELF_EVENTS_COMMAND_SUBMIT_V1,
                 list,
                 revision,
             )
-            .map_err(|e| error("approval_required", e))?;
+            .is_err()
+        {
+            continue;
+        }
         if let Some(basis) = approver_qualifies(
             conn,
             event,
@@ -699,7 +779,8 @@ pub(crate) async fn require_list_wip(
             commit.committed_at,
             true,
         )
-        .await?
+        .await
+        .map_err(qualification_error)?
             && counted.insert(
                 arkret_wire::project_did_to_core_id(&vote.input.approver_did)
                     .map_err(|e| error("schema_violation", e))?,
@@ -712,6 +793,17 @@ pub(crate) async fn require_list_wip(
         }
     }
     if accepted.is_empty() {
+        ensure_open_quorum(
+            conn,
+            event,
+            CapabilityActionId::SpaceUpdate,
+            &target,
+            &facts,
+            commit.committed_at,
+            1,
+            true,
+        )
+        .await?;
         return Err(PersistenceError::approval_shortfall(
             CapabilityActionId::StrandMove,
             1,
@@ -788,7 +880,8 @@ pub(crate) async fn require_governance(
             commit.committed_at,
             false,
         )
-        .await?
+        .await
+        .map_err(qualification_error)?
             && counted.insert(
                 arkret_wire::project_did_to_core_id(&vote.input.approver_did)
                     .map_err(|e| error("schema_violation", e))?,
@@ -806,6 +899,17 @@ pub(crate) async fn require_governance(
         }
     }
     if (accepted.len() as u64) < quorum {
+        ensure_open_quorum(
+            conn,
+            event,
+            action,
+            target,
+            facts,
+            commit.committed_at,
+            quorum,
+            false,
+        )
+        .await?;
         return Err(PersistenceError::approval_shortfall(
             action,
             quorum,

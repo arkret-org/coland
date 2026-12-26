@@ -29,6 +29,11 @@ impl ReceiptAckFault {
             return;
         }
         let original = res.take_body();
+        if mode == 6 {
+            // The peer has accepted the request but the entire reply body is lost.
+            res.status_code(StatusCode::OK);
+            return;
+        }
         let value = if mode == 1 {
             serde_json::json!({"status":"accepted"})
         } else {
@@ -36,7 +41,23 @@ impl ReceiptAckFault {
                 panic!("receipt response must be buffered JSON");
             };
             let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            value["proof"]["jws"] = serde_json::json!("tampered receiver signature");
+            match mode {
+                2 => value["proof"]["jws"] = serde_json::json!("tampered receiver signature"),
+                3 => {
+                    value = serde_json::json!({"status":"accepted",
+                    "receipt_id":format!("ak:receipt:{}",uuid::Uuid::now_v7())})
+                }
+                4 | 5 => {
+                    let receipt_id = if mode == 4 {
+                        serde_json::json!(format!("ak:receipt:{}", uuid::Uuid::now_v7()))
+                    } else {
+                        value["receipt_id"].clone()
+                    };
+                    value = serde_json::json!({"status":"rejected","receipt_id":receipt_id,
+                        "reason_code":"erasure_receipt_proof_invalid"});
+                }
+                _ => unreachable!(),
+            }
             value
         };
         res.render(Json(value));
@@ -94,14 +115,54 @@ async fn signed_request(
             outbox::content_digest_header_value(bytes).parse().unwrap(),
         );
     }
-    let headers = outbox::rfc9421_sign(source, headers, method, &url);
-    let response = client
-        .request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), url)
-        .headers(headers)
-        .body(body.unwrap_or_default().to_vec())
-        .send()
-        .await
+    let request = if let Some(body) = body {
+        assert_eq!(method, "POST");
+        let headers = outbox::rfc9421_sign(source, headers, method, &url);
+        client.post(url).headers(headers).body(body.to_vec())
+    } else {
+        // A receipt read signs the exact target URI, including issuer_id.
+        // It has no JSON entity or idempotency key.
+        use arkret_signatures::http_signature::{
+            HttpSignatureScenario, SignedRequestParts, sign_http_message_for_scenario,
+        };
+        assert_eq!(method, "GET");
+        let domains: &[&str] = if source.config().trust_domain == receiver.config().trust_domain {
+            headers.remove("source-trust-domain");
+            headers.remove("destination-trust-domain");
+            &[]
+        } else {
+            &["source-trust-domain", "destination-trust-domain"]
+        };
+        let parts = SignedRequestParts {
+            method: method.to_owned(),
+            target_uri: url.to_string(),
+            authority: url[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
+            path: url.path().to_owned(),
+            body_digest: None,
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_owned()))
+                .collect(),
+        };
+        let signed = sign_http_message_for_scenario(
+            &parts,
+            HttpSignatureScenario::ServiceToServiceV1,
+            domains,
+            "sig1",
+            &crate::routing::federation::federation_service_signature_key_id(
+                source.service_did().as_str(),
+            ),
+            arkret_canonical::Timestamp::now().as_second(),
+            source.station_signing_key().as_ref(),
+        )
         .unwrap();
+        client
+            .get(url)
+            .headers(headers)
+            .header("signature-input", signed.signature_input_header)
+            .header("signature", signed.signature_header)
+    };
+    let response = request.send().await.unwrap();
     let status = response.status().as_u16();
     (status, response.bytes().await.unwrap().to_vec())
 }
@@ -121,6 +182,11 @@ async fn snapshot(pool: &PgPool) -> serde_json::Value {
 }
 
 async fn sign_package(state: &AppState, package: &mut ErasureReceiptPackage) {
+    sign_schema_valid_package(state, package).await;
+    package.validate_bindings().unwrap();
+}
+
+async fn sign_schema_valid_package(state: &AppState, package: &mut ErasureReceiptPackage) {
     package.receipt.proofs.clear();
     let (_, method) = state.current_service_receipt_binding().await.unwrap();
     package.receipt.proofs.push(ErasureReceiptProof {
@@ -131,7 +197,7 @@ async fn sign_package(state: &AppState, package: &mut ErasureReceiptPackage) {
             &package.receipt.canonical_proof_input().unwrap(),
         ),
     });
-    package.validate_bindings().unwrap();
+    package.receipt.validate_schema().unwrap();
 }
 
 async fn package(
@@ -162,9 +228,14 @@ async fn package(
             schema: ErasureReceipt::SCHEMA.into(),
             issuer_id: source.service_core_id(),
             subject,
-            scope,
+            applicable_storage_boundaries: vec![
+                ErasureStorageBoundary::ProjectionStore,
+                scope.storage_boundary,
+            ],
+            supersedes_receipt_id: None,
+            scope: Some(scope),
             outcome: ErasureAttemptOutcome::PartiallyCompleted,
-            erased_classes: Vec::new(),
+            erased_classes: Some(Vec::new()),
             verification_linkage: Some(
                 arkret_models_kernel::governance::erasure::ErasureVerificationLinkage {
                     retained_digests: None,
@@ -247,7 +318,7 @@ async fn receipt_delivery(
     let rows = source
         .state
         .content_authority()
-        .erasure_receipt_deliveries(id)
+        .erasure_receipt_deliveries(&source.state.service_core_id(), id)
         .await
         .unwrap();
     assert_eq!(
@@ -269,6 +340,180 @@ async fn due(source: &LiveStation, dispatcher: &outbox::FederationDispatcher, id
     )
     .await;
     Box::pin(dispatcher.run_one_pass()).await.unwrap();
+}
+
+#[tokio::test]
+async fn signed_origin_without_an_affected_account_cannot_seed_a_status_replica() {
+    use arkret_models_kernel::account_status::UnsignedAccountStatusRecord;
+    use arkret_models_kernel::objects::account_status::AccountStatus;
+    let source = LiveStation::start().await;
+    let receiver = LiveStation::start().await;
+    install_verified_route(&receiver.state, &source.state).await;
+    install_verified_route(&source.state, &receiver.state).await;
+    let pcr = coland_test_support::pcr_genesis::PcrGenesisFixture::new(source.state.service_did());
+    let (_, method) = source
+        .state
+        .current_service_receipt_binding()
+        .await
+        .unwrap();
+    let record = arkret_signatures::account_status::sign_account_status_record(
+        UnsignedAccountStatusRecord {
+            schema: arkret_wire::SchemaId::ACCOUNT_STATUS_RECORD_V1.to_owned(),
+            account_authority_id: source.state.service_core_id(),
+            account_id: pcr.history.account.clone(),
+            principal_control_realm_id: pcr.unit.submission.pcr_realm_id.clone(),
+            binding_revision: 1,
+            status_sequence: 1,
+            previous_account_status_record_id: None,
+            status: AccountStatus::Active,
+            reason_code: None,
+            reason: None,
+            issued_at: arkret_canonical::normalize_timestamp_canonical(
+                arkret_canonical::Timestamp::now(),
+            ),
+            expires_at: None,
+        },
+        method,
+        source.state.station_signing_key().as_ref(),
+    )
+    .unwrap();
+    let body =
+        arkret_canonical::canonical_json_bytes(&serde_json::json!({"record":record})).unwrap();
+    let (status, bytes) = signed_request(
+        &source.state,
+        &receiver.state,
+        "POST",
+        "/_arkret/peer/account-status",
+        Some(&body),
+        "unrelated-foreign-status",
+    )
+    .await;
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&bytes));
+    assert!(
+        receiver
+            .state
+            .account_lifecycle()
+            .current_account_status_record(source.state.service_id(), &pcr.history.account)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn unauthorized_erasure_submission_freezes_only_its_request_and_hides_receipt() {
+    let source = LiveStation::start().await;
+    let receiver = LiveStation::start().await;
+    install_verified_route(&receiver.state, &source.state).await;
+    install_verified_route(&source.state, &receiver.state).await;
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
+    let event_id =
+        arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [67; 32]);
+    let mut package = ErasureReceiptPackage {
+        receipt: ErasureReceipt {
+            schema: ErasureReceipt::SCHEMA.into(),
+            receipt_id: receipt_id.clone(),
+            trigger: ErasureTrigger::Event {
+                event_id: event_id.clone(),
+            },
+            issuer_id: receiver.state.service_core_id(),
+            subject: ErasureSubject {
+                kind: ErasureSubjectKind::Event,
+                subject_ref: event_id.to_string(),
+            },
+            applicable_storage_boundaries: vec![ErasureStorageBoundary::ProjectionStore],
+            supersedes_receipt_id: None,
+            scope: Some(ErasureScope {
+                storage_boundary: ErasureStorageBoundary::ProjectionStore,
+                realm_id: Some(arkret_wire::RealmId::from_event_id(&event_id)),
+                target_refs: None,
+                retention_policy_id: None,
+                service_scope: None,
+            }),
+            outcome: ErasureAttemptOutcome::PartiallyCompleted,
+            erased_classes: Some(vec![]),
+            verification_linkage: None,
+            legal_hold_ref: None,
+            completed_at: at,
+            issued_at: Some(at),
+            proofs: vec![],
+        },
+    };
+    sign_package(&receiver.state, &mut package).await;
+    let mut tampered = package.clone();
+    tampered.receipt.proofs[0].signature = arkret_canonical::base64url_encode([0_u8; 64]);
+    assert!(
+        erasure_receipts::persist_issued_package(
+            &receiver.state,
+            &tampered,
+            &source.state.service_core_id(),
+        )
+        .await
+        .is_err()
+    );
+    let body = arkret_canonical::canonical_json_bytes(&package).unwrap();
+    let endpoint = outbox::ERASURE_RECEIPT_ENDPOINT;
+    let key = "foreign-erasure-issuer";
+    let mut first = None;
+    for _ in 0..2 {
+        let (status, bytes) = signed_request(
+            &source.state,
+            &receiver.state,
+            "POST",
+            endpoint,
+            Some(&body),
+            key,
+        )
+        .await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            serde_json::json!({"status":"rejected","receipt_id":receipt_id,"reason_code":"erasure_receipt_authority_invalid"})
+        );
+        assert_eq!(&bytes, first.get_or_insert_with(|| bytes.clone()));
+    }
+    let frozen = snapshot(&receiver.pool).await;
+    let slots = frozen["idempotency_keys"].as_array().unwrap();
+    assert!(slots.iter().any(|slot| slot["idempotency_key"] == key));
+    assert!(!slots.iter().any(|slot| {
+        slot["idempotency_key"]
+            .as_str()
+            .unwrap()
+            .starts_with("erasure-receipt:lookup:")
+    }));
+    package.receipt.receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
+    sign_package(&receiver.state, &mut package).await;
+    let changed = arkret_canonical::canonical_json_bytes(&package).unwrap();
+    let (status, _) = signed_request(
+        &source.state,
+        &receiver.state,
+        "POST",
+        endpoint,
+        Some(&changed),
+        key,
+    )
+    .await;
+    assert_eq!(status, 409);
+    let issuer = receiver.state.service_core_id();
+    for (suffix, expected) in [
+        (String::new(), 400),
+        ("?issuer_id=invalid".into(), 400),
+        (format!("?issuer_id={issuer}&issuer_id={issuer}"), 400),
+        (format!("?issuer_id={issuer}"), 404),
+    ] {
+        let (status, bytes) = signed_request(
+            &source.state,
+            &receiver.state,
+            "GET",
+            &format!("{endpoint}/{receipt_id}{suffix}"),
+            None,
+            "read-secret",
+        )
+        .await;
+        assert_eq!(status, expected, "{}", String::from_utf8_lossy(&bytes));
+    }
+    assert_eq!(snapshot(&receiver.pool).await, frozen);
 }
 
 #[tokio::test]
@@ -554,7 +799,7 @@ async fn run(departure: Option<&str>) {
         second, first,
         "concurrent first acknowledgement must be byte-identical"
     );
-    for mode in [1, 2] {
+    for mode in [1, 2, 3, 4, 6] {
         fault.store(mode, Ordering::SeqCst);
         Box::pin(due(&source, &dispatcher, &package.receipt.receipt_id)).await;
         let pending = receipt_delivery(&source, &package.receipt.receipt_id).await;
@@ -581,7 +826,7 @@ async fn run(departure: Option<&str>) {
         delivered.state,
         coland_storage::FederationOutboxState::Delivered
     );
-    assert_eq!(delivered.attempts, 4);
+    assert_eq!(delivered.attempts, 7);
     assert_eq!(delivered.idempotency_key, frozen.idempotency_key);
     assert_eq!(delivered.payload_json, frozen.payload_json);
     assert_eq!(
@@ -590,14 +835,15 @@ async fn run(departure: Option<&str>) {
         "receipt cannot create Realm acceptance or live effects"
     );
     let ack_text = delivered.last_response_excerpt.as_ref().unwrap();
-    let ack = erasure_receipts::verify_acceptance(
+    let ErasureReceiptSubmitResponseBody::Accepted(ack) = erasure_receipts::verify_acknowledgement(
         &source.state,
         &package,
         &receiver.state.service_core_id(),
         ack_text,
     )
-    .await
-    .unwrap();
+    .unwrap() else {
+        panic!("the original receipt was not accepted")
+    };
     let accepted = snapshot(&receiver.pool).await;
     for _ in 0..2 {
         let (status, bytes) = signed_request(
@@ -620,7 +866,8 @@ async fn run(departure: Option<&str>) {
     }
     let request = package.clone();
     let mut different = package.clone();
-    different.receipt.scope.service_scope = Some("changed receipt boundary".into());
+    different.receipt.scope.as_mut().unwrap().service_scope =
+        Some("changed receipt boundary".into());
     sign_package(&source.state, &mut different).await;
     for key in [&frozen.idempotency_key, "another-key-same-receipt"] {
         let bytes = arkret_canonical::canonical_json_bytes(&different.clone()).unwrap();
@@ -644,13 +891,17 @@ async fn run(departure: Option<&str>) {
     let mut tampered = serde_json::to_value(&request).unwrap();
     tampered["verification_linkage"]["redaction_authorization_ref"] =
         serde_json::json!(format!("ak:receipt:{}", uuid::Uuid::now_v7()));
-    invalids.push((tampered, 400));
+    invalids.push((tampered, 409));
     let mut proof = serde_json::to_value(&request).unwrap();
     proof["proofs"][0]["signature"] = serde_json::json!("forged");
-    invalids.push((proof, 400));
+    invalids.push((proof, 422));
     let mut extra = serde_json::to_value(&request).unwrap();
     extra["undocumented"] = serde_json::json!(true);
     invalids.push((extra, 422));
+    let mut repeated = serde_json::to_value(&request).unwrap();
+    repeated["applicable_storage_boundaries"] =
+        serde_json::json!(["service_defined", "service_defined"]);
+    invalids.push((repeated, 422));
     for (index, (invalid, expected_status)) in invalids.into_iter().enumerate() {
         let bytes = arkret_canonical::canonical_json_bytes(&invalid).unwrap();
         let (status, answer) = signed_request(
@@ -670,22 +921,128 @@ async fn run(departure: Option<&str>) {
         );
         assert_eq!(snapshot(&receiver.pool).await, accepted);
     }
-    let (status, _) = signed_request(
-        &receiver.state,
+    for index in 0..4 {
+        let mut invalid = package.clone();
+        let receipt = &mut invalid.receipt;
+        receipt.receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
+        match index {
+            0 => receipt.applicable_storage_boundaries.reverse(),
+            1 => {
+                receipt.applicable_storage_boundaries =
+                    vec![ErasureStorageBoundary::ProjectionStore]
+            }
+            2 => receipt.supersedes_receipt_id = Some(receipt.receipt_id.clone()),
+            _ => {
+                receipt.applicable_storage_boundaries.clear();
+                receipt.outcome = ErasureAttemptOutcome::NoApplicableBoundaries;
+                receipt.scope = None;
+                receipt.erased_classes = None;
+                receipt.verification_linkage = None;
+            }
+        }
+        sign_schema_valid_package(&source.state, &mut invalid).await;
+        let request = arkret_canonical::canonical_json_bytes(&invalid).unwrap();
+        let mut first = None;
+        for _ in 0..2 {
+            let (status, body) = signed_request(
+                &source.state,
+                &receiver.state,
+                "POST",
+                outbox::ERASURE_RECEIPT_ENDPOINT,
+                Some(&request),
+                &format!("evidence-conflict-{index}"),
+            )
+            .await;
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let rejection: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(rejection["status"], "rejected");
+            assert_eq!(rejection["reason_code"], "erasure_receipt_proof_invalid");
+            assert_eq!(&body, first.get_or_insert_with(|| body.clone()));
+        }
+        let (status, _) = signed_request(
+            &source.state,
+            &receiver.state,
+            "GET",
+            &format!(
+                "{}/{}?issuer_id={}",
+                outbox::ERASURE_RECEIPT_ENDPOINT,
+                invalid.receipt.receipt_id,
+                invalid.receipt.issuer_id
+            ),
+            None,
+            "read-rejected",
+        )
+        .await;
+        assert_eq!(status, 404);
+    }
+    let mut bad_signature = package.clone();
+    bad_signature.receipt.receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
+    let invalid_bytes = arkret_canonical::canonical_json_bytes(&bad_signature).unwrap();
+    for (caller, payload, reason) in [
+        (
+            &outsider.state,
+            frozen.payload_json.as_bytes(),
+            "erasure_receipt_authority_invalid",
+        ),
+        (
+            &source.state,
+            invalid_bytes.as_slice(),
+            "erasure_receipt_proof_invalid",
+        ),
+    ] {
+        let mut first = None;
+        for _ in 0..2 {
+            let (status, bytes) = signed_request(
+                caller,
+                &receiver.state,
+                "POST",
+                outbox::ERASURE_RECEIPT_ENDPOINT,
+                Some(payload),
+                "rejected-receipt",
+            )
+            .await;
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+            let outcome: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(outcome["status"], "rejected");
+            assert_eq!(outcome["reason_code"], reason);
+            assert_eq!(&bytes, first.get_or_insert_with(|| bytes.clone()));
+        }
+    }
+    let (status, bytes) = signed_request(
+        &source.state,
         &receiver.state,
         "POST",
         outbox::ERASURE_RECEIPT_ENDPOINT,
         Some(frozen.payload_json.as_bytes()),
-        "wrong-source-issuer",
+        "duplicate-with-fresh-key",
     )
     .await;
-    assert_eq!(status, 403);
-    assert_eq!(snapshot(&receiver.pool).await, accepted);
-    let path = format!(
-        "{}/{}",
-        outbox::ERASURE_RECEIPT_ENDPOINT,
-        package.receipt.receipt_id
+    assert_eq!(status, 200);
+    let duplicate: ErasureReceiptSubmitResponseBody = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        duplicate,
+        ErasureReceiptSubmitResponseBody::Accepted(ErasureReceiptAcceptance {
+            status: ErasureReceiptAcceptanceStatus::Duplicate,
+            receipt_id: package.receipt.receipt_id.clone(),
+        })
     );
+    let accepted = snapshot(&receiver.pool).await;
+    let path = format!(
+        "{}/{}?issuer_id={}",
+        outbox::ERASURE_RECEIPT_ENDPOINT,
+        package.receipt.receipt_id,
+        package.receipt.issuer_id,
+    );
+    let (status, _) = signed_request(
+        &source.state,
+        &receiver.state,
+        "GET",
+        path.split_once('?').unwrap().0,
+        None,
+        "missing-issuer",
+    )
+    .await;
+    assert_eq!(status, 400);
     let (status, bytes) = signed_request(
         &source.state,
         &receiver.state,
@@ -703,9 +1060,10 @@ async fn run(departure: Option<&str>) {
     for path in [
         &path,
         &format!(
-            "{}/ak:receipt:{}",
+            "{}/ak:receipt:{}?issuer_id={}",
             outbox::ERASURE_RECEIPT_ENDPOINT,
-            uuid::Uuid::now_v7()
+            uuid::Uuid::now_v7(),
+            package.receipt.issuer_id
         ),
     ] {
         let (status, answer) = signed_request(
@@ -721,7 +1079,8 @@ async fn run(departure: Option<&str>) {
     }
     assert_eq!(snapshot(&receiver.pool).await, accepted);
     let mut feedback = package.clone();
-    feedback.receipt.receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
+    // The same UUID in the feedback issuer's partition is independent.
+    assert_eq!(feedback.receipt.receipt_id, package.receipt.receipt_id);
     feedback.receipt.issuer_id = receiver.state.service_core_id();
     feedback.receipt.completed_at += jiff::SignedDuration::from_millis(1);
     feedback.receipt.issued_at = Some(feedback.receipt.completed_at);
@@ -751,14 +1110,16 @@ async fn run(departure: Option<&str>) {
     assert_eq!(reply.attempts, 1);
     assert_eq!(reply.semantic_attempts, 0);
     assert!(reply.realm_fanout.is_none());
-    erasure_receipts::verify_acceptance(
-        &receiver.state,
-        &feedback,
-        &source.state.service_core_id(),
-        reply.last_response_excerpt.as_ref().unwrap(),
-    )
-    .await
-    .unwrap();
+    assert!(matches!(
+        erasure_receipts::verify_acknowledgement(
+            &receiver.state,
+            &feedback,
+            &source.state.service_core_id(),
+            reply.last_response_excerpt.as_ref().unwrap(),
+        )
+        .unwrap(),
+        ErasureReceiptSubmitResponseBody::Accepted(_)
+    ));
     let mut after_feedback = terminal_persistent_rows(&receiver.pool).await;
     let rows = after_feedback["federation_outbox"].as_array_mut().unwrap();
     assert_eq!(rows.iter().filter(|row| row["id"] == reply.id).count(), 1);
@@ -774,7 +1135,9 @@ async fn run(departure: Option<&str>) {
 
     let mut outstanding = package.clone();
     outstanding.receipt.receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
-    outstanding.receipt.scope.service_scope =
+    outstanding.receipt.scope.as_mut().unwrap().storage_boundary =
+        ErasureStorageBoundary::ProjectionStore;
+    outstanding.receipt.scope.as_mut().unwrap().service_scope =
         Some("separate unacknowledged receipt boundary".into());
     sign_package(&source.state, &mut outstanding).await;
     Box::pin(publish_audit(
@@ -820,26 +1183,52 @@ async fn run(departure: Option<&str>) {
         &source.pool,
         &format!(
             "UPDATE federation_outbox SET created_at=created_at-{},next_attempt_at=0 WHERE id='{}'",
-            outbox::ERASURE_PROPAGATION_WINDOW_SECS + 1,
+            7 * 24 * 60 * 60 + 1,
             pending.id
         ),
     )
     .await;
     Box::pin(dispatcher.run_one_pass()).await.unwrap();
-    let expired = receipt_delivery(&source, &outstanding.receipt.receipt_id).await;
+    let late = receipt_delivery(&source, &outstanding.receipt.receipt_id).await;
+    assert_eq!(late.state, coland_storage::FederationOutboxState::Pending);
     assert_eq!(
-        expired.state,
+        late.attempts,
+        pending.attempts + 1,
+        "a feedback timeout cannot retire delivery"
+    );
+    assert_eq!(late.idempotency_key, pending.idempotency_key);
+    assert_eq!(late.payload_json, pending.payload_json);
+    assert!(late.next_attempt_at > late.created_at + 7 * 24 * 60 * 60);
+
+    fault.store(5, Ordering::SeqCst);
+    Box::pin(due(&source, &dispatcher, &outstanding.receipt.receipt_id)).await;
+    let rejected = receipt_delivery(&source, &outstanding.receipt.receipt_id).await;
+    assert_eq!(
+        rejected.state,
         coland_storage::FederationOutboxState::DeadLettered
     );
     assert_eq!(
-        expired.attempts, pending.attempts,
-        "deadline closes without another socket attempt"
+        rejected.last_error_code.as_deref(),
+        Some("quarantined_rejected")
     );
+    assert_eq!(rejected.idempotency_key, pending.idempotency_key);
+    assert_eq!(rejected.payload_json, pending.payload_json);
+    assert!(
+        rejected
+            .last_response_excerpt
+            .as_deref()
+            .unwrap()
+            .contains("erasure_receipt_proof_invalid")
+    );
+    fault.store(0, Ordering::SeqCst);
+    Box::pin(dispatcher.run_one_pass()).await.unwrap();
     assert_eq!(
-        expired.last_error_code.as_deref(),
-        Some("erasure_propagation_timed_out")
+        receipt_delivery(&source, &outstanding.receipt.receipt_id)
+            .await
+            .attempts,
+        rejected.attempts
     );
     eprintln!(
-        "[erasure-rail] departure={departure:?} actual_tls_stations=3 source_audit_committed=1 historical_holder=1 atomic_response_lookup_rollback=1 concurrent_first_ack_identical=2 invalid_2xx_keeps_original_intent=2 signed_acknowledgement_verified=1 duplicate_zero_writes=2 conflicting_or_invalid_package_zero_writes=6 exact_lookup_and_hidden_404=1 no_realm_acceptance_effects=1 partial_feedback_failed=1 timeout_incomplete=1 no_physical_completion_claim=1"
+        "[erasure-rail] departure={departure:?} actual_tls_stations=3 source_audit_committed=1 historical_holder=1 atomic_response_lookup_rollback=1 concurrent_first_ack_identical=2 invalid_2xx_keeps_original_intent=5 signed_acknowledgement_verified=1 duplicate_zero_writes=2 conflicting_or_invalid_package_zero_writes=7 evidence_conflict_replays=4 exact_lookup_and_hidden_404=1 no_realm_acceptance_effects=1 partial_feedback_failed=1 late_transport_preserved=1 rejected_quarantined=1 no_physical_completion_claim=1"
     );
 }

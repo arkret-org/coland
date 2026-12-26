@@ -1223,6 +1223,7 @@ async fn with_origin_bundle(pool: &PgPool, mut source: CommittedReplica) -> Comm
 /// given typed current, as a verified bootstrap snapshot whose head is the
 /// join would.
 async fn anchor_at_join(
+    governor_pool: &PgPool,
     store: &PgAuthorityCommitStore,
     unit: &OrdinaryRealmBootstrapCommitUnit,
     join: &EventCommitRequest,
@@ -1233,7 +1234,11 @@ async fn anchor_at_join(
         .install_replica_anchor(&{
             let mut install = ReplicaAnchorInstall {
                 realm_id: commit.require_realm_id().expect("Realm fixture").clone(),
-                genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(unit),
+                genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(
+                    governor_pool,
+                    unit,
+                )
+                .await,
                 join_commit_id: commit.commit_id.clone(),
                 governance_generation: commit.governance_generation,
                 snapshot_head: arkret_wire::CommitStreamHead {
@@ -1364,7 +1369,14 @@ async fn held_genesis_replica_freezes_only_its_exact_scope_provenance() {
         .install_committed_replica(&replica(&unit, &join, true))
         .await
         .unwrap();
-    anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &member)]).await;
+    anchor_at_join(
+        &genesis_pool,
+        &store,
+        &unit,
+        &join,
+        vec![joined_row(&join, &member)],
+    )
+    .await;
     let source = replica(&unit, &genesis, false);
     let scope_key =
         String::from_utf8(arkret_canonical::canonical_json_bytes(&source.event.scope_ref).unwrap())
@@ -1606,6 +1618,7 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
         ConflictCode::DependencyMissing,
     );
     anchor_at_join(
+        &genesis_pool,
         &store,
         &unit,
         &join,
@@ -1739,6 +1752,7 @@ async fn committed_replication_persists_exact_source_bytes_and_remote_authority(
         ConflictCode::DependencyMissing,
     );
     anchor_at_join(
+        &genesis_pool,
         &store,
         &unit,
         &rejoin,
@@ -1805,6 +1819,7 @@ async fn replica_fork_at_join_freezes_the_held_stream() {
         .await
         .unwrap();
     anchor_at_join(
+        &pool,
         &store,
         &unit,
         &join,
@@ -1902,7 +1917,14 @@ async fn committed_replication_opens_the_stream_with_a_hosted_invite_accept() {
     );
     assert_eq!(account_summary(&pool, &realm_id, &bob).await, None);
 
-    anchor_at_join(&store, &unit, &accept, vec![joined_row(&accept, &bob)]).await;
+    anchor_at_join(
+        &genesis_pool,
+        &store,
+        &unit,
+        &accept,
+        vec![joined_row(&accept, &bob)],
+    )
+    .await;
     assert_eq!(
         account_summary(&pool, &realm_id, &bob).await,
         Some((Some("join".to_owned()), true))
@@ -1991,7 +2013,14 @@ async fn old_governance_replica_replay_is_idempotent_but_successor_writes_nothin
         store.install_committed_replica(&opening).await.unwrap(),
         CommittedReplicaOutcome::Stored
     );
-    anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &actor)]).await;
+    anchor_at_join(
+        &genesis_pool,
+        &store,
+        &unit,
+        &join,
+        vec![joined_row(&join, &actor)],
+    )
+    .await;
     store
         .record_remote_authority(
             &successor_authority(governance_authority(&unit)),
@@ -2082,7 +2111,11 @@ async fn old_governance_snapshot_cannot_anchor_or_publish_current() {
         .install_replica_anchor(&{
             let mut install = ReplicaAnchorInstall {
                 realm_id: realm_id.clone(),
-                genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(&unit),
+                genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(
+                    &genesis_pool,
+                    &unit,
+                )
+                .await,
                 join_commit_id: commit.commit_id.clone(),
                 governance_generation: 0,
                 snapshot_head: head.clone(),
@@ -2252,6 +2285,7 @@ async fn committed_replication_rejects_broken_predecessor_and_no_local_member() 
         .await
         .unwrap();
     anchor_at_join(
+        &genesis_pool,
         &store,
         &unit,
         &join,
@@ -3189,7 +3223,8 @@ async fn replica_bootstrap_waits_for_authority_without_holding_anchor_case() {
     let head = snapshot.visible_stream_heads[0].clone();
     let install = ReplicaAnchorInstall {
         realm_id: realm.clone(),
-        genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(&unit),
+        genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(&pool, &unit)
+            .await,
         join_commit_id: join.authority_commit.commit.commit_id.clone(),
         governance_generation: snapshot.governance_generation,
         snapshot_head: head.clone(),
@@ -3305,13 +3340,24 @@ async fn member_bootstrap_retains_exact_genesis_without_replaying_history() {
         proof.signature = Some(arkret_canonical::base64url_encode([0_u8; 64]));
         let mut wrong_realm = install.clone();
         wrong_realm.genesis_original.0.event.scope_ref = arkret_wire::ScopeRef::realm(arkret_wire::RealmId::from_event_id(&join.authority_commit.event.event_id));
-        for invalid in [missing, wrong_signature, wrong_realm] {
+        let mut missing_endpoint = install.clone();
+        let endpoint = missing_endpoint.genesis_original.2.take().expect("founder original");
+        let mut tampered_endpoint = install.clone();
+        tampered_endpoint.genesis_original.2.as_mut().unwrap().bundle.account_id.station_id = member_station();
+        let receiver = coland_storage_postgres::PgPersistenceStore::new(member_pool.clone());
+        for invalid in [missing, wrong_signature, wrong_realm, missing_endpoint, tampered_endpoint] {
             assert!(member.install_replica_anchor(&invalid).await.is_err());
+            assert!(coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(
+                &receiver, &endpoint.endpoint_bundle_ref,
+            ).await.is_err(), "failed bootstrap must not seed the endpoint cache");
             assert_eq!(governance_gate_footprint(&member_pool).await, before,
                 "invalid original custody must roll back snapshot, original, fact and anchor together");
         }
         let head_before = member.held_stream_head_commit(&join.authority_commit.commit.stream_ref).await.unwrap();
         member.install_replica_anchor(&install).await.unwrap();
+        assert_eq!(coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(
+            &receiver, &endpoint.endpoint_bundle_ref,
+        ).await.unwrap(), endpoint);
         let original = member.committed_event(&realm.event_id()).await.unwrap().unwrap();
         assert_eq!(original.event, genesis.0.event);
         assert_eq!(original.commit, genesis.0.commit);
@@ -3402,7 +3448,10 @@ async fn collaboration_governance_change_replica_case() {
     member
         .install_replica_anchor(&ReplicaAnchorInstall {
             realm_id: realm.clone(),
-            genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(&unit),
+            genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(
+                &pool, &unit,
+            )
+            .await,
             join_commit_id: join.authority_commit.commit.commit_id.clone(),
             governance_generation: snapshot.governance_generation,
             snapshot_head: snapshot.visible_stream_heads[0].clone(),
@@ -3664,7 +3713,10 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
     member
         .install_replica_anchor(&ReplicaAnchorInstall {
             realm_id: realm.clone(),
-            genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(&unit),
+            genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(
+                &pool, &unit,
+            )
+            .await,
             join_commit_id: join.authority_commit.commit.commit_id.clone(),
             governance_generation: snapshot.governance_generation,
             snapshot_head: snapshot.visible_stream_heads[0].clone(),
@@ -3808,7 +3860,10 @@ async fn member_account_snapshot_preserves_governance_and_exact_replica_cut() {
         member
             .install_replica_anchor(&ReplicaAnchorInstall {
                 realm_id: realm.clone(),
-                genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(&unit),
+                genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(
+                    &pool, &unit
+                )
+                .await,
                 join_commit_id: join.authority_commit.commit.commit_id.clone(),
                 governance_generation: truncated.governance_generation,
                 snapshot_head: truncated.visible_stream_heads[0].clone(),
@@ -4750,7 +4805,11 @@ async fn member_station_anchor_case() {
     member
         .install_replica_anchor(&ReplicaAnchorInstall {
             realm_id: realm_id.clone(),
-            genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(&unit),
+            genesis_original: coland_test_support::member_bootstrap::genesis_from_unit(
+                &governance_pool,
+                &unit,
+            )
+            .await,
             join_commit_id: join.authority_commit.commit.commit_id.clone(),
             governance_generation: material.governance_generation,
             snapshot_head: head.clone(),
@@ -5521,7 +5580,14 @@ async fn replicated_welcomes_queue_with_their_commit_replica_or_on_replay() {
         .install_committed_replica(&recipient_replica(&station, &unit, &join, true))
         .await
         .unwrap();
-    anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &bob)]).await;
+    anchor_at_join(
+        &genesis_pool,
+        &store,
+        &unit,
+        &join,
+        vec![joined_row(&join, &bob)],
+    )
+    .await;
     let genesis_ref = join.authority_commit.event.event_id.clone();
 
     // A Commit carrying three Welcomes: one passes, one names a claim that is
@@ -5676,7 +5742,14 @@ async fn recipient_mls_claim_winner_is_atomic_durable_and_idempotent() {
         .install_committed_replica(&recipient_replica(&station, &unit, &join, true))
         .await
         .unwrap();
-    anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &bob)]).await;
+    anchor_at_join(
+        &genesis_pool,
+        &store,
+        &unit,
+        &join,
+        vec![joined_row(&join, &bob)],
+    )
+    .await;
     // This storage test treats the Genesis reference as an input already
     // verified by the serving layer. It does not assert MLS admission here.
     let genesis_ref = join.authority_commit.event.event_id.clone();

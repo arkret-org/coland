@@ -30,7 +30,7 @@ pub(in crate::routing) fn guarded_unit_error(
             Some(ConflictCode::DuplicateConflict) => (StatusCode::CONFLICT, "duplicate_conflict"),
             Some(ConflictCode::RedactionProfilePathLocked) => (
                 StatusCode::CONFLICT,
-                arkret_wire::ReasonCode::REDACTION_PRESERVE_INVALID_PATH,
+                arkret_wire::ReasonCode::REDACTION_PRESERVE_NOT_STRICT_SUBSET,
             ),
             Some(ConflictCode::RedactionPreserveInvalidPath) => (
                 StatusCode::UNPROCESSABLE_ENTITY,

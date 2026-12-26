@@ -161,10 +161,10 @@ impl MembershipPort for PgAuthorityCommitStore {
         .transpose()
     }
 
-    async fn signal_scope_authority(
+    async fn signal_scope_admission(
         &self,
         query: coland_storage::SignalScopeAuthorityQuery<'_>,
-    ) -> PersistenceResult<Option<coland_storage::SignalScopeAuthority>> {
+    ) -> PersistenceResult<coland_storage::SignalScopeDecision> {
         crate::signal_scope_authority::read(&self.pool, query).await
     }
 

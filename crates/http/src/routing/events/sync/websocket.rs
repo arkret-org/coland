@@ -17,8 +17,8 @@ use arkret_signatures::websocket_auth::{
     websocket_holder_thumbprint,
 };
 use arkret_wire::websocket_binding::{
-    WEBSOCKET_SUBPROTOCOL, WebSocketChallengeRecord, WebSocketCloseCode, WebSocketOperationId,
-    canonical_http_origin,
+    WEBSOCKET_SUBPROTOCOL, WebSocketChallengeRecord, WebSocketChannelErrorCode as ChannelCode,
+    WebSocketCloseCode, WebSocketOperationId, canonical_http_origin,
 };
 use arkret_wire::{ErrorCode, WebSocketTransportError};
 use futures_util::{SinkExt, StreamExt};
@@ -401,11 +401,11 @@ async fn send_encoded(socket: &mut WebSocket, bytes: Vec<u8>) -> Result<(), WebS
     .map_err(|_| WebSocketCloseCode::InternalError)
 }
 
-fn channel_error(id: &str, code: ErrorCode) -> WebSocketServerFrame {
+fn channel_error(id: &str, code: impl Into<ChannelCode>) -> WebSocketServerFrame {
     WebSocketServerFrame::ChannelError {
         channel_key: id.to_owned(),
         error: WebSocketTransportError::new(
-            code,
+            code.into(),
             "channel cannot continue under its requested authorization",
         ),
     }
@@ -458,12 +458,12 @@ fn terminal(frame: &WebSocketServerFrame) -> bool {
 
 /// Revalidate the exact read inputs without building a snapshot or issuing
 /// another handle. Queue progress is not authority to replace these inputs.
-async fn current_read_inputs(
+async fn check_read_inputs(
     state: &AppState,
     credential: &Credential,
     parameters: &WebSocketOpenParameters,
-) -> Result<(), ErrorCode> {
-    let result = match parameters {
+) -> Result<(), super::cursor::SyncCursorError> {
+    match parameters {
         WebSocketOpenParameters::Account(p) => {
             let body = AccountSubscribeParameters {
                 include_authority_signatures: Some(true),
@@ -504,8 +504,71 @@ async fn current_read_inputs(
             }
         }
         WebSocketOpenParameters::Signal(_) => Ok(()),
+    }
+}
+
+async fn current_read_inputs(
+    state: &AppState,
+    credential: &Credential,
+    parameters: &WebSocketOpenParameters,
+) -> Result<(), ErrorCode> {
+    check_read_inputs(state, credential, parameters)
+        .await
+        .map_err(cursor_channel_error_code)
+}
+
+/// Check every token's syntax, purpose and lifetime before any handle lookup.
+/// Recheck binding at delivery too, since access can change while queued.
+async fn check_open_cursors(
+    state: &AppState,
+    credential: &Credential,
+    parameters: &WebSocketOpenParameters,
+) -> Result<(), ChannelCode> {
+    use arkret_server::cursor::{Cursor, CursorPurpose};
+
+    use super::cursor::SyncCursorError;
+
+    let (after, page, wait) = match parameters {
+        WebSocketOpenParameters::Account(p) => (
+            p.after.as_deref(),
+            p.realm_list_parameters
+                .as_ref()
+                .and_then(|p| p.after.as_ref())
+                .map(|s| s.as_str()),
+            p.wait_for.as_deref(),
+        ),
+        WebSocketOpenParameters::Events(p) => (p.after.as_deref(), None, None),
+        WebSocketOpenParameters::Signal(_) => return Ok(()),
     };
-    result.map_err(cursor_channel_error_code)
+    let now = arkret_canonical::Timestamp::now().as_millisecond();
+    let mut expired = false;
+    for (token, purpose) in [
+        (after, CursorPurpose::Stream),
+        (page, CursorPurpose::Stream),
+        (wait, CursorPurpose::Barrier),
+    ] {
+        if let Some(token) = token
+            && let Err(error) = Cursor::decode_for_purpose_at(token, now, &purpose)
+        {
+            if error.error_code() != Some(ErrorCode::StreamResyncRequired) {
+                return Err(ChannelCode::CursorInvalid);
+            }
+            expired = true;
+        }
+    }
+    if expired {
+        return Err(ChannelCode::CursorExpired);
+    }
+    check_read_inputs(state, credential, parameters)
+        .await
+        .map_err(|error| match error {
+            SyncCursorError::Invalid(_) => ChannelCode::CursorInvalid,
+            SyncCursorError::Expired | SyncCursorError::Revoked => ChannelCode::CursorExpired,
+            SyncCursorError::Mismatch(_) | SyncCursorError::Integrity(_) => {
+                ChannelCode::CursorIntegrityInvalid
+            }
+            SyncCursorError::Unavailable(_) => ErrorCode::TemporarilyUnavailable.into(),
+        })
 }
 
 /// Queuing is not delivery authorization. A revoke after enqueue must still
@@ -951,14 +1014,48 @@ async fn response_for(
     response
 }
 
-fn channel_problem_code(code: ErrorCode, _reason: Option<&str>) -> ErrorCode {
-    code
+fn select_open(
+    open: WebSocketOpenEnvelope,
+    used: &mut BTreeSet<String>,
+    drain: Option<u32>,
+    at_capacity: impl FnOnce(WebSocketOperationId) -> bool,
+) -> Result<(WebSocketOperationId, WebSocketOpenParameters), WebSocketServerFrame> {
+    let key = open.channel_key.clone();
+    open.admit(used, drain.is_some(), |_| true, at_capacity)
+        .map_err(|code| match (code, drain) {
+            (ChannelCode::Base(ErrorCode::TemporarilyUnavailable), Some(delay)) => {
+                WebSocketServerFrame::ChannelError {
+                    channel_key: key,
+                    error: WebSocketTransportError::new(code, "connection is draining")
+                        .with_retry_after_ms(delay),
+                }
+            }
+            _ => channel_error(&key, code),
+        })
+}
+
+fn open_problem_code(response: &Response) -> ChannelCode {
+    if let salvo::http::ResBody::Once(bytes) = &response.body
+        && let Ok(problem) = serde_json::from_slice::<arkret_wire::Problem>(bytes)
+    {
+        match problem
+            .extensions
+            .get("reason_code")
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("param_invalid") => return ChannelCode::ParamInvalid,
+            Some("cursor_invalid") => return ChannelCode::CursorInvalid,
+            Some("cursor_expired") => return ChannelCode::CursorExpired,
+            Some("cursor_integrity_invalid") => return ChannelCode::CursorIntegrityInvalid,
+            _ => {}
+        }
+    }
+    problem_code(response).into()
 }
 
 fn cursor_channel_error_code(error: super::cursor::SyncCursorError) -> ErrorCode {
     let error = super::cursor::cursor_revoke_error(error);
-    let code = ErrorCode::from_wire(error.wire_code()).unwrap_or(ErrorCode::TemporarilyUnavailable);
-    channel_problem_code(code, error.reason_code.as_deref())
+    ErrorCode::from_wire(error.wire_code()).unwrap_or(ErrorCode::TemporarilyUnavailable)
 }
 
 fn problem_code(response: &Response) -> ErrorCode {
@@ -966,11 +1063,7 @@ fn problem_code(response: &Response) -> ErrorCode {
         && let Ok(problem) = serde_json::from_slice::<arkret_wire::Problem>(bytes)
         && let Some(code) = ErrorCode::from_wire(problem.code())
     {
-        let reason = problem
-            .extensions
-            .get("reason_code")
-            .and_then(serde_json::Value::as_str);
-        return channel_problem_code(code, reason);
+        return code;
     }
     match response
         .status_code
@@ -1312,12 +1405,14 @@ async fn connection_inner(
     heartbeat.tick().await;
     let mut maintenance = tokio::time::interval(Duration::from_millis(250));
     let mut outstanding_ping: Option<String> = None;
+    let mut drain_retry = None;
     let mut drain_deadline: Option<tokio::time::Instant> = None;
     let mut drain = state.subscribe_connection_drain();
     let mut service_drain_sent = false;
     loop {
         if !service_drain_sent && let Some(notice) = state.connection_drain() {
             service_drain_sent = true;
+            drain_retry = Some(notice.reconnect_after_ms);
             let frame = WebSocketServerFrame::ConnectionControl {
                 payload: WebSocketConnectionDrainPayload {
                     kind: WebSocketDrainMarker::Drain,
@@ -1374,6 +1469,7 @@ async fn connection_inner(
                 if drain_deadline.is_none() && started.elapsed().as_secs()>=state.config().websocket_max_lifetime_seconds {
                     let frame=WebSocketServerFrame::ConnectionControl {payload:WebSocketConnectionDrainPayload {kind:WebSocketDrainMarker::Drain,reconnect_after_ms:250,close_at:arkret_canonical::Timestamp::now()+jiff::SignedDuration::from_secs(1),reason:None}};
                     if let Err(code)=send(socket,&mut outgoing,&frame).await {return code;}
+                    drain_retry=Some(250);
                     drain_deadline=Some(tokio::time::Instant::now()+Duration::from_secs(1));
                 }
                 if !channels.is_empty(){ready.notify_one();}
@@ -1471,14 +1567,6 @@ async fn connection_inner(
                 if !message.is_text(){return WebSocketCloseCode::ProtocolError;}
                 let incoming=match ingress.decode_server_ingress(message.as_bytes()){Ok(frame)=>frame,Err(error)=>return error.close_code.unwrap_or(WebSocketCloseCode::ProtocolError)};
                 match incoming {
-                    WebSocketClientIngress::SelectorRefused {channel_key,error}=>{
-                        if credential.is_none()||challenge.is_some(){return WebSocketCloseCode::ProtocolError;}
-                        if used.len()>=MAX_USED_CHANNEL_IDS {return WebSocketCloseCode::PolicyViolation;}
-                        let frame=if used.insert(channel_key.clone()){WebSocketServerFrame::ChannelError {channel_key:channel_key.clone(),error}}else{channel_error(&channel_key,ErrorCode::FailedPrecondition)};
-                        channels.remove(&channel_key);schedule.retain(|id|id!=&channel_key);
-                        if let Err(code)=send(socket,&mut outgoing,&frame).await{return code;}
-                        if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::Error}).await{return code;}
-                    }
                     WebSocketClientIngress::Frame(WebSocketClientFrame::Authenticate {connection_nonce,session_grant,dpop_proof})=>{
                         let Some(c)=challenge.as_ref() else{return WebSocketCloseCode::ProtocolError;};
                         let frame=WebSocketClientFrame::Authenticate {connection_nonce,session_grant,dpop_proof};
@@ -1497,25 +1585,38 @@ async fn connection_inner(
                         if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Welcome {limits:limits(),authentication_expires_at:next.session.expires_at}).await{return code;}
                         credential=Some(next);challenge=None;
                     }
-                    WebSocketClientIngress::Frame(WebSocketClientFrame::Open {channel_key,operation,parameters})=>{
+                    WebSocketClientIngress::Frame(WebSocketClientFrame::Open {..})=>return WebSocketCloseCode::ProtocolError,
+                    WebSocketClientIngress::Open(open)=>{
                         let Some(current)=credential.as_ref() else{return WebSocketCloseCode::ProtocolError;};
                         if challenge.is_some(){return WebSocketCloseCode::ProtocolError;}
-                        if used.len()>=MAX_USED_CHANNEL_IDS {return WebSocketCloseCode::PolicyViolation;}
-                        let error=if !used.insert(channel_key.clone()){Some(ErrorCode::FailedPrecondition)}
-                            else if drain_deadline.is_some(){Some(ErrorCode::TemporarilyUnavailable)}
-                            else if channels.len()>=MAX_CHANNELS as usize || (operation!=WebSocketOperationId::CommittedEventStreamSubscribe && channels.values().any(|channel|channel.operation==operation)){Some(ErrorCode::RateLimited)}
-                            else if crate::routing::events::require_agent_session_scope(&current.session,operation.as_str()).is_err(){Some(ErrorCode::CapabilityDenied)}else{None};
-                        if let Some(error)=error {
-                            channels.remove(&channel_key);schedule.retain(|id|id!=&channel_key);
+                        let channel_key=open.channel_key.clone();
+                        if used.len()>=MAX_USED_CHANNEL_IDS && !used.contains(&channel_key) {return WebSocketCloseCode::PolicyViolation;}
+                        let (operation,parameters)=match select_open(open,&mut used,drain_retry,|operation|{
+                            channels.len()>=MAX_CHANNELS as usize ||
+                                (operation!=WebSocketOperationId::CommittedEventStreamSubscribe && channels.values().any(|channel|channel.operation==operation))
+                        }) {
+                            Ok(selected)=>selected,
+                            Err(frame)=>{
+                                if let Err(code)=send(socket,&mut outgoing,&frame).await{return code;}
+                                continue;
+                            }
+                        };
+                        if let Err(error)=check_open_cursors(&state,current,&parameters).await {
                             if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_key,error)).await{return code;}
-                            if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::Error}).await{return code;}
                             continue;
                         }
-                        if !super::subscribe::stream_session_current(&state,&current.session,Some(current.grant.as_str())).await{return WebSocketCloseCode::PolicyViolation;}
+                        let refusal=if !super::subscribe::stream_session_current(&state,&current.session,Some(current.grant.as_str())).await {
+                            Some(ErrorCode::Unauthenticated)
+                        } else if crate::routing::events::require_agent_session_scope(&current.session,operation.as_str()).is_err(){
+                            Some(ErrorCode::CapabilityDenied)
+                        } else { None };
+                        if let Some(error)=refusal {
+                            if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_key,error)).await{return code;}
+                            continue;
+                        }
                         let response=crate::routing::session_budget::reader(&current.session).scope(response_for(true,&state,current,&parameters)).await;
                         if response.status_code.is_some_and(|s|!s.is_success()) {
-                            if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_key,problem_code(&response))).await{return code;}
-                            if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::Error}).await{return code;}
+                            if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_key,open_problem_code(&response))).await{return code;}
                             continue;
                         }
                         if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Opened {channel_key:channel_key.clone()}).await{return code;}
@@ -1785,14 +1886,60 @@ mod tests {
             cursor_channel_error_code(super::super::cursor::SyncCursorError::Invalid("bad cursor")),
             ErrorCode::InvalidRequest
         );
+    }
+
+    #[test]
+    fn open_refusals_preserve_keys_and_obey_admission_order() {
+        let ingress = WebSocketFrameIngress::new(MAX_FRAME, None);
+        let mut used = BTreeSet::new();
+        let mut attempt = |key: &str, selector: &str, drain, full| {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "kind":"open","channel_key":key,"operation":selector,"parameters":{}
+            }))
+            .unwrap();
+            let WebSocketClientIngress::Open(open) = ingress.decode_server_ingress(&bytes).unwrap()
+            else {
+                panic!("expected open")
+            };
+            match select_open(open, &mut used, drain, |_| full) {
+                Ok(_) => None,
+                Err(WebSocketServerFrame::ChannelError { channel_key, error }) => {
+                    assert_eq!(channel_key, key);
+                    Some((error.code, error.retry_after_ms))
+                }
+                _ => panic!("expected only a channel error"),
+            }
+        };
+        let signal = WebSocketOperationId::SignalStreamSubscribe.as_str();
+        let events = WebSocketOperationId::CommittedEventStreamSubscribe.as_str();
+        assert_eq!(attempt("active", signal, None, false), None);
         assert_eq!(
-            channel_problem_code(ErrorCode::InvalidRequest, None),
-            ErrorCode::InvalidRequest
+            attempt("active", "unknown", Some(12), true),
+            Some((ChannelCode::ChannelKeyReused, None))
         );
         assert_eq!(
-            channel_problem_code(ErrorCode::StreamResyncRequired, None),
-            ErrorCode::StreamResyncRequired
+            attempt("drained", "unknown", Some(12), true),
+            Some((ErrorCode::TemporarilyUnavailable.into(), Some(12)))
         );
+        assert_eq!(
+            attempt("unsupported", "unknown", None, true),
+            Some((ChannelCode::UnsupportedOperationVersion, None))
+        );
+        assert_eq!(
+            attempt("full", events, None, true),
+            Some((ErrorCode::RateLimited.into(), None))
+        );
+        assert_eq!(
+            attempt("invalid", events, None, false),
+            Some((ChannelCode::ParamInvalid, None))
+        );
+        for key in ["drained", "unsupported", "full", "invalid"] {
+            assert_eq!(
+                attempt(key, signal, None, false),
+                Some((ChannelCode::ChannelKeyReused, None))
+            );
+        }
+        assert_eq!(attempt("sibling", signal, None, false), None);
     }
 
     #[test]

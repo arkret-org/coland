@@ -4989,8 +4989,8 @@ mod operation_fact_tests {
         let parent_id = GrantId::from_event_id(&event(0x71));
         let child_id = GrantId::from_event_id(&event(0x72));
         let root_ref = json!({"kind":"realm_root","realm_id":realm,"authority_event_id":root_event,"authority_generation":"0"});
-        let parent:CapabilityGrant=serde_json::from_value(json!({"id":parent_id,"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_actor_id":owner,"subject":service,"actions":["ak.message.create","ak.event.read"],"resources":[{"kind":"realm","realm_id":realm}],"constraints":[{"constraint_kind":"authority_control","effect":"allow","authority_regrant_allowed":false,"max_authority_depth":0}],"issuer_authority_refs":[root_ref],"authority_depth":1,"authority_root_ref":root_ref,"issued_at":"2026-09-21T00:00:00.000Z","status":"active"})).unwrap();
-        let mut child:CapabilityGrant=serde_json::from_value(json!({"id":child_id,"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_actor_id":service,"subject":actor,"actions":["ak.message.create","ak.event.read"],"resources":[{"kind":"realm","realm_id":realm}],"constraints":[{"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.event.read"],"expires_at":"2026-09-22T00:00:00.000Z"}],"issuer_authority_refs":[{"kind":"grant","grant_id":parent_id}],"authority_depth":2,"authority_root_ref":root_ref,"issued_at":"2026-09-21T00:00:00.000Z","status":"active"})).unwrap();
+        let parent:CapabilityGrant=serde_json::from_value(json!({"id":parent_id,"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_actor_id":owner,"subject":service,"actions":["ak.message.create","ak.event.read"],"resources":[{"kind":"realm","realm_id":realm}],"constraints":[{"constraint_kind":"authority_control","effect":"allow","authority_regrant_allowed":true,"max_authority_depth":1}],"issuer_authority_refs":[root_ref],"authority_depth":1,"authority_root_ref":root_ref,"issued_at":"2026-09-21T00:00:00.000Z","status":"active"})).unwrap();
+        let mut child:CapabilityGrant=serde_json::from_value(json!({"id":child_id,"schema":"ak.schema.capability.v1","realm_id":realm,"issuer_actor_id":service,"subject":actor,"actions":["ak.message.create","ak.event.read"],"resources":[{"kind":"realm","realm_id":realm}],"constraints":[{"constraint_kind":"authority_control","effect":"allow","authority_regrant_allowed":false,"max_authority_depth":0},{"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.event.read"],"expires_at":"2026-09-22T00:00:00.000Z"}],"issuer_authority_refs":[{"kind":"grant","grant_id":parent_id}],"authority_depth":2,"authority_root_ref":root_ref,"issued_at":"2026-09-21T00:00:00.000Z","status":"active"})).unwrap();
         let target = WireResourceSelector::realm(realm.clone());
         let at = "2026-09-23T00:00:00Z".parse().unwrap();
         assert!(
@@ -5088,6 +5088,7 @@ mod operation_fact_tests {
         cut.native_operation = Some((CapabilityActionId::MessageCreate, target.clone()));
         child.id = GrantId::from_event_id(&event(0x73));
         child.constraints=vec![
+            serde_json::from_value(json!({"constraint_kind":"authority_control","effect":"allow","authority_regrant_allowed":false,"max_authority_depth":0})).unwrap(),
             serde_json::from_value(json!({"constraint_kind":"scope_limitation","effect":"deny","denied_strand_ids":["ak:strand:AZ6GqZWWvnQ2KFwbBD-MenomzWNz-31MUAuKzBXIP0zv"]})).unwrap(),
             serde_json::from_value(json!({"constraint_kind":"temporal","effect":"allow","applies_to_actions":["ak.message.create"],"expires_at":"2026-09-22T00:00:00.000Z"})).unwrap(),
         ].into();
@@ -5294,10 +5295,10 @@ mod operation_fact_tests {
             "ak:did_core:web:reader.example".parse().unwrap(),
             "ak:did_core:web:station.example".parse().unwrap(),
         ));
-        let target_actor: ActorId =
-            serde_json::from_value(json!({"kind":"realm","realm_actor_id":{
-            "realm_id":realm,"principal_id":"ak:did_core:webvh:z6mkghost:ghost.example"}}))
-            .unwrap();
+        let target_actor = ActorId::realm(arkret_wire::RealmActorId::from_creation(
+            realm.clone(),
+            &arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [20; 32]),
+        ));
         let target = WireResourceSelector::realm_actor(target_actor).unwrap();
         let id = |seed| {
             GrantId::from_event_id(&arkret_wire::EventId::from_digest(

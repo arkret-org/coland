@@ -942,10 +942,7 @@ pub(crate) async fn install_verified_account_snapshot(
     issuer: &arkret_wire::DidCoreId,
     snapshot: &arkret_wire::RealmStateSnapshot,
     minimum: &coland_storage::RealmStateSnapshotMaterial,
-    genesis_original: Option<&(
-        arkret_wire::CommittedEventFullView,
-        Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
-    )>,
+    genesis_original: Option<&coland_storage::BootstrapGenesisOriginal>,
 ) -> PersistenceResult<arkret_wire::RealmStateSnapshot> {
     let mut conn = SnapshotIssuanceConnection::acquire(pool, &snapshot.realm_id).await?;
     let result = conn
@@ -1038,12 +1035,13 @@ pub(crate) async fn install_verified_account_snapshot(
                 guard_account_pin_originals(conn, account, snapshot).await?;
             }
             recheck_disclosure_in_connection(conn, account, issuer, snapshot).await?;
-            if let Some((genesis, fact)) = genesis_original {
+            if let Some((genesis, fact, endpoint)) = genesis_original {
                 crate::authority_commit::replica::retain_bootstrap_genesis_in_connection(
                     conn,
                     &snapshot.realm_id,
                     genesis,
                     fact.as_ref(),
+                    endpoint.as_ref(),
                 )
                 .await?;
             }

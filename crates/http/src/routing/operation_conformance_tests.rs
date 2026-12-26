@@ -404,9 +404,9 @@ fn builtin_operation_conformance_vectors_cover_registry() {
             // exact def exists in the current spec.
             payload: json!({
                 "applet_id": "ak:applet:01904100-0000-7000-8000-aa55aa55aa55",
-                "service_id": "ak:did_core:web:applet.example",
+                "service_id": "ak:did_core:webvh:zQ3shExampleScid:applet.example",
                 "expected_commit_id": null,
-                "controller_principal_id": "ak:did_core:web:applet.example",
+                "controller_principal_id": "ak:did_core:webvh:zQ3shExampleScid:applet.example",
                 "base_url": "https://applet.example/runtime",
                 "protocols": ["http_custom"],
                 "namespaces": {
@@ -426,7 +426,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                 // requires kind + key_ref + accepted_signature_algorithms.
                 "webhook_signature_policy": {
                     "kind": "http_message_signature",
-                    "key_ref": "did:web:applet.example#server-key-1",
+                    "key_ref": "did:webvh:zQ3shExampleScid:applet.example#server-key-1",
                     "accepted_signature_algorithms": ["ed25519"]
                 },
                 "manifest": {
@@ -453,8 +453,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                     }
                 },
                 "proof": {
-                    "verification_method": "did:web:applet.example#server-key-1",
-                    "payload_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                    "verification_method": "did:webvh:zQ3shExampleScid:applet.example#server-key-1",
                     "created_at": "2026-05-20T00:00:00.000Z",
                     "signature": "A".repeat(86)
                 },
@@ -467,9 +466,9 @@ fn builtin_operation_conformance_vectors_cover_registry() {
             // Same closed class, but omits the required `namespaces` field.
             payload: json!({
                 "applet_id": "ak:applet:01904100-0000-7000-8000-aa55aa55aa55",
-                "service_id": "ak:did_core:web:applet.example",
+                "service_id": "ak:did_core:webvh:zQ3shExampleScid:applet.example",
                 "expected_commit_id": null,
-                "controller_principal_id": "ak:did_core:web:applet.example",
+                "controller_principal_id": "ak:did_core:webvh:zQ3shExampleScid:applet.example",
                 "base_url": "https://applet.example/runtime",
                 "protocols": ["http_custom"],
                 "events_subscribed": true,
@@ -485,7 +484,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                 // requires kind + key_ref + accepted_signature_algorithms.
                 "webhook_signature_policy": {
                     "kind": "http_message_signature",
-                    "key_ref": "did:web:applet.example#server-key-1",
+                    "key_ref": "did:webvh:zQ3shExampleScid:applet.example#server-key-1",
                     "accepted_signature_algorithms": ["ed25519"]
                 },
                 "manifest": {
@@ -512,8 +511,7 @@ fn builtin_operation_conformance_vectors_cover_registry() {
                     }
                 },
                 "proof": {
-                    "verification_method": "did:web:applet.example#server-key-1",
-                    "payload_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                    "verification_method": "did:webvh:zQ3shExampleScid:applet.example#server-key-1",
                     "created_at": "2026-05-20T00:00:00.000Z",
                     "signature": "A".repeat(86)
                 },

@@ -734,13 +734,18 @@ mod tests {
             arkret_canonical::Timestamp::now(),
         )
         .unwrap();
-        let mut wrong = originals[0].clone();
-        wrong.event = coland_test_support::device_authorization_history::sign_event(
+        let event = coland_test_support::device_authorization_history::sign_event(
             raw,
             proof_method,
             [211; 32],
         );
-        wrong.commit.stream_position = 2;
+        // Positions 0..=2 are the exact founding unit. Append a real successor
+        // so this case reaches the actual signer check, not a policy lookup.
+        fixture.history.append(vec![event.clone()]);
+        let wrong = arkret_wire::CommittedEventFullView {
+            event,
+            commit: fixture.history.commits.last().unwrap().clone(),
+        };
         let error = verify_uninventoried_producer(&state, &wrong, &originals)
             .await
             .unwrap_err();

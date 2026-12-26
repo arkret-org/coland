@@ -680,20 +680,19 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 // api-conventions §3.3: expired or invalid presented grants
                 // are unauthenticated, but authority outages and the Account
                 // lifecycle's specific refusal remain their original class.
-                let code = match crate::error::ErrorCode::from_wire(code) {
-                    Some(crate::error::ErrorCode::AuthExpired) => {
-                        crate::error::ErrorCode::Unauthenticated
-                    }
-                    Some(code) => code,
-                    None => crate::error::ErrorCode::InternalError,
+                let error = if code == crate::error::ErrorCode::AUTH_EXPIRED {
+                    AppError::unauthenticated(message)
+                } else {
+                    AppError::from_rejection(crate::error::ErrorCode::InternalError, message)
+                        .with_rejection_code(code)
                 };
-                if code == crate::error::ErrorCode::TemporarilyUnavailable {
+                if error.code == crate::error::ErrorCode::TemporarilyUnavailable {
                     res.headers_mut().insert(
                         salvo::http::header::RETRY_AFTER,
                         salvo::http::HeaderValue::from_static("1"),
                     );
                 }
-                AppError::from_rejection(code, message)
+                error
                     .with_status_context(arkret_wire::ErrorStatusContext::ProtectedResource)
                     .write(req, depot, res)
                     .await;
@@ -2742,13 +2741,27 @@ mod tests {
         };
         state.sessions().create_session(session).await.unwrap();
         let service = crate::service(state.clone());
-        for (status, code) in [
-            ("soft_logged_out", crate::error::ErrorCode::Unauthenticated),
-            ("locked", crate::error::ErrorCode::AccountStateBlocked),
-            ("deactivated", crate::error::ErrorCode::AccountStateBlocked),
+        use arkret_wire::{ErrorCode, ReasonCode};
+        for (status, code, reason) in [
+            (
+                "soft_logged_out",
+                ErrorCode::Unauthenticated,
+                ReasonCode::SOFT_LOGGED_OUT,
+            ),
+            (
+                "locked",
+                ErrorCode::AccountStateBlocked,
+                ReasonCode::ACCOUNT_LOCKED,
+            ),
+            (
+                "deactivated",
+                ErrorCode::AccountStateBlocked,
+                ReasonCode::ACCOUNT_DEACTIVATED,
+            ),
             (
                 "erasure_pending",
-                crate::error::ErrorCode::AccountStateBlocked,
+                ErrorCode::AccountStateBlocked,
+                ReasonCode::ACCOUNT_ERASED,
             ),
         ] {
             let lifecycle = coland_services::identity::AccountLifecycleState {
@@ -2778,7 +2791,8 @@ mod tests {
             }
             let problem: arkret_wire::Problem = response.take_json().await.unwrap();
             assert_eq!(problem.error_code(), Some(code));
-            assert!(problem.extensions.is_empty());
+            assert_eq!(problem.extensions.len(), 1);
+            assert_eq!(problem.extensions["reason_code"], reason);
             let after = state.identities().account_lifecycles_snapshot();
             assert_eq!(before.len(), after.len());
             for ((before_actor, before), (after_actor, after)) in before.iter().zip(&after) {

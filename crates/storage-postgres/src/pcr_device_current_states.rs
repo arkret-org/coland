@@ -378,7 +378,8 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(cut.realm_id, realm_id);
-        assert_eq!(cut.authority_commit_id, authorize_commit.commit_id);
+        let head = &fixture.unit.transactions[2].commit;
+        assert_eq!(cut.authority_commit_id, head.commit_id);
         assert_eq!(cut.current_generation, Some(1));
         let authorization = cut.authorization.unwrap();
         assert_eq!(authorization.source_commit_id, authorize_commit.commit_id);
@@ -395,10 +396,7 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(
-            status_cut.authority.authority_commit_id,
-            authorize_commit.commit_id
-        );
+        assert_eq!(status_cut.authority.authority_commit_id, head.commit_id);
         assert_eq!(
             status_cut.lifecycle,
             crate::pcr_device_status_fold::PcrDeviceLifecycle::Active
@@ -561,7 +559,7 @@ mod tests {
         let account = fixture.history.account.clone();
         let realm_id = fixture.unit.submission.pcr_realm_id.clone();
         let device_id = fixture.history.founding_device_id.clone();
-        let commit = &fixture.unit.transactions[1].commit;
+        let commit = &fixture.unit.transactions[2].commit;
         let revocation = arkret_wire::test_support::raw_event(
             EventKind::DeviceRevoke.as_str(),
             arkret_wire::ScopeRef::Realm {

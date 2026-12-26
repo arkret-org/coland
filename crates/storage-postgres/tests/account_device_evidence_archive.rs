@@ -60,7 +60,7 @@ fn genesis_unit(station: DidCoreId, fixture: &DeviceHistoryFixture) -> PcrGenesi
         UnsignedIdentityCreationControlProof::new(UnsignedIdentityCreationControlProofBody {
             proof_kind: IdentityCreationControlProofKind::DidWebvhInceptionUpdateKey,
             purpose: IdentityBindingPurpose::AccountBindingAndPcrGenesis,
-            account_subject: hash("fixture-account"),
+            account_subject: hash(fixture.account.principal_id.as_str()),
             principal_id: fixture.account.principal_id.clone(),
             did: fixture.did.clone(),
             registration_anchor_digest: fixture.registration_anchor.canonical_digest().unwrap(),

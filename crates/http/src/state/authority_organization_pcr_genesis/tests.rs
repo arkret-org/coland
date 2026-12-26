@@ -214,6 +214,8 @@ async fn submit_peer_source(
     );
     let body = arkret_canonical::canonical_json_bytes(request).unwrap();
     let mut headers = reqwest::header::HeaderMap::new();
+    // All fixture participants share a trust domain. Domain headers are
+    // reserved for a verified cross-domain route.
     for (name, value) in [
         ("content-type", "application/json".to_owned()),
         (
@@ -222,14 +224,6 @@ async fn submit_peer_source(
         ),
         ("source-service-id", source.to_owned()),
         ("destination-service-id", state.service_id().to_owned()),
-        (
-            "source-trust-domain",
-            state.config().trust_domain.to_string(),
-        ),
-        (
-            "destination-trust-domain",
-            state.config().trust_domain.to_string(),
-        ),
     ] {
         headers.insert(
             reqwest::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
@@ -252,11 +246,7 @@ async fn submit_peer_source(
         let signature = arkret_signatures::http_signature::sign_http_message_for_scenario(
             &parts,
             arkret_signatures::http_signature::HttpSignatureScenario::ServiceToServiceV1,
-            &[
-                "content-digest",
-                "source-trust-domain",
-                "destination-trust-domain",
-            ],
+            &["content-digest"],
             "sig1",
             method.as_str(),
             arkret_canonical::Timestamp::now().as_second(),

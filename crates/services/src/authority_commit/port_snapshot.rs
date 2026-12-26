@@ -219,10 +219,7 @@ impl AuthorityCommitApplication {
         issuer: &DidCoreId,
         snapshot: &RealmStateSnapshot,
         minimum: &coland_storage::RealmStateSnapshotMaterial,
-        genesis_original: &(
-            arkret_wire::CommittedEventFullView,
-            Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
-        ),
+        genesis_original: &coland_storage::BootstrapGenesisOriginal,
     ) -> ServiceResult<RealmStateSnapshot> {
         coland_storage::enforce_inline_realm_state_snapshot_capacity(snapshot)?;
         Ok(self

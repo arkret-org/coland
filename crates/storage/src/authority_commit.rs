@@ -1755,16 +1755,21 @@ pub struct ReplicaStreamAnchor {
     pub anchored_head: Option<CommitStreamHead>,
 }
 
+/// The original Genesis and its exact admission evidence. A referenced
+/// bundle, whether received or read from the declared cache, is mandatory.
+pub type BootstrapGenesisOriginal = (
+    arkret_wire::CommittedEventFullView,
+    Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
+    Option<arkret_wire::EndpointAuthBundleEntry>,
+);
+
 /// A verified bootstrap snapshot a member Station installs as the typed
 /// current of its pending replica stream (`federation.md` §4.1.1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReplicaAnchorInstall {
     pub realm_id: arkret_wire::RealmId,
     /// Exact independently verified founding original, retained without replay.
-    pub genesis_original: (
-        arkret_wire::CommittedEventFullView,
-        Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
-    ),
+    pub genesis_original: BootstrapGenesisOriginal,
     /// Exact current bootstrap reader join. A pending anchor requires its
     /// original opening; refresh may use another proved hosted current join.
     pub join_commit_id: arkret_wire::StreamCommitId,
@@ -1805,6 +1810,12 @@ pub struct SignalScopeAuthorityQuery<'a> {
         &'a arkret_models_collaboration::events_payloads::agent::AgentKeyScope,
     )>,
 }
+
+/// A rejected admission is a per-envelope result, independent of storage errors.
+pub type SignalScopeDecision = Result<
+    SignalScopeAuthority,
+    arkret_models_collaboration::signal_operations::SignalRejectionReason,
+>;
 
 /// Internal read-only eligibility at the Signal's signed and current cuts.
 #[derive(Clone, Debug)]

@@ -956,6 +956,7 @@ fn device_erasure_package(
     at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<ErasureReceiptPackage> {
     let receipt_id = arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
+        &pending.receiver_id,
         &pending.triggering_status_record_id,
         pending.storage_boundary,
     );
@@ -979,14 +980,16 @@ fn device_erasure_package(
         schema: ErasureReceipt::SCHEMA.into(),
         issuer_id: pending.receiver_id.clone(),
         subject,
-        scope,
+        applicable_storage_boundaries: vec![scope.storage_boundary],
+        supersedes_receipt_id: None,
+        scope: Some(scope),
         outcome: ErasureAttemptOutcome::Completed,
-        erased_classes: vec![
+        erased_classes: Some(vec![
             ErasedClass::AccountPrivateState,
             ErasedClass::PushRoutes,
             ErasedClass::DeviceSecrets,
             ErasedClass::ProjectionRows,
-        ],
+        ]),
         verification_linkage: None,
         legal_hold_ref: None,
         completed_at: at,

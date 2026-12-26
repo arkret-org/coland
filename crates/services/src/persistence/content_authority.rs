@@ -35,13 +35,25 @@ impl ContentAuthority<'_> {
             .await
     }
 
+    pub async fn erasure_feedback_target(
+        &self,
+        local: &arkret_wire::DidCoreId,
+        receipt: &arkret_models_kernel::governance::erasure::ErasureReceipt,
+    ) -> PersistenceResult<bool> {
+        self.persistence
+            .federation_outbox()
+            .erasure_feedback_target(local, receipt)
+            .await
+    }
+
     pub async fn erasure_receipt_deliveries(
         &self,
+        issuer_id: &arkret_wire::DidCoreId,
         receipt_id: &str,
     ) -> PersistenceResult<Vec<coland_storage::FederationOutboxRecord>> {
         self.persistence
             .federation_outbox()
-            .erasure_receipt_deliveries(receipt_id)
+            .erasure_receipt_deliveries(issuer_id, receipt_id)
             .await
     }
 

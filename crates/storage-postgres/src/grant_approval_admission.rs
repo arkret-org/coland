@@ -18,16 +18,6 @@ pub(crate) struct SatisfiedGrantApproval {
     pub accepted: Vec<QualifiedApproval>,
 }
 
-fn missing(action: CapabilityActionId, quorum: u64, count: usize) -> PersistenceError {
-    if quorum == 0 {
-        // No proven roster. Do not fabricate a vote count (spec-open 0840).
-        return PersistenceError::Conflict(
-            "approval_required: approval eligibility unavailable".into(),
-        );
-    }
-    PersistenceError::approval_shortfall(action, quorum, count)
-}
-
 pub(crate) fn is_approval_constraint(constraint: &GrantConstraint) -> bool {
     constraint.constraint_kind == GrantConstraintKind::ClaimBased
         && matches!(
@@ -169,7 +159,7 @@ async fn require_with_source(
         }
         // Unregistered profile predicates cannot be discharged by a signature.
         if !constraint.extensions.is_empty() || constraint.condition.is_some() {
-            return Err(missing(action, 0, 0));
+            return Err(crate::approval_admission::eligibility_unavailable());
         }
         let timeout = match constraint.timeout_ms {
             Some(ms) => Some(
@@ -177,7 +167,7 @@ async fn require_with_source(
                     .ok()
                     .map(jiff::SignedDuration::from_millis)
                     .filter(|age| *age > jiff::SignedDuration::ZERO)
-                    .ok_or_else(|| missing(action, 0, 0))?,
+                    .ok_or_else(crate::approval_admission::eligibility_unavailable)?,
             ),
             None => None,
         };
@@ -201,14 +191,15 @@ async fn require_with_source(
             // present. A managed Realm Actor has no independent DID to compare.
             if let Some(basis) =
                 crate::boxed_future(|| source.qualify(conn, &principal, action, target, facts))
-                    .await?
+                    .await
+                    .map_err(crate::approval_admission::qualification_error)?
             {
                 qualified.insert(principal, basis);
             }
         }
         let threshold = constraint.approval_threshold.unwrap_or_default();
         let Some(quorum) = threshold.required_votes(qualified.len() as u64) else {
-            return Err(missing(action, 0, 0));
+            return Err(crate::approval_admission::quorum_unsatisfiable());
         };
         let constraint_digest = arkret_canonical::canonical_sha256(constraint)
             .map_err(|e| PersistenceError::SchemaViolation(e.to_string()))?;
@@ -241,7 +232,11 @@ async fn require_with_source(
             }
         }
         if (accepted.len() as u64) < quorum {
-            return Err(missing(action, quorum, accepted.len()));
+            return Err(PersistenceError::approval_shortfall(
+                action,
+                quorum,
+                accepted.len(),
+            ));
         }
         requirements.push(SatisfiedGrantApproval {
             grant_id: grant.id.clone(),

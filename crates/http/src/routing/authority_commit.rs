@@ -308,6 +308,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 | "unauthenticated"
                 | "capability_denied"
                 | "revision_unavailable"
+                | arkret_wire::ReasonCode::APPROVAL_QUORUM_UNSATISFIABLE
                 | arkret_wire::ReasonCode::EPOCH_MISMATCH
                 | arkret_wire::ReasonCode::RANK_REBALANCE_STALE_SNAPSHOT
                 | arkret_wire::ReasonCode::COMMIT_REVISION_MISMATCH
@@ -377,7 +378,7 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                     StatusCode::CONFLICT,
                     ErrorCode::FAILED_PRECONDITION,
                     detail,
-                    arkret_wire::ReasonCode::REDACTION_PRESERVE_INVALID_PATH,
+                    arkret_wire::ReasonCode::REDACTION_PRESERVE_NOT_STRICT_SUBSET,
                     None,
                 );
             }
@@ -2169,6 +2170,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn indeterminate_or_impossible_approval_does_not_offer_more_votes() {
+        for (reason, status, base, recovery) in [
+            (
+                "approval_quorum_unsatisfiable",
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                "fail_terminal_no_retry",
+            ),
+            (
+                "revision_unavailable",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "retry_exact_backoff",
+            ),
+        ] {
+            let mut res = Response::new();
+            render_service_error(
+                &mut res,
+                ServiceError::Conflict(format!("{reason}: approval authority")),
+            );
+            assert_eq!(res.status_code, Some(status));
+            let body: serde_json::Value = res.take_json().await.expect("problem body");
+            assert_eq!(body["type"], format!("https://arkret.org/problems/{base}"));
+            assert_eq!(body["reason_code"], reason);
+            assert_eq!(body["recovery_class"], recovery);
+            for field in [
+                "action",
+                "effective_min_approver_count",
+                "counted_approver_count",
+            ] {
+                assert!(body.get(field).is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn list_wip_review_without_verified_vote_renders_registered_claim_reason() {
         let mut res = Response::new();
         render_service_error(
@@ -2394,7 +2431,7 @@ mod tests {
                 ConflictCode::RedactionProfilePathLocked,
                 StatusCode::CONFLICT,
                 "failed_precondition",
-                Some("redaction_preserve_invalid_path"),
+                Some("redaction_preserve_not_strict_subset"),
             ),
             (
                 ConflictCode::RedactionPreserveInvalidPath,

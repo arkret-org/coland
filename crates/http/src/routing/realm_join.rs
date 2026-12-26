@@ -413,7 +413,14 @@ async fn peer_bootstrap(
     let bundle =
         local_authority_bundle(state, &body.realm_id, &nonce_for_request(&body.request_id)?)
             .await?;
-    let outcome = bootstrap_response(state, body.request_id, bundle, snapshot).await?;
+    let outcome = bootstrap_response(
+        state,
+        body.request_id,
+        bundle,
+        snapshot,
+        &body.known_endpoint_bundle_refs,
+    )
+    .await?;
     let manifest =
         serde_json::from_value(serde_json::to_value(&outcome.snapshot).map_err(unavailable)?)
             .map_err(unavailable)?;
@@ -434,6 +441,7 @@ async fn peer_bootstrap(
         request_id: outcome.request_id,
         authority_bundle: outcome.authority_bundle,
         producer_signer_fact: outcome.producer_signer_fact,
+        endpoint_auth_bundles: outcome.endpoint_auth_bundles,
         snapshot: arkret_wire::SnapshotFirst {
             manifest,
             page: None,
@@ -451,18 +459,51 @@ async fn bootstrap_response(
     request_id: arkret_wire::RequestId,
     bundle: arkret_wire::RealmAuthorityBundle,
     snapshot: arkret_wire::RealmStateSnapshot,
+    known: &[arkret_wire::EndpointBundleRef],
 ) -> Result<PeerRealmJoinBootstrapResponseBody, AppError> {
+    let revision = || {
+        crate::app_error!(
+            TemporarilyUnavailable,
+            "Realm Genesis admission evidence unavailable"
+        )
+        .with_rejection_code("revision_unavailable")
+    };
     let producer_signer_fact = state
         .authority_commits()
         .producer_signer_fact(&bundle.genesis_event, &bundle.genesis_commit)
         .await
-        .map_err(unavailable)?;
+        .map_err(|_| revision())?;
+    let mut endpoint_auth_bundles = Vec::new();
+    if let Some(id) = producer_signer_fact
+        .as_ref()
+        .and_then(|f| f.user_bundle_ref())
+    {
+        // A cache claim only suppresses disclosure, never the governor's
+        // obligation to retain and authenticate the original admission bytes.
+        let entry = state
+            .persistence()
+            .endpoint_authority()
+            .endpoint_auth_bundle_by_id(id)
+            .await
+            .map_err(|_| revision())?;
+        entry.validate_content_address().map_err(|_| revision())?;
+        if &entry.endpoint_bundle_ref != id {
+            return Err(revision());
+        }
+        if !known.contains(id) {
+            endpoint_auth_bundles.push(entry);
+        }
+    }
     let outcome = PeerRealmJoinBootstrapResponseBody {
         request_id,
         authority_bundle: bundle,
         producer_signer_fact,
+        endpoint_auth_bundles,
         snapshot,
     };
-    outcome.genesis_original().map_err(unavailable)?;
+    outcome.genesis_original().map_err(|_| revision())?;
+    outcome
+        .validate_genesis_endpoint_evidence(known)
+        .map_err(|_| revision())?;
     Ok(outcome)
 }

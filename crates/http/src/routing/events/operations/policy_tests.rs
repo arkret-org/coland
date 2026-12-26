@@ -1369,7 +1369,7 @@ async fn act_on_behalf_approval_window_is_judged_by_the_covering_commit() {
         timestamp(CONFIRMED_APPROVAL_EXPIRES_AT),
         0x7a,
         "00000000070a",
-        "request-70a",
+        "ak:request:01904100-0000-7000-8000-00000000070a",
         |_, _| None,
     )
     .await
@@ -1379,7 +1379,7 @@ async fn act_on_behalf_approval_window_is_judged_by_the_covering_commit() {
             timestamp(CONFIRMED_APPROVAL_EXPIRES_AT) + jiff::SignedDuration::from_millis(1),
             0x7b,
             "00000000070b",
-            "request-70b",
+            "ak:request:01904100-0000-7000-8000-00000000070b",
             |_, _| None,
         )
         .await
@@ -1407,7 +1407,12 @@ async fn late_confirmation_is_refused_with_zero_writes() {
         &realm_id,
         ALICE_CORE_ID,
         ALICE_DID,
-        agent_action_approve_payload(&realm_id, "request-70c", AGENT_CORE_ID, &approved_event_id),
+        agent_action_approve_payload(
+            &realm_id,
+            "ak:request:01904100-0000-7000-8000-00000000070c",
+            AGENT_CORE_ID,
+            &approved_event_id,
+        ),
         expires_at + jiff::SignedDuration::from_mins(5),
     )
     .await;
@@ -1457,9 +1462,14 @@ async fn late_confirmation_is_refused_with_zero_writes() {
 
 #[tokio::test]
 async fn act_on_behalf_committed_controller_confirmation_authorizes_exact_event() {
-    act_on_behalf_with_committed_confirmation(0x75, "000000000705", "request-705", |_, _| None)
-        .await
-        .expect("the exact committed controller confirmation authorizes this Event");
+    act_on_behalf_with_committed_confirmation(
+        0x75,
+        "000000000705",
+        "ak:request:01904100-0000-7000-8000-000000000705",
+        |_, _| None,
+    )
+    .await
+    .expect("the exact committed controller confirmation authorizes this Event");
 }
 
 #[tokio::test]
@@ -1470,7 +1480,7 @@ async fn act_on_behalf_committed_confirmation_of_another_event_is_missing() {
         act_on_behalf_with_committed_confirmation(
             0x76,
             "000000000706",
-            "request-706",
+            "ak:request:01904100-0000-7000-8000-000000000706",
             |_, payload| {
                 payload["approved_event_id"] = json!(
                     arkret_wire::EventId::from_digest(
@@ -1496,7 +1506,7 @@ async fn act_on_behalf_confirmation_committed_by_another_account_is_missing() {
         act_on_behalf_with_committed_confirmation(
             0x77,
             "000000000707",
-            "request-707",
+            "ak:request:01904100-0000-7000-8000-000000000707",
             |_, _| Some(("ak:did_core:webvh:z6mkbob", "did:webvh:z6mkbob:bob.example")),
         )
         .await

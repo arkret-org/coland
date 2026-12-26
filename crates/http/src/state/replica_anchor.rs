@@ -734,10 +734,7 @@ async fn verified_account_snapshot(
         arkret_wire::RealmStateSnapshot,
         LocatedRealmAuthority,
         coland_storage::RealmStateSnapshotMaterial,
-        (
-            arkret_wire::CommittedEventFullView,
-            Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
-        ),
+        coland_storage::BootstrapGenesisOriginal,
     ),
     String,
 > {
@@ -784,6 +781,7 @@ async fn verified_account_snapshot(
     .await
     .map_err(|error| error.message)?;
     let request = PeerRealmJoinBootstrapRequestBody {
+        known_endpoint_bundle_refs: Vec::new(),
         snapshot_id: None,
         cursor: None,
         governance_generation: None,
@@ -826,6 +824,7 @@ async fn verified_account_snapshot(
     let genesis_original = (
         verify_bootstrap_genesis(state, &outcome, &mut located).await?,
         outcome.producer_signer_fact.clone(),
+        outcome.endpoint_auth_bundles.first().cloned(),
     );
     RealmJoinBootstrapAssembly::new(outcome.clone()).map_err(temporary)?;
     let snapshot = outcome.snapshot;
@@ -1084,6 +1083,7 @@ pub(crate) async fn foreign_content_ceiling(
     };
     for intent in &home.intents {
         let query = PeerRealmJoinBootstrapRequestBody {
+            known_endpoint_bundle_refs: Vec::new(),
             snapshot_id: None,
             cursor: None,
             governance_generation: None,
@@ -1188,6 +1188,7 @@ pub(crate) async fn verify_foreign_project_history(
     };
     let denied = || crate::error::AppError::capability_denied("Agent history is unavailable");
     let request = PeerRealmJoinBootstrapRequestBody {
+        known_endpoint_bundle_refs: Vec::new(),
         snapshot_id: None,
         cursor: None,
         governance_generation: None,
@@ -1692,6 +1693,7 @@ async fn anchor_stream_with_forward_source(
     let realm_id = &anchor.realm_id;
     let join = &anchor.join_commit;
     let request = PeerRealmJoinBootstrapRequestBody {
+        known_endpoint_bundle_refs: Vec::new(),
         snapshot_id: None,
         cursor: None,
         governance_generation: None,
@@ -1774,7 +1776,11 @@ async fn anchor_stream_with_forward_source(
         .authority_commits()
         .install_replica_anchor(&ReplicaAnchorInstall {
             realm_id: realm_id.clone(),
-            genesis_original: (genesis_original, outcome.producer_signer_fact.clone()),
+            genesis_original: (
+                genesis_original,
+                outcome.producer_signer_fact.clone(),
+                outcome.endpoint_auth_bundles.first().cloned(),
+            ),
             join_commit_id: join.commit_id.clone(),
             governance_generation: snapshot.governance_generation,
             snapshot_head: head.clone(),
@@ -3050,10 +3056,39 @@ async fn collect_bootstrap(
     {
         return Err("unbound peer manifest".into());
     }
+    let endpoint = first
+        .validate_genesis_endpoint_evidence(&request.known_endpoint_bundle_refs)
+        .map_err(temporary)?;
+    let endpoint_auth_bundles = match (
+        endpoint,
+        first
+            .producer_signer_fact
+            .as_ref()
+            .and_then(|f| f.user_bundle_ref()),
+    ) {
+        (Some(entry), _) => vec![entry.clone()],
+        (None, Some(id)) => {
+            // Only a declared cache hit can omit a referenced bundle. Its
+            // exact durable bytes must still exist at assembly time.
+            let cached = state
+                .persistence()
+                .endpoint_authority()
+                .endpoint_auth_bundle_by_id(id)
+                .await
+                .map_err(temporary)?;
+            cached.validate_content_address().map_err(temporary)?;
+            if cached.endpoint_bundle_ref != *id {
+                return Err("bootstrap cached Genesis bundle differs".into());
+            }
+            vec![cached]
+        }
+        (None, None) => Vec::new(),
+    };
     let generation = first.snapshot.manifest.governance_generation;
     let mut assembly = first.snapshot.start().map_err(temporary)?;
     while let Some((id, token)) = assembly.continuation().map_err(temporary)? {
         let mut next = request.clone();
+        next.known_endpoint_bundle_refs.clear();
         next.snapshot_id = Some(id.clone());
         next.cursor = Some(token.to_owned());
         next.governance_generation = Some(generation);
@@ -3068,6 +3103,7 @@ async fn collect_bootstrap(
         request_id: first.request_id,
         authority_bundle: first.authority_bundle,
         producer_signer_fact: first.producer_signer_fact,
+        endpoint_auth_bundles,
         snapshot: assembly.finish().map_err(temporary)?,
     })
 }

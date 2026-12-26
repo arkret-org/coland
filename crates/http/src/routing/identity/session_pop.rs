@@ -538,7 +538,7 @@ mod tests {
         assert_eq!(error.wire_code(), "unauthenticated");
         assert_eq!(
             error.message.as_ref(),
-            "Agent service authentication failed"
+            "federation request authentication failed"
         );
 
         // Trust headers on a different self operation cannot select this branch.

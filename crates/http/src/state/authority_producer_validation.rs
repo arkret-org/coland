@@ -545,8 +545,20 @@ mod tests {
             [83; 32],
         );
         let persistence = state.test_persistence();
-        let mut fixture =
-            coland_test_support::pcr_genesis::PcrGenesisFixture::new(state.service_did());
+        // Current admission checks both devices against the live clock. Date
+        // the signed PCR originals inside their bounded certificate lifetime.
+        let created_at = arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_mins(5),
+        );
+        let mut fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new_with(
+            state.service_did(),
+            coland_test_support::device_authorization_history::DeviceHistoryFixtureOptions {
+                local_id: format!("pcr-{}", uuid::Uuid::now_v7().simple()),
+                created_at,
+                founding_not_before: created_at,
+                ..Default::default()
+            },
+        );
         let founding = fixture
             .admit_founding_device(persistence.as_ref())
             .await

@@ -836,7 +836,7 @@ mod tests {
         let mut join = input.history[0].1.clone();
         join.kind = EventKind::MemberState;
         join.event_id = id(90);
-        join.payload = serde_json::json!({"membership":"join","joined_at":arkret_canonical::format_timestamp_canonical(join.created_at)})
+        join.payload = serde_json::json!({"membership":"join"})
             .as_object()
             .unwrap()
             .iter()
@@ -890,7 +890,7 @@ mod tests {
         diesel::sql_query("INSERT INTO replica_authorization_rows(realm_id,selector,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,$5,$6,now())")
             .bind::<Text,_>(input.realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(selector).unwrap()).bind::<Jsonb,_>(serde_json::to_value(source_stream_ref).unwrap()).bind::<Text,_>(revision.commit_id.as_str()).bind::<BigInt,_>(revision.stream_position as i64).bind::<Jsonb,_>(value).execute(&mut conn).await.unwrap();
         for actor in &input.participants {
-            let member_value = serde_json::json!({"membership":"join","joined_at":arkret_canonical::format_timestamp_canonical(join.created_at)});
+            let member_value = serde_json::json!({"membership":"join"});
             diesel::sql_query("INSERT INTO member_state_current_states(realm_id,member_id,membership,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,'join',$3,0,$4,now())")
                 .bind::<Text,_>(input.realm_id.as_str()).bind::<Text,_>(actor.to_string()).bind::<Text,_>(opening.commit_id.as_str()).bind::<Jsonb,_>(&member_value).execute(&mut conn).await.unwrap();
             diesel::sql_query("INSERT INTO replica_authorization_rows(realm_id,selector,source_stream_ref,current_commit_id,current_stream_position,value,updated_at) VALUES($1,$2,$3,$4,0,$5,now())")

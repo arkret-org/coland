@@ -1,11 +1,15 @@
+use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::{
-    ErasureReceiptAcceptance, ErasureReceiptAcceptanceStatus, ErasureReceiptPackage,
-    ErasureReceiptSubmitResponseBody,
+    ErasureAttemptOutcome, ErasureReceipt, ErasureReceiptAcceptance,
+    ErasureReceiptAcceptanceStatus, ErasureReceiptPackage, ErasureReceiptRejection,
+    ErasureReceiptRejectionReason, ErasureReceiptRejectionStatus, ErasureReceiptSubmitResponseBody,
+    ErasureStorageBoundary, ErasureSubjectKind,
 };
+use arkret_wire::{DidCoreId, ReceiptId};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::jobs::IdempotencyState;
-use salvo::extract::{JsonBody, PathParam};
+use salvo::extract::PathParam;
 use salvo::prelude::*;
 
 use super::signature::verify_inbound_peer_http_signature;
@@ -26,101 +30,34 @@ pub(crate) fn router() -> Router {
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 async fn submit(
-    body: JsonBody<ErasureReceiptPackage>,
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<ErasureReceiptSubmitResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     verify_inbound_peer_http_signature(state, req, true).await?;
     let source = required_header(req, "source-service-id")?;
-    let source_id = arkret_wire::DidCoreId::new(source.clone())
+    let source_id = DidCoreId::new(source)
         .map_err(|error| AppError::param_invalid(format!("Source-Service-ID invalid: {error}")))?;
     let key = required_header(req, "idempotency-key")?;
-    let body = body.into_inner();
-    let raw: serde_json::Value = serde_json::from_slice(
-        req.payload()
-            .await
-            .map_err(|error| AppError::json_invalid(error.to_string()))?,
-    )
-    .map_err(|error| AppError::json_invalid(error.to_string()))?;
-    if raw != serde_json::to_value(&body).map_err(|e| AppError::internal(e.to_string()))? {
-        return Err(AppError::param_invalid("non-canonical erasure receipt")
-            .with_reason_code("erasure_receipt_proof_invalid"));
-    }
-    if body.receipt.issuer_id.as_str() != source {
-        return Err(AppError::capability_denied(
-            "erasure receipt issuer must equal Source-Service-ID",
-        )
-        .with_reason_code("erasure_receipt_authority_invalid"));
-    }
-    body.validate_bindings().map_err(|error| {
-        AppError::param_invalid(format!("invalid erasure receipt package: {error}"))
-            .with_reason_code("erasure_receipt_proof_invalid")
-    })?;
-    let receipt_digest = body
-        .computed_receipt_digest()
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let proof_input = body.receipt.canonical_proof_input().map_err(|error| {
-        AppError::param_invalid(format!("invalid erasure receipt proof input: {error}"))
-            .with_reason_code("erasure_receipt_proof_invalid")
-    })?;
-    // `identity/account-lifecycle.md` requires every `proofs[]` entry to verify
-    // and at least one of them to come from the issuer's issued-at-valid
-    // verification method. An erasure receipt is issued by a peer Station, so each proof is
-    // verified against the DID document its own verification method resolves to; a proof from a
-    // co-signing party is still verified, but only an issuer-controlled one satisfies the
-    // authority requirement.
-    let mut issuer_signed = false;
-    for proof in &body.receipt.proofs {
-        let proof_signer = arkret_identity::verification_method_did(
-            proof.verification_method.as_str(),
-        )
-        .map_err(|error| {
-            AppError::param_invalid(format!("erasure receipt proof method is invalid: {error}"))
-                .with_reason_code("erasure_receipt_proof_invalid")
-        })?;
-        crate::jws_verify::validate_verification_method_controller(
-            proof_signer.as_str(),
-            proof.verification_method.as_str(),
-        )
-        .map_err(|error| {
-            AppError::param_invalid(error).with_reason_code("erasure_receipt_authority_invalid")
-        })?;
-        let proof_key = crate::jws_verify::resolve_ed25519_pubkey_at(
-            state,
-            proof.verification_method.as_str(),
-            body.receipt.issued_at.unwrap_or(body.receipt.completed_at),
-        )
+    let raw = req
+        .payload()
         .await
-        .map_err(|error| {
-            AppError::param_invalid(error).with_reason_code("erasure_receipt_authority_invalid")
-        })?;
-        arkret_signatures::verify_ed25519_raw_transcript_signature(
-            &proof_input,
-            &proof.signature,
-            &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-                bytes: proof_key.to_bytes().to_vec(),
-            },
-        )
-        .map_err(|reason| {
-            AppError::param_invalid(format!(
-                "erasure receipt proof verification failed: {reason}"
-            ))
-            .with_reason_code("erasure_receipt_proof_invalid")
-        })?;
-        issuer_signed |= crate::jws_verify::validate_verification_method_controller(
-            body.receipt.issuer_id.as_str(),
-            proof.verification_method.as_str(),
-        )
-        .is_ok();
+        .map_err(|error| AppError::json_invalid(error.to_string()))?;
+    let body: ErasureReceiptPackage = serde_json::from_slice(raw)
+        .map_err(|error| AppError::schema_violation(error.to_string()))?;
+    body.receipt
+        .validate_schema()
+        .map_err(|error| AppError::schema_violation(error.to_string()))?;
+    if body
+        .receipt
+        .proofs
+        .iter()
+        .any(|p| !arkret_wire::is_raw_ed25519_signature(&p.signature))
+    {
+        return Err(AppError::schema_violation(
+            "invalid erasure receipt proof encoding",
+        ));
     }
-    if !issuer_signed {
-        return Err(AppError::param_invalid(
-            "erasure receipt has no proof signed by the issuer's verification method",
-        )
-        .with_reason_code("erasure_receipt_authority_invalid"));
-    }
-
     let request_hash = arkret_canonical::canonical_sha256(&body)
         .map_err(|error| AppError::internal(format!("erasure receipt request digest: {error}")))?;
     if let Some(stored) = state
@@ -144,35 +81,31 @@ async fn submit(
         return json_ok(outcome);
     }
 
-    let lookup_key = format!("erasure-receipt:lookup:{}", body.receipt.receipt_id);
-    let existing = state
-        .jobs()
-        .idempotency_record(&state.service_core_id(), &lookup_key)
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let acceptance = if let Some(existing) = existing {
-        let stored: StoredReceipt = serde_json::from_value(existing.response_body)
-            .map_err(|error| AppError::internal(format!("stored erasure package: {error}")))?;
-        if stored
-            .package
-            .computed_receipt_digest()
-            .map_err(|error| AppError::internal(error.to_string()))?
-            != receipt_digest
-        {
-            return Err(
-                AppError::conflict("receipt_id resolves to another receipt digest")
-                    .with_wire_code("duplicate_conflict"),
-            );
-        }
-        ErasureReceiptAcceptanceStatus::Duplicate
+    let receipt = &body.receipt;
+    let (authority, proof) = if receipt.issuer_id == source_id {
+        verify_issuer(state, receipt).await?
     } else {
-        ErasureReceiptAcceptanceStatus::Accepted
+        (false, false)
     };
     let acceptance = ErasureReceiptAcceptance {
-        status: acceptance,
-        receipt_id: body.receipt.receipt_id.clone(),
+        status: ErasureReceiptAcceptanceStatus::Accepted,
+        receipt_id: receipt.receipt_id.clone(),
     };
-    let outcome = ErasureReceiptSubmitResponseBody::Accepted(acceptance);
+    // Signed inventory order, membership and predecessor identity are
+    // evidence. Resource replay/conflict still takes precedence in storage.
+    let outcome = if authority && proof && receipt.validate_minimal().is_ok() {
+        ErasureReceiptSubmitResponseBody::Accepted(acceptance.clone())
+    } else {
+        ErasureReceiptSubmitResponseBody::Rejected(ErasureReceiptRejection {
+            status: ErasureReceiptRejectionStatus::Rejected,
+            receipt_id: receipt.receipt_id.clone(),
+            reason_code: if authority {
+                ErasureReceiptRejectionReason::ErasureReceiptProofInvalid
+            } else {
+                ErasureReceiptRejectionReason::ErasureReceiptAuthorityInvalid
+            },
+        })
+    };
     let now = arkret_canonical::Timestamp::now();
     let response_record = IdempotencyState {
         authenticated_actor: arkret_wire::ActorId::service(source_id),
@@ -186,27 +119,16 @@ async fn submit(
         created_at: now,
         expires_at: now + jiff::SignedDuration::from_hours((3650) * 24),
     };
-    let ErasureReceiptSubmitResponseBody::Accepted(acceptance) = &outcome else {
-        unreachable!()
-    };
-    let lookup = IdempotencyState {
-        authenticated_actor: arkret_wire::ActorId::service(state.service_core_id()),
-        operation: coland_services::jobs::INTERNAL_IDEMPOTENCY_OPERATION.to_owned(),
-        idempotency_key: lookup_key,
-        request_hash: receipt_digest.to_string(),
-        response_status: StatusCode::OK.as_u16() as i32,
-        response_body: serde_json::to_value(StoredReceipt {
-            package: body,
-            acceptance: acceptance.clone(),
-            authorized_requester_id: None,
-        })
-        .map_err(|error| AppError::internal(error.to_string()))?,
-        created_at: now,
-        expires_at: now + jiff::SignedDuration::from_hours((3650) * 24),
+    // The receipt partition is never consulted for an unauthorized sender.
+    // Within the lock an existing resource takes precedence over proof errors.
+    let lookup = if authority {
+        Some(lookup_record(state, &body, acceptance, None)?)
+    } else {
+        None
     };
     let landed = state
         .request_receipts()
-        .record_idempotency_with_lookup(&response_record, &lookup)
+        .record_erasure_submission(&response_record, lookup.as_ref())
         .await
         .map_err(|error| {
             if error.conflict_code() == Some(coland_storage::ConflictCode::DuplicateConflict) {
@@ -238,24 +160,38 @@ async fn get(
     let state = depot.get_typed::<AppState>().expect("state injected");
     verify_inbound_peer_http_signature(state, req, false).await?;
     let source = required_header(req, "source-service-id")?;
-    let lookup_key = format!("erasure-receipt:lookup:{}", receipt_id.into_inner());
+    let id = ReceiptId::new(receipt_id.into_inner())
+        .map_err(|_| AppError::param_invalid("invalid receipt_id"))?;
+    let mut params = url::form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes());
+    let Some((name, value)) = params.next() else {
+        return Err(
+            AppError::param_missing("issuer_id is required").with_rejection_code("param_missing")
+        );
+    };
+    if name != "issuer_id" || params.next().is_some() {
+        return Err(AppError::param_invalid("expected exactly one issuer_id")
+            .with_rejection_code("query_invalid"));
+    }
+    let issuer = DidCoreId::new(value.into_owned())
+        .map_err(|_| AppError::param_invalid("invalid issuer_id"))?;
+    let lookup_key = receipt_key(&issuer, id.as_str());
     let stored = state
         .jobs()
         .idempotency_record(&state.service_core_id(), &lookup_key)
         .await
         .map_err(|error| AppError::internal(error.to_string()))?
-        .ok_or_else(|| AppError::not_found("erasure receipt not found"))?;
+        .ok_or_else(hidden_receipt)?;
     let stored: StoredReceipt = serde_json::from_value(stored.response_body)
         .map_err(|error| AppError::internal(format!("stored erasure package: {error}")))?;
-    if source != stored.package.receipt.issuer_id.as_str()
-        && source.as_str() != state.service_id().as_str()
-        && stored
-            .authorized_requester_id
-            .as_ref()
-            .map(|id| id.as_str())
-            != Some(source.as_str())
+    let receipt = &stored.package.receipt;
+    if receipt.issuer_id != issuer
+        || receipt.receipt_id != id.as_str()
+        || stored.acceptance.receipt_id != receipt.receipt_id
+        || (source != issuer.as_str()
+            && source != state.service_id().as_str()
+            && !authorized_reader(state, &stored, &source).await?)
     {
-        return Err(AppError::not_found("erasure receipt not found"));
+        return Err(hidden_receipt());
     }
     json_ok(stored.package)
 }
@@ -268,39 +204,298 @@ struct StoredReceipt {
     authorized_requester_id: Option<arkret_wire::DidCoreId>,
 }
 
-async fn persist_lookup(
+async fn authorized_reader(
+    state: &AppState,
+    stored: &StoredReceipt,
+    source: &str,
+) -> Result<bool, AppError> {
+    let receipt = &stored.package.receipt;
+    match &receipt.trigger {
+        ErasureTrigger::AccountStatusRecord {
+            account_status_record_id,
+        } => {
+            let record = state
+                .account_lifecycle()
+                .erasure_account_record(account_status_record_id)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?;
+            Ok(record.is_some_and(|r| {
+                r.account_authority_id.as_str() == source
+                    && r.account_id.principal_id.as_str() == receipt.subject.subject_ref
+            }) || (receipt.issuer_id == state.service_core_id()
+                && stored
+                    .authorized_requester_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == source)))
+        }
+        ErasureTrigger::Event { event_id } => {
+            let Some(realm) = state
+                .authority_commits()
+                .committed_event(event_id)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?
+                .and_then(|original| original.event.require_realm_id().ok())
+            else {
+                return Ok(false);
+            };
+            Ok(state
+                .authority_commits()
+                .current_authority(&realm)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?
+                .is_some_and(|authority| authority.service_id.as_str() == source))
+        }
+    }
+}
+
+/// Resolve the issuer's historical assertion methods once for the complete
+/// proof set. Transport authentication and a bare verificationMethod entry
+/// cannot authorize an issuer assertion.
+async fn verify_receipt_signatures(
+    state: &AppState,
+    receipt: &ErasureReceipt,
+) -> Result<(bool, bool), AppError> {
+    let at = receipt.issued_at.unwrap_or(receipt.completed_at);
+    let Ok(resolution) = crate::routing::identity::agents::evidence::fetch_service_resolution(
+        state,
+        &receipt.issuer_id,
+        None,
+    )
+    .await
+    else {
+        return Ok((false, false));
+    };
+    let Ok(document) =
+        arkret_identity::authenticated_service_document_at(&resolution, &receipt.issuer_id, at)
+    else {
+        return Ok((false, false));
+    };
+    let input = receipt
+        .canonical_proof_input()
+        .map_err(|e| AppError::internal(e.to_string()))?;
+    let mut authorized_method = false;
+    let mut verified = true;
+    for proof in &receipt.proofs {
+        let method = proof.verification_method.as_str();
+        let key = if crate::jws_verify::validate_verification_method_controller(
+            receipt.issuer_id.as_str(),
+            method,
+        )
+        .is_ok()
+        {
+            let Ok(key) =
+                arkret_identity::jws::resolve_ed25519_pubkey_from_document(&document, method)
+            else {
+                verified = false;
+                continue;
+            };
+            if crate::test_material_admission::enforce_ed25519_admission(
+                &key,
+                &document.id,
+                &proof.verification_method,
+                Some(&state.config().trust_domain),
+            )
+            .is_err()
+            {
+                verified = false;
+                continue;
+            }
+            authorized_method |= arkret_identity::validate_verification_method_relationship(
+                &document,
+                &proof.verification_method,
+                &document.id,
+                arkret_identity::DidVerificationRelationship::AssertionMethod,
+            )
+            .is_ok();
+            key
+        } else {
+            let Ok(key) = crate::jws_verify::resolve_ed25519_pubkey_at(state, method, at).await
+            else {
+                verified = false;
+                continue;
+            };
+            key
+        };
+        verified &= arkret_signatures::verify_ed25519_raw_transcript_signature(
+            &input,
+            &proof.signature,
+            &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+                bytes: key.to_bytes().to_vec(),
+            },
+        )
+        .is_ok();
+    }
+    Ok((authorized_method, verified))
+}
+
+async fn verify_issuer(
+    state: &AppState,
+    receipt: &ErasureReceipt,
+) -> Result<(bool, bool), AppError> {
+    let (authorized_method, mut verified) = verify_receipt_signatures(state, receipt).await?;
+    if !authorized_method {
+        return Ok((false, false));
+    }
+
+    // Unverifiable evidence never certifies deletion. The signed trigger
+    // itself must be an accepted local original, not a caller-supplied ID.
+    verified &= receipt.verification_linkage.as_ref().is_none_or(|link| {
+        link.retained_digests.as_ref().is_none_or(Vec::is_empty) && link.commit_inclusion.is_none()
+    });
+    verified &=
+        receipt.outcome != ErasureAttemptOutcome::Completed || receipt.legal_hold_ref.is_none();
+    match &receipt.trigger {
+        ErasureTrigger::AccountStatusRecord {
+            account_status_record_id,
+        } => {
+            let Some(record) = state
+                .account_lifecycle()
+                .erasure_account_record(account_status_record_id)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?
+            else {
+                return Ok((false, false));
+            };
+            let issuer = &receipt.issuer_id;
+            let authority = issuer == &record.account_authority_id
+                || (record.account_authority_id == state.service_core_id()
+                    && state
+                        .content_authority()
+                        .erasure_feedback_target(&state.service_core_id(), receipt)
+                        .await
+                        .map_err(|e| AppError::internal(e.to_string()))?);
+            verified &= receipt.subject.kind == ErasureSubjectKind::Principal
+                && receipt.subject.subject_ref == record.account_id.principal_id.as_str()
+                && receipt.scope.as_ref().map_or(
+                    issuer != &record.account_authority_id
+                        && issuer != &record.account_id.station_id,
+                    |scope| {
+                        scope.storage_boundary == ErasureStorageBoundary::AccountPrivateStore
+                            && scope.realm_id.is_none()
+                            && scope.target_refs.is_none()
+                    },
+                )
+                && receipt
+                    .verification_linkage
+                    .as_ref()
+                    .is_none_or(|link| link.redaction_authorization_ref.is_none());
+            Ok((authority, verified))
+        }
+        ErasureTrigger::Event { event_id } => {
+            let original = state
+                .authority_commits()
+                .committed_event(event_id)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?;
+            let Some(realm) = original
+                .as_ref()
+                .and_then(|original| original.event.require_realm_id().ok())
+            else {
+                return Ok((false, false));
+            };
+            let governor = state
+                .authority_commits()
+                .current_authority(&realm)
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))?;
+            let Some(governor) = governor else {
+                return Ok((false, false));
+            };
+            let authority = governor.service_id == receipt.issuer_id
+                || (governor.service_id == state.service_core_id()
+                    && state
+                        .content_authority()
+                        .erasure_feedback_target(&governor.service_id, receipt)
+                        .await
+                        .map_err(|e| AppError::internal(e.to_string()))?);
+            if !authority {
+                return Ok((false, false));
+            }
+            verified &= original.is_some_and(|original| {
+                let event = original.event;
+                if receipt.scope.as_ref().map_or(
+                    receipt.issuer_id == governor.service_id,
+                    |scope| {
+                        scope.realm_id.as_ref() != Some(&realm)
+                            || scope.target_refs.as_ref().is_some_and(|refs| {
+                                refs.iter()
+                                    .any(|target| target != &receipt.subject.subject_ref)
+                            })
+                    },
+                ) || receipt
+                    .verification_linkage
+                    .as_ref()
+                    .and_then(|link| link.redaction_authorization_ref.as_ref())
+                    .is_some_and(|id| id != event_id.as_str())
+                {
+                    return false;
+                }
+                let subject = receipt.subject.subject_ref.as_str();
+                match (event.kind, receipt.subject.kind) {
+                    (arkret_wire::EventKind::MessageRedact, ErasureSubjectKind::Event) => {
+                        arkret_wire::EventId::new(subject).is_ok_and(|target| {
+                            event
+                                .payload
+                                .get("message_id")
+                                .and_then(serde_json::Value::as_str)
+                                == Some(arkret_wire::MessageId::from_event_id(&target).as_str())
+                        })
+                    }
+                    (
+                        arkret_wire::EventKind::Redaction,
+                        ErasureSubjectKind::Event | ErasureSubjectKind::Blob,
+                    ) => {
+                        event
+                            .payload
+                            .get("target_ref")
+                            .and_then(serde_json::Value::as_str)
+                            == Some(subject)
+                    }
+                    (arkret_wire::EventKind::RealmTombstone, ErasureSubjectKind::Space) => {
+                        subject == realm.as_str()
+                    }
+                    _ => false,
+                }
+            });
+            Ok((authority, verified))
+        }
+    }
+}
+
+fn hidden_receipt() -> AppError {
+    AppError::indistinguishable_not_found("erasure receipt not found")
+}
+
+fn receipt_key(issuer: &DidCoreId, id: &str) -> String {
+    format!("erasure-receipt:lookup:{issuer}:{id}")
+}
+
+fn lookup_record(
     state: &AppState,
     package: &ErasureReceiptPackage,
-    outcome: &ErasureReceiptSubmitResponseBody,
-    authorized_requester_id: Option<&arkret_wire::DidCoreId>,
-) -> Result<(), AppError> {
-    let ErasureReceiptSubmitResponseBody::Accepted(acceptance) = outcome else {
-        return Ok(());
-    };
-    let lookup_key = format!("erasure-receipt:lookup:{}", package.receipt.receipt_id);
+    acceptance: ErasureReceiptAcceptance,
+    authorized_requester_id: Option<DidCoreId>,
+) -> Result<IdempotencyState, AppError> {
+    let receipt = &package.receipt;
     let now = arkret_canonical::Timestamp::now();
-    state
-        .jobs()
-        .store_idempotency_record(IdempotencyState {
-            authenticated_actor: arkret_wire::ActorId::service(state.service_core_id()),
-            operation: coland_services::jobs::INTERNAL_IDEMPOTENCY_OPERATION.to_owned(),
-            idempotency_key: lookup_key,
-            request_hash: package
-                .computed_receipt_digest()
-                .map_err(|error| AppError::internal(error.to_string()))?
-                .to_string(),
-            response_status: StatusCode::OK.as_u16() as i32,
-            response_body: serde_json::to_value(StoredReceipt {
-                package: package.clone(),
-                acceptance: acceptance.clone(),
-                authorized_requester_id: authorized_requester_id.cloned(),
-            })
-            .map_err(|error| AppError::internal(error.to_string()))?,
-            created_at: now,
-            expires_at: now + jiff::SignedDuration::from_hours((3650) * 24),
+    Ok(IdempotencyState {
+        authenticated_actor: arkret_wire::ActorId::service(state.service_core_id()),
+        operation: coland_services::jobs::INTERNAL_IDEMPOTENCY_OPERATION.to_owned(),
+        idempotency_key: receipt_key(&receipt.issuer_id, &receipt.receipt_id),
+        request_hash: package
+            .computed_receipt_digest()
+            .map_err(|e| AppError::internal(e.to_string()))?
+            .to_string(),
+        response_status: StatusCode::OK.as_u16() as i32,
+        response_body: serde_json::to_value(StoredReceipt {
+            package: package.clone(),
+            acceptance,
+            authorized_requester_id,
         })
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))
+        .map_err(|e| AppError::internal(e.to_string()))?,
+        created_at: now,
+        expires_at: now + jiff::SignedDuration::from_hours(3650 * 24),
+    })
 }
 
 pub(crate) async fn persist_issued_package(
@@ -316,43 +511,64 @@ pub(crate) async fn persist_issued_package(
     package
         .validate_bindings()
         .map_err(|error| AppError::internal(format!("issued erasure package invalid: {error}")))?;
+    if verify_receipt_signatures(state, &package.receipt).await? != (true, true) {
+        return Err(AppError::internal(
+            "issued erasure receipt signature or authorization invalid",
+        ));
+    }
     let acceptance = ErasureReceiptAcceptance {
         status: ErasureReceiptAcceptanceStatus::Accepted,
         receipt_id: package.receipt.receipt_id.clone(),
     };
-    persist_lookup(
+    let lookup = lookup_record(
         state,
         package,
-        &ErasureReceiptSubmitResponseBody::Accepted(acceptance),
-        Some(authorized_requester_id),
-    )
-    .await
+        acceptance,
+        Some(authorized_requester_id.clone()),
+    )?;
+    state
+        .request_receipts()
+        .record_idempotency(&lookup)
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    let frozen = state
+        .request_receipts()
+        .idempotency_record(&state.service_core_id(), &lookup.idempotency_key)
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?
+        .ok_or_else(|| AppError::internal("issued erasure receipt was not retained"))?;
+    if frozen.request_hash != lookup.request_hash || frozen.response_body != lookup.response_body {
+        return Err(AppError::conflict("issued erasure receipt changed")
+            .with_wire_code("duplicate_conflict"));
+    }
+    Ok(())
 }
 
 /// A delivery acknowledgement is scoped to the authenticated outbound request.
 /// It is never proof of erasure or an independent authority statement.
-pub(crate) async fn verify_acceptance(
+/// Only a typed response bound to this exact delivery can close or quarantine it.
+pub(crate) fn verify_acknowledgement(
     state: &AppState,
     package: &ErasureReceiptPackage,
     destination: &arkret_wire::DidCoreId,
     response: &str,
-) -> Result<ErasureReceiptAcceptance, String> {
+) -> Result<ErasureReceiptSubmitResponseBody, String> {
     let outcome: ErasureReceiptSubmitResponseBody = serde_json::from_str(response)
         .map_err(|error| format!("erasure acknowledgement shape: {error}"))?;
-    let ErasureReceiptSubmitResponseBody::Accepted(acceptance) = outcome else {
-        return Err("erasure receipt was rejected".into());
+    let receipt_id = match &outcome {
+        ErasureReceiptSubmitResponseBody::Accepted(ack) => &ack.receipt_id,
+        ErasureReceiptSubmitResponseBody::Rejected(rejection) => &rejection.receipt_id,
     };
-    if acceptance.receipt_id != package.receipt.receipt_id
+    if receipt_id != &package.receipt.receipt_id
         || package.receipt.issuer_id != state.service_core_id()
         || destination == &package.receipt.issuer_id
     {
         return Err("erasure acknowledgement differs from the frozen delivery".into());
     }
     package.validate_bindings().map_err(|e| e.to_string())?;
-    Ok(acceptance)
+    Ok(outcome)
 }
 
-/// Delivery progress is derived from the durable rail, never from today's
 fn required_header(req: &Request, name: &str) -> Result<String, AppError> {
     req.headers()
         .get(name)

@@ -1,4 +1,17 @@
 use super::{AgentSessionRecord, PersistenceResult, SessionRecord, Value, async_trait};
+
+/// Coland's verifier also caps proof age independently of the registered future skew.
+pub const DPOP_MAX_AGE_SECONDS: i64 = 30;
+
+/// Recheck the verifier's whole-second NumericDate window at the serialized claim.
+pub fn dpop_claim_is_fresh(
+    issued_at: arkret_canonical::Timestamp,
+    cut: arkret_canonical::Timestamp,
+) -> bool {
+    arkret_wire::ProtocolTimeToleranceScenario::Dpop.accepts_at(issued_at, cut)
+        && cut.as_second().saturating_sub(issued_at.as_second()) <= DPOP_MAX_AGE_SECONDS
+}
+
 /// Trait for session storage operations.
 #[async_trait]
 pub trait SessionStore: Send + Sync {

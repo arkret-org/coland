@@ -21,7 +21,7 @@ use arkret_event_draft::EventPayloadExt as _;
 use arkret_models_collaboration::SignalStreamFrame;
 use arkret_models_collaboration::signal_operations::{
     SignalBatchItemOutcome, SignalBatchSubmitRequestBody, SignalBatchSubmitResponseBody,
-    SignalSubmitResponseBody,
+    SignalRejectionReason, SignalSubmitResponseBody,
 };
 use arkret_wire::{SignalEnvelope, SignalRelayRequestBody};
 use coland_http::error::AppError;
@@ -115,17 +115,17 @@ pub(super) async fn submit_signal(
         .map_err(|error| crate::app_error!(PayloadTooLarge, error.to_string()))?;
     let batch = parse_signal_batch(body_bytes)?;
 
+    let received_at = arkret_canonical::Timestamp::now();
     let sender_actor =
-        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
+        crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
     let mut outcomes = Vec::with_capacity(batch.signals.len());
     for envelope in &batch.signals {
         let digest = envelope
             .envelope_digest()
             .map_err(|error| signal_invalid(format!("signal envelope digest: {error}")))?;
         let item_result = async {
-            admit_signal(state, &session, envelope).await?;
             let scope_authority =
-                verify_signal_scope_authority(state, envelope, &sender_actor).await?;
+                admit_session_signal(state, &session, envelope, &sender_actor, received_at).await?;
             publish_admitted_signal(state, envelope, &scope_authority).await
         }
         .await;
@@ -135,20 +135,40 @@ pub(super) async fn submit_signal(
                 scope_ref: accepted.scope_ref,
                 envelope_digest: accepted.envelope_digest,
             }),
-            Err(err) => outcomes.push(SignalBatchItemOutcome::Rejected {
-                accepted: false,
-                scope_ref: envelope.scope_ref.clone(),
-                envelope_digest: digest,
-                error_code: err.code.as_str().to_owned(),
-                reason_code: err.reason_code.as_deref().map(str::to_owned),
-            }),
+            Err(err) => outcomes.push(SignalBatchItemOutcome::rejected(
+                envelope.scope_ref.clone(),
+                digest,
+                signal_rejection(&err),
+            )),
         }
     }
 
     coland_http::result::json_ok(SignalBatchSubmitResponseBody {
         outcomes,
-        server_received_at: arkret_canonical::Timestamp::now(),
+        server_received_at: received_at,
     })
+}
+
+/// Only the closed Signal item dictionary may leave the admission boundary.
+fn signal_rejection(error: &AppError) -> SignalRejectionReason {
+    use SignalRejectionReason as Reason;
+    use arkret_wire::{ErrorCode, ReasonCode};
+
+    match error.reason_code.as_deref() {
+        Some(ReasonCode::PROOF_INVALID) => Reason::ProofInvalid,
+        Some(ReasonCode::SIGNAL_TTL_OUT_OF_RANGE) => Reason::SignalTtlOutOfRange,
+        Some(ReasonCode::SIGNAL_PLAINTEXT_FORBIDDEN) => Reason::SignalPlaintextForbidden,
+        Some(ReasonCode::MLS_GOVERNANCE_BINDING_STALE) => Reason::MlsGovernanceBindingStale,
+        _ => match error.code {
+            ErrorCode::RateLimited => Reason::SignalScopeRateLimited,
+            ErrorCode::TemporarilyUnavailable | ErrorCode::InternalError => {
+                Reason::SignalDeliveryUnavailable
+            }
+            ErrorCode::InvalidRequest => Reason::ParamInvalid,
+            ErrorCode::SignatureInvalid => Reason::ProofInvalid,
+            _ => Reason::SignalClassDenied,
+        },
+    }
 }
 
 /// Applet transport is not a bearer identity or a peer Station. The independent
@@ -355,58 +375,47 @@ pub(crate) async fn admit_signal(
     session: &SessionIdentityState,
     envelope: &SignalEnvelope,
 ) -> Result<(), AppError> {
-    // (1) + (4, partly) — signed scope, the E2EE profile
-    // constants, the AAD binding, the signed outer `sent_at`, the envelope
-    // digest and the per-class TTL ceilings.
-    envelope.validate_structural().map_err(structural_error)?;
-    if let Some(realm) = envelope.scope_ref.realm_id() {
-        require_signal_content_mapping(state, session, realm).await?;
-    }
-    if !envelope.is_fresh_at(arkret_canonical::Timestamp::now()) {
-        return Err(signal_invalid("signal envelope is already expired"));
-    }
-
-    // The complete sender actor is always the authenticated one. Endpoint
-    // authority is checked by the selected closed branch below.
-    let authenticated_actor =
+    let received_at = arkret_canonical::Timestamp::now();
+    let actor =
         crate::routing::identity::session_actor::validated_session_actor(state, session).await?;
-    if envelope.sender_actor_id != authenticated_actor {
+    admit_session_signal(state, session, envelope, &actor, received_at)
+        .await
+        .map(|_| ())
+}
+
+async fn admit_session_signal(
+    state: &AppState,
+    session: &SessionIdentityState,
+    envelope: &SignalEnvelope,
+    actor: &arkret_wire::ActorId,
+    received_at: arkret_canonical::Timestamp,
+) -> Result<coland_storage::SignalScopeAuthority, AppError> {
+    if &envelope.sender_actor_id != actor || actor.as_account_id().is_none() {
         return Err(AppError::capability_denied(
             "signal sender_actor_id must match the bearer session actor",
         ));
     }
 
-    let actor =
-        crate::routing::identity::session_actor::session_actor_from_credential(state, session)?;
-
-    // The source-selected basis must resolve to an accepted Event and its exact
-    // covering StreamCommit before any live eligibility decision is made.
-
-    // (2, continued) + (3) — require authority-committed membership and
-    // class action at both the declared Commit and the current accepted head.
-    verify_signal_scope_authority(state, envelope, &actor).await?;
-    // Resolve eligibility before reporting a stale MLS basis, so a sender
-    // excluded at the current cut receives the closed class denial.
-
     match (&envelope.sender_endpoint, session.agent_session()) {
         (arkret_wire::EndpointId::Device { device_id }, None)
             if device_id.as_str() == session.require_human_device_id() =>
         {
-            verify_signal_device_proof(state, envelope, &actor).await
+            verify_signal_device_proof(state, envelope, actor).await
         }
         (arkret_wire::EndpointId::AgentRuntime { .. }, Some(_)) => {
-            verify_signal_agent_proof(state, session, envelope, &actor).await
+            verify_signal_agent_proof(state, session, envelope, actor, received_at).await
         }
-        (arkret_wire::EndpointId::Device { .. }, Some(_)) => Err(signal_proof_invalid(
-            "Agent Signal sender requires its runtime endpoint",
+        _ => Err(AppError::capability_denied(
+            "signal sender endpoint must match the bearer session",
         )),
-        (arkret_wire::EndpointId::AgentRuntime { .. }, None) => Err(signal_proof_invalid(
-            "ordinary Signal sender requires a device endpoint",
-        )),
-        (arkret_wire::EndpointId::Device { .. }, None) => Err(AppError::capability_denied(
-            "signal sender endpoint must match the bearer session device",
-        )),
+    }?;
+    if !envelope.is_fresh_at(received_at) {
+        return Err(signal_invalid("Signal is outside its receipt window"));
     }
+    if let Some(realm) = envelope.scope_ref.realm_id() {
+        require_signal_content_mapping(state, session, realm).await?;
+    }
+    verify_signal_scope_authority(state, envelope, actor).await
 }
 
 /// Resolve both declared and current accepted governance cuts in one read transaction.
@@ -449,11 +458,9 @@ async fn verify_signal_scope_authority_with_product(
             tracing::warn!(%error,"verified Signal governance is unavailable");
             signal_rail_unavailable("resolve historical and current Signal scope authority")
         })?
-        .ok_or_else(|| {
-            crate::app_error!(
-                CapabilityDenied,
-                "Signal class is not eligible in this scope"
-            )
+        .map_err(|reason| {
+            AppError::new(reason.error_code(), "Signal is not eligible in this scope")
+                .with_reason_code(reason.reason_code().as_str())
         })?;
     if !mls_ciphersuite_is_active(&envelope.encrypted_payload.aead_profile)
         || authority.current_mls.epoch != envelope.encrypted_payload.epoch
@@ -463,9 +470,11 @@ async fn verify_signal_scope_authority_with_product(
             != envelope.encrypted_payload.key_ref.group_state_ref
         || authority.cipher_suite != envelope.encrypted_payload.aead_profile
     {
-        return Err(signal_invalid(
+        return Err(crate::app_error!(
+            FailedPrecondition,
             "Signal MLS basis does not match the accepted cuts",
-        ));
+        )
+        .with_reason_code(arkret_wire::ReasonCode::MLS_GOVERNANCE_BINDING_STALE));
     }
     Ok(authority)
 }
@@ -577,7 +586,7 @@ async fn resolve_local_signal_device_key(
     // rail. The state-dependent admission checks §3 also requires — that the
     // method resolves to this device's active signing key, and that the device
     // may send into this scope — ran above.
-    arkret_signatures::verify_ed25519_signal_proof(envelope, &public_key).map_err(|error| {
+    arkret_signatures::verify_ed25519_signal_signature(envelope, &public_key).map_err(|error| {
         tracing::warn!(
             %error,
             actor = %envelope.sender_actor_id,
@@ -586,6 +595,10 @@ async fn resolve_local_signal_device_key(
         );
         signal_proof_invalid("signal device proof verification failed")
     })?;
+    envelope
+        .aead_binding()
+        .validate()
+        .map_err(structural_error)?;
     let raw_key = public_key
         .ed25519_bytes()
         .map_err(|_| signal_proof_invalid("Signal device key encoding is invalid"))?;
@@ -668,6 +681,7 @@ async fn verify_signal_agent_proof(
     session: &SessionIdentityState,
     envelope: &SignalEnvelope,
     actor: &arkret_wire::ActorId,
+    received_at: arkret_canonical::Timestamp,
 ) -> Result<(), AppError> {
     let agent_session = session
         .agent_session()
@@ -688,9 +702,9 @@ async fn verify_signal_agent_proof(
         ));
     };
     if agent_id != actor.require_signing_principal_id()?
-        || verification_method != &envelope.proof.verification_method
+        || !matches!(&envelope.sender_endpoint, arkret_wire::EndpointId::AgentRuntime { verification_method: method } if method == verification_method)
     {
-        return Err(signal_proof_invalid(
+        return Err(AppError::capability_denied(
             "Agent Signal does not match its typed session-grant key binding",
         ));
     }
@@ -699,7 +713,11 @@ async fn verify_signal_agent_proof(
         state,
         envelope,
         actor,
-        Some((agent_key_authorization_ref, verification_method)),
+        Some((
+            agent_key_authorization_ref,
+            verification_method,
+            received_at,
+        )),
     )
     .await
 }
@@ -732,7 +750,11 @@ async fn verify_signal_agent_current_authority(
     state: &AppState,
     envelope: &SignalEnvelope,
     actor: &arkret_wire::ActorId,
-    session_binding: Option<(&arkret_wire::EventId, &arkret_wire::DidUrl)>,
+    session_binding: Option<(
+        &arkret_wire::EventId,
+        &arkret_wire::DidUrl,
+        arkret_canonical::Timestamp,
+    )>,
 ) -> Result<(), AppError> {
     let agent_id = actor.require_signing_principal_id()?;
     let agent_record = crate::routing::identity::agent_pcr::agent_record_for_actor(state, actor)
@@ -744,57 +766,6 @@ async fn verify_signal_agent_current_authority(
     {
         return Err(signal_proof_invalid("Signal Agent is not active"));
     }
-    crate::routing::identity::agent_pcr::validate_agent_controller_binding(
-        state,
-        &agent_record,
-        arkret_canonical::Timestamp::now(),
-    )
-    .await?;
-    let controller_account =
-        crate::routing::identity::agent_pcr::agent_controller_account(state, &agent_record).await?;
-    if let Some(realm) = envelope.scope_ref.realm_id() {
-        let owner_direct = if let Some(account) = actor.as_account_id() {
-            state
-                .authority_commits()
-                .agent_owner_direct_scope(realm, account, &controller_account)
-                .await
-                .map_err(|_| signal_rail_unavailable("resolve Signal private scope"))?
-        } else {
-            false
-        };
-        if !owner_direct {
-            let account = actor
-                .as_account_id()
-                .ok_or_else(|| signal_proof_invalid("Signal authority is unavailable"))?;
-            let mode = state
-                .authority_commits()
-                .current_agent_result(
-                    realm,
-                    &arkret_wire::CurrentSelector::AgentInteraction {
-                        agent_account_id: account.clone(),
-                    },
-                )
-                .await
-                .map_err(|_| signal_rail_unavailable("resolve Signal authority"))?;
-            if !matches!(mode, Some(arkret_wire::CurrentState::Value { value, .. }) if serde_json::from_value::<arkret_models_collaboration::agent_interaction::AgentInteractionCurrentValue>(value.clone()).is_ok_and(|v| v.controller_account_id == controller_account && v.interaction_mode == arkret_models_collaboration::agent_interaction::AgentInteractionMode::Public))
-            {
-                return Err(signal_proof_invalid("Signal authority is unavailable"));
-            }
-        }
-        let controller_actor = arkret_wire::ActorId::account(controller_account);
-        let controller_realms = state
-            .authority_commits()
-            .signal_recipient_realms(&controller_actor)
-            .await
-            .map_err(|_| {
-                signal_rail_unavailable("resolve the Signal Agent controller membership")
-            })?;
-        if !controller_realms.contains(realm) {
-            return Err(signal_proof_invalid(
-                "Signal Agent controller is not a current Realm member",
-            ));
-        }
-    }
     let runtime = agent_record
         .runtime_bindings()
         .map_err(|_| signal_proof_invalid("Signal Agent runtime binding is inconsistent"))?
@@ -805,7 +776,7 @@ async fn verify_signal_agent_current_authority(
             "Signal Agent proof method differs from the active runtime binding",
         ));
     }
-    if let Some((agent_key_authorization_ref, verification_method)) = &session_binding
+    if let Some((agent_key_authorization_ref, verification_method, _)) = &session_binding
         && (runtime.authorized_event_ref != **agent_key_authorization_ref
             || runtime.verification_method != **verification_method)
     {
@@ -861,14 +832,77 @@ async fn verify_signal_agent_current_authority(
         .map_err(|_| signal_proof_invalid("Agent authorization Event key is invalid"))?;
     let public_key =
         agent_runtime_signal_public_key(&authorized_key.public_key, &runtime.public_key_digest)?;
-    arkret_signatures::verify_ed25519_signal_proof(envelope, &public_key).map_err(|error| {
+    arkret_signatures::verify_ed25519_signal_signature(envelope, &public_key).map_err(|error| {
         tracing::warn!(
             %error,
             actor = %envelope.sender_actor_id,
             "signal Agent proof verification failed"
         );
         signal_proof_invalid("signal Agent proof verification failed")
-    })
+    })?;
+    envelope
+        .aead_binding()
+        .validate()
+        .map_err(structural_error)?;
+    if let Some((_, _, received_at)) = session_binding
+        && !envelope.is_fresh_at(received_at)
+    {
+        return Err(signal_invalid("Signal is outside its receipt window"));
+    }
+    crate::routing::identity::agent_pcr::validate_agent_controller_binding(
+        state,
+        &agent_record,
+        arkret_canonical::Timestamp::now(),
+    )
+    .await?;
+    let controller_account =
+        crate::routing::identity::agent_pcr::agent_controller_account(state, &agent_record).await?;
+    if let Some(realm) = envelope.scope_ref.realm_id() {
+        let owner_direct = if let Some(account) = actor.as_account_id() {
+            state
+                .authority_commits()
+                .agent_owner_direct_scope(realm, account, &controller_account)
+                .await
+                .map_err(|_| signal_rail_unavailable("resolve Signal private scope"))?
+        } else {
+            false
+        };
+        if !owner_direct {
+            let account = actor
+                .as_account_id()
+                .ok_or_else(|| AppError::capability_denied("Signal authority is unavailable"))?;
+            let mode = state
+                .authority_commits()
+                .current_agent_result(
+                    realm,
+                    &arkret_wire::CurrentSelector::AgentInteraction {
+                        agent_account_id: account.clone(),
+                    },
+                )
+                .await
+                .map_err(|_| signal_rail_unavailable("resolve Signal authority"))?;
+            if !matches!(mode, Some(arkret_wire::CurrentState::Value { value, .. }) if serde_json::from_value::<arkret_models_collaboration::agent_interaction::AgentInteractionCurrentValue>(value.clone()).is_ok_and(|v| v.controller_account_id == controller_account && v.interaction_mode == arkret_models_collaboration::agent_interaction::AgentInteractionMode::Public))
+            {
+                return Err(AppError::capability_denied(
+                    "Signal authority is unavailable",
+                ));
+            }
+        }
+        let controller_actor = arkret_wire::ActorId::account(controller_account);
+        let controller_realms = state
+            .authority_commits()
+            .signal_recipient_realms(&controller_actor)
+            .await
+            .map_err(|_| {
+                signal_rail_unavailable("resolve the Signal Agent controller membership")
+            })?;
+        if !controller_realms.contains(realm) {
+            return Err(AppError::capability_denied(
+                "Signal Agent controller is not a current Realm member",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn agent_runtime_signal_public_key(
@@ -1465,7 +1499,11 @@ pub(crate) async fn admitted_signal_frame(
             state,
             &envelope,
             &envelope.sender_actor_id,
-            Some((&key.authorization_ref, &key.verification_method)),
+            Some((
+                &key.authorization_ref,
+                &key.verification_method,
+                arkret_canonical::Timestamp::now(),
+            )),
         )
         .await?;
     }
@@ -1492,7 +1530,11 @@ pub(crate) async fn admitted_signal_frame(
                 state,
                 &envelope,
                 &envelope.sender_actor_id,
-                Some((&key.authorization_ref, &key.verification_method)),
+                Some((
+                    &key.authorization_ref,
+                    &key.verification_method,
+                    arkret_canonical::Timestamp::now(),
+                )),
             )
             .await?;
             Ok(key)
@@ -1967,6 +2009,43 @@ mod tests {
     }
 
     #[test]
+    fn item_failures_use_closed_pairs_and_hide_eligibility_details() {
+        use arkret_wire::ErrorCode;
+        for (err, expected) in [
+            (
+                signal_proof_invalid("bad signature"),
+                SignalRejectionReason::ProofInvalid,
+            ),
+            (
+                signal_invalid("expired"),
+                SignalRejectionReason::ParamInvalid,
+            ),
+            (
+                AppError::new(ErrorCode::NotFound, "hidden"),
+                SignalRejectionReason::SignalClassDenied,
+            ),
+            (
+                AppError::capability_denied("excluded"),
+                SignalRejectionReason::SignalClassDenied,
+            ),
+            (
+                signal_rail_unavailable("publish"),
+                SignalRejectionReason::SignalDeliveryUnavailable,
+            ),
+            (
+                AppError::new(ErrorCode::RateLimited, "scope"),
+                SignalRejectionReason::SignalScopeRateLimited,
+            ),
+        ] {
+            assert_eq!(signal_rejection(&err), expected);
+        }
+        assert_eq!(
+            SignalRejectionReason::ProofInvalid.error_code(),
+            ErrorCode::SignatureInvalid
+        );
+    }
+
+    #[test]
     fn ttl_overrun_surfaces_the_registered_wire_code() {
         let error = structural_error(arkret_wire::WireError::ProtocolReason {
             code: arkret_wire::ErrorCode::InvalidRequest,
@@ -1978,7 +2057,10 @@ mod tests {
             Some("signal_ttl_out_of_range")
         );
         assert_eq!(error.wire_code(), "invalid_request");
-        assert_eq!(error.http_status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            signal_rejection(&error),
+            SignalRejectionReason::SignalTtlOutOfRange
+        );
     }
 
     #[test]

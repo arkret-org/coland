@@ -19,8 +19,15 @@ pub trait MembershipPort: Send + Sync {
 
     async fn signal_scope_authority(
         &self,
-        _query: SignalScopeAuthorityQuery<'_>,
-    ) -> PersistenceResult<Option<SignalScopeAuthority>>;
+        query: SignalScopeAuthorityQuery<'_>,
+    ) -> PersistenceResult<Option<SignalScopeAuthority>> {
+        Ok(self.signal_scope_admission(query).await?.ok())
+    }
+
+    async fn signal_scope_admission(
+        &self,
+        query: SignalScopeAuthorityQuery<'_>,
+    ) -> PersistenceResult<SignalScopeDecision>;
 
     /// Read one accepted current membership only when this service is the
     /// Realm's current governing Station. Missing, remote, or inconsistent

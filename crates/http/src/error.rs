@@ -599,6 +599,17 @@ impl AppError {
         ));
         error
     }
+    /// A restricted recovery grant has no refresh chain.
+    pub fn recovery_session_expired() -> Self {
+        let mut error = Self::new(ErrorCode::AuthExpired, "recovery session expired");
+        let mut problem =
+            arkret_wire::Problem::from_code(error.code.as_str(), error.message.as_ref())
+                .with_instance(request_id());
+        problem.recovery_class = arkret_wire::RecoveryClass::ReauthenticateOrRecover;
+        error.frozen_problem = Some(Box::new(problem));
+        error
+    }
+
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::FailedPrecondition, message)
     }

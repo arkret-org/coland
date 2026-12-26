@@ -4,15 +4,16 @@ use arkret_wire::CapabilityActionId;
 use super::*;
 
 fn gateway(name: &str) -> ActorId {
-    ActorId::realm(
-        arkret_wire::RealmActorId::new(
-            "ak:realm:AUGIFvQctz4TjQTmvvO4Wdy-xdc5XP2ZnJ5Qpbh4s8Ru"
-                .parse()
-                .unwrap(),
-            format!("ak:did_core:webvh:zRealm{name}").parse().unwrap(),
-        )
-        .unwrap(),
-    )
+    let creation = EventId::from_digest(
+        arkret_canonical::DigestSuite::Sha256,
+        arkret_canonical::sha256_bytes(name.as_bytes()),
+    );
+    ActorId::realm(arkret_wire::RealmActorId::from_creation(
+        "ak:realm:AUGIFvQctz4TjQTmvvO4Wdy-xdc5XP2ZnJ5Qpbh4s8Ru"
+            .parse()
+            .unwrap(),
+        &creation,
+    ))
 }
 
 fn applet() -> AppletId {

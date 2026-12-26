@@ -1,26 +1,27 @@
 //! Bootstrap fixtures use the governor's original durable Genesis and signer.
 
-use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
 use arkret_wire::{CommittedEventFullView, RealmId};
 use coland_storage::authority_ports::*;
+use coland_storage_postgres::{PgAuthorityCommitStore, PgPersistenceStore, PgPool};
 
-pub fn genesis_from_unit(
+pub async fn genesis_from_unit(
+    governor_pool: &PgPool,
     unit: &coland_storage::OrdinaryRealmBootstrapCommitUnit,
-) -> (CommittedEventFullView, Option<HistoricalProducerSignerFact>) {
-    let source = &unit.transactions[0];
-    (
-        CommittedEventFullView {
-            event: source.event.clone(),
-            commit: source.commit.clone(),
+) -> coland_storage::BootstrapGenesisOriginal {
+    let realm = unit.transactions[0].event.require_realm_id().unwrap();
+    genesis_original(
+        &PgAuthorityCommitStore {
+            pool: governor_pool.clone(),
         },
-        source.producer_signer_fact.clone(),
+        &realm,
     )
+    .await
 }
 
 pub async fn genesis_original(
-    governor: &dyn AuthorityCommitStore,
+    governor: &PgAuthorityCommitStore,
     realm: &RealmId,
-) -> (CommittedEventFullView, Option<HistoricalProducerSignerFact>) {
+) -> coland_storage::BootstrapGenesisOriginal {
     let source = governor
         .committed_event(&realm.event_id())
         .await
@@ -39,5 +40,15 @@ pub async fn genesis_original(
         fact.as_ref(),
     )
     .expect("fixture retains the exact original collaboration Genesis");
-    (original, fact)
+    let endpoint = if let Some(id) = fact.as_ref().and_then(|fact| fact.user_bundle_ref()) {
+        let store = PgPersistenceStore::new(governor.pool.clone());
+        Some(
+            coland_storage::EndpointAuthorityStore::endpoint_auth_bundle_by_id(&store, id)
+                .await
+                .expect("governor must retain the original Genesis endpoint"),
+        )
+    } else {
+        None
+    };
+    (original, fact, endpoint)
 }

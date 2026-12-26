@@ -114,7 +114,6 @@ fn account_authority_agent_service_claims_are_exactly_bound() {
                     key_id: &str| {
         validate_agent_service_claims(
             "ak:did_core:web:station.example",
-            "did:web:station.example",
             "ak:trust_domain:authority.example",
             "ak:trust_domain:station.example",
             GET_AGENT_SERVICE_OPERATION,
@@ -124,6 +123,12 @@ fn account_authority_agent_service_claims_are_exactly_bound() {
             destination_trust_domain,
             operation,
             key_id,
+            &[3; 32],
+            if key_id.ends_with("#service-key") {
+                &[4; 32]
+            } else {
+                &[3; 32]
+            },
         )
     };
     assert!(
@@ -136,6 +141,30 @@ fn account_authority_agent_service_claims_are_exactly_bound() {
             "did:web:station.example#account-authority",
         )
         .is_ok()
+    );
+    assert!(
+        validate(
+            "ak:did_core:web:issuer.example",
+            "ak:did_core:web:station.example",
+            "ak:trust_domain:authority.example",
+            "ak:trust_domain:station.example",
+            GET_AGENT_SERVICE_OPERATION,
+            "did:web:issuer.example#dedicated-2026",
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        validate(
+            "ak:did_core:web:station.example",
+            "ak:did_core:web:station.example",
+            "ak:trust_domain:authority.example",
+            "ak:trust_domain:station.example",
+            GET_AGENT_SERVICE_OPERATION,
+            "did:web:station.example#service-key",
+        )
+        .unwrap_err()
+        .http_status(),
+        StatusCode::NOT_FOUND
     );
     for rejected in [
         validate(
@@ -522,13 +551,17 @@ fn agent_get_response_body_serializes_closed_0940_projection_kinds() {
         principal_control_realm_id: realm_id,
         control_commit_id,
         lifecycle: AgentLifecycleState::Active,
-        current_key_authorization: Box::new(arkret_wire::CommittedEventView::Full(
+        current_key_authorization: Some(Box::new(arkret_wire::CommittedEventView::Full(
             arkret_wire::CommittedEventFullView {
                 commit,
                 event: auth_event,
             },
-        )),
-        current_signer_evidence: compact_evidence,
+        ))),
+        current_signer_evidence: Some(compact_evidence),
+        current_effective_expires_at: Some(
+            arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(5),
+        ),
+        evaluated_authorization: None,
         verified_birth: AgentVerifiedBirth {
             provision_event_ref: EventId::from_digest(
                 arkret_canonical::DigestSuite::Sha256,

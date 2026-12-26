@@ -167,7 +167,7 @@ impl SessionStore for PgSessionStore {
                 .await?;
             let cut = arkret_canonical::Timestamp::now();
             let scenario = arkret_wire::ProtocolTimeToleranceScenario::Dpop;
-            if !scenario.accepts_at(proof_iat, cut) || expires_at <= cut {
+            if !coland_storage::dpop_claim_is_fresh(proof_iat, cut) || expires_at <= cut {
                 return Ok(false);
             }
             let Some(floor) = scenario.rule().replay_floor_ms else {

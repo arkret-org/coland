@@ -16,14 +16,14 @@ impl RequestReceipts<'_> {
             .await
     }
 
-    pub async fn record_idempotency_with_lookup(
+    pub async fn record_erasure_submission(
         &self,
         response: &coland_storage::IdempotencyRecord,
-        lookup: &coland_storage::IdempotencyRecord,
+        lookup: Option<&coland_storage::IdempotencyRecord>,
     ) -> PersistenceResult<coland_storage::IdempotencyRecord> {
         self.persistence
             .idempotency_keys()
-            .record_with_lookup(response, lookup)
+            .record_erasure_submission(response, lookup)
             .await
     }
 

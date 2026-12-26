@@ -853,6 +853,49 @@ pub(crate) async fn admit_owned_agent_in_connection(
         )
         .into());
     }
+    if let Some(binding) = refs.get("issuer_binding") {
+        // Lock the exact controller registration while admitting the Agent.
+        // Agent birth does not create or duplicate a human account_subject.
+        #[derive(QueryableByName)]
+        struct RegisteredIssuer {
+            #[diesel(sql_type = Text)]
+            account_authority_id: String,
+        }
+        let anchor = sql_query(
+            "SELECT account_authority_id FROM identity_anchor_account_slots
+             WHERE principal_id=$1 AND station_id=$2 AND realm_id=$3 FOR SHARE",
+        )
+        .bind::<Text, _>(controller.principal_id.as_str())
+        .bind::<Text, _>(controller.station_id.as_str())
+        .bind::<Text, _>(
+            provision
+                .commit
+                .commit
+                .require_realm_id()
+                .map_err(|_| {
+                    PersistenceError::SchemaViolation("Agent provision requires a PCR".into())
+                })?
+                .as_str(),
+        )
+        .get_result::<RegisteredIssuer>(&mut *conn)
+        .await
+        .optional()?
+        .ok_or_else(|| PersistenceError::Conflict("controller registration unavailable".into()))?;
+        if binding
+            != &serde_json::json!({
+                "account_authority_id": anchor.account_authority_id,
+                "agent_account_id": response.agent_account_id,
+                "controller_account_id": controller,
+                "genesis_event_id": genesis.commit.event.event_id,
+                "provision_event_id": provision.commit.event.event_id,
+            })
+        {
+            return Err(PersistenceError::SchemaViolation(
+                "Agent issuer binding differs from the accepted controller or genesis".into(),
+            )
+            .into());
+        }
+    }
     // The second admission reads the four provisional rows through this
     // same connection. A duplicate outside this key is not a continuation.
     if let AgentProvisionAdmissionOutcome::Duplicate(_) =

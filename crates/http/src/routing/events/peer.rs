@@ -479,35 +479,7 @@ async fn refresh_current_account_status_inner(
                 validate_account_status_publication(state, authority.as_str(), &publication)
                     .await?;
             } else {
-                // The complete Account selects its own Station identity. The
-                // signed AA record attests the private PCR binding; foreign
-                // governance never imports that Account's private PCR history.
-                record
-                    .validate_shape()
-                    .map_err(|error| schema_violation(error.to_string()))?;
-                if record.account_id != *account || record.account_authority_id != authority {
-                    return Err(AppError::capability_denied(
-                        "foreign Account Authority binding differs",
-                    ));
-                }
-                let key = historical_account_status_service_key(
-                    state,
-                    &authority,
-                    None,
-                    record.proof.verification_method.as_str(),
-                    record.proof.created_at,
-                    "foreign Account Authority",
-                )
-                .await?;
-                arkret_signatures::account_status::verify_account_status_record(
-                    record,
-                    &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-                        bytes: key.to_bytes().to_vec(),
-                    },
-                )
-                .map_err(|_| {
-                    AppError::capability_denied("foreign Account Authority proof is invalid")
-                })?;
+                verify_foreign_account_status(state, account, record).await?;
             }
             match append_validated_account_status_record(state, record).await? {
                 coland_storage::AccountStatusReplicaAppend::Accepted(_)
@@ -859,7 +831,7 @@ async fn historical_account_status_service_key(
             "account-status {label} method controller mismatch: {error}"
         ))
     })?;
-    arkret_wire::DidUrl::new(verification_method.to_owned()).map_err(|error| {
+    let method = arkret_wire::DidUrl::new(verification_method.to_owned()).map_err(|error| {
         schema_violation(format!(
             "account-status {label} verification method invalid: {error}"
         ))
@@ -887,6 +859,17 @@ async fn historical_account_status_service_key(
                 "account-status {label} historical service document invalid: {error}"
             ))
         })?;
+    arkret_identity::validate_verification_method_relationship(
+        &document,
+        &method,
+        &document.id,
+        arkret_identity::DidVerificationRelationship::AssertionMethod,
+    )
+    .map_err(|error| {
+        AppError::capability_denied(format!(
+            "account-status {label} lacks a historical assertion method: {error}"
+        ))
+    })?;
     arkret_identity::jws::resolve_ed25519_pubkey_from_document(&document, verification_method)
         .map_err(|error| {
             AppError::capability_denied(format!(
@@ -920,6 +903,77 @@ pub(crate) async fn recovery_policy_approval_key(
     .await
 }
 
+// Pull and push consume the same original AA assertion. The remote AA binds
+// the private PCR coordinate, without importing its private history.
+async fn verify_foreign_account_status(
+    state: &AppState,
+    account: &arkret_wire::AccountId,
+    record: &arkret_models_kernel::account_status::AccountStatusRecord,
+) -> Result<(), AppError> {
+    record
+        .validate_shape()
+        .map_err(|error| schema_violation(error.to_string()))?;
+    if record.account_id != *account || record.account_authority_id != account.station_id {
+        return Err(AppError::capability_denied(
+            "foreign Account Authority binding differs",
+        ));
+    }
+    let key = historical_account_status_service_key(
+        state,
+        &account.station_id,
+        None,
+        record.proof.verification_method.as_str(),
+        record.issued_at,
+        "foreign Account Authority",
+    )
+    .await?;
+    arkret_signatures::account_status::verify_account_status_record(
+        record,
+        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: key.to_bytes().to_vec(),
+        },
+    )
+    .map_err(|_| AppError::capability_denied("foreign Account Authority proof is invalid"))
+}
+
+async fn require_affected_account_status_receiver(
+    state: &AppState,
+    account: &arkret_wire::AccountId,
+) -> Result<(), AppError> {
+    let local = state.service_core_id();
+    // An already accepted replica remains affected after a terminal record
+    // removes the original membership or private data. An unverified claim
+    // in the incoming request cannot establish that first relationship.
+    let lifecycle = state.account_lifecycle();
+    if lifecycle
+        .current_account_status_record(account.station_id.as_str(), account)
+        .await
+        .map_err(|_| AppError::internal("account-status replica unavailable"))?
+        .is_some_and(|head| {
+            head.account_id == *account && head.account_authority_id == account.station_id
+        })
+    {
+        return Ok(());
+    }
+    let observed = lifecycle
+        .discover_account_status_affected_services(
+            account,
+            &local,
+            arkret_canonical::Timestamp::now(),
+        )
+        .await
+        .map_err(|_| AppError::internal("account-status affected-service evidence unavailable"))?;
+    if !observed
+        .iter()
+        .any(|observation| observation.service_id == local)
+    {
+        return Err(AppError::capability_denied(
+            "account-status receiver has no relationship with this Account",
+        ));
+    }
+    Ok(())
+}
+
 async fn validate_account_status_publication(
     state: &AppState,
     source_id: &str,
@@ -929,16 +983,25 @@ async fn validate_account_status_publication(
     record
         .validate_shape()
         .map_err(|error| schema_violation(error.to_string()))?;
-    let configured = trusted_account_authority_id(state).await?;
-    if configured != record.account_authority_id {
+    let local_server = state.service_core_id();
+    if record.account_id.station_id != local_server {
+        if source_id != record.account_id.station_id.as_str()
+            || record.account_authority_id != record.account_id.station_id
+        {
+            return Err(AppError::capability_denied(
+                "account-status fanout source is not the origin Station",
+            ));
+        }
+        require_affected_account_status_receiver(state, &record.account_id).await?;
+        return verify_foreign_account_status(state, &record.account_id, record).await;
+    }
+    let (configured, authority_url) = trusted_account_authority_binding(state).await?;
+    if configured != record.account_authority_id || source_id != configured.as_str() {
         return Err(AppError::capability_denied(
             "account-status record Account Authority mismatch",
         ));
     }
-    let local_server = DidCoreId::new(state.service_id().clone())
-        .map_err(|error| AppError::internal(error.to_string()))?;
     let method = record.proof.verification_method.as_str();
-    let (_, authority_url) = trusted_account_authority_binding(state).await?;
     let public_key = historical_account_status_service_key(
         state,
         &record.account_authority_id,
@@ -957,23 +1020,6 @@ async fn validate_account_status_publication(
     .map_err(|error| {
         AppError::capability_denied(format!("account-status authority proof invalid: {error}"))
     })?;
-
-    if source_id != record.account_authority_id.as_str() {
-        if source_id != record.account_id.station_id.as_str() {
-            return Err(AppError::capability_denied(
-                "account-status fanout source is not the origin Station",
-            ));
-        }
-        // The peer signature authenticates the origin Station and the
-        // original Account Authority signature has been verified above.
-        return Ok(());
-    }
-
-    if record.account_id.station_id != local_server {
-        return Err(AppError::capability_denied(
-            "initial account-status record is addressed to another Station",
-        ));
-    }
 
     let authority =
         arkret_wire::AccountId::new(record.account_id.principal_id.clone(), local_server);

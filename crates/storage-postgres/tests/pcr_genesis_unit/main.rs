@@ -81,6 +81,8 @@ struct GenesisFootprint {
     #[diesel(sql_type = BigInt)]
     genesis_units: i64,
     #[diesel(sql_type = BigInt)]
+    account_slots: i64,
+    #[diesel(sql_type = BigInt)]
     realm_authorities: i64,
     #[diesel(sql_type = BigInt)]
     canonical_events: i64,
@@ -100,6 +102,7 @@ struct GenesisFootprint {
 
 const NO_FOOTPRINT: GenesisFootprint = GenesisFootprint {
     genesis_units: 0,
+    account_slots: 0,
     realm_authorities: 0,
     canonical_events: 0,
     stream_commits: 0,
@@ -112,6 +115,7 @@ const NO_FOOTPRINT: GenesisFootprint = GenesisFootprint {
 
 const ACCEPTED_FOOTPRINT: GenesisFootprint = GenesisFootprint {
     genesis_units: 1,
+    account_slots: 1,
     realm_authorities: 1,
     canonical_events: 3,
     stream_commits: 3,
@@ -131,6 +135,7 @@ async fn footprint(
     diesel::sql_query(
         "SELECT \
            (SELECT COUNT(*) FROM pcr_genesis_units WHERE realm_id=$1) AS genesis_units, \
+           (SELECT COUNT(*) FROM identity_anchor_account_slots WHERE realm_id=$1) AS account_slots, \
            (SELECT COUNT(*) FROM realm_authorities WHERE realm_id=$1) AS realm_authorities, \
            (SELECT COUNT(*) FROM canonical_events WHERE realm_id=$1) AS canonical_events, \
            (SELECT COUNT(*) FROM stream_commits WHERE realm_id=$1) AS stream_commits, \
@@ -319,7 +324,7 @@ fn assemble(station: DidCoreId, fixture: DeviceHistoryFixture) -> PcrGenesisComm
         UnsignedIdentityCreationControlProof::new(UnsignedIdentityCreationControlProofBody {
             proof_kind: IdentityCreationControlProofKind::DidWebvhInceptionUpdateKey,
             purpose: IdentityBindingPurpose::AccountBindingAndPcrGenesis,
-            account_subject: hash("fixture-account"),
+            account_subject: hash(fixture.account.principal_id.as_str()),
             principal_id: fixture.account.principal_id.clone(),
             did: fixture.did.clone(),
             registration_anchor_digest: fixture.registration_anchor.canonical_digest().unwrap(),
@@ -511,6 +516,21 @@ async fn founding_device_conflict_rolls_back_all_commits_and_exact_replay_is_sta
         panic!("first PCR genesis must commit");
     };
     let mut conn = pool.get().await.unwrap();
+    let anchor = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM identity_anchor_account_slots \
+         WHERE realm_id=$1 AND create_event_id=$2 AND account_authority_id=$3 \
+         AND account_subject=$4 AND principal_id=$5 AND station_id=$6",
+    )
+    .bind::<Text, _>(unit.submission.pcr_realm_id.as_str())
+    .bind::<Text, _>(unit.submission.genesis_unit.create().event_id.as_str())
+    .bind::<Text, _>(unit.submission.account_authority_id.as_str())
+    .bind::<Text, _>(unit.submission.account_subject.as_str())
+    .bind::<Text, _>(unit.submission.principal_id.as_str())
+    .bind::<Text, _>(station.station_id.as_str())
+    .get_result::<CountRow>(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(anchor.count, 1);
     let generation = diesel::sql_query(
         "SELECT current_commit_id,value FROM pcr_device_generation_current_states WHERE realm_id=$1",
     )

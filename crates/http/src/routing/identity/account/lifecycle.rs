@@ -460,10 +460,12 @@ pub(crate) async fn durable_deactivation_peer_service_targets_for_account(
 }
 
 fn deterministic_erasure_receipt_id(
+    issuer_id: &arkret_wire::DidCoreId,
     triggering_status_record_id: &arkret_wire::AccountStatusRecordId,
     storage_boundary: ErasureStorageBoundary,
 ) -> String {
     arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
+        issuer_id,
         triggering_status_record_id,
         storage_boundary,
     )
@@ -496,6 +498,7 @@ pub(crate) fn account_status_erasure_package(
     let package = build_erasure_receipt_package(
         state,
         deterministic_erasure_receipt_id(
+            &state.service_core_id(),
             triggering_status_record_id,
             ErasureStorageBoundary::AccountPrivateStore,
         ),
@@ -532,19 +535,96 @@ pub(crate) async fn fanout_erasure_receipt(
     package: &ErasureReceiptPackage,
     account_id: Option<&arkret_wire::AccountId>,
 ) -> Result<(), AppError> {
-    let peers = if let Some(realm) = &package.receipt.scope.realm_id {
+    let receipt = &package.receipt;
+    let peers = if let ErasureTrigger::Event { event_id } = &receipt.trigger {
+        let realm = state
+            .authority_commits()
+            .committed_event(event_id)
+            .await
+            .map_err(|error| AppError::internal(error.to_string()))?
+            .and_then(|original| original.event.require_realm_id().ok())
+            .ok_or_else(|| AppError::capability_denied("missing accepted Realm trigger"))?;
+        let governor = state
+            .authority_commits()
+            .current_authority(&realm)
+            .await
+            .map_err(|error| AppError::internal(error.to_string()))?
+            .ok_or_else(|| AppError::capability_denied("unverified Realm governor"))?;
+        if receipt
+            .scope
+            .as_ref()
+            .is_some_and(|scope| scope.realm_id.as_ref() != Some(&realm))
+        {
+            return Err(AppError::capability_denied(
+                "receipt scope differs from its trigger",
+            ));
+        }
+        if governor.service_id != state.service_core_id() {
+            return enqueue_erasure_receipt_to_targets(state, &[governor.service_id], package)
+                .await;
+        }
+        if receipt.scope.is_none() {
+            return Err(AppError::capability_denied(
+                "the governor cannot issue an empty inventory",
+            ));
+        }
         state
             .content_authority()
-            .historical_content_holders(std::slice::from_ref(realm))
+            .historical_content_holders(std::slice::from_ref(&realm))
             .await
     } else {
         let account = account_id.ok_or_else(|| {
             AppError::param_invalid("erasure scope lacks an exact Account or Realm")
         })?;
-        state
+        let ErasureTrigger::AccountStatusRecord {
+            account_status_record_id,
+        } = &package.receipt.trigger
+        else {
+            return Err(AppError::param_invalid("missing Realm for Event erasure"));
+        };
+        let record = state
+            .account_lifecycle()
+            .erasure_account_record(account_status_record_id)
+            .await
+            .map_err(|error| AppError::internal(error.to_string()))?
+            .ok_or_else(|| AppError::capability_denied("no accepted terminal Account record"))?;
+        if &record.account_id != account
+            || account.principal_id.as_str() != package.receipt.subject.subject_ref
+        {
+            return Err(AppError::capability_denied(
+                "erasure receipt does not bind the accepted Account",
+            ));
+        }
+        if receipt.scope.is_none()
+            && (record.account_authority_id == state.service_core_id()
+                || record.account_id.station_id == state.service_core_id())
+        {
+            return Err(AppError::capability_denied(
+                "the AA and home cannot issue empty inventories",
+            ));
+        }
+        if record.account_authority_id != state.service_core_id() {
+            // A non-origin execution is feedback to exactly the verified AA.
+            return enqueue_erasure_receipt_to_targets(
+                state,
+                &[record.account_authority_id],
+                package,
+            )
+            .await;
+        }
+        let mut targets = state
             .content_authority()
             .historical_content_holders_for_actor(&arkret_wire::ActorId::account(account.clone()))
             .await
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        for target in durable_deactivation_peer_service_targets_for_account(state, account).await? {
+            let peer: arkret_wire::DidCoreId = serde_json::from_value(target["service_id"].clone())
+                .map_err(|error| AppError::internal(error.to_string()))?;
+            if !targets.contains(&peer) {
+                targets.push(peer);
+            }
+        }
+        return enqueue_erasure_receipt_to_targets(state, &targets, package).await;
     }
     .map_err(|error| AppError::internal(format!("historical erasure holders: {error}")))?;
     enqueue_erasure_receipt_to_targets(state, &peers, package).await
@@ -605,9 +685,11 @@ fn build_erasure_receipt_package(
         schema: ErasureReceipt::SCHEMA.to_owned(),
         issuer_id: issuer,
         subject,
-        scope,
+        applicable_storage_boundaries: vec![scope.storage_boundary],
+        supersedes_receipt_id: None,
+        scope: Some(scope),
         outcome: ErasureAttemptOutcome::Completed,
-        erased_classes,
+        erased_classes: Some(erased_classes),
         verification_linkage: None,
         legal_hold_ref: None,
         completed_at,

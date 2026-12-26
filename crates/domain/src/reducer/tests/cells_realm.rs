@@ -610,6 +610,7 @@ fn valid_erasure_receipt_payload() -> Value {
             "kind": "realm",
             "subject_ref": "ak:space:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb"
         },
+        "applicable_storage_boundaries": ["projection_store"],
         "scope": {
             "storage_boundary": "projection_store",
             "realm_id": "ak:realm:AZpEa1TBWdyQensfzl-MJg8_sdcSNKSeAKHbyCN5ZXjb"

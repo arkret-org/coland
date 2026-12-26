@@ -172,10 +172,7 @@ pub trait SnapshotPort: Send + Sync {
         issuer: &arkret_wire::DidCoreId,
         snapshot: &RealmStateSnapshot,
         minimum: &RealmStateSnapshotMaterial,
-        genesis_original: &(
-            arkret_wire::CommittedEventFullView,
-            Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
-        ),
+        genesis_original: &crate::BootstrapGenesisOriginal,
     ) -> PersistenceResult<RealmStateSnapshot>;
 
     /// Read the original signed Snapshot previously issued to this exact

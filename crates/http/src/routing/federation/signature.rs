@@ -138,6 +138,14 @@ fn peer_scenario(_operation: Option<ServiceOperationId>) -> HttpSignatureScenari
     HttpSignatureScenario::ServiceToServiceV1
 }
 
+fn requires_issuer_query(operation: Option<ServiceOperationId>, query: Option<&str>) -> bool {
+    operation == Some(ServiceOperationId::SelfAgentResourceGetV1)
+        && query.is_some_and(|query| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .any(|(name, _)| name == "authorization_event_id")
+        })
+}
+
 async fn verify_inbound_peer_http_signature_inner(
     state: &AppState,
     req: &Request,
@@ -173,6 +181,9 @@ async fn verify_inbound_peer_http_signature_inner(
     let mut applicable_conditionals = Vec::new();
     if domains.is_some() {
         applicable_conditionals.extend(["source-trust-domain", "destination-trust-domain"]);
+    }
+    if requires_issuer_query(operation, req.uri().query()) {
+        applicable_conditionals.push("@query");
     }
     if body_bytes.is_some() {
         applicable_conditionals.push("content-digest");
@@ -231,7 +242,47 @@ async fn verify_inbound_peer_http_signature_inner(
     };
     verification
         .map_err(|error| federation_verification_error(error, "outer", closed_peer_submit))?;
-    verify_station_domains(state, &source_id, &signature_input.key_id, domains.as_ref()).await?;
+    if operation == Some(ServiceOperationId::SelfAgentResourceGetV1) {
+        // Only the issuer projection uses the AA registration. Compare the
+        // key which actually verified this request, never a mutable peer cache.
+        let hidden = || AppError::not_found("agent not found");
+        let key = state
+            .config()
+            .account_authority_public_key_multibase
+            .as_deref()
+            .and_then(|value| arkret_canonical::decode_ed25519_multibase(value).ok())
+            .ok_or_else(hidden)?;
+        if source_verifying_key.as_bytes() != &key {
+            return Err(hidden());
+        }
+        let denied = || AppError::capability_denied("Agent issuer trust domain denied");
+        if source_id == *state.service_id() {
+            let channel = state
+                .config()
+                .internal_authority_channel
+                .as_ref()
+                .ok_or_else(hidden)?;
+            validate_federation_headers(
+                domains.as_ref(),
+                channel.account_authority_trust_domain(),
+                &state.config().trust_domain,
+            )
+            .map_err(|_| denied())?;
+        } else {
+            verify_station_domains(state, &source_id, &signature_input.key_id, domains.as_ref())
+                .await
+                .map_err(|error| {
+                    if error.code == ErrorCode::Unauthenticated {
+                        denied()
+                    } else {
+                        error
+                    }
+                })?;
+        }
+    } else {
+        verify_station_domains(state, &source_id, &signature_input.key_id, domains.as_ref())
+            .await?;
+    }
     let source_trust_domain = domains
         .as_ref()
         .map_or(&state.config().trust_domain, |pair| {
@@ -596,6 +647,24 @@ fn cross_domain_replay_error(message: impl Into<String>) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_issuer_selector_requires_a_separately_signed_query() {
+        let issuer = Some(ServiceOperationId::SelfAgentResourceGetV1);
+        let selector = Some("authorization_event_id=original");
+        assert!(requires_issuer_query(issuer, selector));
+        assert!(requires_issuer_query(
+            issuer,
+            Some("authorization%5Fevent_id=")
+        ));
+        assert!(!requires_issuer_query(issuer, None));
+        assert!(!requires_issuer_query(
+            issuer,
+            Some("other=authorization_event_id")
+        ));
+        assert!(!requires_issuer_query(None, selector));
+        SignatureVerificationPolicy::for_scenario(peer_scenario(issuer), &["@query"]).unwrap();
+    }
 
     #[test]
     fn scenario_comes_from_the_operation_not_an_optional_endpoint_header() {

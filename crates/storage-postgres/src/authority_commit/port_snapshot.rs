@@ -280,10 +280,7 @@ impl SnapshotPort for PgAuthorityCommitStore {
         issuer: &arkret_wire::DidCoreId,
         snapshot: &arkret_wire::RealmStateSnapshot,
         minimum: &coland_storage::RealmStateSnapshotMaterial,
-        genesis_original: &(
-            arkret_wire::CommittedEventFullView,
-            Option<arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
-        ),
+        genesis_original: &coland_storage::BootstrapGenesisOriginal,
     ) -> PersistenceResult<arkret_wire::RealmStateSnapshot> {
         crate::issued_realm_snapshots::install_verified_account_snapshot(
             &self.pool,

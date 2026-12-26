@@ -1866,6 +1866,7 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
     realm_id: &arkret_wire::RealmId,
     original: &arkret_wire::CommittedEventFullView,
     fact: Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
+    endpoint: Option<&arkret_wire::EndpointAuthBundleEntry>,
 ) -> Result<(), PgTransactionError> {
     arkret_models_kernel::governance::realm_join_intake::validate_bootstrap_genesis_original(
         original, fact,
@@ -1884,6 +1885,20 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
         &original.commit,
         fact,
     )?;
+    // Do not silently use an undeclared cache entry. The HTTP assembler has
+    // already established exact dictionary coverage, including cache hits.
+    if fact.and_then(|f| f.user_bundle_ref()) != endpoint.map(|entry| &entry.endpoint_bundle_ref) {
+        return Err(invalid("bootstrap Genesis endpoint coverage differs").into());
+    }
+    // Validate the original chain at admission and retain the verified bytes
+    // under the same transaction as the original, snapshot and stream anchor.
+    crate::endpoint_authority::verify_replica_endpoint(
+        conn,
+        fact,
+        endpoint,
+        original.commit.committed_at,
+    )
+    .await?;
     if held_duplicate(conn, &original.commit, Some(&original.event))
         .await?
         .is_some()
@@ -2098,6 +2113,7 @@ pub(super) async fn install_replica_anchor_in_connection(
         &install.realm_id,
         &install.genesis_original.0,
         install.genesis_original.1.as_ref(),
+        install.genesis_original.2.as_ref(),
     )
     .await?;
     let retained_snapshot = crate::issued_realm_snapshots::issue_head_in_connection(

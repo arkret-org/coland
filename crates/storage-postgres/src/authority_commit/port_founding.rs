@@ -347,6 +347,28 @@ impl FoundingPort for PgAuthorityCommitStore {
             if !matches!(crate::pcr_recovery_policy_unit::commit_recovery_policy_unit_in_connection(conn,&write,true).await?,coland_storage::RecoveryPolicyPublicationOutcome::Committed(_)) {
                 return Err(PersistenceError::Conflict("pcr_genesis_conflict".to_owned()).into());
             }
+            // Both registration branches sign the same AA and account subject.
+            // Retain that binding only with the accepted three-Commit unit.
+            // Exact retries returned above. A collision on either unique key
+            // here is a different registration and must roll back the unit.
+            let account = unit.transactions[0].event.actor_id.as_account_id()
+                .ok_or_else(|| invalid("human PCR genesis requires an Account actor"))?;
+            let anchored = sql_query(
+                "INSERT INTO identity_anchor_account_slots \
+                 (account_authority_id, account_subject, principal_id, station_id, realm_id, create_event_id) \
+                 VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+            )
+            .bind::<Text, _>(submission.account_authority_id.as_str())
+            .bind::<Text, _>(submission.account_subject.as_str())
+            .bind::<Text, _>(account.principal_id.as_str())
+            .bind::<Text, _>(account.station_id.as_str())
+            .bind::<Text, _>(realm_id)
+            .bind::<Text, _>(unit.transactions[0].event.event_id.as_str())
+            .execute(&mut *conn)
+            .await?;
+            if anchored != 1 {
+                return Err(PersistenceError::Conflict("pcr_genesis_conflict".to_owned()).into());
+            }
             Ok(PcrGenesisCommitOutcome::Committed(result))
         })
         .await

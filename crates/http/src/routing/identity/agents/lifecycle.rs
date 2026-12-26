@@ -214,6 +214,29 @@ pub(super) async fn provision_agent(
         "pcr_genesis_accepted": true,
         "did_binding_accepted": true,
     }));
+    // Record the issuer of the authenticated provisioning request, not the
+    // controller credential itself. The write transaction checks the founding
+    // slot and both signed events before persisting this Agent-specific binding.
+    if let Some(grant) = &session.session_grant {
+        if grant.account_id != controller_authority {
+            return Err(AppError::capability_denied(
+                "controller account binding mismatch",
+            ));
+        }
+        let refs = principal
+            .provision_event_refs
+            .as_mut()
+            .ok_or_else(issuer::unavailable)?;
+        refs["issuer_binding"] = json!({
+            "account_authority_id": grant.issuer_id,
+            "agent_account_id": arkret_wire::AccountId::new(
+                agent_id.clone(), controller_authority.station_id.clone()
+            ),
+            "controller_account_id": controller_authority,
+            "genesis_event_id": genesis_event.event.event_id,
+            "provision_event_id": provision_event_id,
+        });
+    }
     let outcome = AgentProvisionResponseBody {
         agent_id: agent_id.clone(),
         initial_resolution: initial_resolution.clone(),
@@ -424,6 +447,7 @@ pub(super) async fn get_agent(
     } else {
         Some(aa.authenticated_session(state, req).await?)
     };
+    let requested = issuer::selector(req.uri().query(), service_authorized)?;
     let agent_id = agent_id.into_inner();
     validate_agent_id(&agent_id)?;
     let record = state
@@ -462,19 +486,6 @@ pub(super) async fn get_agent(
         arkret_wire::AccountId::new(agent_core_id, state.service_core_id().clone());
 
     if service_authorized {
-        let current_key_authorization =
-            view.key_state.current_key_authorization.ok_or_else(|| {
-                crate::app_error!(
-                    FailedPrecondition,
-                    "Agent has no active key authorization for issuer projection"
-                )
-            })?;
-        let current_signer_evidence = view.key_state.current_signer_evidence.ok_or_else(|| {
-            crate::app_error!(
-                FailedPrecondition,
-                "Agent has no current signer evidence for issuer projection"
-            )
-        })?;
         let provision_event_ref_str = record
             .provision_event_refs
             .as_ref()
@@ -491,21 +502,26 @@ pub(super) async fn get_agent(
             .ok_or_else(|| AppError::internal("Agent PCR genesis resolution is unavailable"))?;
         let requested_scope_digest =
             crate::routing::identity::agent_pcr::requested_scope_digest_for_record(&record)?;
-        return json_ok(AgentGetResponseBody::Issuer(Box::new(AgentIssuerView {
+        let evidence = AgentIssuerView {
             projection_kind: AgentIssuerProjectionKind::Issuer,
             agent_account_id,
             controller_account_id: view.key_state.controller_account_id,
             principal_control_realm_id: view.key_state.principal_control_realm_id,
             control_commit_id: view.key_state.control_commit_id,
             lifecycle,
-            current_key_authorization,
-            current_signer_evidence,
+            current_key_authorization: view.key_state.current_key_authorization,
+            current_signer_evidence: view.key_state.current_signer_evidence,
+            current_effective_expires_at: None,
+            evaluated_authorization: None,
             verified_birth: AgentVerifiedBirth {
                 provision_event_ref,
                 genesis_event_ref: resolution.genesis_event.event_id,
                 requested_scope_digest,
             },
-        })));
+        };
+        issuer::verify_issuer_binding(state, req, &record, &evidence).await?;
+        let projected = issuer::project(state, evidence, requested.as_ref()).await?;
+        return json_ok(AgentGetResponseBody::Issuer(Box::new(projected)));
     }
 
     if let Some(agent_session) = session.as_ref().and_then(|s| s.agent_session()) {

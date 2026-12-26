@@ -319,6 +319,26 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         rows.into_iter().map(|row| decode_record(&row)).collect()
     }
 
+    async fn erasure_account_record(
+        &self,
+        id: &arkret_wire::AccountStatusRecordId,
+    ) -> PersistenceResult<Option<AccountStatusRecord>> {
+        let mut conn = crate::pg_db(&self.pool);
+        sql_query(
+            "SELECT record, receipt FROM account_status_replica_records
+            WHERE record_id=$1 AND record->>'status'='erasure_pending'
+            AND record->>'account_status_record_id'=$1 AND record->'account_id'=account_id
+            AND record->>'account_authority_id'=account_authority_id",
+        )
+        .bind::<Text, _>(id.as_str())
+        .get_result::<RecordRow>(&mut conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?
+        .map(|row| decode_record(&row))
+        .transpose()
+    }
+
     async fn erasure_pending(&self, limit: u16) -> PersistenceResult<Vec<AccountStatusRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         let rows = sql_query(

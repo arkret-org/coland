@@ -366,11 +366,21 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
             .to_string()
             .contains("nonce has already been allocated")
     );
-    let mut expired = commit(&f, &confirmed, 3);
+    // The original request attestation was consumed by the approval.
+    // A direct confirmation isolates its own expiry from the Home request cut.
+    let mut direct = confirmed.clone();
+    direct.payload.remove("request_id");
+    let direct = signed(
+        &f,
+        direct,
+        &owner(&f),
+        at(&f) + jiff::SignedDuration::from_secs(2),
+    );
+    let mut expired = commit(&f, &direct, 3);
     expired.committed_at =
         at(&f) + jiff::SignedDuration::from_secs(10) + jiff::SignedDuration::from_millis(1);
     assert!(
-        admit_confirmation(&mut conn, &confirmed, &expired, None)
+        admit_confirmation(&mut conn, &direct, &expired, None)
             .await
             .unwrap_err()
             .to_string()

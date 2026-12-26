@@ -123,7 +123,7 @@ struct ExistingCurrent {
 }
 
 #[derive(diesel::QueryableByName)]
-struct ExistingTerminalCurrent {
+struct ExistingBootstrapCurrent {
     #[diesel(sql_type = Text)]
     current_commit_id: String,
     #[diesel(sql_type = BigInt)]
@@ -213,7 +213,7 @@ async fn guard_snapshot_revisions_at_cut(
          WHERE realm_id=$1 AND state_family='realm_tombstone' FOR UPDATE",
     )
     .bind::<Text, _>(realm_id.as_str())
-    .get_result::<ExistingTerminalCurrent>(&mut *conn)
+    .get_result::<ExistingBootstrapCurrent>(&mut *conn)
     .await
     .optional()
     .map_err(PersistenceError::database)?;
@@ -908,19 +908,28 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
             "complete Snapshot omits an initialized Call axis",
         ));
     }
-    #[derive(diesel::QueryableByName)]
-    struct PolicyOmitted {
-        #[diesel(sql_type=diesel::sql_types::Bool)]
-        present: bool,
-    }
-    let omitted = diesel::sql_query("SELECT EXISTS(SELECT 1 FROM realm_bootstrap_current_states r WHERE r.realm_id=$1 AND r.state_family='realm_settings' AND EXISTS(SELECT 1 FROM jsonb_array_elements($3) h WHERE h->'stream_ref'=jsonb_build_object('kind','realm','realm_id',$1)) AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements($2) incoming WHERE incoming->'selector'->>'kind'='realm_settings')) AS present")
-        .bind::<Text,_>(realm_id.as_str()).bind::<Jsonb,_>(serde_json::to_value(entries).map_err(malformed)?)
-        .bind::<Jsonb,_>(serde_json::to_value(visible_heads).map_err(malformed)?)
-        .get_result::<PolicyOmitted>(&mut *conn).await.map_err(PersistenceError::database)?.present;
-    if omitted {
-        return Err(malformed(
-            "snapshot cannot erase Realm settings in a still authorized scope",
-        ));
+    // Check the locked source revision before replacing the Realm's current rows.
+    if replaces_realm && let Some(previous) = diesel::sql_query(
+        "SELECT current_commit_id,current_stream_position,value FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings' FOR UPDATE",
+    )
+    .bind::<Text,_>(realm_id.as_str())
+    .get_result::<ExistingBootstrapCurrent>(&mut *conn).await.optional().map_err(PersistenceError::database)? {
+        let Some((revision, value)) = entries.iter().find_map(|entry| match entry {
+            arkret_wire::CurrentState::Value {
+                selector: arkret_wire::CurrentSelector::RealmSettings, revision, value,
+            } => Some((revision, value)),
+            _ => None,
+        }) else {
+            return Err(malformed("snapshot cannot erase Realm settings in a still authorized scope"));
+        };
+        let incoming = position(revision.stream_position)?;
+        let same_commit = revision.commit_id.as_str() == previous.current_commit_id;
+        if incoming < previous.current_stream_position
+            || same_commit != (incoming == previous.current_stream_position)
+            || (same_commit && value != &previous.value)
+        {
+            return Err(malformed("snapshot cannot regress or rewrite a Realm settings revision"));
+        }
     }
     guard_schema_definitions(conn, realm_id, entries).await?;
     match disclosure {
@@ -1045,8 +1054,9 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                 {
                     return Err(malformed("settings require the exact Realm stream"));
                 }
-                let _: arkret_models_collaboration::events_payloads::RealmSettings =
+                let settings: arkret_models_collaboration::events_payloads::RealmSettings =
                     serde_json::from_value(value.clone()).map_err(malformed)?;
+                settings.read_receipt_policy.validate().map_err(malformed)?;
                 Some("realm_settings")
             }
             S::RealmAlias => Some("realm_alias"),
@@ -2614,7 +2624,7 @@ mod tests {
             event_ref: event.event_id.clone(),
             governance_generation: 0,
             authority_ref: arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(
-                event.event_id.clone(),
+                realm.event_id(),
             ),
             committed_at: at,
             signature: arkret_wire::DetachedObjectSignature {
@@ -2626,6 +2636,14 @@ mod tests {
                 signature: arkret_wire::Base64UrlString::new("c2lnbmF0dXJl").unwrap(),
             },
         };
+        // The verified replica path records the remote governance authority
+        // before advancing any Policy that takes the Realm authorization lock.
+        diesel::sql_query("INSERT INTO realm_authorities(realm_id,generation,service_id,authority_ref) VALUES($1,0,'ak:did_core:web:policy-station.example',$2)")
+            .bind::<Text, _>(realm.as_str())
+            .bind::<Jsonb, _>(json!(commit.authority_ref))
+            .execute(&mut conn)
+            .await
+            .unwrap();
         advance_in_connection(&mut conn, &event, &commit)
             .await
             .unwrap();

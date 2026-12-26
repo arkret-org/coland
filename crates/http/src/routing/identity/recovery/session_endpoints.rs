@@ -24,32 +24,31 @@ fn verify_recovery_device_possession(
         trust_domain: payload.trust_domain.clone(),
         expected_recovery_policy_ref: payload.expected_recovery_policy_ref.clone(),
     };
-    let possession_bytes = possession
-        .signing_bytes()
-        .map_err(|error| crate::app_error!(SchemaViolation, error.to_string()))?;
+    let invalid = || recovery_evidence_unbound_error("invalid replacement device possession proof");
+    let possession_bytes = possession.signing_bytes().map_err(|_| invalid())?;
     let public_key = arkret_canonical::decode_ed25519_multibase(
         payload
             .requesting_device_public_key_did
             .as_str()
             .strip_prefix("did:key:")
-            .unwrap_or(""),
+            .ok_or_else(invalid)?,
     )
-    .map_err(|error| crate::app_error!(SchemaViolation, error.to_string()))?;
+    .map_err(|_| invalid())?;
+    let x = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(&public_key))
+        .map_err(|_| invalid())?;
+    let jkt = arkret_signatures::dpop_jwk_thumbprint(&arkret_signatures::JsonWebKey::ed25519(x))
+        .map_err(|_| invalid())?;
+    if jkt == session_grant_cnf_jkt {
+        return Err(invalid());
+    }
     let signature_bytes = URL_SAFE_NO_PAD
         .decode(payload.requesting_device_signature.as_str())
-        .map_err(|error| crate::app_error!(SchemaViolation, error.to_string()))?;
-    let key = arkret_signatures::native_ed25519_key(&public_key)
-        .map_err(|error| crate::app_error!(SchemaViolation, error.to_string()))?;
-    let signature = ed25519_dalek::Signature::from_slice(&signature_bytes)
-        .map_err(|error| crate::app_error!(SchemaViolation, error.to_string()))?;
+        .map_err(|_| invalid())?;
+    let key = arkret_signatures::native_ed25519_key(&public_key).map_err(|_| invalid())?;
+    let signature =
+        ed25519_dalek::Signature::from_slice(&signature_bytes).map_err(|_| invalid())?;
     key.verify_strict(&possession_bytes, &signature)
-        .map_err(|_| {
-            crate::app_error!(
-                CapabilityDenied,
-                "recovery replacement identity key possession proof is invalid"
-            )
-            .with_reason_code("recovery_evidence_unbound")
-        })?;
+        .map_err(|_| invalid())?;
     Ok(possession)
 }
 
@@ -437,7 +436,7 @@ pub(super) async fn typed_recovery_session_state(
 ) -> Result<RecoverySessionState, AppError> {
     let transcript = typed_recovery_transcript_context(record)?;
     if record.expires_at <= crate::wire::now() || record.state == SessionState::Expired {
-        return Err(AppError::conflict("recovery session expired"));
+        return Err(AppError::recovery_session_expired());
     }
     let current_endpoint_auth_bundle = app
         .endpoint_authority()
@@ -784,7 +783,7 @@ pub(super) fn recovery_grant_coordinates(
         || grant.device_binding.is_some()
     {
         return Err(crate::app_error!(
-            CapabilityDenied,
+            Unauthenticated,
             "recovery operation requires a restricted recovery_session grant",
         ));
     }
@@ -895,6 +894,9 @@ fn original_creation(
     record: &RecoverySessionServiceState,
     res: &mut Response,
 ) -> JsonResult<RecoverySessionState> {
+    if record.expires_at <= crate::wire::now() || record.state == SessionState::Expired {
+        return Err(AppError::recovery_session_expired());
+    }
     let response = serde_json::from_value(
         record
             .create_response
@@ -902,7 +904,7 @@ fn original_creation(
             .ok_or_else(|| AppError::conflict("original recovery session response unavailable"))?,
     )
     .map_err(|e| stored_recovery_type_error("creation response", e))?;
-    res.status_code(StatusCode::CREATED);
+    res.status_code(StatusCode::OK);
     json_ok(response)
 }
 
@@ -939,7 +941,7 @@ pub(super) async fn recovery_session_create(
     if account_id.station_id.as_str() != state.service_id() {
         return Err(
             crate::app_error!(FailedPrecondition, "account_id does not bind this Station",)
-                .with_internal_reason("account_id_mismatch"),
+                .with_reason_code("recovery_evidence_unbound"),
         );
     }
     let create_intent_digest = Hash::new(arkret_canonical::canonical_sha256(&payload).map_err(
@@ -948,7 +950,7 @@ pub(super) async fn recovery_session_create(
     .map_err(|error| AppError::internal(format!("recovery create digest failed: {error}")))?;
     if payload.requesting_device_id.as_str() != candidate_device_id {
         return Err(crate::app_error!(
-            CapabilityDenied,
+            FailedPrecondition,
             "requesting_device_id does not match the recovery grant holder",
         )
         .with_reason_code("recovery_evidence_unbound"));
@@ -963,7 +965,7 @@ pub(super) async fn recovery_session_create(
             || existing.principal_id != account_id.principal_id
             || existing.station_id != account_id.station_id
         {
-            return Err(AppError::conflict("recovery session holder differs"));
+            return Err(AppError::unauthenticated("recovery session holder differs"));
         }
         if existing.create_intent_digest == create_intent_digest.as_str() {
             return original_creation(&existing, res);
@@ -998,7 +1000,7 @@ pub(super) async fn recovery_session_create(
                 FailedPrecondition,
                 "principal authority is not accepted by this Station",
             )
-            .with_internal_reason("account_id_mismatch")
+            .with_reason_code("recovery_evidence_unbound")
         })?;
     let requesting_device_id = payload.requesting_device_id.as_str().to_owned();
     if !requesting_device_id.starts_with("ak:device:") {
@@ -1030,7 +1032,7 @@ pub(super) async fn recovery_session_create(
             "trust_domain `{trust_domain}` does not match active policy `{}`",
             active.trust_domain
         ))
-        .with_internal_reason("recovery_policy_trust_domain_mismatch"));
+        .with_reason_code("recovery_policy_mismatch"));
     }
     let unavailable = || {
         if payload.recovery_proof.is_some() {
@@ -1053,13 +1055,15 @@ pub(super) async fn recovery_session_create(
             return Err(inline_policy_mismatch());
         }
     }
-    active_policy.validate_shape().map_err(|_| unavailable())?;
+    active_policy
+        .validate_shape()
+        .map_err(|_| inline_policy_mismatch())?;
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     if active_policy.methods.is_empty()
         || active_policy.not_before.is_some_and(|time| now < time)
         || active_policy.expires_at.is_some_and(|time| now >= time)
     {
-        return Err(unavailable());
+        return Err(inline_policy_mismatch());
     }
     // Optional client CAS hint: if `expected_recovery_policy_ref` is present it
     // MUST match the policy the server is about to snapshot, else the client is
@@ -1090,7 +1094,7 @@ pub(super) async fn recovery_session_create(
         .map_err(|error| AppError::internal(format!("PCR authority lookup failed: {error}")))?
         .ok_or_else(|| {
             AppError::conflict("PCR Realm has no current governance authority")
-                .with_internal_reason("device_reanchor_frontier_mismatch")
+                .with_reason_code("recovery_evidence_unbound")
         })?;
     let authority_context = coland_storage::RecoveryAuthorityContext {
         realm_id: realm_id.clone(),
@@ -1164,9 +1168,13 @@ pub(super) async fn recovery_session_create(
                 .await
                 .map_err(recovery_session_store_error)?
             {
-                if existing.session_grant_cnf_jkt == record.session_grant_cnf_jkt
-                    && existing.create_intent_digest == record.create_intent_digest
+                if existing.session_grant_cnf_jkt != record.session_grant_cnf_jkt
+                    || existing.principal_id != record.principal_id
+                    || existing.station_id != record.station_id
                 {
+                    return Err(AppError::unauthenticated("recovery session holder differs"));
+                }
+                if existing.create_intent_digest == record.create_intent_digest {
                     return original_creation(&existing, res);
                 }
                 return Err(AppError::conflict(
@@ -1174,18 +1182,10 @@ pub(super) async fn recovery_session_create(
                 )
                 .with_wire_code("duplicate_conflict"));
             }
-            if state
-                .recovery_sessions()
-                .session_for_grant(&record.session_grant_ref)
-                .await
-                .map_err(recovery_session_store_error)?
-                .is_some()
-            {
-                return Err(AppError::conflict(
-                    "recovery SessionGrant was concurrently bound to another recovery session",
-                )
+            // The same unique insert also reserves the grant and the
+            // account/method/client_nonce tuple. Do not disclose which won.
+            return Err(AppError::conflict("recovery creation already reserved")
                 .with_wire_code("duplicate_conflict"));
-            }
         }
         return Err(recovery_session_store_error(error));
     }
@@ -1207,7 +1207,7 @@ pub(super) async fn recovery_session_create(
     )
     .await;
 
-    res.status_code(StatusCode::CREATED);
+    res.status_code(StatusCode::OK);
     json_ok(response)
 }
 

@@ -253,14 +253,14 @@ async fn completed_erasure(
     for row in rows {
         let receipt: ErasureReceipt =
             serde_json::from_value(row.value).map_err(PersistenceError::database)?;
-        if receipt.outcome == ErasureAttemptOutcome::Completed
-            && receipt.scope.storage_boundary == ErasureStorageBoundary::BlobStore
-            && receipt.scope.realm_id.as_ref() == realm
-            && receipt.erased_classes.contains(&ErasedClass::BlobBytes)
+        if let (Some(scope), Some(erased)) = (&receipt.scope, &receipt.erased_classes)
+            && receipt.outcome == ErasureAttemptOutcome::Completed
+            && scope.storage_boundary == ErasureStorageBoundary::BlobStore
+            && scope.realm_id.as_ref() == realm
+            && erased.contains(&ErasedClass::BlobBytes)
             && (receipt.subject.kind == ErasureSubjectKind::Blob
                 && receipt.subject.subject_ref == reference.as_str()
-                || receipt
-                    .scope
+                || scope
                     .target_refs
                     .iter()
                     .flatten()

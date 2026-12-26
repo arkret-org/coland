@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arkret_canonical::Timestamp;
 use arkret_event_draft::EventPayloadExt as _;
+use arkret_models_collaboration::signal_operations::SignalRejectionReason;
 use arkret_models_kernel::events_payloads::realm::{
     RealmAuthorityResetPayload, RealmOwnerTransferPayload, RealmPolicyBundlePayload,
 };
@@ -28,9 +29,9 @@ use crate::{OptionalExtension, PgPool, PgTransactionError, pg_conn};
 fn unavailable(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Internal(format!("Signal governance cut is unavailable: {detail}"))
 }
-fn denied(reason: &'static str) -> Option<SignalScopeAuthority> {
+fn denied(reason: &'static str) -> coland_storage::SignalScopeDecision {
     tracing::debug!(reason, "Signal authority cut denied");
-    None
+    Err(SignalRejectionReason::SignalClassDenied)
 }
 #[derive(diesel::QueryableByName)]
 struct Row {
@@ -779,7 +780,6 @@ async fn declared_commit(
     conn: &mut AsyncPgConnection,
     stream: &StreamRef,
     id: &StreamCommitId,
-    sent_at: Timestamp,
 ) -> PersistenceResult<Option<StreamCommit>> {
     #[derive(diesel::QueryableByName)]
     struct CommitRow {
@@ -798,11 +798,7 @@ async fn declared_commit(
     let Some(row) = row else { return Ok(None) };
     let commit: StreamCommit = serde_json::from_value(row.commit_json).map_err(unavailable)?;
     commit.validate_shape().map_err(unavailable)?;
-    Ok((commit.commit_id == *id
-        && commit.stream_ref == *stream
-        && arkret_wire::ProtocolTimeToleranceScenario::SignalCommit
-            .accepts_at(commit.committed_at, sent_at))
-    .then_some(commit))
+    Ok((commit.commit_id == *id && commit.stream_ref == *stream).then_some(commit))
 }
 
 const PRODUCT_ACTIONS: [&str; 3] = [
@@ -918,6 +914,11 @@ async fn product_material(
     head: &arkret_wire::CommitStreamHead,
 ) -> PersistenceResult<Option<Box<arkret_models_collaboration::SignalProductAuthority>>> {
     use arkret_models_collaboration::{SignalAgentProductAuthority, SignalProductAuthority};
+    // Omit product evidence when the full installation and both Applet cuts
+    // cannot be proven. Ordinary sender grants cannot authorize a Realm Bot.
+    if query.sender.as_realm_actor_id().is_some() {
+        return Ok(None);
+    }
     let realm = query
         .scope
         .require_realm_id()
@@ -1037,6 +1038,7 @@ async fn product_material(
             Vec::new()
         },
         agent,
+        applet: None,
     };
     material.compact_current_if_equal().map_err(unavailable)?;
     if material.agent.as_ref().is_some_and(|a| {
@@ -1063,7 +1065,7 @@ async fn product_material(
 pub(crate) async fn read(
     pool: &PgPool,
     query: SignalScopeAuthorityQuery<'_>,
-) -> PersistenceResult<Option<SignalScopeAuthority>> {
+) -> PersistenceResult<coland_storage::SignalScopeDecision> {
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
         diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -1078,7 +1080,7 @@ pub(crate) async fn read(
 async fn read_in_connection(
     conn: &mut AsyncPgConnection,
     query: SignalScopeAuthorityQuery<'_>,
-) -> PersistenceResult<Option<SignalScopeAuthority>> {
+) -> PersistenceResult<coland_storage::SignalScopeDecision> {
     if let Some(ref sidecar_id) =
         crate::sidecar_authority_cut::private_id(conn, query.scope).await?
     {
@@ -1104,7 +1106,7 @@ async fn read_in_connection(
         .require_realm_id()
         .map_err(coland_storage::PersistenceError::wire_validation)?;
     let stream = StreamRef::from_scope(scope, None).map_err(unavailable)?;
-    let Some(declared) = declared_commit(conn, &stream, authority_commit_id, sent_at).await? else {
+    let Some(declared) = declared_commit(conn, &stream, authority_commit_id).await? else {
         return Ok(denied("declared scope Commit is not held"));
     };
     let rows = history(conn, &stream, declared.stream_position).await?;
@@ -1214,7 +1216,7 @@ async fn read_in_connection(
                     .map(String::as_str)
                     != Some("active")
                 {
-                    return Ok(None);
+                    return Ok(denied("missing current parent membership link"));
                 }
                 #[derive(diesel::QueryableByName)]
                 struct CoGoverned {
@@ -1264,7 +1266,7 @@ async fn read_in_connection(
                 }
             });
             if !recipients.contains(sender) {
-                return Ok(None);
+                return Ok(denied("sender lacks current parent membership"));
             }
         }
     }
@@ -1272,13 +1274,22 @@ async fn read_in_connection(
         Some(current) => current,
         None => {
             let Some(held) = held_mls_current(conn, scope, &current_rows.head).await? else {
-                return Ok(denied("accepted current MLS is not held"));
+                return if current.genesis.is_none() {
+                    Ok(Err(SignalRejectionReason::SignalPlaintextForbidden))
+                } else {
+                    Err(unavailable("accepted current MLS is not held"))
+                };
             };
             held
         }
     };
+    if !arkret_wire::ProtocolTimeToleranceScenario::SignalCommit
+        .accepts_at(declared.committed_at, sent_at)
+    {
+        return Ok(Err(SignalRejectionReason::ParamInvalid));
+    }
     let Some(historical_mls_event_ref) = historical.mls.clone() else {
-        return Ok(denied("declared cut predates MLS activation"));
+        return Ok(Err(SignalRejectionReason::MlsGovernanceBindingStale));
     };
     if current.mls.as_ref() != Some(&current_mls.current_mls_commit_event_ref)
         || current.genesis.as_ref() != Some(&current_mls.genesis_event_ref)
@@ -1286,9 +1297,7 @@ async fn read_in_connection(
         || current_mls.effective_scope != *scope
         || current_mls.covered_key_access_revision < current_mls.current_key_access_revision
     {
-        return Ok(denied(
-            "current MLS scope, epoch or key-access revision differs",
-        ));
+        return Ok(Err(SignalRejectionReason::MlsGovernanceBindingStale));
     }
     let cipher_suite = current_mls.cipher_suite.as_str().to_owned();
     if current
@@ -1308,7 +1317,7 @@ async fn read_in_connection(
     } else {
         None
     };
-    Ok(Some(SignalScopeAuthority {
+    Ok(Ok(SignalScopeAuthority {
         recipient_actors: recipients,
         historical_mls_event_ref,
         current_mls,

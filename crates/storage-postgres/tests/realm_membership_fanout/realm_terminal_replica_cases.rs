@@ -24,6 +24,7 @@ async fn terminal_replication_respects_last_member_departure_after_restart() {
             .await
             .unwrap();
         Box::pin(anchor_at_join(
+            &governor_pool,
             &store,
             &unit,
             &join,
@@ -260,9 +261,11 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
         trigger: trigger.clone(),
         issuer_id: terminal.expected_authority.service_id.clone(),
         subject: subject.clone(),
-        scope: scope.clone(),
+        applicable_storage_boundaries: vec![scope.storage_boundary],
+        supersedes_receipt_id: None,
+        scope: Some(scope.clone()),
         outcome: ErasureAttemptOutcome::PartiallyCompleted,
-        erased_classes: Vec::new(),
+        erased_classes: Some(Vec::new()),
         verification_linkage: None,
         legal_hold_ref: None,
         completed_at: at,
@@ -288,13 +291,13 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
     receipt.validate_minimal().unwrap();
     assert_eq!(receipt.trigger, trigger);
     assert_eq!(receipt.subject, subject);
-    assert_eq!(receipt.scope, scope);
+    assert_eq!(receipt.scope.as_ref(), Some(&scope));
     assert_eq!(
         receipt.subject.subject_ref,
         terminal.event.event_id.as_str()
     );
     assert_eq!(
-        receipt.scope.target_refs,
+        receipt.scope.as_ref().unwrap().target_refs,
         Some(vec![terminal.event.event_id.to_string()])
     );
     assert!(receipt.verification_linkage.is_none());
@@ -303,7 +306,7 @@ fn signed_terminal_receipt(terminal: &AuthorityCommitTransaction) -> serde_json:
     assert!(serde_json::from_value::<ErasureReceipt>(stale).is_err());
     assert_eq!(receipt.canonical_proof_input().unwrap(), bytes);
     assert_eq!(
-        receipt.scope.realm_id.as_ref(),
+        receipt.scope.as_ref().unwrap().realm_id.as_ref(),
         Some(&terminal.event.require_realm_id().expect("Realm fixture"))
     );
     let payload = serde_json::to_value(&receipt).unwrap();
@@ -361,6 +364,7 @@ async fn replica_terminal_admission_is_atomic_and_preserves_retained_history() {
         .await
         .unwrap();
     Box::pin(anchor_at_join(
+        &governor_pool,
         &store,
         &unit,
         &join,
@@ -672,7 +676,14 @@ async fn scan_page_rolls_back_a_bad_tail_and_rechecks_locked_tenure_case() {
         .install_committed_replica(&replica(&unit, &join, true))
         .await
         .unwrap();
-    anchor_at_join(&store, &unit, &join, vec![joined_row(&join, &alice)]).await;
+    anchor_at_join(
+        &governor_pool,
+        &store,
+        &unit,
+        &join,
+        vec![joined_row(&join, &alice)],
+    )
+    .await;
     let stream = &join.authority_commit.commit.stream_ref;
     let before = store.held_stream_head_commit(stream).await.unwrap();
     let bob = remote_member("scan-page-bob");

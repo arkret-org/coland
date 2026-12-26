@@ -54,6 +54,7 @@ async fn accepted_space_parent_replica_cases() {
         .await
         .unwrap();
     Box::pin(anchor_at_join(
+        &governance_pool,
         &member,
         &unit,
         &join,

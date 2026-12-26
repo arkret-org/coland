@@ -49,6 +49,16 @@ impl AccountLifecycle<'_> {
             .await?)
     }
 
+    pub async fn erasure_account_record(
+        &self,
+        id: &arkret_wire::AccountStatusRecordId,
+    ) -> PersistenceResult<Option<arkret_models_kernel::account_status::AccountStatusRecord>> {
+        self.persistence
+            .account_status_replicas()
+            .erasure_account_record(id)
+            .await
+    }
+
     pub async fn erasure_pending_account_status_records(
         &self,
         limit: u16,

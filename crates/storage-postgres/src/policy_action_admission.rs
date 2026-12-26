@@ -49,7 +49,8 @@ mod tests {
     }
     #[test]
     fn governance_or_max_preserves_both_namespaces_and_false_is_layer_local() {
-        let docs = [config(2, true), config(99, false), config(3, true)];
+        let docs = [config(2, true), config(8, false), config(3, true)];
+        assert!(effective_quorum(CapabilityActionId::StrandMove, [&config(9, false)]).is_err());
         assert_eq!(
             effective_quorum(CapabilityActionId::StrandMove, docs.iter()).unwrap(),
             Some(3)
@@ -115,18 +116,18 @@ pub(crate) async fn current_operation_quorum(
     use diesel::sql_types::Text;
     use horme::{OptionalExtension, RunQueryDsl};
     let rows=diesel::sql_query("SELECT subject_kind,subject_id,value FROM policy_action_current_states WHERE realm_id=$1 ORDER BY subject_kind,subject_id,action_key")
-        .bind::<Text,_>(realm.as_str()).load::<ConfigRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .bind::<Text,_>(realm.as_str()).load::<ConfigRow>(&mut *conn).await.map_err(|_| crate::approval_admission::eligibility_unavailable())?;
     let mut matched = Vec::new();
     for row in rows {
         let config: PolicyActionDocument = serde_json::from_value(row.value).map_err(|_| {
             PersistenceError::Conflict(
-                "failed_precondition: current governance approval configuration is invalid"
+                "revision_unavailable: current governance approval configuration is invalid"
                     .to_owned(),
             )
         })?;
         config.validate().map_err(|_| {
             PersistenceError::Conflict(
-                "failed_precondition: current governance approval configuration is invalid"
+                "revision_unavailable: current governance approval configuration is invalid"
                     .to_owned(),
             )
         })?;
@@ -147,21 +148,19 @@ pub(crate) async fn current_operation_quorum(
             .get_result::<DocumentRow>(&mut *conn)
             .await
             .optional()
-            .map_err(PersistenceError::database)?
+            .map_err(|_| crate::approval_admission::eligibility_unavailable())?
             else {
-                // An unresolved reference is not a matching Policy. The caller
-                // must still establish a complete current authorization cut.
-                continue;
+                return Err(crate::approval_admission::eligibility_unavailable());
             };
             let policy: arkret_models_kernel::governance::operation_wire::PolicySetValue =
                 serde_json::from_value(policy.value).map_err(|_| {
                     PersistenceError::Conflict(
-                        "failed_precondition: applicable governance Policy is invalid".to_owned(),
+                        "revision_unavailable: applicable governance Policy is invalid".to_owned(),
                     )
                 })?;
             policy.validate().map_err(|_| {
                 PersistenceError::Conflict(
-                    "failed_precondition: applicable governance Policy is invalid".to_owned(),
+                    "revision_unavailable: applicable governance Policy is invalid".to_owned(),
                 )
             })?;
             let arkret_models_kernel::governance::operation_wire::PolicySetValue::Governance(
@@ -169,7 +168,7 @@ pub(crate) async fn current_operation_quorum(
             ) = policy
             else {
                 return Err(PersistenceError::Conflict(
-                    "failed_precondition: approval configuration names a non-governance Policy"
+                    "revision_unavailable: approval configuration names a non-governance Policy"
                         .to_owned(),
                 ));
             };
@@ -180,7 +179,7 @@ pub(crate) async fn current_operation_quorum(
                 || policy.id.as_str() != row.subject_id
             {
                 return Err(PersistenceError::Conflict(
-                    "failed_precondition: governance Policy does not bind the current selector"
+                    "revision_unavailable: governance Policy does not bind the current selector"
                         .to_owned(),
                 ));
             }
@@ -191,7 +190,7 @@ pub(crate) async fn current_operation_quorum(
             }
         } else if row.subject_kind != "realm_action" {
             return Err(PersistenceError::Conflict(
-                "failed_precondition: approval selector namespace is invalid".to_owned(),
+                "revision_unavailable: approval selector namespace is invalid".to_owned(),
             ));
         }
         matched.push(config);

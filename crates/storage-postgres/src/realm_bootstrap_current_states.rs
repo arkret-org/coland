@@ -139,7 +139,23 @@ pub(crate) async fn commit_settings(
     event: &arkret_wire::Event,
     commit: &arkret_wire::StreamCommit,
 ) -> PersistenceResult<()> {
-    let body = typed_payload(event, EventPayloadExt::as_realm_settings_update)?;
+    let body =
+        typed_payload(event, EventPayloadExt::as_realm_settings_update).map_err(|error| {
+            // The Event decoder wraps domain errors with payload context. Preserve the
+            // typed join-policy refusal without interpreting the wrapper's prose.
+            if event.kind == arkret_wire::EventKind::RealmSettingsUpdate
+                && let Ok(payload) = serde_json::from_value::<
+                    arkret_models_collaboration::events_payloads::RealmSettingsUpdatePayload,
+                >(serde_json::Value::Object(
+                    event.payload.clone().into_iter().collect(),
+                ))
+                && let Err(arkret_wire::WireError::Protocol(reason)) = payload.validate()
+                && reason == arkret_wire::ReasonCode::JOIN_RULE_POLICY_MISMATCH
+            {
+                return PersistenceError::Conflict(reason);
+            }
+            error
+        })?;
     let realm = event
         .require_realm_id()
         .map_err(PersistenceError::wire_validation)?;
@@ -838,7 +854,7 @@ mod tests {
         let mut first = None;
         for value in [
             serde_json::json!({"direct_download_allowed":true}),
-            serde_json::json!({}),
+            serde_json::json!({"client_digest_check_required":true}),
         ] {
             let request = ordinary_realm::next_request(
                 &previous,
@@ -979,7 +995,10 @@ mod tests {
             current.current_commit_id,
             previous.commit.commit_id.as_str()
         );
-        assert_eq!(current.value["asset_privacy_policy"], serde_json::json!({}));
+        assert_eq!(
+            current.value["asset_privacy_policy"],
+            serde_json::json!({"client_digest_check_required":true})
+        );
         diesel::sql_query("UPDATE realm_bootstrap_current_states SET current_commit_id=$2 WHERE realm_id=$1 AND state_family='realm_settings'")
             .bind::<Text,_>(candidate.authority_commit.event.require_realm_id().expect("Realm fixture").as_str())
             .bind::<Text,_>(candidate.authority_commit.commit.commit_id.as_str())

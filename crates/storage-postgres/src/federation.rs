@@ -234,8 +234,8 @@ impl FederationOutboxStore for PgFederationOutboxStore {
             AND response_body#>>'{package,issuer_id}'<>$1 \
             AND response_body#>'{package,trigger}'=$2 \
             AND response_body#>'{package,subject}'=$3 \
-            AND response_body#>'{package,scope}'=$4 \
-            AND authenticated_actor=$5 AND response_body#>>'{acceptance,receiver_id}'=$1",
+            AND authenticated_actor=$4 AND response_body#>>'{acceptance,status}'='accepted' \
+            AND response_body#>>'{acceptance,receipt_id}'=response_body#>>'{package,receipt_id}'",
         )
         .bind::<Text, _>(receipt.issuer_id.as_str())
         .bind::<Jsonb, _>(
@@ -244,7 +244,6 @@ impl FederationOutboxStore for PgFederationOutboxStore {
         .bind::<Jsonb, _>(
             serde_json::to_value(&receipt.subject).map_err(PersistenceError::database)?,
         )
-        .bind::<Jsonb, _>(serde_json::to_value(&receipt.scope).map_err(PersistenceError::database)?)
         .bind::<Jsonb, _>(
             serde_json::to_value(ActorId::service(receipt.issuer_id.clone()))
                 .map_err(PersistenceError::database)?,
@@ -262,16 +261,48 @@ impl FederationOutboxStore for PgFederationOutboxStore {
             .collect()
     }
 
+    async fn erasure_feedback_target(
+        &self,
+        local: &DidCoreId,
+        receipt: &arkret_models_kernel::governance::erasure::ErasureReceipt,
+    ) -> PersistenceResult<bool> {
+        let mut conn = crate::pg_db(&self.pool);
+        // A feedback issuer must have been the destination for this exact
+        // subject and trigger. The destination signs its own boundary set,
+        // which may differ from the origin's, including an empty set.
+        let found = sql_query(
+            "SELECT EXISTS (SELECT 1 FROM federation_outbox
+            WHERE endpoint='/_arkret/peer/erasure-receipts' AND peer_id=$1
+            AND payload_json::jsonb->>'issuer_id'=$2
+            AND payload_json::jsonb->'trigger'=$3 AND payload_json::jsonb->'subject'=$4) AS present",
+        )
+        .bind::<Text, _>(receipt.issuer_id.as_str())
+        .bind::<Text, _>(local.as_str())
+        .bind::<Jsonb, _>(
+            serde_json::to_value(&receipt.trigger).map_err(PersistenceError::database)?,
+        )
+        .bind::<Jsonb, _>(
+            serde_json::to_value(&receipt.subject).map_err(PersistenceError::database)?,
+        )
+        .get_result::<ExistsRow>(&mut conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        Ok(found.present)
+    }
+
     async fn erasure_receipt_deliveries(
         &self,
+        issuer_id: &arkret_wire::DidCoreId,
         receipt_id: &str,
     ) -> PersistenceResult<Vec<FederationOutboxRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(format!(
             "SELECT {OUTBOX_COLUMNS} FROM federation_outbox \
             WHERE endpoint='/_arkret/peer/erasure-receipts' \
-              AND payload_json::jsonb->>'receipt_id'=$1 ORDER BY peer_id"
+              AND payload_json::jsonb->>'issuer_id'=$1 \
+              AND payload_json::jsonb->>'receipt_id'=$2 ORDER BY peer_id"
         ))
+        .bind::<Text, _>(issuer_id.as_str())
         .bind::<Text, _>(receipt_id)
         .load::<FederationOutboxRow>(&mut conn)
         .await

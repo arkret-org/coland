@@ -156,7 +156,6 @@ impl Fixture {
             arkret_wire::project_did_to_core_id(&agent_did).unwrap(),
             state.service_core_id(),
         );
-        let delegation = format!("{agent_did}#managed-controller");
         let requested_scope_digest =
             arkret_wire::Hash::new(format!("sha256:{}", "b".repeat(64))).unwrap();
         let genesis_salt =
@@ -225,6 +224,7 @@ impl Fixture {
             pcr.history.device_verification_method.clone(),
             pcr.history.founding_device_signing_seed,
         );
+        let delegation = genesis.event_id.to_string();
         let provision=sign_event(arkret_wire::test_support::raw_event_for_actor_at(EventKind::AgentProvision.as_str(),
             ScopeRef::Realm {realm_id:pcr.unit.transactions[0].event.require_realm_id().expect("Realm fixture")},ActorId::account(controller.clone()),
             serde_json::json!({"schema":"ak.schema.agent_provision.v1","agent_id":agent.principal_id,"controller_principal_id":controller.principal_id,
@@ -410,7 +410,14 @@ impl Fixture {
         .admit_agent_control_event(AgentControlAdmissionWrite {
             commit: tx.clone(),
             queued_at: at,
-            agent_runtime_key_claim: None,
+            agent_runtime_key_claim: (event.kind == EventKind::AgentKeyAuthorize).then(|| {
+                coland_test_support::sidecar_agent::first_runtime_key_claim(
+                    &self.agent,
+                    &self.pcr.history.account,
+                    &self.genesis.require_realm_id().unwrap(),
+                    event.created_at,
+                )
+            }),
         })
         .await
         .unwrap();
@@ -421,16 +428,21 @@ impl Fixture {
 #[tokio::test]
 async fn native_control_exact_replay_uses_originals_after_runtime_revocation_and_pause() {
     let mut f = Fixture::new().await;
-    let at = arkret_canonical::Timestamp::now();
-    let method = format!("{}#runtime-1", f.agent_did);
-    let authorize=f.control(EventKind::AgentKeyAuthorize,serde_json::json!({
-        "agent_id":f.agent.principal_id,"key_id":"runtime-1",
-        "public_key":{"kty":"OKP","verification_method":method,"algorithm":"Ed25519","key":arkret_canonical::base64url_encode(SigningKey::from_bytes(&[97;32]).verifying_key().as_bytes())},
-        "accountable_principal_id":f.pcr.history.account.principal_id,
-        "agent_key_scope":{"actions":["ak.self.events.command.submit.v1"],"resources":[{"kind":"operation","operation":"ak.self.events.command.submit.v1"}]},
-        "audience":[f.state.service_core_id()],"issued_at":arkret_canonical::format_timestamp_canonical(at),
-        "expected_control_commit_id":f.originals.last().unwrap().1.commit_id
-    }));
+    let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let payload = coland_test_support::sidecar_agent::runtime_key_authorization(
+        &f.agent_did,
+        &f.pcr.history.account,
+        &f.originals.last().unwrap().1.commit_id,
+        at,
+    );
+    let authorize = coland_test_support::sidecar_agent::agent_control_event(
+        &f.pcr.history,
+        &f.agent,
+        &f.genesis.require_realm_id().unwrap(),
+        &f.delegation,
+        payload,
+        at,
+    );
     f.accept(authorize).await;
     let revoke=f.control(EventKind::AgentKeyRevoke,serde_json::json!({"agent_id":f.agent.principal_id,"key_id":"runtime-1","revoked_by":f.pcr.history.account.principal_id,"revoked_at":arkret_canonical::format_timestamp_canonical(at)}));
     f.accept(revoke).await;
@@ -680,6 +692,10 @@ async fn accepted_agent_pcr_rejects_every_independent_handoff_entry_without_effe
         "pcr_device_generation_current_states",
         "pcr_device_authorization_current_states",
         "pcr_device_revocations",
+        "device_revoke_approvals",
+        "secret_storage_rotation_needed",
+        "superseded_secret_storage",
+        "secret_storage_erase_receipts",
         "actor_profile_current_states",
         "actor_profile_result_versions",
         "consent_current_states",

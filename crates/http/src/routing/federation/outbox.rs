@@ -71,7 +71,6 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// spec recommendation in `federation.md` §8 (≈ 10 attempts ≈ ~1h wallclock
 /// with the capped exponential backoff below).
 pub const MAX_ATTEMPTS: i32 = 10;
-pub(crate) const ERASURE_PROPAGATION_WINDOW_SECS: i64 = 7 * 24 * 60 * 60;
 pub(crate) const ERASURE_RECEIPT_ENDPOINT: &str = "/_arkret/peer/erasure-receipts";
 /// Maximum semantic resubmissions for one delivery intent chain. Independent
 /// of the transport budget: `federation.md` §4.1 caps automatic re-submission
@@ -1054,6 +1053,47 @@ fn peer_requested_retry_at(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ReceiptFailure {
+    Retry,
+    RefreshSignature,
+    Quarantine(&'static str),
+}
+
+/// Erasure deliveries never change the operation key or the signed original.
+/// Only an authenticated, complete signature-window Problem permits one refresh.
+fn receipt_failure(status: i32, body: &str, refreshed: bool) -> ReceiptFailure {
+    use arkret_wire::error_codes::ErrorCode;
+    use arkret_wire::problem_details::{Problem, RecoveryClass};
+    if status == 429 || (500..600).contains(&status) {
+        return ReceiptFailure::Retry;
+    }
+    let problem = serde_json::from_str::<Problem>(body)
+        .ok()
+        .filter(|p| i32::from(p.status) == status);
+    match (status, problem.as_ref().and_then(Problem::error_code)) {
+        (409, Some(ErrorCode::DuplicateConflict))
+        | (422, Some(ErrorCode::SchemaViolation))
+        | (403, Some(ErrorCode::CapabilityDenied)) => {
+            ReceiptFailure::Quarantine("quarantined_conflict")
+        }
+        (401, Some(ErrorCode::AuthExpired))
+            if !refreshed
+                && problem.as_ref().is_some_and(|p| {
+                    p.diagnostic_code() == arkret_wire::ReasonCode::SIGNATURE_WINDOW_INVALID
+                        && p.recovery_class == RecoveryClass::RefreshAuthAndRetry
+                }) =>
+        {
+            ReceiptFailure::RefreshSignature
+        }
+        (401, _) => ReceiptFailure::Quarantine("erasure_authentication_failed"),
+        (400..=499, _) if status != 408 => {
+            ReceiptFailure::Quarantine(error_code::TERMINAL_HTTP_STATUS)
+        }
+        _ => ReceiptFailure::Retry,
+    }
+}
+
 /// Whether a received response asks the sender to re-evaluate and resubmit
 /// rather than replay the same transport identity.
 ///
@@ -1342,17 +1382,6 @@ impl FederationDispatcher {
             );
             return;
         };
-        if row.delivery.endpoint == ERASURE_RECEIPT_ENDPOINT
-            && now_unix_secs()
-                >= row
-                    .delivery
-                    .created_at
-                    .saturating_add(ERASURE_PROPAGATION_WINDOW_SECS)
-        {
-            self.commit(self.dead_letter(&row, &lease_token, row.attempts, row.last_http_status,
-                "erasure_propagation_timed_out", "historical holder did not provide a verified acknowledgement within the propagation window".into(), now_unix_secs())).await;
-            return;
-        }
         let owed = match realm_fanout_still_owed(&self.state, &row).await {
             Ok(owed) => owed,
             Err(error) => {
@@ -1706,19 +1735,6 @@ impl FederationDispatcher {
                     Ok(None)
                 };
                 if (200..300).contains(&status)
-                    && let Err(error) = self.verify_erasure_ack(&row, &body_text).await
-                {
-                    self.transport_retry(
-                        &row,
-                        &lease_token,
-                        attempts,
-                        Some(status),
-                        error_code::TRANSPORT_ERROR,
-                        excerpt(&format!("erasure_acknowledgement_invalid: {error}")),
-                        None,
-                        now,
-                    )
-                } else if (200..300).contains(&status)
                     && let Err(error) = self.capture_contact_outcome(&row, &body_text).await
                 {
                     self.transport_retry(
@@ -1806,26 +1822,6 @@ impl FederationDispatcher {
             }
         };
         self.commit(command).await;
-    }
-
-    async fn verify_erasure_ack(
-        &self,
-        row: &PendingFederationDelivery,
-        response: &str,
-    ) -> Result<(), String> {
-        if row.delivery.endpoint != ERASURE_RECEIPT_ENDPOINT {
-            return Ok(());
-        }
-        let body: arkret_models_kernel::governance::erasure::ErasureReceiptPackage =
-            serde_json::from_str(&row.delivery.payload_json).map_err(|error| error.to_string())?;
-        super::erasure_receipts::verify_acceptance(
-            &self.state,
-            &body,
-            &row.delivery.peer_id,
-            response,
-        )
-        .await?;
-        Ok(())
     }
 
     async fn capture_contact_outcome(
@@ -2208,6 +2204,81 @@ impl FederationDispatcher {
                 }
                 Err(()) => None,
             };
+        if row.delivery.endpoint == ERASURE_RECEIPT_ENDPOINT {
+            use arkret_models_kernel::governance::erasure::{
+                ErasureReceiptPackage, ErasureReceiptSubmitResponseBody,
+            };
+            if status == 200 {
+                let ack = serde_json::from_str::<ErasureReceiptPackage>(&row.delivery.payload_json)
+                    .map_err(|error| error.to_string())
+                    .and_then(|package| {
+                        super::erasure_receipts::verify_acknowledgement(
+                            &self.state,
+                            &package,
+                            &row.delivery.peer_id,
+                            body_text,
+                        )
+                    });
+                match ack {
+                    Ok(ErasureReceiptSubmitResponseBody::Accepted(_)) => {}
+                    Ok(ErasureReceiptSubmitResponseBody::Rejected(_)) => {
+                        return self.dead_letter(
+                            row,
+                            lease_token,
+                            attempts,
+                            Some(status),
+                            "quarantined_rejected",
+                            response_excerpt,
+                            now,
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(outbox_id = %row.delivery.id, peer_id = %row.delivery.peer_id,
+                            %error, "erasure acknowledgement did not match the frozen delivery");
+                        return self.transport_retry(
+                            row,
+                            lease_token,
+                            attempts,
+                            Some(status),
+                            error_code::TRANSPORT_ERROR,
+                            excerpt(&format!("erasure_acknowledgement_invalid: {error}")),
+                            peer_retry_at,
+                            now,
+                        );
+                    }
+                }
+            } else {
+                let decision = receipt_failure(status, body_text, row.semantic_attempts > 0);
+                if let ReceiptFailure::Quarantine(reason) = decision {
+                    return self.dead_letter(
+                        row,
+                        lease_token,
+                        attempts,
+                        Some(status),
+                        reason,
+                        response_excerpt,
+                        now,
+                    );
+                }
+                let mut retry = self.transport_retry(
+                    row,
+                    lease_token,
+                    attempts,
+                    Some(status),
+                    error_code::RETRYABLE_HTTP_STATUS,
+                    response_excerpt,
+                    peer_retry_at,
+                    now,
+                );
+                if decision == ReceiptFailure::RefreshSignature {
+                    // Receipts never have semantic successors. Persist this one recovery
+                    // attempt on the same row so a restart cannot reset the budget.
+                    retry.semantic_attempts = 1;
+                    retry.last_error_code = Some("refresh_auth_and_retry".into());
+                }
+                return retry;
+            }
+        }
         let transport_succeeded = (200..300).contains(&status);
         // The typed outcome only classifies a *successful* transport. On a
         // non-2xx the status is the verdict: an error envelope that happens not
@@ -2246,8 +2317,7 @@ impl FederationDispatcher {
             };
         }
 
-        if row.delivery.realm_fanout.is_some() || row.delivery.endpoint == ERASURE_RECEIPT_ENDPOINT
-        {
+        if row.delivery.realm_fanout.is_some() {
             return self.transport_retry(
                 row,
                 lease_token,
@@ -2452,15 +2522,9 @@ impl FederationDispatcher {
                 "Realm fanout remains pending past the operator alert threshold"
             );
         }
-        let mut next_attempt_at =
+        // The propagation window measures evidence completeness, not transport lifetime.
+        let next_attempt_at =
             transport_backoff_unix_secs(attempts, now).max(peer_retry_at.unwrap_or(0));
-        if row.delivery.endpoint == ERASURE_RECEIPT_ENDPOINT {
-            next_attempt_at = next_attempt_at.min(
-                row.delivery
-                    .created_at
-                    .saturating_add(ERASURE_PROPAGATION_WINDOW_SECS),
-            );
-        }
         crate::metrics::record_federation_retry_state("retry_scheduled");
         crate::metrics::record_federation_retry_delay(next_attempt_at - now);
         RecordFederationAttemptCommand {
@@ -2630,6 +2694,55 @@ fn is_retryable_status(status: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipt_transport_only_refreshes_one_exact_signature_window_problem() {
+        let problem = |status, code| {
+            serde_json::to_string(
+                &arkret_wire::problem_details::Problem::try_new(code, status, "receiver fault")
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let limited = serde_json::to_string(
+            &arkret_wire::problem_details::Problem::new("rate_limited", 429, "retry later")
+                .with_retry_after_ms(Some(120_000)),
+        )
+        .unwrap();
+        assert_eq!(receipt_failure(429, &limited, false), ReceiptFailure::Retry);
+        let expired = problem(401, arkret_wire::ReasonCode::SIGNATURE_WINDOW_INVALID);
+        assert_eq!(
+            receipt_failure(401, &expired, false),
+            ReceiptFailure::RefreshSignature
+        );
+        for (body, refreshed) in [
+            (&expired[..], true),
+            ("{}", false),
+            ("signature_window_invalid", false),
+        ] {
+            assert_eq!(
+                receipt_failure(401, body, refreshed),
+                ReceiptFailure::Quarantine("erasure_authentication_failed")
+            );
+        }
+        for (status, code) in [
+            (409, "duplicate_conflict"),
+            (422, "schema_violation"),
+            (403, "capability_denied"),
+        ] {
+            let body = problem(status, code);
+            assert_eq!(
+                receipt_failure(i32::from(status), &body, false),
+                ReceiptFailure::Quarantine("quarantined_conflict")
+            );
+            for retry_status in [201, 204, 408, 500, 503, 599] {
+                assert_eq!(
+                    receipt_failure(retry_status, &body, true),
+                    ReceiptFailure::Retry
+                );
+            }
+        }
+    }
 
     #[test]
     fn exact_source_checks_authenticated_endpoint_and_optional_single_field() {

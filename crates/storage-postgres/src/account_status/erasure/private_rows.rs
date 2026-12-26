@@ -301,8 +301,8 @@ mod owner_projection_tests {
             ),
             (
                 "ak.read_cursor.advance",
-                serde_json::json!({"actor_id":{"kind":"account","account_id":holder}}),
-                agent.clone(),
+                serde_json::json!({}),
+                serde_json::json!({"kind":"account","account_id":holder}),
             ),
             (
                 "ak.agent.action_reject",

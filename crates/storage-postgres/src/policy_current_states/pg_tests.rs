@@ -230,8 +230,9 @@ async fn governance_approval_reference_matching_distinguishes_absence_from_corru
             at,
         )
         .await
-        .unwrap(),
-        None
+        .unwrap_err()
+        .conflict_code(),
+        Some(coland_storage::ConflictCode::RevisionUnavailable)
     );
 
     let mut payload = policy(None, false);
@@ -321,7 +322,7 @@ async fn governance_approval_reference_matching_distinguishes_absence_from_corru
     .unwrap_err();
     assert_eq!(
         error.conflict_code(),
-        Some(coland_storage::ConflictCode::FailedPrecondition)
+        Some(coland_storage::ConflictCode::RevisionUnavailable)
     );
     assert!(!error.to_string().contains("ak:policy:"));
     sql_query("DELETE FROM policy_current_states WHERE realm_id=$1")
@@ -348,7 +349,7 @@ async fn governance_approval_reference_matching_distinguishes_absence_from_corru
         .await
         .unwrap_err()
         .conflict_code(),
-        Some(coland_storage::ConflictCode::FailedPrecondition)
+        Some(coland_storage::ConflictCode::RevisionUnavailable)
     );
 }
 

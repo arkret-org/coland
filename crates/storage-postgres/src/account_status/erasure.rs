@@ -258,19 +258,27 @@ pub(super) async fn complete(
         package.validate_bindings().map_err(PersistenceError::database)?;
         let receipt = &package.receipt;
         let classes = [ErasedClass::AccountPrivateState, ErasedClass::PushRoutes, ErasedClass::DeviceSecrets, ErasedClass::ProjectionRows];
+        let (Some(scope), Some(erased)) = (&receipt.scope, &receipt.erased_classes) else {
+            return Err(refused("Account erasure requires an execution receipt").into());
+        };
         if receipt.issuer_id != pending.receiver_id
+            || receipt.applicable_storage_boundaries.as_slice() != [pending.storage_boundary]
+            || receipt.supersedes_receipt_id.is_some()
+            || receipt.receipt_id != arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
+                &pending.receiver_id, &pending.triggering_status_record_id, pending.storage_boundary,
+            )
             || receipt.trigger != (ErasureTrigger::AccountStatusRecord { account_status_record_id: pending.triggering_status_record_id.clone() })
             || receipt.subject.kind != ErasureSubjectKind::Principal
             || receipt.subject.subject_ref != pending.principal_id.as_str()
-            || receipt.scope.storage_boundary != pending.storage_boundary
-            || receipt.scope.realm_id.is_some()
-            || receipt.scope.retention_policy_id.is_some()
+            || scope.storage_boundary != pending.storage_boundary
+            || scope.realm_id.is_some()
+            || scope.retention_policy_id.is_some()
             || receipt.legal_hold_ref.is_some()
-            || receipt.scope.target_refs.is_some()
-            || receipt.scope.service_scope.as_deref() != Some("account_status.erasure_execution")
+            || scope.target_refs.is_some()
+            || scope.service_scope.as_deref() != Some("account_status.erasure_execution")
             || receipt.outcome != ErasureAttemptOutcome::Completed
-            || receipt.erased_classes.len() != classes.len()
-            || classes.iter().any(|class| !receipt.erased_classes.contains(class))
+            || erased.len() != classes.len()
+            || classes.iter().any(|class| !erased.contains(class))
             || receipt.completed_at != completed_at
         {
             return Err(refused("signed completion changed its physical Account-private execution").into());

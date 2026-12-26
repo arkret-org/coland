@@ -3434,7 +3434,10 @@ mod tests {
         let (bob, material, facts) = joined_fixture();
         let disclosed = disclose_to_account(material.clone(), &bob, &facts).unwrap();
         let mut expected = material.current_state_entries.clone();
-        expected.remove(10);
+        expected.retain(|state| !matches!(state,
+            CurrentState::Value { selector: CurrentSelector::MessageRevision { message_id }, .. }
+                if *message_id == MessageId::from_event_id(&event_id(0x33))
+        ));
         assert_eq!(disclosed.current_state_entries, expected);
         assert_eq!(
             disclosed.retention_and_history_floor.stream_floors,
@@ -4185,7 +4188,7 @@ mod tests {
 
     #[test]
     fn missing_anchor_rows_are_refused() {
-        for missing in [0, 1, 5, 7] {
+        for missing in [0, 1, 3, 4] {
             let (founder, mut material, facts) = fixture();
             material.current_state_entries.remove(missing);
             assert!(

@@ -195,6 +195,11 @@ pub trait AccountStatusReplicaStore: Send + Sync {
         limit: u16,
     ) -> PersistenceResult<Vec<AccountStatusRecord>>;
 
+    async fn erasure_account_record(
+        &self,
+        id: &arkret_wire::AccountStatusRecordId,
+    ) -> PersistenceResult<Option<AccountStatusRecord>>;
+
     async fn erasure_pending(&self, limit: u16) -> PersistenceResult<Vec<AccountStatusRecord>>;
 
     /// Complete only this already accepted terminal intent. Physical private

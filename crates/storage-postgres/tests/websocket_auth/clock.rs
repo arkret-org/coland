@@ -90,10 +90,10 @@ async fn dpop_proof_ages_out_while_waiting_for_the_other_replica() {
     let expiry = now + SignedDuration::from_secs(90);
     let (accepted, ()) = tokio::join!(replica.record_dpop_jti_replay(key, iat, expiry), async {
         observe_wait(&pool, &mut holder).await;
-        let scenario = arkret_wire::ProtocolTimeToleranceScenario::Dpop;
-        assert!(scenario.accepts_at(iat, Timestamp::now()));
+        use coland_storage::dpop_claim_is_fresh;
+        assert!(dpop_claim_is_fresh(iat, Timestamp::now()));
         tokio::time::timeout(Duration::from_secs(3), async {
-            while scenario.accepts_at(iat, Timestamp::now()) {
+            while dpop_claim_is_fresh(iat, Timestamp::now()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })

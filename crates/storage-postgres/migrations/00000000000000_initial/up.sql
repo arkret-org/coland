@@ -1889,7 +1889,7 @@ BEGIN
             SELECT value INTO previous_direction FROM jsonb_array_elements(COALESCE(OLD.current_state->'directions','[]'::jsonb)) WHERE contact_operation_holder(value->'head_operation')=holder_value LIMIT 1;
             FOR previous_instance IN SELECT value FROM jsonb_array_elements(COALESCE(previous_direction->'scope_instances','[]'::jsonb)) LOOP
                 SELECT value INTO grant_op FROM jsonb_array_elements(previous_direction->'scope_grants') WHERE value#>>'{signed_event,event_id}'=previous_instance->>'grant_event_id' LIMIT 1;
-                IF (grant_op#>>'{signed_event,payload,version}')::bigint < (op#>>'{lineage,version}')::bigint
+                IF (grant_op#>>'{signed_event,payload,revision}')::bigint < (op#>>'{lineage,revision}')::bigint
                    AND NOT (op#>'{lineage,granted_to_peer_scopes}') ? (previous_instance->>'contact_scope') THEN
                     UPDATE contact_scope_intervals SET closed_by=op WHERE trust_domain_id=domain_value AND holder=holder_value AND peer=peer_value AND grant_event_ref=previous_instance->>'grant_event_id' AND contact_scope=previous_instance->>'contact_scope' AND closed_by IS NULL;
                 END IF;
@@ -1914,9 +1914,9 @@ BEGIN
         THEN RAISE EXCEPTION 'Contact current scopes exceed bound'; END IF;
         IF TG_OP='UPDATE' THEN
             SELECT value INTO previous_direction FROM jsonb_array_elements(COALESCE(OLD.current_state->'directions','[]'::jsonb)) WHERE contact_operation_holder(value->'head_operation')=holder_value LIMIT 1;
-            IF (previous_direction#>>'{head_operation,signed_event,payload,version}')::bigint=(op#>>'{signed_event,payload,version}')::bigint
+            IF (previous_direction#>>'{head_operation,signed_event,payload,revision}')::bigint=(op#>>'{signed_event,payload,revision}')::bigint
                AND previous_direction->'head_operation' IS DISTINCT FROM op
-            THEN RAISE EXCEPTION 'Contact same version changes immutable original'; END IF;
+            THEN RAISE EXCEPTION 'Contact same revision changes immutable original'; END IF;
         END IF;
         closure:=direction->'closed_round';
         IF closure IS NOT NULL AND closure<>'null'::jsonb THEN
@@ -2257,7 +2257,7 @@ CREATE INDEX federation_outbox_pending_stream ON public.federation_outbox
      ((payload_json::jsonb #>> '{replications,0,source_commit,stream_position}')::bigint))
     WHERE realm_fanout IS NOT NULL AND state IN ('pending','pending_route','leased');
 CREATE INDEX federation_outbox_erasure_receipt ON public.federation_outbox
-    ((payload_json::jsonb #>> '{package,receipt,receipt_id}'), peer_id)
+    ((payload_json::jsonb ->> 'issuer_id'), (payload_json::jsonb ->> 'receipt_id'), peer_id)
     WHERE endpoint = '/_arkret/peer/erasure-receipts';
 
 CREATE TABLE public.federation_outbox_dead_letter (
@@ -3891,7 +3891,7 @@ CREATE TABLE public.idempotency_keys (
 );
 
 CREATE INDEX idempotency_keys_erasure_blob_lookup_idx
-    ON public.idempotency_keys (((response_body#>>'{package,receipt,issuer_id}')))
+    ON public.idempotency_keys ((response_body#>>'{package,issuer_id}'), (response_body#>>'{package,receipt_id}'))
     WHERE operation='coland://internal/idempotency' AND idempotency_key LIKE 'erasure-receipt:lookup:%';
 
 -- A source-owned canonical result is not a private Account cache. Generic

@@ -758,10 +758,12 @@ mod cursor_tests {
             None,
         );
         let fixture = coland_test_support::pcr_genesis::PcrGenesisFixture::new(state.service_did());
+        let store = state.test_persistence();
         fixture
-            .admit_into(state.test_persistence().as_ref())
+            .register_private_owner(store.as_ref())
             .await
             .unwrap();
+        fixture.admit_into(store.as_ref()).await.unwrap();
         let caller = fixture.history.account.clone();
         let query =
             || serde_json::json!({"operation": "ak.self.mls.roster_authority.read.resolve.v1"});

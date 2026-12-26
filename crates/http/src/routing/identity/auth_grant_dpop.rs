@@ -78,7 +78,7 @@ const INTROSPECTION_HTTP_CLIENT_MAX_ENTRIES: usize = 32;
 /// MUST be within `[now - 30s, now + 30s]`; combined with PostgreSQL-backed
 /// single-use `jti` retention (`>= 90s`), this prevents cross-request and
 /// multi-worker replay.
-const DPOP_MAX_AGE_SECONDS: i64 = 30;
+const DPOP_MAX_AGE_SECONDS: i64 = coland_storage::DPOP_MAX_AGE_SECONDS;
 const DPOP_MAX_FUTURE_SKEW_SECONDS: i64 = 30;
 const DPOP_REPLAY_RETENTION_SECONDS: i64 = 90;
 

@@ -186,21 +186,19 @@ pub(super) async fn read(
     conn: &mut AsyncPgConnection,
     query: SignalScopeAuthorityQuery<'_>,
     id: &RealmId,
-) -> PersistenceResult<Option<SignalScopeAuthority>> {
+) -> PersistenceResult<coland_storage::SignalScopeDecision> {
     if query.signal_class == SignalClass::Moderation {
-        return Ok(None);
+        return Ok(super::denied("Sidecar Signal is not eligible"));
     }
     let stream = StreamRef::Realm {
         realm_id: id.clone(),
     };
-    let Some(declared) =
-        declared_commit(conn, &stream, query.authority_commit_id, query.sent_at).await?
-    else {
-        return Ok(None);
+    let Some(declared) = declared_commit(conn, &stream, query.authority_commit_id).await? else {
+        return Ok(super::denied("Sidecar Signal is not eligible"));
     };
     let realm = crate::sidecar_authority_cut::source_project(conn, id).await?;
     let Some(cut) = crate::sidecar_access::cut_in_connection(conn, &realm, id).await? else {
-        return Ok(None);
+        return Ok(super::denied("Sidecar Signal is not eligible"));
     };
     crate::project_head::require_current(conn, &realm, &cut.controller_account_id.station_id)
         .await?;
@@ -208,12 +206,12 @@ pub(super) async fn read(
         crate::mls_group_current_states::held_current_value_in_connection(conn, query.scope, None)
             .await?
     else {
-        return Ok(None);
+        return Ok(super::denied("Sidecar Signal is not eligible"));
     };
     if group.effective_scope != *query.scope
         || group.covered_key_access_revision != group.current_key_access_revision
     {
-        return Ok(None);
+        return Ok(super::denied("Sidecar Signal is not eligible"));
     }
     let current = sql_query(
         "SELECT c.commit_json AS payload FROM stream_commits c
@@ -233,7 +231,9 @@ pub(super) async fn read(
     .await
     .optional()
     .map_err(PersistenceError::database)?;
-    let Some(row) = current else { return Ok(None) };
+    let Some(row) = current else {
+        return Ok(super::denied("Sidecar Signal is not eligible"));
+    };
     let commit: StreamCommit = serde_json::from_value(row.payload).map_err(unavailable)?;
     let head = CommitStreamHead {
         stream_ref: stream,
@@ -245,7 +245,7 @@ pub(super) async fn read(
             .await?;
     let owner = ActorId::account(cut.controller_account_id.clone());
     let Some((sender_endpoint, _)) = query.sender_endpoint else {
-        return Ok(None);
+        return Ok(super::denied("Sidecar Signal is not eligible"));
     };
     for (actor, endpoint) in std::iter::once((query.sender, sender_endpoint)).chain(query.recipient)
     {
@@ -264,8 +264,13 @@ pub(super) async fn read(
             _ => false,
         };
         if !valid {
-            return Ok(None);
+            return Ok(super::denied("Sidecar Signal is not eligible"));
         }
+    }
+    if !arkret_wire::ProtocolTimeToleranceScenario::SignalCommit
+        .accepts_at(declared.committed_at, query.sent_at)
+    {
+        return Ok(Err(super::SignalRejectionReason::ParamInvalid));
     }
     let authorization = agents
         .iter()
@@ -291,7 +296,7 @@ pub(super) async fn read(
     } else {
         None
     };
-    Ok(Some(SignalScopeAuthority {
+    Ok(Ok(SignalScopeAuthority {
         recipient_actors: recipients,
         historical_mls_event_ref: group.current_mls_commit_event_ref.clone(),
         cipher_suite: group.cipher_suite.as_str().to_owned(),

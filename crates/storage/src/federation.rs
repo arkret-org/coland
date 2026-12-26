@@ -202,8 +202,14 @@ pub trait FederationOutboxStore: Send + Sync {
         &self,
         actor: &arkret_wire::ActorId,
     ) -> PersistenceResult<Vec<DidCoreId>>;
+    async fn erasure_feedback_target(
+        &self,
+        local: &DidCoreId,
+        receipt: &arkret_models_kernel::governance::erasure::ErasureReceipt,
+    ) -> PersistenceResult<bool>;
     async fn erasure_receipt_deliveries(
         &self,
+        issuer_id: &arkret_wire::DidCoreId,
         receipt_id: &str,
     ) -> PersistenceResult<Vec<FederationOutboxRecord>>;
     async fn erasure_receipt_feedback(

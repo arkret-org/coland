@@ -7,6 +7,85 @@ pub struct PgIdempotencyStore {
     pub pool: PgPool,
 }
 
+/// The inventory belongs to an issuer and a trigger/subject pair. For each
+/// boundary the only two-record history is a hold and its explicit resolution.
+/// The hold may arrive second, so check links in both directions.
+fn compatible_receipts(
+    a: &arkret_models_kernel::governance::erasure::ErasureReceipt,
+    b: &arkret_models_kernel::governance::erasure::ErasureReceipt,
+) -> bool {
+    use arkret_models_kernel::governance::erasure::ErasureAttemptOutcome::BlockedByLegalHold;
+    let a_follows = a.supersedes_receipt_id.as_deref() == Some(b.receipt_id.as_str());
+    let b_follows = b.supersedes_receipt_id.as_deref() == Some(a.receipt_id.as_str());
+    if a.trigger != b.trigger || a.subject != b.subject {
+        return !a_follows && !b_follows;
+    }
+    if a.applicable_storage_boundaries != b.applicable_storage_boundaries {
+        return false;
+    }
+    let (Some(left), Some(right)) = (&a.scope, &b.scope) else {
+        return false;
+    };
+    if left.storage_boundary != right.storage_boundary {
+        return !a_follows && !b_follows;
+    }
+    (a_follows && b.outcome == BlockedByLegalHold && a.completed_at >= b.completed_at)
+        || (b_follows && a.outcome == BlockedByLegalHold && b.completed_at >= a.completed_at)
+}
+
+async fn compatible_erasure_history(
+    conn: &mut diesel_async::AsyncPgConnection,
+    lookup: &IdempotencyRecord,
+) -> PersistenceResult<bool> {
+    use arkret_models_kernel::governance::erasure::ErasureReceipt;
+    #[derive(QueryableByName)]
+    struct Original {
+        #[diesel(sql_type = Jsonb)]
+        package: Value,
+    }
+    let receipt: ErasureReceipt = serde_json::from_value(lookup.response_body["package"].clone())
+        .map_err(PersistenceError::database)?;
+    receipt
+        .validate_minimal()
+        .map_err(PersistenceError::database)?;
+    // Different receipt IDs otherwise race past the individual resource locks.
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,1))")
+        .bind::<Text, _>(receipt.issuer_id.as_str())
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+    let prior = sql_query(
+        "SELECT response_body->'package' AS package FROM idempotency_keys
+         WHERE authenticated_actor=$1 AND operation='coland://internal/idempotency'
+         AND idempotency_key LIKE 'erasure-receipt:lookup:%'
+         AND response_body#>>'{package,issuer_id}'=$2
+         AND ((response_body#>'{package,trigger}'=$3 AND response_body#>'{package,subject}'=$4)
+              OR response_body#>>'{package,supersedes_receipt_id}'=$5
+              OR response_body#>>'{package,receipt_id}'=$6
+              OR response_body#>>'{package,supersedes_receipt_id}'=$6)",
+    )
+    .bind::<Jsonb, _>(actor_value(&lookup.authenticated_actor)?)
+    .bind::<Text, _>(receipt.issuer_id.as_str())
+    .bind::<Jsonb, _>(serde_json::to_value(&receipt.trigger).map_err(PersistenceError::database)?)
+    .bind::<Jsonb, _>(serde_json::to_value(&receipt.subject).map_err(PersistenceError::database)?)
+    .bind::<Text, _>(&receipt.receipt_id)
+    .bind::<Text, _>(receipt.supersedes_receipt_id.as_deref().unwrap_or(""))
+    .load::<Original>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    for row in prior {
+        let existing: ErasureReceipt =
+            serde_json::from_value(row.package).map_err(PersistenceError::database)?;
+        if (receipt.supersedes_receipt_id.is_some()
+            && receipt.supersedes_receipt_id == existing.supersedes_receipt_id)
+            || !compatible_receipts(&receipt, &existing)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Write one idempotency reservation on a caller-owned connection.
 ///
 /// The Event commit unit of work calls this inside its single transaction so a
@@ -322,41 +401,79 @@ impl IdempotencyStore for PgIdempotencyStore {
         .map_err(super::PgTransactionError::into_persistence)
     }
 
-    async fn record_with_lookup(
+    async fn record_erasure_submission(
         &self,
         response: &IdempotencyRecord,
-        lookup: &IdempotencyRecord,
+        lookup: Option<&IdempotencyRecord>,
     ) -> PersistenceResult<IdempotencyRecord> {
+        use arkret_models_kernel::governance::erasure::{
+            ErasureReceiptAcceptance, ErasureReceiptAcceptanceStatus,
+            ErasureReceiptSubmitResponseBody,
+        };
         use diesel_async::AsyncConnection as _;
-        let response = response.clone();
-        let lookup = lookup.clone();
         let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, super::PgTransactionError, _>(async move |conn| {
-            let lookup_actor = actor_key(&lookup.authenticated_actor)?;
-            let lock = format!("{}:{}:{}", lookup_actor, lookup.operation, lookup.idempotency_key);
-            sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind::<Text, _>(lock).execute(&mut *conn).await?;
-            record_idempotency_in_connection(conn, &lookup).await?;
-            record_idempotency_in_connection(conn, &response).await?;
-            let mut landed = None;
-            for candidate in [&lookup, &response] {
-                let stored: IdempotencyRecord = sql_query(
-                    "SELECT authenticated_actor,operation,idempotency_key,request_hash,response_status, \
-                     response_body,created_at,expires_at FROM idempotency_keys \
-                     WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3",
-                ).bind::<Text, _>(actor_key(&candidate.authenticated_actor)?)
-                    .bind::<Text, _>(&candidate.operation)
-                    .bind::<Text, _>(&candidate.idempotency_key)
-                    .get_result::<IdempotencyRow>(&mut *conn).await?.try_into()?;
-                if stored.request_hash != candidate.request_hash {
-                    return Err(PersistenceError::Conflict(
-                        "duplicate_conflict: receipt request or resource binds different bytes".into(),
-                    ).into());
+        conn.transaction::<_, super::PgTransactionError, _>(async |conn| {
+            let mut landed = response.clone();
+            // Always serialize the request first. Two different retry keys can
+            // still race for the same issuer-scoped immutable receipt.
+            for candidate in std::iter::once(response).chain(lookup) {
+                let identity = arkret_canonical::canonical_json_string(&(
+                    &candidate.authenticated_actor,
+                    &candidate.operation,
+                    &candidate.idempotency_key,
+                ))
+                .map_err(PersistenceError::database)?;
+                sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                    .bind::<Text, _>(identity)
+                    .execute(&mut *conn)
+                    .await?;
+                if let Some(stored) = preparation_record(conn, candidate).await? {
+                    if stored.request_hash != candidate.request_hash {
+                        return Err(PersistenceError::Conflict(
+                            "duplicate_conflict: receipt request or resource binds different bytes"
+                                .into(),
+                        )
+                        .into());
+                    }
+                    if candidate.operation == response.operation {
+                        return Ok(stored);
+                    }
+                    let accepted: ErasureReceiptAcceptance =
+                        serde_json::from_value(stored.response_body["acceptance"].clone())
+                            .map_err(PersistenceError::database)?;
+                    landed.response_body = serde_json::to_value(ErasureReceiptAcceptance {
+                        status: ErasureReceiptAcceptanceStatus::Duplicate,
+                        receipt_id: accepted.receipt_id,
+                    })
+                    .map_err(PersistenceError::database)?;
                 }
-                landed = Some(stored);
             }
-            Ok(landed.expect("response record was read"))
-        }).await.map_err(super::PgTransactionError::into_persistence)
+            let outcome: ErasureReceiptSubmitResponseBody =
+                serde_json::from_value(landed.response_body.clone())
+                    .map_err(PersistenceError::database)?;
+            if let ErasureReceiptSubmitResponseBody::Accepted(ErasureReceiptAcceptance {
+                status: ErasureReceiptAcceptanceStatus::Accepted,
+                ..
+            }) = outcome
+            {
+                let lookup = lookup.ok_or_else(|| {
+                    PersistenceError::Internal("accepted erasure receipt lacks a lookup".into())
+                })?;
+                if compatible_erasure_history(conn, lookup).await? {
+                    record_exact_idempotency_in_connection(conn, lookup).await?;
+                } else {
+                    landed.response_body = serde_json::json!({
+                        "status":"rejected",
+                        "receipt_id":lookup.response_body["package"]["receipt_id"],
+                        "reason_code":"erasure_receipt_proof_invalid",
+                    });
+                }
+            }
+            record_exact_idempotency_in_connection(conn, &landed).await?;
+            Ok(landed)
+        })
+        .await
+        .map_err(super::PgTransactionError::into_persistence)
     }
 
     async fn get(
@@ -504,3 +621,199 @@ pub(crate) async fn complete_reservation_in_connection(
 #[cfg(test)]
 #[path = "idempotency/preparation_tests.rs"]
 mod preparation_tests;
+
+#[cfg(test)]
+mod erasure_tests {
+    use arkret_wire::{ActorId, DidCoreId};
+    use serde_json::json;
+
+    use super::*;
+
+    fn record(issuer: &str, key: &str, id: &str) -> IdempotencyRecord {
+        let now =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        IdempotencyRecord {
+            authenticated_actor: ActorId::service(DidCoreId::new(issuer).unwrap()),
+            operation: arkret_wire::ServiceOperationId::PEER_ERASURE_RECEIPT_COMMAND_SUBMIT_V1
+                .to_owned(),
+            idempotency_key: key.into(),
+            request_hash: arkret_canonical::canonical_sha256(&(issuer, id)).unwrap(),
+            response_status: 200,
+            response_body: json!({"status":"accepted","receipt_id":id}),
+            created_at: now,
+            expires_at: now + jiff::SignedDuration::from_hours(24),
+        }
+    }
+
+    fn resource(request: &IdempotencyRecord, issuer: &str, id: &str) -> IdempotencyRecord {
+        IdempotencyRecord {
+            authenticated_actor: ActorId::service(
+                DidCoreId::new("ak:did_core:web:receiver.example").unwrap(),
+            ),
+            operation: coland_storage::INTERNAL_IDEMPOTENCY_OPERATION.into(),
+            idempotency_key: format!("erasure-receipt:lookup:{issuer}:{id}"),
+            response_body: json!({"acceptance":request.response_body,"package":{
+                "schema":"ak.schema.erasure_receipt.v1","issuer_id":issuer,"receipt_id":id,
+                "trigger":{"kind":"event","event_id":"ak:event:AVT646YSuJEmqd74GGTJeNPstd7RiLkX4UvuFWM_F23V"},
+                "subject":{"kind":"event","subject_ref":"ak:event:AagGd6PB1SqZp__DzubMh3BTpUU-oWosY3NoR_k38pxq"},
+                "applicable_storage_boundaries":["projection_store"],
+                "scope":{"storage_boundary":"projection_store"},
+                "outcome":"completed","erased_classes":["projection_rows"],
+                "completed_at":"2026-04-29T00:00:00.000Z",
+                "proofs":[{"verification_method":format!("did:web:{}#receipt",issuer.strip_prefix("ak:did_core:web:").unwrap()),"signature":"A".repeat(86)}]
+            }}),
+            ..request.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn hold_can_arrive_after_resolution_but_conflicting_histories_never_land() {
+        let database = crate::TestDatabase::lease().await;
+        let store = PgIdempotencyStore {
+            pool: database.pool(),
+        };
+        let issuer = "ak:did_core:web:history.example";
+        let make = |key: &str| {
+            let id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
+            let request = record(issuer, key, &id);
+            let lookup = resource(&request, issuer, &id);
+            (request, lookup)
+        };
+        let (hold, mut h1) = make("hold");
+        h1.response_body["package"]["outcome"] = json!("blocked_by_legal_hold");
+        h1.response_body["package"]["legal_hold_ref"] = json!(format!("sha256:{}", "a".repeat(64)));
+        h1.response_body["package"]["erased_classes"] = json!([]);
+        let (resolved, mut h2) = make("resolution");
+        h2.response_body["package"]["supersedes_receipt_id"] =
+            hold.response_body["receipt_id"].clone();
+        for (request, lookup) in [(&resolved, &h2), (&hold, &h1)] {
+            let landed = store
+                .record_erasure_submission(request, Some(lookup))
+                .await
+                .unwrap();
+            assert_eq!(landed.response_body["status"], "accepted");
+        }
+        let (third, mut fork) = make("fork");
+        fork.response_body["package"]["supersedes_receipt_id"] =
+            hold.response_body["receipt_id"].clone();
+        let (conflict, mut changed) = make("changed");
+        changed.response_body["package"]["applicable_storage_boundaries"] =
+            json!(["blob_store", "projection_store"]);
+        changed.response_body["package"]["scope"]["storage_boundary"] = json!("blob_store");
+        for (request, lookup) in [(&third, &fork), (&conflict, &changed)] {
+            let landed = store
+                .record_erasure_submission(request, Some(lookup))
+                .await
+                .unwrap();
+            assert_eq!(
+                landed.response_body["reason_code"],
+                "erasure_receipt_proof_invalid"
+            );
+            assert!(
+                store
+                    .get(
+                        &lookup.authenticated_actor,
+                        &lookup.operation,
+                        &lookup.idempotency_key
+                    )
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            let replay = store
+                .record_erasure_submission(request, Some(lookup))
+                .await
+                .unwrap();
+            assert_eq!(landed.response_body, replay.response_body);
+        }
+    }
+
+    #[tokio::test]
+    async fn independent_issuers_and_concurrent_retry_keys_preserve_the_first_receipt() {
+        let database = crate::TestDatabase::lease().await;
+        let store = PgIdempotencyStore {
+            pool: database.pool(),
+        };
+        let id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
+        let issuer = "ak:did_core:web:first.example";
+        let other = "ak:did_core:web:second.example";
+        let a = record(issuer, "key-a", &id);
+        let b = record(issuer, "key-b", &id);
+        let lookup = resource(&a, issuer, &id);
+        let (first, second) = tokio::join!(
+            store.record_erasure_submission(&a, Some(&lookup)),
+            store.record_erasure_submission(&b, Some(&lookup)),
+        );
+        let mut outcomes = vec![];
+        for (request, landed) in [(&a, first.unwrap()), (&b, second.unwrap())] {
+            let replay = store
+                .record_erasure_submission(request, Some(&lookup))
+                .await
+                .unwrap();
+            assert_eq!(landed.response_body, replay.response_body);
+            outcomes.push(landed.response_body["status"].as_str().unwrap().to_owned());
+        }
+        outcomes.sort();
+        assert_eq!(outcomes, ["accepted", "duplicate"]);
+        let mut different = record(issuer, "key-conflict", &id);
+        different.request_hash = "changed".into();
+        let altered = resource(&different, issuer, &id);
+        let conflict = store
+            .record_erasure_submission(&different, Some(&altered))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            conflict.conflict_code(),
+            Some(coland_storage::ConflictCode::DuplicateConflict)
+        );
+        assert!(
+            store
+                .get(
+                    &different.authenticated_actor,
+                    &different.operation,
+                    &different.idempotency_key
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let mut unauthorized = record(other, "key-forbidden", &id);
+        unauthorized.response_body = json!({"status":"rejected","receipt_id":id,"reason_code":"erasure_receipt_authority_invalid"});
+        let rejected = store
+            .record_erasure_submission(&unauthorized, None)
+            .await
+            .unwrap();
+        assert_eq!(rejected.response_body, unauthorized.response_body);
+        let peer = record(other, "key-a", &id);
+        let peer_lookup = resource(&peer, other, &id);
+        assert!(
+            store
+                .get(
+                    &peer_lookup.authenticated_actor,
+                    &peer_lookup.operation,
+                    &peer_lookup.idempotency_key
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let accepted = store
+            .record_erasure_submission(&peer, Some(&peer_lookup))
+            .await
+            .unwrap();
+        assert_eq!(accepted.response_body["status"], "accepted");
+        for original in [lookup, peer_lookup] {
+            let stored = store
+                .get(
+                    &original.authenticated_actor,
+                    &original.operation,
+                    &original.idempotency_key,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.response_body, original.response_body);
+        }
+    }
+}

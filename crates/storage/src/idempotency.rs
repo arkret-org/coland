@@ -46,12 +46,12 @@ pub trait IdempotencyStore: Send + Sync {
         primary: &IdempotencyRecord,
         context: Option<&IdempotencyRecord>,
     ) -> PersistenceResult<IdempotencyRecord>;
-    /// Commit a first response and its exact resource lookup together. Return
-    /// the landed response under a race; either digest conflict rolls back both.
-    async fn record_with_lookup(
+    /// Freeze the first erasure response. Unauthorized requests have no lookup.
+    /// Only a successful first submission creates an immutable resource row.
+    async fn record_erasure_submission(
         &self,
         response: &IdempotencyRecord,
-        lookup: &IdempotencyRecord,
+        lookup: Option<&IdempotencyRecord>,
     ) -> PersistenceResult<IdempotencyRecord>;
     /// Atomically replace an exact first-writer reservation with its terminal
     /// response. The compare includes the entire expected row, so a worker can

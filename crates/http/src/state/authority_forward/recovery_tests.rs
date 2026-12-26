@@ -353,7 +353,24 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
             wrong.events[1].approval_signatures.as_mut().unwrap()[0].proof.signature = "eyJhbGciOiJFZDI1NTE5In0..bad".into();
             let wrong_request = SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(wrong);
             let wrong_body = serde_json::to_vec(&wrong_request.http_body()).unwrap();
-            assert!(state.authority().submit_self(&session, wrong_request, &wrong_body).await.unwrap_err().to_string().contains("signature_invalid"));
+            let error = state.authority().submit_self(&session, wrong_request, &wrong_body).await.unwrap_err();
+            assert!(matches!(error, ServiceError::SchemaViolation(_)), "malformed approval proof: {error}");
+            // A syntactically valid but incorrect bare Ed25519 signature must
+            // reach proof verification, even for a shared operation approval.
+            let mut wrong = human.unit.submission.clone();
+            let vote = &mut wrong.events[1].approval_signatures.as_mut().unwrap()[0];
+            let mut signature = arkret_canonical::base64url_decode(vote.proof.signature.as_bytes()).unwrap();
+            signature[0] ^= 1;
+            vote.proof.signature = arkret_canonical::base64url_encode(signature);
+            if operation_target {
+                let tampered = vote.clone();
+                wrong.events[2].approval_signatures = Some(vec![tampered]);
+            }
+            let wrong_request = SelfAuthoritySubmitRequestBody::OrdinaryRealmBootstrap(wrong);
+            wrong_request.validate().unwrap();
+            let wrong_body = serde_json::to_vec(&wrong_request.http_body()).unwrap();
+            let error = state.authority().submit_self(&session, wrong_request, &wrong_body).await.unwrap_err();
+            assert!(error.to_string().contains("signature_invalid"), "tampered approval proof: {error}");
             for item in &human.unit.submission.events {
                 assert!(state.authority_commits().committed_event(&item.event.event_id).await.unwrap().is_none());
             }
@@ -464,6 +481,7 @@ fn bootstrap_admission_on_default_worker_stack(operation_target: bool) {
 struct RegisteredTlsPeer {
     listener: std::net::TcpListener,
     tls: Arc<rustls::ServerConfig>,
+    governor: std::sync::OnceLock<AppState>,
     history: std::sync::RwLock<std::collections::BTreeMap<String, Vec<u8>>>,
 }
 
@@ -477,6 +495,7 @@ fn registered_tls_peer() -> Arc<RegisteredTlsPeer> {
     Arc::new(RegisteredTlsPeer {
         listener: std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
         tls,
+        governor: std::sync::OnceLock::new(),
         history: std::sync::RwLock::default(),
     })
 }
@@ -516,6 +535,8 @@ async fn register_original_peer_history(
     let base = reqwest::Url::parse(&governor.config().public_base_url).unwrap();
     assert_eq!(log_url.origin(), base.origin());
     assert_eq!(doc_url.origin(), base.origin());
+    let registered = listener.governor.get_or_init(|| governor.clone());
+    assert_eq!(registered.service_core_id(), governor.service_core_id());
     let mut history = listener.history.write().unwrap();
     history.insert(log_url.path().to_owned(), log);
     history.insert(doc_url.path().to_owned(), document);
@@ -555,6 +576,47 @@ fn registered_post(
             }
         };
         let header = std::str::from_utf8(&bytes[..end]).unwrap();
+        // Every physical scan may refresh its nonce-bound authority first.
+        // Serve the current signed bundle from the same real governor and
+        // leave the next registered scan or bootstrap response untouched.
+        if header.lines().next()
+            == Some("POST /_arkret/open/realm-authority-bundles/resolve HTTP/1.1")
+        {
+            let length = header
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .unwrap()
+                .1
+                .trim()
+                .parse::<usize>()
+                .unwrap();
+            assert!(length < 1024 * 1024);
+            while bytes.len() < end + length {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            let request: arkret_wire::RealmAuthorityBundleRequestBody =
+                serde_json::from_slice(&bytes[end..end + length]).unwrap();
+            let governor = listener.governor.get().expect("registered governor");
+            let bundle = tokio::runtime::Handle::current()
+                .block_on(crate::routing::realm_join::local_authority_bundle(
+                    governor,
+                    &request.realm_id,
+                    &request.nonce,
+                ))
+                .unwrap();
+            let body = arkret_canonical::canonical_json_bytes(&bundle).unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+            stream.flush().unwrap();
+            continue;
+        }
         if !header.starts_with("GET ") {
             return (stream, bytes, end);
         }
@@ -1552,6 +1614,7 @@ async fn opening_join_recovery(all_history: bool) {
     let listener = registered_tls_peer();
     let base = format!("https://{}/", listener.listener.local_addr().unwrap());
     let (governor_state, governor_pool, _governor_lease) = station_with_webvh(base.clone());
+    register_original_peer_history(&listener, &governor_state, &governor_pool).await;
     let (origin, origin_pool, _origin_lease) =
         station_with_webvh("https://forward-recovery-origin.internal/".into());
     let mut governor =
@@ -2470,6 +2533,7 @@ fn accepted_own_leave_scenario(
         let listener = registered_tls_peer();
         let base = format!("https://{}/", listener.listener.local_addr().unwrap());
         let (governor_state, governor_pool, _governor_lease) = station_with_webvh(base.clone());
+        register_original_peer_history(&listener, &governor_state, &governor_pool).await;
         let (origin, origin_pool, _origin_lease) =
             station_with_webvh("https://forward-recovery-origin.internal/".into());
         let mut governor =
@@ -3658,6 +3722,13 @@ async fn tcp_opening_bootstrap(
             .producer_signer_fact(&authority_bundle.genesis_event, &authority_bundle.genesis_commit)
             .await
             .unwrap();
+        let mut endpoint_auth_bundles = Vec::new();
+        if let Some(id) = producer_signer_fact.as_ref().and_then(|fact| fact.user_bundle_ref()) {
+            let entry = governor.persistence().endpoint_authority().endpoint_auth_bundle_by_id(id).await.unwrap();
+            if !actual.known_endpoint_bundle_refs.contains(id) {
+                endpoint_auth_bundles.push(entry);
+            }
+        }
         // This fixture fits in one inline page. Send the actual peer first
         // response so the client must verify its manifest and page digest.
         let mut pages = snapshot.compact_pages().unwrap();
@@ -3674,7 +3745,7 @@ async fn tcp_opening_bootstrap(
             next_cursor: None,
         };
         arkret_models_kernel::governance::realm_join_intake::PeerBootstrapFirst {
-            request_id: actual.request_id, snapshot, authority_bundle, producer_signer_fact,
+            request_id: actual.request_id, snapshot, authority_bundle, producer_signer_fact, endpoint_auth_bundles,
         }
     });
     let body = arkret_canonical::canonical_json_bytes(&outcome).unwrap();

@@ -555,21 +555,14 @@ fn request_op_label(req: &Request) -> String {
 }
 
 fn canonical_event_read_operation(req: &Request) -> Option<&'static str> {
-    let method = req.method().as_str();
-    let path = req.uri().path();
-    match (method, path) {
-        ("POST", "/_arkret/self/streams/scan") => {
-            Some(arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_READ_SCAN_V1)
-        }
-        ("GET", "/_arkret/self/committed-events/subscribe") => {
-            Some(arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_STREAM_SUBSCRIBE_V1)
-        }
-        ("POST", "/_arkret/peer/mls/group-state-material/resolve") => {
-            Some(arkret_wire::ServiceOperationId::PEER_MLS_GROUP_STATE_MATERIAL_READ_RESOLVE_V1)
-        }
-        ("POST", "/_arkret/peer/streams/scan") => {
-            Some(arkret_wire::ServiceOperationId::PEER_COMMITTED_EVENT_READ_SCAN_V1)
-        }
+    use arkret_wire::ServiceOperationId as Op;
+
+    let operation = Op::from_http_request(req.method().as_str(), req.uri().path())?;
+    match operation {
+        Op::SelfCommittedEventReadScanV1
+        | Op::SelfCommittedEventStreamSubscribeV1
+        | Op::PeerMlsGroupStateMaterialReadResolveV1
+        | Op::PeerCommittedEventReadScanV1 => Some(operation.as_str()),
         _ => None,
     }
 }
@@ -692,6 +685,17 @@ mod tests {
         assert_eq!(
             request_op_label(&request),
             "ak.self.committed_event.read.scan.v1"
+        );
+
+        let subscribe = arkret_wire::ServiceOperationId::SelfCommittedEventStreamSubscribeV1;
+        let url = format!("http://localhost{}", subscribe.descriptor().http_path);
+        assert_eq!(
+            request_op_label(&TestClient::post(&url).build()),
+            subscribe.as_str()
+        );
+        assert_ne!(
+            request_op_label(&TestClient::get(&url).build()),
+            subscribe.as_str()
         );
 
         let peer_request = TestClient::post("http://localhost/_arkret/peer/streams/scan").build();

@@ -58,6 +58,7 @@ pub(crate) use common::agent_grant_within_key_scope;
 pub(crate) mod action_requests;
 mod authorization;
 pub(crate) mod evidence;
+mod issuer;
 mod lifecycle;
 pub(crate) use authorization::{
     ActiveAgentKey, accepted_active_agent_key_authorizations, accepted_agent_keys,
@@ -89,8 +90,8 @@ fn agent_service_signature_present(req: &Request) -> bool {
                 || req.headers().contains_key("signature")))
 }
 
-#[derive(Clone, Copy)]
-struct VerifiedAgentServiceOperation(&'static str);
+#[derive(Clone)]
+struct VerifiedAgentServiceOperation(&'static str, DidCoreId);
 
 fn required_agent_service_header<'a>(req: &'a Request, name: &str) -> Result<&'a str, AppError> {
     req.headers()
@@ -103,7 +104,6 @@ fn required_agent_service_header<'a>(req: &'a Request, name: &str) -> Result<&'a
 
 fn validate_agent_service_claims(
     local_service_id: &str,
-    local_service_did: &str,
     account_authority_trust_domain: &str,
     local_trust_domain: &str,
     expected_operation: &str,
@@ -113,17 +113,26 @@ fn validate_agent_service_claims(
     destination_trust_domain: &str,
     operation: &str,
     key_id: &str,
+    registered_key: &[u8; 32],
+    signing_key: &[u8; 32],
 ) -> Result<(), AppError> {
-    let expected_key_id = format!("{local_service_did}#account-authority");
-    if source_service_id != local_service_id
-        || destination_service_id != local_service_id
-        || source_trust_domain != account_authority_trust_domain
-        || destination_trust_domain != local_trust_domain
+    if destination_service_id != local_service_id
         || operation != expected_operation
-        || key_id != expected_key_id
+        || crate::jws_verify::validate_verification_method_controller(source_service_id, key_id)
+            .is_err()
     {
         return Err(AppError::unauthenticated(
             "Agent service authentication failed",
+        ));
+    }
+    if signing_key != registered_key {
+        return Err(AppError::not_found("agent not found"));
+    }
+    if source_trust_domain != account_authority_trust_domain
+        || destination_trust_domain != local_trust_domain
+    {
+        return Err(AppError::capability_denied(
+            "Agent issuer trust domain denied",
         ));
     }
     Ok(())
@@ -159,19 +168,62 @@ pub(super) async fn agent_projection_service_authorized(
             "Agent service authentication failed",
         ));
     }
+    // Authenticate the complete request before looking up issuer privileges.
+    // The dedicated key is registered at bootstrap. Its DID or fragment alone
+    // confers no access, even on a deployment sharing the Station DID.
+    crate::routing::federation::verify_inbound_peer_http_signature(state, req, has_body)
+        .await
+        .map_err(|error| {
+            if error.http_status() == StatusCode::SERVICE_UNAVAILABLE {
+                issuer::unavailable()
+            } else {
+                error
+            }
+        })?;
+    let hidden = || AppError::not_found("agent not found");
+    let source = DidCoreId::new(required_agent_service_header(req, "source-service-id")?)
+        .map_err(|_| hidden())?;
     let channel = state
         .config()
         .internal_authority_channel
         .as_ref()
-        .ok_or_else(|| AppError::unauthenticated("Agent service authentication failed"))?;
+        .ok_or_else(hidden)?;
+    let registered = arkret_canonical::decode_ed25519_multibase(
+        state
+            .config()
+            .account_authority_public_key_multibase
+            .as_deref()
+            .ok_or_else(hidden)?,
+    )
+    .map_err(|_| issuer::unavailable())?;
     let signature_input = coland_http::http_signature::parse_signature_input_header(req)
         .map_err(|_| AppError::unauthenticated("Agent service authentication failed"))?;
+
     let local = state.config().trust_domain.as_str();
     let domains = crate::routing::federation::FederationTrustHeaders::from_salvo_request(req)
         .map_err(|_| AppError::unauthenticated("Agent service authentication failed"))?;
+    let at = arkret_canonical::Timestamp::from_second(signature_input.created)
+        .map_err(|_| AppError::unauthenticated("invalid Agent service signature time"))?;
+    let history = evidence::fetch_service_resolution(state, &source, None)
+        .await
+        .map_err(|_| issuer::unavailable())?;
+    let document = arkret_identity::authenticated_service_document_at(&history, &source, at)
+        .map_err(|_| issuer::unavailable())?;
+    let method = arkret_wire::DidUrl::new(signature_input.key_id.clone()).map_err(|_| hidden())?;
+    arkret_identity::validate_verification_method_relationship(
+        &document,
+        &method,
+        &document.id,
+        arkret_identity::DidVerificationRelationship::AssertionMethod,
+    )
+    .map_err(|_| hidden())?;
+    let historical = arkret_identity::jws::resolve_ed25519_pubkey_from_document(
+        &document,
+        &signature_input.key_id,
+    )
+    .map_err(|_| hidden())?;
     validate_agent_service_claims(
         state.service_id(),
-        state.service_did().as_str(),
         channel.account_authority_trust_domain().as_str(),
         state.config().trust_domain.as_str(),
         expected_operation,
@@ -187,10 +239,11 @@ pub(super) async fn agent_projection_service_authorized(
             .ok_or_else(|| AppError::unauthenticated("Agent service authentication failed"))?
             .as_str(),
         &signature_input.key_id,
+        &registered,
+        historical.as_bytes(),
     )?;
-    crate::routing::federation::verify_inbound_peer_http_signature(state, req, has_body).await?;
     req.extensions_mut()
-        .insert(VerifiedAgentServiceOperation(expected_operation));
+        .insert(VerifiedAgentServiceOperation(expected_operation, source));
     Ok(true)
 }
 

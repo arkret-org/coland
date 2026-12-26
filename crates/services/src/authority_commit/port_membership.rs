@@ -123,7 +123,7 @@ impl AuthorityCommitApplication {
     pub async fn signal_scope_authority(
         &self,
         query: coland_storage::SignalScopeAuthorityQuery<'_>,
-    ) -> ServiceResult<Option<coland_storage::SignalScopeAuthority>> {
-        Ok(self.store().signal_scope_authority(query).await?)
+    ) -> ServiceResult<coland_storage::SignalScopeDecision> {
+        Ok(self.store().signal_scope_admission(query).await?)
     }
 }

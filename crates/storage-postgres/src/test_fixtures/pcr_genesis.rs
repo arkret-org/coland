@@ -135,7 +135,7 @@ impl PcrGenesisFixture {
             UnsignedIdentityCreationControlProof::new(UnsignedIdentityCreationControlProofBody {
                 proof_kind: IdentityCreationControlProofKind::DidWebvhInceptionUpdateKey,
                 purpose: IdentityBindingPurpose::AccountBindingAndPcrGenesis,
-                account_subject: hash("fixture-account"),
+                account_subject: hash(history.account.principal_id.as_str()),
                 principal_id: history.account.principal_id.clone(),
                 did: history.did.clone(),
                 registration_anchor_digest: history

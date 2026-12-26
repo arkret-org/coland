@@ -201,7 +201,7 @@ pub(super) fn recovery_signature_error(message: impl Into<String>) -> AppError {
 /// A recovery proof is not bound to the expected (recovery policy, session,
 /// recovery key entry) tuple. Registry-canonical `recovery_evidence_unbound`.
 pub(super) fn recovery_evidence_unbound_error(message: impl Into<String>) -> AppError {
-    crate::app_error!(SignatureInvalid, message.into())
+    crate::app_error!(FailedPrecondition, message.into())
         .with_reason_code("recovery_evidence_unbound")
 }
 

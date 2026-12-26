@@ -414,6 +414,14 @@ pub enum PeerKeyPackageClaimRateDecision {
     Unavailable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrdinaryHumanJoinReplicationState {
+    LocalGovernor,
+    AwaitingReplication,
+    CoveredActiveJoin,
+    CoveredSupersededOrDeparted,
+}
+
 /// One candidate CAS attempt for a peer claim. The storage adapter must make
 /// the KeyPackage transition and terminal ledger insert atomic.
 pub struct PeerKeyPackageClaimAttempt<'a> {
@@ -966,6 +974,28 @@ pub trait MlsKeyPackageStore: Send + Sync {
         &self,
         join: &arkret_wire::StreamCommitId,
     ) -> PersistenceResult<Option<arkret_wire::MlsJoinKeypackageGrant>>;
+
+    async fn pending_submitted_join_grant(
+        &self,
+        realm_id: &arkret_wire::RealmId,
+        target_account_id: &arkret_wire::AccountId,
+        target_device_id: &arkret_wire::DeviceId,
+        join: &arkret_wire::StreamCommitId,
+    ) -> PersistenceResult<Option<arkret_wire::MlsJoinKeypackageGrant>> {
+        let _ = (realm_id, target_account_id, target_device_id, join);
+        Ok(None)
+    }
+
+    async fn ordinary_human_join_replication_state(
+        &self,
+        realm_id: &arkret_wire::RealmId,
+        target_actor: &arkret_wire::ActorId,
+        join: &arkret_wire::StreamCommitId,
+        station: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<OrdinaryHumanJoinReplicationState> {
+        let _ = (realm_id, target_actor, join, station);
+        Ok(OrdinaryHumanJoinReplicationState::LocalGovernor)
+    }
 
     async fn claim_source_for_add(
         &self,

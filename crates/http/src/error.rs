@@ -302,6 +302,28 @@ mod tests {
     }
 
     #[test]
+    fn request_errors_keep_the_registered_cause_under_invalid_request() {
+        for (error, reason) in [
+            (
+                AppError::json_invalid("invalid JSON"),
+                arkret_wire::ReasonCode::JSON_INVALID,
+            ),
+            (
+                AppError::param_missing("missing selector"),
+                arkret_wire::ReasonCode::PARAM_MISSING,
+            ),
+            (
+                AppError::param_invalid("invalid selector"),
+                arkret_wire::ReasonCode::PARAM_INVALID,
+            ),
+        ] {
+            assert_eq!(error.wire_code(), "invalid_request");
+            assert_eq!(error.reason_code.as_deref(), Some(reason));
+            assert_eq!(error.http_status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[test]
     fn with_reason_code_accepts_registered_reason_codes() {
         let error = AppError::new(ErrorCode::SchemaViolation, "bad")
             .with_reason_code(arkret_wire::ReasonCode::UNKNOWN_FIELD);
@@ -588,15 +610,20 @@ impl AppError {
 
     pub fn json_invalid(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::InvalidRequest, message)
+            .with_rejection_code(arkret_wire::ReasonCode::JSON_INVALID)
     }
     pub fn param_missing(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::InvalidRequest, message)
+            .with_rejection_code(arkret_wire::ReasonCode::PARAM_MISSING)
     }
     pub fn param_invalid(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::InvalidRequest, message).with_rejection_code("param_invalid")
     }
     /// Parsed input outside the declared schema contract: `schema_violation`
     /// at its registry status (422), never a `param_invalid` 400 renamed.
+    pub fn payload_too_large(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::PayloadTooLarge, message)
+    }
     pub fn schema_violation(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::SchemaViolation, message)
     }

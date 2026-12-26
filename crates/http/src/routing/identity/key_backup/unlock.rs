@@ -507,8 +507,9 @@ pub(super) fn history_unlock_error(error: coland_services::ServiceError) -> AppE
 }
 
 /// The confirmed pointer a current-device unlock is authorized against: the
-/// released envelope must belong to the active `secret_storage` series and
-/// must not have expired. The consuming transaction rereads this pointer at
+/// secret storage follows the active series. A human content-root deposit
+/// has no active series. Both must be live. The consuming transaction rechecks
+/// the device, recipient and applicable series at
 /// its own PCR cut.
 pub(super) async fn unlock_active_basis(
     state: &AppState,
@@ -520,7 +521,20 @@ pub(super) async fn unlock_active_basis(
     let typed: KeyBackup = serde_json::from_value(backup.clone())
         .map_err(|error| AppError::internal(error.to_string()))?;
     let pointer = &pointers.secret_storage;
-    if !matches!(pointer,BackupActiveSeriesPointer::Active{active_series_id,..} if active_series_id==&typed.series_id)
+    let eligible = match typed.backup_kind {
+        arkret_models_crypto::BackupKind::SecretStorage => {
+            matches!(pointer, BackupActiveSeriesPointer::Active { active_series_id, .. } if active_series_id == &typed.series_id)
+        }
+        arkret_models_crypto::BackupKind::ContentEpochRootDeposit => {
+            typed.signature_proof.device_id.is_some()
+                && typed
+                    .signature_proof
+                    .agent_authorization_event_ref
+                    .is_none()
+                && typed.actor_id == arkret_wire::ActorId::account(account.clone())
+        }
+    };
+    if !eligible
         || typed
             .expires_at
             .is_some_and(|expires_at| expires_at <= arkret_canonical::Timestamp::now())

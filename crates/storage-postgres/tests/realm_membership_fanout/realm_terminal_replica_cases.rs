@@ -152,7 +152,10 @@ fn signed_audit_source(
         typed.validate_minimal().unwrap();
         assert_eq!(typed.issuer_id, previous.expected_authority.service_id);
         assert_eq!(
-            typed.scope.realm_id.as_ref(),
+            typed
+                .scope
+                .as_ref()
+                .and_then(|scope| scope.realm_id.as_ref()),
             Some(&previous.event.require_realm_id().expect("Realm fixture"))
         );
         let arkret_models_kernel::events_payloads::event_wire::ErasureTrigger::Event { event_id } =

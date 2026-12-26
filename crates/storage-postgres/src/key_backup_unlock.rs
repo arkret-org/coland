@@ -527,9 +527,9 @@ struct GenerationRow {
 /// Recheck, at this transaction's PCR cut, the confirmed pointer a request
 /// was authorized against (key-management.md §7.6): the `secret_storage`
 /// pointer must be unchanged, every named device must be active in the
-/// current generation at the same PCR head, and a released envelope must
-/// belong to the active series and, when it names a generation, to the
-/// current one. A later unrelated PCR Commit does not by itself stale it.
+/// current generation at the same PCR head. Only secret storage belongs to
+/// an active series. An independent human deposit must instead have a live
+/// recipient. Both retain the source generation and private scope gates.
 pub(crate) async fn recheck_pointer_basis(
     conn: &mut crate::AsyncPgConnection,
     basis: &coland_storage::KeyBackupPointerBasis,
@@ -591,15 +591,6 @@ pub(crate) async fn recheck_pointer_basis(
     let Some(released) = released else {
         return Ok(());
     };
-    let BackupActiveSeriesPointer::Active {
-        active_series_id, ..
-    } = &pointer.secret_storage
-    else {
-        return Err(refused(
-            ConflictCode::BackupRevisionStale,
-            "no active series is selected",
-        ));
-    };
     let envelope: arkret_models_crypto::KeyBackup = serde_json::from_value(released.clone())
         .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
     let private_item = if let [item] = envelope.contents.as_slice() {
@@ -639,11 +630,39 @@ pub(crate) async fn recheck_pointer_basis(
         ))
         .await?;
     }
-    if &envelope.series_id != active_series_id {
-        return Err(refused(
-            ConflictCode::BackupRevisionStale,
-            "the envelope is outside the active series",
-        ));
+    match envelope.backup_kind {
+        arkret_models_crypto::BackupKind::SecretStorage => {
+            if !matches!(&pointer.secret_storage, BackupActiveSeriesPointer::Active { active_series_id, .. } if active_series_id == &envelope.series_id)
+            {
+                return Err(refused(
+                    ConflictCode::BackupRevisionStale,
+                    "the envelope is outside the active series",
+                ));
+            }
+        }
+        arkret_models_crypto::BackupKind::ContentEpochRootDeposit => {
+            if devices.len() != 1
+                || envelope.actor_id != arkret_wire::ActorId::account(basis.account_id.clone())
+                || envelope.signature_proof.device_id.is_none()
+                || envelope
+                    .signature_proof
+                    .agent_authorization_event_ref
+                    .is_some()
+            {
+                return Err(refused(
+                    ConflictCode::DeviceUnauthorized,
+                    "a personal deposit requires its owner's current device",
+                ));
+            }
+            let until = crate::key_backup_history::recipient(conn, &envelope).await?;
+            let now = arkret_canonical::Timestamp::now();
+            if until <= now || envelope.expires_at.is_some_and(|expiry| expiry <= now) {
+                return Err(refused(
+                    ConflictCode::BackupRevisionStale,
+                    "content deposit or recipient expired",
+                ));
+            }
+        }
     }
     if let Some(source) = &envelope.source_commit_ref {
         let generation =

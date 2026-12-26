@@ -1267,7 +1267,10 @@ async fn claim_keypackage_at_destination_with_room(
             return Err(peer_claim_failed());
         }
     }
-    validate_peer_claim_time_window(body)?;
+    validate_peer_claim_window_shape(body)?;
+    if body.service_binding.source_id == state.service_core_id() {
+        validate_peer_claim_time_window(body)?;
+    }
     match state
         .mls_key_packages()
         .record_peer_claim_attempt(body)
@@ -1279,6 +1282,7 @@ async fn claim_keypackage_at_destination_with_room(
             return Err(peer_claim_duplicate_conflict());
         }
         coland_storage::PeerKeyPackageClaimRateDecision::Unavailable => {
+            record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
             return Err(peer_claim_failed());
         }
         coland_storage::PeerKeyPackageClaimRateDecision::RateLimited => {
@@ -1289,42 +1293,91 @@ async fn claim_keypackage_at_destination_with_room(
     }
 
     let native_targets = mls_keypackage_native::targets(state, body).await?;
+    let mut awaiting_winning_join_grant = false;
+    let mut awaiting_leaf_history = false;
     let post_join = if body.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
         && body.leaf_allocation.is_none()
         && body.target_account_id.is_some()
         && let Some(join) = &body.target_membership_commit_id
-        && let Some(grant) = state
+    {
+        let winning_grant = state
             .mls_admission()
             .join_grant(join)
             .await
-            .map_err(|_| peer_claim_failed())?
-    {
+            .map_err(|_| peer_claim_failed())?;
+        let candidate_grant = match winning_grant {
+            Some(grant) => Some(grant),
+            None => {
+                if let (Some(realm), Some(target_account), [target_device]) = (
+                    ordinary_realm,
+                    body.target_account_id.as_ref(),
+                    body.target_device_ids.as_slice(),
+                ) {
+                    let submitted = state
+                        .mls_admission()
+                        .pending_submitted_join_grant(realm, target_account, target_device, join)
+                        .await
+                        .map_err(|_| peer_claim_failed())?;
+                    if submitted.is_some() {
+                        awaiting_winning_join_grant = true;
+                    }
+                    submitted
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(grant) = candidate_grant {
+            if !native_targets.is_empty()
+                || grant.effective_scope != body.intended_scope
+                || body.target_device_ids.len() != 1
+                || body.last_resort_allowed == Some(true)
+                || grant.target.actor_id.as_account_id() != body.target_account_id.as_ref()
+                || !matches!(&grant.target.endpoint, arkret_wire::EndpointId::Device {device_id} if device_id.as_str() == body.target_device_ids[0].as_str())
+                || grant.validate_live_at(now()).is_err()
+            {
+                record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
+                return Err(peer_claim_failed());
+            }
+            let mut allocation = match post_join::authorize_allocation(
+                state,
+                &grant.target,
+                grant.issued_at,
+                grant.expires_at,
+                &grant.signing_bytes().map_err(|_| peer_claim_failed())?,
+                &grant.signature,
+            )
+            .await
+            {
+                Ok(allocation) => allocation,
+                Err(_) => {
+                    record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
+                    return Err(peer_claim_failed());
+                }
+            };
+            allocation.grant = Some(grant);
+            Some(allocation)
+        } else {
+            None
+        }
+    } else if let Some(grant) = &body.leaf_allocation {
         if !native_targets.is_empty()
             || grant.effective_scope != body.intended_scope
+            || body.target_membership_commit_id.as_ref() != Some(&grant.target_membership_commit_id)
             || body.target_device_ids.len() != 1
             || body.last_resort_allowed == Some(true)
             || grant.target.actor_id.as_account_id() != body.target_account_id.as_ref()
             || !matches!(&grant.target.endpoint, arkret_wire::EndpointId::Device {device_id} if device_id.as_str() == body.target_device_ids[0].as_str())
+            || !grant.is_live_at(now())
         {
+            record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
             return Err(peer_claim_failed());
         }
-        let mut allocation = post_join::authorize_allocation(
-            state,
-            &grant.target,
-            grant.issued_at,
-            grant.expires_at,
-            &grant.signing_bytes().map_err(|_| peer_claim_failed())?,
-            &grant.signature,
-        )
-        .await?;
-        allocation.grant = Some(grant);
-        Some(allocation)
-    } else if let Some(grant) = &body.leaf_allocation {
-        if !native_targets.is_empty() {
+        let Some(signature) = grant.signature.as_ref() else {
+            record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
             return Err(peer_claim_failed());
-        }
-        let signature = grant.signature.as_ref().ok_or_else(peer_claim_failed)?;
-        let mut allocation = post_join::authorize_allocation(
+        };
+        let mut allocation = match post_join::authorize_allocation(
             state,
             &grant.target,
             grant.issued_at,
@@ -1332,13 +1385,21 @@ async fn claim_keypackage_at_destination_with_room(
             &grant.signing_bytes().map_err(|_| peer_claim_failed())?,
             signature,
         )
-        .await?;
-        allocation.leaf_history = mls_roster_read::leaf_creation_history(state, grant)
-            .await
-            .map_err(|error| {
+        .await
+        {
+            Ok(allocation) => allocation,
+            Err(_) => {
+                record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
+                return Err(peer_claim_failed());
+            }
+        };
+        match mls_roster_read::leaf_creation_history(state, grant).await {
+            Ok(history) => allocation.leaf_history = history,
+            Err(error) => {
                 tracing::debug!(reason=%error.message,"leaf allocation history not yet verified");
-                crate::app_error!(TemporarilyUnavailable, "claim evidence unavailable")
-            })?;
+                awaiting_leaf_history = true;
+            }
+        }
         Some(allocation)
     } else {
         None
@@ -1353,19 +1414,33 @@ async fn claim_keypackage_at_destination_with_room(
         .map_or(allocation_deadline, |grant| {
             allocation_deadline.min(grant.expires_at)
         });
-    let policy_authorized =
-        peer_claim_policy_authorized(state, body, &source_id, !native_targets.is_empty()).await?;
-    if !policy_authorized {
-        tracing::warn!(
-            %source_id,
-            requester_id = %requester_id,
-            target_principal_id = %target_principal_id,
-            policy_authorized,
-            "peer KeyPackage claim authorization rejected"
-        );
+    let now_unix_ms = now().as_millisecond();
+    let now_secs = now_unix_ms.div_euclid(1000);
+    if allocation_deadline.as_millisecond() <= now_unix_ms {
         record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
         return Err(peer_claim_failed());
     }
+    let store_pending_reservation = || async {
+        let pending = PeerKeyPackageClaimLedgerRecord {
+            source_id: source_id.clone(),
+            claim_request_token: claim_request_token.to_owned(),
+            request_digest: request_digest.clone(),
+            key_package_use: "none".into(),
+            state: "pending".into(),
+            outcome: None,
+            consume_receipt: None,
+            terminal_receipt: None,
+            keypackage_id: None,
+            claim_expires_at_unix_ms: Some(allocation_deadline.as_millisecond()),
+            expires_at: (body.expires_at + jiff::SignedDuration::from_mins(10)).as_second(),
+            updated_at: now_secs,
+        };
+        state
+            .mls_key_packages()
+            .store_peer_claim_terminal(&pending)
+            .await
+            .map_err(|error| AppError::internal(format!("peer claim reservation: {error}")))
+    };
 
     let required_capabilities = body
         .required_capabilities
@@ -1398,7 +1473,7 @@ async fn claim_keypackage_at_destination_with_room(
                 .collect(),
         )
     } else {
-        current_keypackage_claim_trust_selector(
+        match current_keypackage_claim_trust_selector(
             state,
             &arkret_wire::DidCoreId::new(target_principal_id.to_owned())
                 .map_err(|_| peer_claim_schema_violation("claim target identity is invalid"))?,
@@ -1406,10 +1481,14 @@ async fn claim_keypackage_at_destination_with_room(
             body.intended_scope.realm_id().map(|id| id.as_str()),
         )
         .await
-        .map_err(|_| peer_claim_failed())?
+        {
+            Ok(selector) => selector,
+            Err(_) => {
+                record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
+                return Err(peer_claim_failed());
+            }
+        }
     };
-    let now_unix_ms = now().as_millisecond();
-    let now_secs = now_unix_ms.div_euclid(1000);
     let candidate_ids = {
         let keypackages = state
             .mls_key_packages()
@@ -1478,6 +1557,94 @@ async fn claim_keypackage_at_destination_with_room(
         count = candidate_ids.len(),
         "eligible KeyPackage candidates"
     );
+    if candidate_ids.is_empty() {
+        record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
+        return Err(peer_claim_failed());
+    }
+    if let (Some(_), Some(realm), Some(target_account), Some(join)) = (
+        post_join.as_ref(),
+        ordinary_realm,
+        body.target_account_id.as_ref(),
+        body.target_membership_commit_id.as_ref(),
+    ) {
+        if ensure_keypackage_owner_account_active(state, target_account)
+            .await
+            .is_err()
+        {
+            record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
+            return Err(peer_claim_failed());
+        }
+        let target_actor = arkret_wire::ActorId::account(target_account.clone());
+        let rep_state = state
+            .mls_admission()
+            .ordinary_human_join_replication_state(
+                realm,
+                &target_actor,
+                join,
+                &state.service_core_id(),
+            )
+            .await
+            .map_err(|error| {
+                AppError::internal(format!("ordinary join replication check: {error}"))
+            })?;
+        if rep_state
+            == coland_storage::OrdinaryHumanJoinReplicationState::CoveredSupersededOrDeparted
+        {
+            record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
+            return Err(peer_claim_failed());
+        }
+        if awaiting_winning_join_grant {
+            if rep_state == coland_storage::OrdinaryHumanJoinReplicationState::AwaitingReplication {
+                store_pending_reservation().await?;
+                return Err(crate::app_error!(
+                    TemporarilyUnavailable,
+                    "claim evidence unavailable"
+                ));
+            }
+            record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
+            return Err(peer_claim_failed());
+        }
+        if awaiting_leaf_history {
+            if rep_state == coland_storage::OrdinaryHumanJoinReplicationState::LocalGovernor {
+                record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
+                return Err(peer_claim_failed());
+            }
+            store_pending_reservation().await?;
+            return Err(crate::app_error!(
+                TemporarilyUnavailable,
+                "claim evidence unavailable"
+            ));
+        }
+        let policy_authorized =
+            peer_claim_policy_authorized(state, body, &source_id, !native_targets.is_empty())
+                .await?;
+        if !policy_authorized {
+            if rep_state != coland_storage::OrdinaryHumanJoinReplicationState::LocalGovernor {
+                store_pending_reservation().await?;
+                return Err(crate::app_error!(
+                    TemporarilyUnavailable,
+                    "claim evidence unavailable"
+                ));
+            }
+            record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
+            return Err(peer_claim_failed());
+        }
+    } else {
+        let policy_authorized =
+            peer_claim_policy_authorized(state, body, &source_id, !native_targets.is_empty())
+                .await?;
+        if !policy_authorized {
+            tracing::warn!(
+                %source_id,
+                requester_id = %requester_id,
+                target_principal_id = %target_principal_id,
+                policy_authorized,
+                "peer KeyPackage claim authorization rejected"
+            );
+            record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
+            return Err(peer_claim_failed());
+        }
+    }
 
     for (priority, _, candidate_id, binding) in candidate_ids {
         let binding = binding.map_err(|_| peer_claim_failed())?;
@@ -1582,6 +1749,7 @@ async fn claim_keypackage_at_destination_with_room(
             &source_id,
             &request_digest,
             &predicted,
+            unix_millis_datetime(now_unix_ms)?,
             allocation_deadline,
         )
         .await?;
@@ -1657,30 +1825,12 @@ async fn claim_keypackage_at_destination_with_room(
                 ledger: &ledger,
             })
             .await;
-        if body.leaf_allocation.is_some()
+        if post_join.is_some()
             && attempt_result.as_ref().is_err_and(|error| {
                 error.conflict_code() == Some(coland_storage::ConflictCode::TemporarilyUnavailable)
             })
         {
-            let pending = PeerKeyPackageClaimLedgerRecord {
-                source_id: source_id.clone(),
-                claim_request_token: claim_request_token.to_owned(),
-                request_digest: request_digest.clone(),
-                key_package_use: "none".into(),
-                state: "pending".into(),
-                outcome: None,
-                consume_receipt: None,
-                terminal_receipt: None,
-                keypackage_id: None,
-                claim_expires_at_unix_ms: Some(allocation_deadline.as_millisecond()),
-                expires_at: (body.expires_at + jiff::SignedDuration::from_mins(10)).as_second(),
-                updated_at: now_secs,
-            };
-            state
-                .mls_key_packages()
-                .store_peer_claim_terminal(&pending)
-                .await
-                .map_err(|error| AppError::internal(format!("peer claim reservation: {error}")))?;
+            store_pending_reservation().await?;
         }
         if attempt_result.as_ref().is_err_and(|error| {
             error.conflict_code() == Some(coland_storage::ConflictCode::CapabilityDenied)
@@ -2146,6 +2296,23 @@ fn peer_claim_transport_binding(
     })
 }
 
+fn validate_peer_claim_window_shape(body: &KeyPackagesClaimRequestBody) -> Result<(), AppError> {
+    let authorization = &body.requester_authorization;
+    let signed_at = match authorization {
+        PeerKeyPackageRequesterAuthorization::Device { signed_at, .. }
+        | PeerKeyPackageRequesterAuthorization::RealmDevice { signed_at, .. }
+        | PeerKeyPackageRequesterAuthorization::Agent { signed_at, .. } => *signed_at,
+    };
+    if body.expires_at <= signed_at
+        || body.expires_at - signed_at > jiff::SignedDuration::from_secs(300)
+    {
+        return Err(peer_claim_schema_violation(
+            "peer KeyPackage claim authorization time window is invalid",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_peer_claim_time_window(body: &KeyPackagesClaimRequestBody) -> Result<(), AppError> {
     let authorization = &body.requester_authorization;
     let signed_at = match authorization {
@@ -2524,6 +2691,7 @@ async fn prepare_peer_claim_outcome(
     source_id: &str,
     request_digest: &str,
     claimed: &MlsKeyPackageRow,
+    draft_claimed_at: arkret_canonical::Timestamp,
     allocation_deadline: arkret_canonical::Timestamp,
 ) -> Result<KeyPackagesClaimResponseBody, AppError> {
     let service_did = state.service_resolution_commitment().did.clone();
@@ -2556,9 +2724,9 @@ async fn prepare_peer_claim_outcome(
         destination_id: arkret_wire::DidCoreId::new(state.service_id().clone())
             .map_err(|error| AppError::internal(format!("service id invalid: {error}")))?,
         claim_authority_ref,
-        claimed_at: unix_timestamp_datetime(
-            claimed.claimed_at.unwrap_or_else(|| now().as_second()),
-        )?,
+        // Admission validates the draft before the transaction signs it. The
+        // storage row's whole seconds would extend a 300 s window by up to 999 ms.
+        claimed_at: draft_claimed_at,
         expires_at: allocation_deadline,
         signature: KeyOperationSignature {
             kid: arkret_wire::NonEmptyString::new(verification_method.clone())
@@ -3015,10 +3183,9 @@ pub(crate) async fn claim_keypackage_session(
                 .await
                 .map_err(|error| {
                     crate::app_error!(
-                        FailedPrecondition,
+                        TemporarilyUnavailable,
                         format!("remote KeyPackage authority route unavailable: {error}"),
                     )
-                    .with_internal_reason("dependency_unavailable")
                 })?;
         let payload = String::from_utf8(arkret_canonical::canonical_json_bytes(&body).map_err(
             |error| AppError::internal(format!("remote claim canonical body: {error}")),
@@ -3043,10 +3210,9 @@ pub(crate) async fn claim_keypackage_session(
         .await
         .map_err(|error| AppError::internal(format!("remote claim durable relay: {error}")))?;
         return Err(crate::app_error!(
-            FailedPrecondition,
-            "remote KeyPackage claim has been durably accepted for relay",
-        )
-        .with_internal_reason("dependency_unavailable"));
+            TemporarilyUnavailable,
+            "KeyPackage claim is pending completion",
+        ));
     }
     if body.target_membership_commit_id.is_some()
         && body.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
@@ -3163,6 +3329,7 @@ async fn claim_reader(state: &AppState, session: &SessionRecord) -> Option<Claim
 
 fn keypackage_claim_unknown() -> AppError {
     crate::app_error!(NotFound, "KeyPackage claim is unknown")
+        .with_rejection_code(arkret_wire::ReasonCode::KEYPACKAGE_UNKNOWN)
 }
 
 /// `ak.self.keys.keypackage_claim.read.resolve.v1`: the byte-identical outcome of
@@ -4017,7 +4184,7 @@ async fn consume_keypackages(
                 AppError::internal(format!("concurrent consume receipt invalid: {error}"))
             })?
             .ok_or_else(|| AppError::conflict("KeyPackage claim changed before consume"))?;
-        return json_ok(recover_consume_response(state, &body, winner, None).await?);
+        return json_ok(recover_consume_response(state, &body, winner).await?);
     };
     if !reusable {
         state
@@ -4040,10 +4207,9 @@ async fn validate_recipient_durable_receipt(
         .recipient_principal_id()
         .ok_or_else(|| AppError::param_invalid("durable recipient identity is incomplete"))?;
     if receipt.domain.as_str() != arkret_wire::DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1
-        || receipt.recipient_id.as_str() != state.service_id()
     {
-        return Err(AppError::conflict(
-            "recipient durable receipt differs from the consume coordinates",
+        return Err(AppError::schema_violation(
+            "invalid recipient durable receipt domain",
         ));
     }
     let signing_input = receipt.canonical_signing_bytes().map_err(|error| {
@@ -4063,24 +4229,98 @@ async fn validate_recipient_durable_receipt(
     receipt_matches_welcome_binding(state, body).await
 }
 
-/// device-lifecycle.md §9 consume: the durable receipt must
-/// equal, value for value, the Welcome binding the claim destination recorded
-/// when it queued the Welcome and the exact claim record with its original
-/// request. The recipient queue is never read, so consume and ACK have no
-/// order. No binding or any difference is the universal `conflict`.
+/// Authenticate the exact claimant before disclosing the Welcome state.
+/// An accepted consume is recovered from its frozen original, even if the
+/// current binding later changes. ACK and consume are independent.
 async fn receipt_matches_welcome_binding(
     state: &AppState,
     body: &RecipientMlsDurableReceipt,
 ) -> Result<Option<KeyPackagesConsumeResponseBody>, AppError> {
     let receipt = body;
-    let mismatch = |detail: &str| AppError::conflict(format!("KeyPackage consume: {detail}"));
+    let mismatch = |detail: &str| {
+        AppError::conflict(format!("KeyPackage consume: {detail}"))
+            .with_rejection_code(arkret_wire::ReasonCode::KEYPACKAGE_WELCOME_BINDING_MISMATCH)
+    };
     let claim_id = body.claim_id.as_str();
+    let ledger = state
+        .mls_key_packages()
+        .peer_claim_by_claim_id(claim_id)
+        .await
+        .map_err(|error| AppError::internal(format!("consume claim ledger: {error}")))?
+        .ok_or_else(keypackage_claim_unknown)?;
+    if matches!(
+        ledger.state.as_str(),
+        "consumed" | "closed_consumed" | "closed_mixed"
+    ) {
+        let stored: KeyPackageConsumeReceipt = serde_json::from_value(
+            ledger
+                .consume_receipt
+                .ok_or_else(keypackage_claim_unknown)?,
+        )
+        .map_err(|e| AppError::internal(format!("retained consume receipt: {e}")))?;
+        let original = &stored.recipient_durable_receipt;
+        if original.claim_id != receipt.claim_id
+            || original.recipient_actor_id != receipt.recipient_actor_id
+            || original.recipient_endpoint != receipt.recipient_endpoint
+            || original.authorization_event_id != receipt.authorization_event_id
+        {
+            return Err(keypackage_claim_unknown());
+        }
+        return recover_consume_response(state, body, stored)
+            .await
+            .map(Some);
+    }
+    let outcome = ledger
+        .outcome
+        .map(serde_json::from_value::<KeyPackagesClaimResponseBody>)
+        .transpose()
+        .map_err(|error| AppError::internal(format!("stored claim outcome invalid: {error}")))?
+        .ok_or_else(keypackage_claim_unknown)?;
+    let record = outcome
+        .claims
+        .iter()
+        .find(|record| record.claim_id == claim_id)
+        .ok_or_else(keypackage_claim_unknown)?;
+    if receipt.recipient_actor_id != record.actor_id
+        || receipt.recipient_endpoint != record.endpoint
+        || receipt.authorization_event_id != record.authorization_event_id
+    {
+        return Err(keypackage_claim_unknown());
+    }
+    let request = &record.claim_attestation;
+    if matches!(
+        ledger.state.as_str(),
+        "closed_invalidated" | "unaccepted_expired"
+    ) || receipt.recipient_id.as_str() != state.service_id()
+        || receipt.recipient_id != outcome.claim_receipt.destination_id
+        || receipt.claim_request_token != outcome.claim_receipt.claim_request_token
+        || receipt.keypackage_ref.as_str() != record.keypackage_ref
+        || receipt.effective_scope != request.intended_scope
+        || receipt
+            .effective_scope
+            .canonical_mls_group_id()
+            .ok()
+            .as_ref()
+            != Some(&request.mls_group_id)
+    {
+        return Err(mismatch("the receipt differs from the exact claim record"));
+    }
     let binding = state
         .mls_key_packages()
         .claim_welcome_binding(claim_id)
         .await
         .map_err(|error| AppError::internal(format!("claim Welcome binding: {error}")))?
-        .ok_or_else(|| mismatch("the claim has no queued Welcome"))?;
+        .ok_or_else(|| {
+            AppError::conflict("KeyPackage consume: Welcome binding is pending")
+                .with_rejection_code(arkret_wire::ReasonCode::KEYPACKAGE_WELCOME_BINDING_PENDING)
+        })?;
+    if binding.source_id != ledger.source_id
+        || binding.claim_request_token != ledger.claim_request_token
+    {
+        return Err(mismatch(
+            "the Welcome binding belongs to a different claim request",
+        ));
+    }
     if receipt.welcome_ref.as_str() != binding.welcome_id
         || receipt.welcome_digest.as_str() != binding.welcome_digest
     {
@@ -4107,38 +4347,6 @@ async fn receipt_matches_welcome_binding(
             "the receipt epoch is not the Welcome Commit's epoch",
         ));
     }
-    let ledger = state
-        .mls_key_packages()
-        .peer_claim(&binding.source_id, &binding.claim_request_token)
-        .await
-        .map_err(|error| AppError::internal(format!("consume claim ledger: {error}")))?
-        .ok_or_else(|| AppError::internal("the bound claim has no ledger row"))?;
-    if matches!(
-        ledger.state.as_str(),
-        "consumed" | "closed_consumed" | "closed_mixed"
-    ) {
-        let stored = serde_json::from_value(
-            ledger
-                .consume_receipt
-                .ok_or_else(|| mismatch("no retained consume receipt for this claim"))?,
-        )
-        .map_err(|e| AppError::internal(format!("retained consume receipt: {e}")))?;
-        return recover_consume_response(state, body, stored, Some(binding))
-            .await
-            .map(Some);
-    }
-    let outcome = ledger
-        .outcome
-        .map(serde_json::from_value::<KeyPackagesClaimResponseBody>)
-        .transpose()
-        .map_err(|error| AppError::internal(format!("stored claim outcome invalid: {error}")))?
-        .ok_or_else(|| AppError::internal("the bound claim has no success outcome"))?;
-    let record = outcome
-        .claims
-        .iter()
-        .find(|record| record.claim_id == claim_id)
-        .ok_or_else(|| AppError::internal("the bound claim is not in its outcome"))?;
-    let request = &record.claim_attestation;
     if !arkret_wire::ProtocolTimeToleranceScenario::MlsClaimReplay.accepts_window(
         request.claimed_at,
         request.expires_at,
@@ -4147,22 +4355,6 @@ async fn receipt_matches_welcome_binding(
         return Err(mismatch(
             "the Add was not admitted within the original claim window",
         ));
-    }
-    let endpoint_matches = receipt.recipient_actor_id == record.actor_id
-        && receipt.recipient_endpoint == record.endpoint
-        && receipt.authorization_event_id == record.authorization_event_id;
-    if receipt.claim_request_token != outcome.claim_receipt.claim_request_token
-        || receipt.keypackage_ref.as_str() != record.keypackage_ref
-        || !endpoint_matches
-        || receipt.effective_scope != request.intended_scope
-        || receipt
-            .effective_scope
-            .canonical_mls_group_id()
-            .ok()
-            .as_ref()
-            != Some(&request.mls_group_id)
-    {
-        return Err(mismatch("the receipt differs from the exact claim record"));
     }
     Ok(None)
 }
@@ -4197,6 +4389,7 @@ async fn verify_keypackage_consumer_signature(
                 state,
                 owner,
                 recipient_device_id.as_str(),
+                consumer.authorization_event_id.as_str(),
                 signature,
                 signing_input,
             )
@@ -4237,7 +4430,11 @@ async fn verify_keypackage_consumer_signature(
             )
             .await
             .map_err(|error| {
-                AppError::capability_denied(format!("Agent consume signature rejected: {error}"))
+                if error == "device_signature_invalid" {
+                    crate::app_error!(SignatureInvalid, "Agent consume signature rejected")
+                } else {
+                    AppError::capability_denied("Agent consume authority is not current")
+                }
             })?;
             Ok(())
         }
@@ -4341,7 +4538,6 @@ async fn recover_consume_response(
     state: &AppState,
     body: &RecipientMlsDurableReceipt,
     receipt: KeyPackageConsumeReceipt,
-    binding: Option<coland_storage::MlsWelcomeClaimBinding>,
 ) -> Result<KeyPackagesConsumeResponseBody, AppError> {
     receipt
         .validate_shape()
@@ -4354,21 +4550,18 @@ async fn recover_consume_response(
             AppError::internal(format!("request durable receipt serialize: {error}"))
         })?
     {
-        return Err(AppError::conflict(
-            "consume replay differs from the durably accepted request",
-        ));
+        return Err(
+            AppError::conflict("consume replay differs from the durably accepted request")
+                .with_rejection_code(arkret_wire::ReasonCode::KEYPACKAGE_ALREADY_CONSUMED),
+        );
     }
-    // Normal retries already read the paired original and history. Read
-    // again only if the first lookup preceded the concurrent winner.
-    let binding = match binding {
-        Some(row) if row.consume_receipt_digest.is_some() => row,
-        _ => state
-            .mls_key_packages()
-            .claim_welcome_binding(body.claim_id.as_str())
-            .await
-            .map_err(|e| AppError::internal(format!("consume issuer lookup: {e}")))?
-            .ok_or_else(|| AppError::conflict("consume original is missing"))?,
-    };
+    // Read only the frozen issuer evidence for the winning receipt.
+    let binding = state
+        .mls_key_packages()
+        .claim_welcome_binding(body.claim_id.as_str())
+        .await
+        .map_err(|e| AppError::internal(format!("consume issuer lookup: {e}")))?
+        .ok_or_else(|| AppError::conflict("consume original is missing"))?;
     let history = binding
         .consume_issuer_resolution
         .ok_or_else(|| AppError::conflict("consume signing history is missing"))?;
@@ -4773,6 +4966,7 @@ async fn verify_device_keypackage_signature(
     state: &AppState,
     principal: &arkret_wire::DidCoreId,
     device_id: &str,
+    authorization_event_id: &str,
     signature: &KeyOperationSignature,
     signing_input: &[u8],
 ) -> Result<(), AppError> {
@@ -4783,19 +4977,20 @@ async fn verify_device_keypackage_signature(
     )
     .await
     .map_err(|error| AppError::internal(error.to_string()))?
+    .filter(|device| device.verification_state == "verified" && device.revoked_at.is_none())
     .ok_or_else(|| {
-        crate::app_error!(
-            FailedPrecondition,
-            "accepted device authorization is required for KeyPackage signature",
-        )
-        .with_internal_reason("claim_generation_mismatch")
+        crate::app_error!(EndpointRevokedOrFenced, "consume requires an active device")
+            .with_rejection_code(arkret_wire::ReasonCode::DEVICE_UNAUTHORIZED)
     })?;
-    if device.verification_state != "verified" || device.revoked_at.is_some() {
-        return Err(crate::app_error!(
-            FailedPrecondition,
-            "KeyPackage signature requires a verified, non-revoked device",
-        )
-        .with_internal_reason("claim_generation_mismatch"));
+    if device
+        .payload
+        .get("device_authorize_event_id")
+        .and_then(Value::as_str)
+        != Some(authorization_event_id)
+    {
+        return Err(AppError::capability_denied(
+            "consume must match the current device authorization",
+        ));
     }
     let device_public_key = device
         .payload
@@ -4809,7 +5004,7 @@ async fn verify_device_keypackage_signature(
         principal.as_str(),
         device_public_key,
     ) {
-        return Err(AppError::param_invalid(
+        return Err(AppError::schema_violation(
             "KeyPackage signature kid does not point to the authorized device key",
         ));
     }
@@ -4824,7 +5019,7 @@ async fn verify_device_keypackage_signature(
         signing_input,
         signature,
     )
-    .map_err(|_| AppError::param_invalid("device_signature_invalid"))
+    .map_err(|_| crate::app_error!(SignatureInvalid, "device_signature_invalid"))
 }
 
 fn required_capability_set(capabilities: &[String]) -> Result<BTreeSet<String>, AppError> {

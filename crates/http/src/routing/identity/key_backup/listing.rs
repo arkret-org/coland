@@ -99,8 +99,10 @@ pub(crate) async fn list_key_backups_admin(
     depot: &mut Depot,
 ) -> JsonResult<KeysBackupsPage> {
     let session = admin.session()?;
-    let limit = limit.into_inner().unwrap_or(50);
-    if !(1..=200).contains(&limit) {
+    let limit_val = limit.into_inner();
+    if let Some(n) = limit_val
+        && !(1..=200).contains(&n)
+    {
         return Err(AppError::param_invalid("backup page limit must be 1..200"));
     }
     let query = KeyBackupsListQuery {
@@ -118,8 +120,11 @@ pub(crate) async fn list_key_backups_admin(
             .into_inner()
             .map(arkret_wire::Cursor::new)
             .transpose()
-            .map_err(|error| crate::app_error!(InvalidRequest, error.to_string()))?,
-        limit: Some(limit),
+            .map_err(|error| {
+                crate::app_error!(InvalidRequest, error.to_string())
+                    .with_reason_code(arkret_wire::ReasonCode::CURSOR_INVALID)
+            })?,
+        limit: limit_val,
     };
     list(
         session,
@@ -138,10 +143,35 @@ fn parse_backup_query(
     arkret_models_crypto::KeysBackupsListParameters::from_query_pairs(url::form_urlencoded::parse(
         raw.as_bytes(),
     ))
-    .map_err(|error| {
-        crate::app_error!(InvalidRequest, error.to_string())
-            .with_reason_code(arkret_wire::ReasonCode::QUERY_INVALID)
-    })
+    .map_err(|error| classify_backup_list_query_error(raw, error))
+}
+
+fn classify_backup_list_query_error(raw_query: &str, error: arkret_wire::WireError) -> AppError {
+    let mut pairs = std::collections::BTreeMap::new();
+    let mut duplicate = false;
+    for (k, v) in url::form_urlencoded::parse(raw_query.as_bytes()) {
+        if pairs.insert(k.into_owned(), v.into_owned()).is_some() {
+            duplicate = true;
+        }
+    }
+    let cursor_only_syntax_error = !duplicate
+        && pairs.contains_key("cursor")
+        && !pairs.contains_key("realm_id")
+        && !pairs.contains_key("start_event_id")
+        && !pairs.contains_key("query_kind")
+        && pairs
+            .keys()
+            .all(|k| matches!(k.as_str(), "series_id" | "backup_kind" | "cursor" | "limit"))
+        && arkret_models_crypto::KeysBackupsListParameters::from_query_pairs(
+            pairs.iter().filter(|(k, _)| k.as_str() != "cursor"),
+        )
+        .is_ok();
+    let reason = if cursor_only_syntax_error {
+        arkret_wire::ReasonCode::CURSOR_INVALID
+    } else {
+        arkret_wire::ReasonCode::QUERY_INVALID
+    };
+    crate::app_error!(InvalidRequest, error.to_string()).with_reason_code(reason)
 }
 
 /// `session` is the caller already authenticated by the wrapping endpoint
@@ -483,6 +513,26 @@ mod query_tests {
             assert_eq!(error.wire_code(), "invalid_request");
             assert_eq!(
                 error.reason_code.as_deref(),
+                Some(arkret_wire::ReasonCode::QUERY_INVALID)
+            );
+        }
+    }
+
+    #[test]
+    fn backup_cursor_syntax_rejection_is_specific() {
+        let error =
+            parse_backup_query("backup_kind=content_epoch_root_deposit&cursor=bad").unwrap_err();
+        assert_eq!(
+            error.reason_code.as_deref(),
+            Some(arkret_wire::ReasonCode::CURSOR_INVALID)
+        );
+        for raw in [
+            "cursor=bad&cursor=bad",
+            "cursor=bad&limit=0",
+            "cursor=bad&realm_id=bad",
+        ] {
+            assert_eq!(
+                parse_backup_query(raw).unwrap_err().reason_code.as_deref(),
                 Some(arkret_wire::ReasonCode::QUERY_INVALID)
             );
         }

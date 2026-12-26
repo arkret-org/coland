@@ -571,12 +571,13 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 );
             }
             // contact-and-direct-conversation.md section 5.5: another unit
-            // already closed the founder's slot; a different unit conflicts with this attempt.
+            // already closed the founder's slot. The registered reason
+            // distinguishes this from idempotency-key reuse.
             Some(coland_storage::ConflictCode::DirectConversationSlotAlreadyCommitted) => {
                 return crate::error::render_error_with_reason_code(
                     res,
                     StatusCode::CONFLICT,
-                    ErrorCode::DUPLICATE_CONFLICT,
+                    ErrorCode::DuplicateConflict.as_str(),
                     detail,
                     coland_storage::ConflictCode::DirectConversationSlotAlreadyCommitted.as_str(),
                     None,
@@ -2291,6 +2292,12 @@ mod tests {
                 crate::error::error_http_status(arkret_wire::ErrorCode::Unsupported),
                 "unsupported",
                 Some(arkret_wire::ReasonCode::UNSUPPORTED_FEATURE),
+            ),
+            (
+                ConflictCode::DirectConversationSlotAlreadyCommitted,
+                StatusCode::CONFLICT,
+                "duplicate_conflict",
+                Some(arkret_wire::ReasonCode::DIRECT_CONVERSATION_SLOT_ALREADY_COMMITTED),
             ),
             (
                 ConflictCode::RealmAlreadyExists,

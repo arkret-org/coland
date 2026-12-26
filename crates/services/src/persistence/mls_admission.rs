@@ -108,6 +108,32 @@ impl MlsAdmission<'_> {
         self.persistence.mls_key_packages().join_grant(join).await
     }
 
+    pub async fn pending_submitted_join_grant(
+        &self,
+        realm_id: &arkret_wire::RealmId,
+        target_account_id: &arkret_wire::AccountId,
+        target_device_id: &arkret_wire::DeviceId,
+        join: &arkret_wire::StreamCommitId,
+    ) -> PersistenceResult<Option<arkret_wire::MlsJoinKeypackageGrant>> {
+        self.persistence
+            .mls_key_packages()
+            .pending_submitted_join_grant(realm_id, target_account_id, target_device_id, join)
+            .await
+    }
+
+    pub async fn ordinary_human_join_replication_state(
+        &self,
+        realm_id: &arkret_wire::RealmId,
+        target_actor: &arkret_wire::ActorId,
+        join: &arkret_wire::StreamCommitId,
+        station: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<coland_storage::OrdinaryHumanJoinReplicationState> {
+        self.persistence
+            .mls_key_packages()
+            .ordinary_human_join_replication_state(realm_id, target_actor, join, station)
+            .await
+    }
+
     pub async fn claim_source_for_add(
         &self,
         claim: &arkret_wire::KeypackageClaimId,

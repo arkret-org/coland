@@ -323,17 +323,9 @@ pub(in super::super) async fn verify_retained(
         .map_err(unavailable)?;
     if arkret_canonical::canonical_json_bytes(&projected).map_err(unavailable)? != r.response_bytes
     {
-        // Earlier local receipts retained the whole verified Peer response as
-        // the Self projection. Verify those exact historical bytes against
-        // the independently checked peer exchange; do not expose them anew.
-        let legacy =
-            json!({"delivery": response, "attestor_signing_key": projected.attestor_signing_key});
-        if arkret_canonical::canonical_json_bytes(&legacy).map_err(unavailable)? != r.response_bytes
-        {
-            return Err(unavailable(
-                "retained qualified projection differs from original",
-            ));
-        }
+        return Err(unavailable(
+            "retained qualified projection differs from original",
+        ));
     }
     Ok(())
 }

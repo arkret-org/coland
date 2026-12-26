@@ -2878,6 +2878,9 @@ fn replay_peer_claim(
     if record.request_digest != request_digest {
         return Err(peer_claim_duplicate_conflict());
     }
+    if record.state == "pending" {
+        return Err(claim_pending());
+    }
     if !matches!(
         record.state.as_str(),
         "claimed" | "last_resort_claimed" | "consumed" | "expired" | "revoked"
@@ -2929,6 +2932,40 @@ fn peer_claim_duplicate_conflict() -> AppError {
         .with_wire_code("duplicate_conflict")
 }
 
+async fn check_claim_source_digest(
+    state: &AppState,
+    body: &KeyPackagesClaimRequestBody,
+    digest: &str,
+) -> Result<(), AppError> {
+    if !state
+        .mls_key_packages()
+        .claim_source_digest_matches(
+            body.service_binding.source_id.as_str(),
+            body.claim_request_token.as_str(),
+            digest,
+        )
+        .await
+        .map_err(mls_keypackage_native::claim_error)?
+    {
+        return Err(peer_claim_duplicate_conflict());
+    }
+    Ok(())
+}
+
+fn claim_pending() -> AppError {
+    crate::app_error!(
+        TemporarilyUnavailable,
+        "KeyPackage claim is pending completion"
+    )
+}
+
+fn self_claim_error(error: AppError) -> AppError {
+    if error.code == arkret_wire::ErrorCode::TemporarilyUnavailable {
+        return claim_pending();
+    }
+    error
+}
+
 fn peer_claim_failed() -> AppError {
     crate::app_error!(InvalidRequest, "KeyPackage claim failed").with_rejection_code("claim_failed")
 }
@@ -2976,14 +3013,18 @@ async fn claim_keypackage(
     };
     let (Json(outcome), credential_deadline) = if let Some(source) = &source {
         (
-            crate::boxed_future(|| mls_keypackage_native::claim(state, &body, source)).await?,
+            crate::boxed_future(|| mls_keypackage_native::claim(state, &body, source))
+                .await
+                .map_err(self_claim_error)?,
             source.1,
         )
     } else {
         let session = session.expect("the non-native branch authenticated its real session above");
         let deadline = session.expires_at;
         (
-            crate::boxed_future(|| claim_keypackage_session(state, session, body)).await?,
+            crate::boxed_future(|| claim_keypackage_session(state, session, body))
+                .await
+                .map_err(self_claim_error)?,
             deadline,
         )
     };
@@ -3090,6 +3131,7 @@ pub(crate) async fn claim_keypackage_session(
     let authorization = VerifiedClaimAuthorization::for_verified_request(&peer_body)?;
     let request_digest = arkret_canonical::canonical_sha256(&peer_body)
         .map_err(|error| AppError::internal(format!("self claim digest: {error}")))?;
+    check_claim_source_digest(state, &body, &request_digest).await?;
     // The real session, exact Account/device, source and participant signature
     // are authenticated above. Recovery reads the same durable ledger for a
     // local destination and a completed remote relay, before new execution
@@ -3104,9 +3146,17 @@ pub(crate) async fn claim_keypackage_session(
         if existing.state != "pending" || existing.request_digest != request_digest {
             return replay_peer_claim(existing, &request_digest);
         }
-        if body.service_binding.destination_id.as_str() == local_service_id {
-            return claim_keypackage_at_destination(state, &peer_body, authorization, None).await;
+        if body.service_binding.destination_id.as_str() == local_service_id
+            && (body.expires_at <= now()
+                || existing
+                    .claim_expires_at_unix_ms
+                    .is_some_and(|deadline| deadline <= now().as_millisecond()))
+        {
+            record_peer_claim_failed(state, &peer_body, local_service_id, &request_digest).await?;
+            return Err(peer_claim_failed());
         }
+        // Even an exact pending replay must pass current local membership
+        // and route checks before it can resume the same reservation.
     }
     // A remote original may outlive its allocation window after a lost
     // response. The home journal below permits only an exact retained replay.
@@ -3208,11 +3258,11 @@ pub(crate) async fn claim_keypackage_session(
             &payload,
         )
         .await
-        .map_err(|error| AppError::internal(format!("remote claim durable relay: {error}")))?;
-        return Err(crate::app_error!(
-            TemporarilyUnavailable,
-            "KeyPackage claim is pending completion",
-        ));
+        .map_err(|error| {
+            tracing::warn!(%error,"retained KeyPackage claim is awaiting relay");
+            claim_pending()
+        })?;
+        return Err(claim_pending());
     }
     if body.target_membership_commit_id.is_some()
         && body.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
@@ -5561,6 +5611,31 @@ mod trust_binding_tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn self_claim_wait_never_discloses_target_state_or_masks_terminal_errors() {
+        for detail in [
+            "relay queued",
+            "waiting for governance replication",
+            "target returned pending",
+        ] {
+            let error = self_claim_error(crate::app_error!(TemporarilyUnavailable, detail));
+            assert_eq!(error.http_status().as_u16(), 503);
+            assert_eq!(error.wire_code(), "temporarily_unavailable");
+            assert_eq!(
+                error.message.as_ref(),
+                "KeyPackage claim is pending completion"
+            );
+            assert!(error.reason_code.is_none());
+        }
+        let duplicate = self_claim_error(peer_claim_duplicate_conflict());
+        assert_eq!(duplicate.http_status().as_u16(), 409);
+        assert_eq!(duplicate.wire_code(), "duplicate_conflict");
+        let failed = self_claim_error(peer_claim_failed());
+        assert_eq!(failed.http_status().as_u16(), 400);
+        assert_eq!(failed.wire_code(), "invalid_request");
+        assert_eq!(failed.reason_code.as_deref(), Some("claim_failed"));
+    }
 
     #[test]
     fn mls_material_binding_error_respects_the_read_surface() {

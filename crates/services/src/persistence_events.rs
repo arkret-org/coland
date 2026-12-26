@@ -838,6 +838,20 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
             .prepare_ordinary_claim_source(request, transport_expires_at)
             .await?)
     }
+    /// Check the durable local journal before resolving a claim target. This
+    /// check never authorizes allocation or access to another caller's result.
+    async fn claim_source_digest_matches(
+        &self,
+        source_id: &str,
+        claim_request_token: &str,
+        request_digest: &str,
+    ) -> crate::ServiceResult<bool> {
+        Ok(self
+            .0
+            .mls_key_packages()
+            .claim_source_digest_matches(source_id, claim_request_token, request_digest)
+            .await?)
+    }
     async fn peer_claim_original(
         &self,
         claim_request_token: &str,

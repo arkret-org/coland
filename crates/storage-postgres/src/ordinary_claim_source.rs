@@ -145,6 +145,13 @@ pub(crate) async fn prepare(
         crate::boxed_future(|| endpoint.require_current(conn)).await?;
         crate::mls_keypackage_claim_endpoints::require_local_requester_signature(conn, request).await?;
         let digest = arkret_canonical::canonical_sha256(request).map_err(denied)?;
+        crate::realm_claim_history::lock_source_token(
+            conn,
+            station.as_str(),
+            request.claim_request_token.as_str(),
+            &digest,
+        )
+        .await?;
         let body = serde_json::to_value(request).map_err(denied)?;
         let actor = serde_json::to_value(actor).map_err(denied)?;
         // Only the authenticated original may be relayed after its execution

@@ -57,7 +57,7 @@ fn account_new_session_error(state: &AppState, actor: &str) -> Option<AppError> 
         ),
         _ => return None,
     };
-    let mut error = AppError::new(ErrorCode::AccountStateBlocked, message)
+    let mut error = crate::app_error!(AccountStateBlocked, message)
         .with_reason_code(reason)
         .with_reason_detail(detail);
     if reason != arkret_wire::ReasonCode::ACCOUNT_ERASED {

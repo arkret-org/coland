@@ -255,6 +255,26 @@ async fn realm_requester_retains_exact_original_even_without_an_allocated_packag
         Decision::Allowed
     );
     let digest = arkret_canonical::canonical_sha256(&body).unwrap();
+    let id = body.service_binding.source_id.as_str();
+    let token = body.claim_request_token.as_str();
+    assert!(
+        worker
+            .claim_source_digest_matches(id, token, &digest)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !worker
+            .claim_source_digest_matches(id, token, "other")
+            .await
+            .unwrap()
+    );
+    assert!(
+        worker
+            .claim_source_digest_matches("different-source", token, "other")
+            .await
+            .unwrap()
+    );
     let original = worker
         .peer_claim_original(body.claim_request_token.as_str(), &digest)
         .await

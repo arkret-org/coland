@@ -43,8 +43,10 @@ Keep DID metadata routes available for every user identity still rooted there.
 When proxying those routes, preserve the original HTTP Host so native hosting
 can select the exact accepted URL independently of the business base.
 Only each owner can sign its legal DID relocation; the service migration cannot
-sign for users. Retain immutable history and old registration mappings. The command requires the self-hosted Provider;
-an external Provider requires its own authenticated signed successor publication.
+sign for users. Retain immutable history and the original hosted anchors.
+The relocation command requires the current control key and the next key
+matching the commitment in the accepted Station log. Restore missing rotation
+material from the KeyStore backup before attempting a successor.
 
 On-call recipes for common coland incidents. Pair with the
 Prometheus alert rules in `examples/prometheus-alerts.yml`.

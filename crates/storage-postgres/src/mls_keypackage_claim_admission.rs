@@ -492,6 +492,13 @@ pub(crate) async fn prepare_source(
     member(conn, &source.effective_scope, &target).await?;
     let source_id = request.service_binding.source_id.as_str();
     let digest = arkret_canonical::canonical_sha256(request).map_err(denied)?;
+    crate::realm_claim_history::lock_source_token(
+        conn,
+        source_id,
+        request.claim_request_token.as_str(),
+        &digest,
+    )
+    .await?;
     let body = serde_json::to_value(request).map_err(denied)?;
     let prior = sql_query("SELECT jsonb_build_object('digest',request_digest,'body',request_body,'realm',governing_realm_id) AS payload FROM realm_keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2")
         .bind::<Text,_>(source_id).bind::<Text,_>(request.claim_request_token.as_str())

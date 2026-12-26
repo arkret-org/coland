@@ -515,6 +515,23 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
     ) -> PersistenceResult<bool> {
         crate::ordinary_claim_source::prepare(&self.pool, request, transport_expires_at).await
     }
+    /// Check the durable local journal before resolving a claim target. This
+    /// check never authorizes allocation or access to another caller's result.
+    async fn claim_source_digest_matches(
+        &self,
+        source_id: &str,
+        claim_request_token: &str,
+        request_digest: &str,
+    ) -> PersistenceResult<bool> {
+        let mut conn = pg_conn(&self.pool).await?;
+        crate::realm_claim_history::digest_matches(
+            &mut conn,
+            source_id,
+            claim_request_token,
+            request_digest,
+        )
+        .await
+    }
     async fn peer_claim_original(
         &self,
         claim_request_token: &str,

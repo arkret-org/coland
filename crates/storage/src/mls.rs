@@ -1008,6 +1008,14 @@ pub trait MlsKeyPackageStore: Send + Sync {
         outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,
         history: &arkret_models_identity::AuthenticatedServiceResolution,
     ) -> PersistenceResult<()>;
+    /// Check the durable local journal before resolving a claim target. This
+    /// check never authorizes allocation or access to another caller's result.
+    async fn claim_source_digest_matches(
+        &self,
+        source_id: &str,
+        claim_request_token: &str,
+        request_digest: &str,
+    ) -> PersistenceResult<bool>;
     /// Exact retained original for authenticated governance succession.
     /// A match is not permission to disclose the result.
     async fn peer_claim_original(

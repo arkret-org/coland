@@ -25,6 +25,50 @@ struct RealmRow {
     realm_id: String,
 }
 
+/// A local destination can have both a source and a recipient journal. A
+/// conflicting digest in any one of them rules out reusing the token.
+pub(crate) async fn digest_matches(
+    conn: &mut AsyncPgConnection,
+    source_id: &str,
+    token: &str,
+    digest: &str,
+) -> PersistenceResult<bool> {
+    #[derive(QueryableByName)]
+    struct Check {
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        matches: bool,
+    }
+    Ok(sql_query("SELECT NOT EXISTS(
+      SELECT FROM ordinary_keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2 AND request_digest<>$3
+      UNION ALL SELECT FROM realm_keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2 AND request_digest<>$3
+      UNION ALL SELECT FROM keypackage_claim_sources WHERE source_id=$1 AND claim_request_token=$2 AND request_digest<>$3
+      UNION ALL SELECT FROM peer_keypackage_claims WHERE source_id=$1 AND claim_request_token=$2 AND request_digest<>$3
+    ) AS matches")
+        .bind::<Text,_>(source_id).bind::<Text,_>(token).bind::<Text,_>(digest)
+        .get_result::<Check>(conn).await.map_err(PersistenceError::database)?.matches)
+}
+
+/// Serialize the source journal insert across native Realm and Account paths.
+/// The forward preflight alone cannot resolve a pair of concurrent first uses.
+pub(crate) async fn lock_source_token(
+    conn: &mut AsyncPgConnection,
+    source_id: &str,
+    token: &str,
+    digest: &str,
+) -> PersistenceResult<()> {
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind::<Text, _>(format!("keypackage-source:{source_id}:{token}"))
+        .execute(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+    if !digest_matches(conn, source_id, token, digest).await? {
+        return Err(PersistenceError::Conflict(
+            "duplicate_conflict: claim source token has another request digest".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn original(
     conn: &mut AsyncPgConnection,
     claim_request_token: &str,

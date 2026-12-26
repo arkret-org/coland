@@ -1289,6 +1289,14 @@ pub trait MlsKeyPackageMaintenancePort: Send + Sync {
         source_id: &str,
         claim_request_token: &str,
     ) -> ServiceResult<Option<arkret_models_identity::AuthenticatedServiceResolution>>;
+    /// Check the durable local journal before resolving a claim target. This
+    /// check never authorizes allocation or access to another caller's result.
+    async fn claim_source_digest_matches(
+        &self,
+        source_id: &str,
+        claim_request_token: &str,
+        request_digest: &str,
+    ) -> ServiceResult<bool>;
     async fn peer_claim_original(
         &self,
         claim_request_token: &str,
@@ -1516,6 +1524,18 @@ impl MlsKeyPackageService {
     ) -> ServiceResult<bool> {
         self.key_packages
             .prepare_ordinary_claim_source(request, transport_expires_at)
+            .await
+    }
+    /// Check the durable local journal before resolving a claim target. This
+    /// check never authorizes allocation or access to another caller's result.
+    pub async fn claim_source_digest_matches(
+        &self,
+        source_id: &str,
+        claim_request_token: &str,
+        request_digest: &str,
+    ) -> ServiceResult<bool> {
+        self.key_packages
+            .claim_source_digest_matches(source_id, claim_request_token, request_digest)
             .await
     }
     pub async fn peer_claim_original(

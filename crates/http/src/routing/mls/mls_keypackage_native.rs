@@ -78,6 +78,9 @@ pub(super) async fn claim(
     source: &NativeRequester,
 ) -> JsonResult<KeyPackagesClaimResponseBody> {
     let peer = body.clone();
+    let digest = arkret_canonical::canonical_sha256(&peer)
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    super::check_claim_source_digest(state, body, &digest).await?;
     let target_actor = match (
         &body.target_actor_id,
         &body.target_account_id,
@@ -95,8 +98,6 @@ pub(super) async fn claim(
             "Realm requester Agent signer verification is unavailable"
         ));
     }
-    let digest = arkret_canonical::canonical_sha256(&peer)
-        .map_err(|error| AppError::internal(error.to_string()))?;
     if body.service_binding.destination_id != destination
         && state
             .mls_key_packages()

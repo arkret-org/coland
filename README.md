@@ -449,7 +449,7 @@ coland exposes the canonical Arkret v1 routes from the operation registry; local
 operator/product surfaces live under `/_coland/...`. Highlights:
 
 - `GET  /health` — liveness + DB / persistence probe (used as the Docker healthcheck)
-- `GET  /readyz` — readiness probe for DB, boot migrations, introspection bearer config, and external webvh boot probe state
+- `GET  /readyz` — readiness probe for DB, boot migrations, introspection bearer config, and the local Station identity
 - `GET  /.well-known/arkret/openapi.json` and `.../openapi.yaml`: optional
   documentation generated from mounted Salvo routes and Rust DTOs
   (`cargo run -p coland --features openapi`). Default builds return 404 for

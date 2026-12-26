@@ -459,7 +459,7 @@ async fn verify_signal_scope_authority_with_product(
             signal_rail_unavailable("resolve historical and current Signal scope authority")
         })?
         .map_err(|reason| {
-            AppError::new(reason.error_code(), "Signal is not eligible in this scope")
+            AppError::from_rejection(reason.error_code(), "Signal is not eligible in this scope")
                 .with_reason_code(reason.reason_code().as_str())
         })?;
     if !mls_ciphersuite_is_active(&envelope.encrypted_payload.aead_profile)
@@ -2021,7 +2021,7 @@ mod tests {
                 SignalRejectionReason::ParamInvalid,
             ),
             (
-                AppError::new(ErrorCode::NotFound, "hidden"),
+                crate::app_error!(NotFound, "hidden"),
                 SignalRejectionReason::SignalClassDenied,
             ),
             (
@@ -2033,7 +2033,7 @@ mod tests {
                 SignalRejectionReason::SignalDeliveryUnavailable,
             ),
             (
-                AppError::new(ErrorCode::RateLimited, "scope"),
+                crate::app_error!(RateLimited, "scope"),
                 SignalRejectionReason::SignalScopeRateLimited,
             ),
         ] {

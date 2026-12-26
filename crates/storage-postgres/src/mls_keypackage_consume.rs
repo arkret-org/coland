@@ -408,7 +408,7 @@ pub(crate) async fn consume(
             || claim.actor_id!=authority.actor_id
             || claim.device_id.as_ref()!=Some(&authority.device_id)
             || claim.device_authorize_event_id.as_ref()!=Some(&authority.authorization_ref.event_id)
-            || claim.agent_id.is_some() || claim.agent_verification_method.is_some() || claim.agent_key_authorize_event_id.is_some()
+            || claim.agent_verification_method.is_some() || claim.agent_key_authorize_event_id.is_some()
             || claim.keypackage_ref!=package.keypackage_ref
             || claim.keypackage!=arkret_canonical::base64url_encode(&package.key_package_bytes)
             || claim.capabilities!=package.capabilities || claim.last_resort.unwrap_or(false)!=package.last_resort

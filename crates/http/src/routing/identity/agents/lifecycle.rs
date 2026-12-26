@@ -102,10 +102,13 @@ pub(super) async fn provision_agent(
         .map_err(|e| AppError::schema_violation(e.to_string()))?;
     arkret_signatures::agent::verify_agent_provision(&body)
         .map_err(|e| crate::app_error!(SignatureInvalid, e.to_string()))?;
+    let agent_id = body
+        .agent_id()
+        .map_err(|e| AppError::schema_violation(e.to_string()))?
+        .clone();
+    let principal_control_realm_id = body.principal_control_realm_id();
     let AgentProvisionRequestBody {
-        agent_id,
         did,
-        principal_control_realm_id,
         slug,
         requested_scope,
         provision_event,
@@ -213,7 +216,6 @@ pub(super) async fn provision_agent(
     }));
     let outcome = AgentProvisionResponseBody {
         agent_id: agent_id.clone(),
-        did: body.did.clone(),
         initial_resolution: initial_resolution.clone(),
         principal_control_realm_id: principal_control_realm_id.clone(),
         agent_account_id: arkret_wire::AccountId::new(

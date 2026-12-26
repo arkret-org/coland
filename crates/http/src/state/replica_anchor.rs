@@ -1264,7 +1264,7 @@ pub(crate) async fn verify_foreign_project_history(
     .await
     .map_err(|_| unavailable())?;
     if served.authority.current_service_id() != governor
-        || served.bundle.realm_id != request.realm_id
+        || served.bundle.current_assertion.realm_id != request.realm_id
     {
         return Err(unavailable());
     }

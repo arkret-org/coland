@@ -31,12 +31,12 @@ pub(super) async fn accept(
         .as_account_id()
         .ok_or_else(|| unavailable("missing owning Station"))?;
     let (destination, bundle, methods) = if let Some((authority, route, keys)) = delivery.realm {
-        if route.realm_id
+        if route.current_assertion.realm_id
             != *request
                 .effective_scope
                 .require_realm_id()
                 .map_err(coland_storage::PersistenceError::wire_validation)?
-            || route.realm_id != *authority.realm_id()
+            || route.current_assertion.realm_id != *authority.realm_id()
             || route.current_assertion.current_generation != authority.current_generation()
             || &route.current_assertion.current_service_id != authority.current_service_id()
             || authority

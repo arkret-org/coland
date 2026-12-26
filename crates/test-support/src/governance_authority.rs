@@ -391,7 +391,6 @@ impl GovernanceChain {
         )
         .expect("assertion signature");
         let bundle = RealmAuthorityBundle {
-            realm_id: realm_id.clone(),
             genesis_event,
             genesis_commit,
             producer_signer_fact: None,

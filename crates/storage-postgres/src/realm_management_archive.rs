@@ -315,6 +315,80 @@ async fn frozen_cut(
     ))
 }
 
+// Receipts bind the private request by digest. Select by the issued actors too,
+// so a missing request or issuer history cannot hide the claim from validation.
+const ARCHIVE_CLAIMS: &str = "
+    SELECT jsonb_build_object(
+        'source_id', c.source_id, 'claim_request_token', c.claim_request_token,
+        'has_request', s.governing_realm_id=$1 AND h.realm_id=$1
+            AND s.request_body#>>'{target_actor_id,realm_actor_id,realm_id}'=$1
+            AND s.request_digest=c.request_digest
+            AND issued.body#>>'{claim_receipt,request_digest}'=c.request_digest
+    ) AS value
+    FROM peer_keypackage_claims c
+    LEFT JOIN keypackage_claim_sources s USING (source_id,claim_request_token)
+    LEFT JOIN realm_claim_issuer_histories h USING (source_id,claim_request_token)
+    CROSS JOIN LATERAL (SELECT COALESCE(c.outcome,h.closed_claim_outcome)) issued(body)
+    WHERE issued.body IS NOT NULL AND (
+        s.governing_realm_id=$1 OR h.realm_id=$1 OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(issued.body->'claims') entry
+            WHERE entry#>>'{actor_id,realm_actor_id,realm_id}'=$1
+        )
+    )";
+
+#[cfg(test)]
+#[tokio::test]
+async fn archive_checks_digest_only_claims_even_without_originals() {
+    let database = crate::test_database::TestDatabase::lease().await;
+    let mut conn = pg_conn(&database.pool()).await.unwrap();
+    let fixture = r#"WITH batch(body) AS (
+        VALUES ('{"claim_receipt":{"request_digest":"d"},
+                  "claims":[{"actor_id":{"realm_actor_id":{"realm_id":"r"}}}]}'::jsonb)
+    ), peer_keypackage_claims(source_id,claim_request_token,request_digest,outcome) AS (
+        SELECT 'station',token,'d',CASE WHEN token!='closed' THEN body END FROM batch,
+            (VALUES ('active'),('closed'),('missing'),('mismatch')) tokens(token)
+    ), keypackage_claim_sources(source_id,claim_request_token,request_digest,governing_realm_id,request_body) AS (
+        SELECT 'station',token,CASE WHEN token='mismatch' THEN 'other' ELSE 'd' END,'r',
+            '{"target_actor_id":{"realm_actor_id":{"realm_id":"r"}}}'::jsonb
+        FROM (VALUES ('active'),('closed'),('mismatch')) tokens(token)
+    ), realm_claim_issuer_histories(source_id,claim_request_token,realm_id,closed_claim_outcome) AS (
+        SELECT 'station',token,'r',CASE WHEN token='closed' THEN body END FROM batch,
+            (VALUES ('active'),('closed'),('mismatch')) tokens(token)
+    ) "#;
+    let query = format!("{fixture}{ARCHIVE_CLAIMS} ORDER BY c.claim_request_token");
+    let rows = sql_query(&query)
+        .bind::<Text, _>("r")
+        .get_results::<JsonRow>(&mut conn)
+        .await
+        .unwrap();
+    let checks: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.value["claim_request_token"].as_str().unwrap(),
+                row.value["has_request"] == json!(true),
+            )
+        })
+        .collect();
+    assert_eq!(
+        checks,
+        [
+            ("active", true),
+            ("closed", true),
+            ("mismatch", false),
+            ("missing", false)
+        ]
+    );
+    assert!(
+        sql_query(query)
+            .bind::<Text, _>("other")
+            .get_results::<JsonRow>(&mut conn)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResult<Value> {
     sql_query("SET LOCAL TIME ZONE 'UTC'")
         .execute(&mut *conn)
@@ -325,8 +399,11 @@ async fn state(conn: &mut AsyncPgConnection, realm: &RealmId) -> PersistenceResu
     crate::realm_claim_source::validate_archive(conn, realm).await?;
     crate::mls_keypackage_consume::validate_archive(conn, realm).await?;
     validate_blob_uploads(conn, realm).await?;
-    let claims = sql_query("SELECT jsonb_build_object('source_id',c.source_id,'claim_request_token',c.claim_request_token,'has_request',EXISTS(SELECT 1 FROM keypackage_claim_sources s WHERE s.source_id=c.source_id AND s.claim_request_token=c.claim_request_token AND s.request_body#>>'{target_actor_id,realm_actor_id,realm_id}'=$1)) AS value FROM peer_keypackage_claims c WHERE c.outcome#>>'{claim_receipt,request,target_actor_id,realm_actor_id,realm_id}'=$1")
-        .bind::<Text,_>(realm.as_str()).get_results::<JsonRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+    let claims = sql_query(ARCHIVE_CLAIMS)
+        .bind::<Text, _>(realm.as_str())
+        .get_results::<JsonRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
     for claim in claims {
         if claim.value["has_request"] != json!(true)
             || crate::realm_claim_history::read(

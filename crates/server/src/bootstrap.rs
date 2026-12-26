@@ -2520,6 +2520,13 @@ mod tests {
     use super::*;
     include!("bootstrap/public_base_tests.rs");
 
+    fn corrupt_receipt_signature(signature: &mut String) {
+        // Keep the encoding canonical so the verifier checks the signature itself.
+        let mut bytes = arkret_canonical::base64url_decode(signature.as_str()).unwrap();
+        bytes[0] ^= 1;
+        *signature = arkret_canonical::base64url_encode(bytes);
+    }
+
     #[derive(Default)]
     struct TestKeyStore {
         keys: Mutex<BTreeMap<String, Vec<u8>>>,
@@ -3954,9 +3961,7 @@ mod tests {
             .signature
             .as_mut()
             .unwrap();
-        let replacement = if signature.ends_with('1') { '2' } else { '1' };
-        signature.pop();
-        signature.push(replacement);
+        corrupt_receipt_signature(signature);
         bundle_backend.store(&forged_bundle).unwrap();
         let forged_history = resolve_service_identity(
             &persistence,
@@ -4015,17 +4020,15 @@ mod tests {
         .expect("first provisioning with bundle");
         let key = registration_key(&config).unwrap();
         let mut forged = bundle_backend.load(&key).unwrap().unwrap();
-        let mut jws = forged
-            .identity
-            .registration_receipt
-            .proof
-            .signature
-            .clone()
-            .unwrap();
-        let replacement = if jws.ends_with('1') { '2' } else { '1' };
-        jws.pop();
-        jws.push(replacement);
-        forged.identity.registration_receipt.proof.signature = Some(jws);
+        corrupt_receipt_signature(
+            forged
+                .identity
+                .registration_receipt
+                .proof
+                .signature
+                .as_mut()
+                .unwrap(),
+        );
         forged.receipt_chains[0] = forged.identity.registration_receipt.clone();
         bundle_backend.store(&forged).unwrap();
 

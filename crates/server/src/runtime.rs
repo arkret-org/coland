@@ -463,10 +463,9 @@ mod notification_tests {
                 .unwrap();
         let issued = first.clock().now().unwrap();
         let node = parse_hlc(&issued).unwrap().node_id;
-        // Set a valid committed floor one minute ahead so every read after this
-        // deliberate test-only rollback must advance the logical component.
+        // Simulate rollback within the 30-second HLC advance limit.
         let future_ms =
-            u64::try_from(arkret_canonical::Timestamp::now().as_millisecond()).unwrap() + 60_000;
+            u64::try_from(arkret_canonical::Timestamp::now().as_millisecond()).unwrap() + 15_000;
         let floor = Hlc::from_components(future_ms, 41, &node).unwrap();
         let backend = config.open("coland-hlc").unwrap().unwrap();
         assert!(
@@ -489,11 +488,24 @@ mod notification_tests {
         let next = parse_hlc(&reopened.clock().now().unwrap()).unwrap();
         assert_eq!(
             (next.physical_ms, next.logical, next.node_id),
-            (future_ms, 42, node)
+            (future_ms, 42, node.clone())
         );
         assert_eq!(
             backend.load("local-node-floor-v1").unwrap().as_slice(),
             reopened.clock().current().unwrap().as_bytes()
+        );
+        let beyond_limit = Hlc::from_components(future_ms + 60_000, 0, &node).unwrap();
+        backend
+            .store("local-node-floor-v1", beyond_limit.as_str().as_bytes())
+            .unwrap();
+        let error = reopened.clock().now().unwrap_err();
+        assert!(
+            error.to_string().contains("hlc_hard_future_skew"),
+            "{error}"
+        );
+        assert_eq!(
+            backend.load("local-node-floor-v1").unwrap().as_slice(),
+            beyond_limit.as_str().as_bytes()
         );
         backend.store("local-node-floor-v1", b"corrupt").unwrap();
         assert!(reopened.clock().now().is_err());

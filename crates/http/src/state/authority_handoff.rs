@@ -86,7 +86,7 @@ fn validate_handoff_admission(
         .genesis_commit
         .validate_shape()
         .map_err(refused)?;
-    if request.authority_bundle.realm_id != request.handoff.realm_id
+    if request.authority_bundle.current_assertion.realm_id != request.handoff.realm_id
         || *request
             .authority_bundle
             .genesis_commit

@@ -3078,7 +3078,6 @@ fn claim_record_names_reader(record: &KeyPackageClaimRecord, reader: &ClaimReade
         ClaimReader::Device { actor, device_id } => {
             &record.actor_id == actor
                 && record.device_id.as_ref().map(|id| id.as_str()) == Some(device_id.as_str())
-                && record.agent_id.is_none()
                 && record.agent_verification_method.is_none()
         }
         ClaimReader::Agent {
@@ -3087,7 +3086,6 @@ fn claim_record_names_reader(record: &KeyPackageClaimRecord, reader: &ClaimReade
             authorize_event_id,
         } => {
             record.actor_id.signing_principal_id().map(|id| id.as_str()) == Some(agent_id.as_str())
-                && record.agent_id.as_ref().map(|id| id.as_str()) == Some(agent_id.as_str())
                 && record
                     .agent_verification_method
                     .as_ref()
@@ -3524,7 +3522,7 @@ pub(crate) async fn capture_relayed_keypackage_claim_query(
                 recipient_agent_verification_method,
                 agent_key_authorize_event_id,
             } => {
-                claim.agent_id.as_ref() == Some(recipient_agent_id)
+                claim.actor_id.signing_principal_id() == Some(recipient_agent_id)
                     && claim.agent_verification_method.as_ref()
                         == Some(recipient_agent_verification_method)
                     && claim.agent_key_authorize_event_id.as_ref()
@@ -4152,7 +4150,7 @@ async fn receipt_matches_welcome_binding(
             recipient_agent_verification_method,
             agent_key_authorize_event_id,
         } => {
-            record.agent_id.as_ref() == Some(recipient_agent_id)
+            record.actor_id.signing_principal_id() == Some(recipient_agent_id)
                 && record.agent_verification_method.as_ref()
                     == Some(recipient_agent_verification_method)
                 && record.agent_key_authorize_event_id.as_ref()
@@ -5205,7 +5203,7 @@ async fn keypackage_claim_record(
         owner.clone()
     };
     let trust_binding = Some(trust_binding_from_row(record)?);
-    let (device_id, agent_id, agent_verification_method) = if trust_binding
+    let (device_id, agent_verification_method) = if trust_binding
         .as_ref()
         .and_then(|binding| binding.agent_key_authorize_event_id.as_ref())
         .is_some()
@@ -5223,7 +5221,7 @@ async fn keypackage_claim_record(
         let method = arkret_wire::DidUrl::new(method).map_err(|error| {
             AppError::internal(format!("target Agent verification method invalid: {error}"))
         })?;
-        (None, Some(principal_id.clone()), Some(method))
+        (None, Some(method))
     } else {
         (
             record
@@ -5232,7 +5230,6 @@ async fn keypackage_claim_record(
                 .map(arkret_wire::DeviceId::new)
                 .transpose()
                 .map_err(|error| AppError::internal(format!("invalid device_id: {error}")))?,
-            None,
             None,
         )
     };
@@ -5316,10 +5313,8 @@ async fn keypackage_claim_record(
         claim_attestation,
         claim_id,
         keypackage_ref: record.keypackage_ref.clone(),
-        principal_id: actor_id.signing_principal_id().cloned(),
         actor_id,
         device_id,
-        agent_id,
         agent_verification_method,
         keypackage,
         capabilities: record.capabilities.clone(),
@@ -5786,7 +5781,6 @@ mod trust_binding_tests {
                      endpoint: arkret_wire::EndpointId,
                      authorization: arkret_wire::EventId,
                      claim_id: &str| {
-            let principal_id = actor_id.signing_principal_id().cloned();
             let keypackage_ref = arkret_canonical::sha256_digest([0_u8]);
             let claim_attestation = coland_test_support::signed_claim::issue(
                 None,
@@ -5813,9 +5807,7 @@ mod trust_binding_tests {
                 claim_id: claim_id.to_owned(),
                 keypackage_ref,
                 actor_id,
-                principal_id,
                 device_id: None,
-                agent_id: None,
                 agent_verification_method: None,
                 keypackage: "AA".to_owned(),
                 capabilities: vec!["ak.content.v1".to_owned()],
@@ -5833,7 +5825,6 @@ mod trust_binding_tests {
                 arkret_wire::EndpointId::AgentRuntime {
                     verification_method,
                 } => {
-                    record.agent_id = record.principal_id.clone();
                     record.agent_verification_method = Some(verification_method);
                     record.agent_key_authorize_event_id = Some(authorization);
                 }

@@ -5905,11 +5905,7 @@ async fn claim_peer_package(
         claim_id: claim_id.to_string(),
         keypackage_ref: package.keypackage_ref.to_string(),
         actor_id: pair.peer_actor(),
-        principal_id: Some(pair.peer.principal_id.clone()),
         device_id: device,
-        agent_id: agent_method
-            .as_ref()
-            .map(|_| pair.peer.principal_id.clone()),
         agent_verification_method: agent_method,
         keypackage: package.keypackage.clone(),
         capabilities: package.capabilities.clone(),

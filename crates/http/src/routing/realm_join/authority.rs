@@ -226,7 +226,7 @@ async fn verify_candidate(
 ) -> Option<LocatedRealmAuthority> {
     let verified = async {
         let bundle = fetched.map_err(|error| format!("bundle fetch: {}", error.message))?;
-        if bundle.realm_id != request.realm_id {
+        if bundle.current_assertion.realm_id != request.realm_id {
             return Err("bundle names another Realm".to_owned());
         }
         let keys = verified_keys(state, &bundle)

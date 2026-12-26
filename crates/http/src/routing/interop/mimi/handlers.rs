@@ -337,7 +337,6 @@ pub(super) async fn mimi_room_message(
         receipt
     };
     json_ok(MimiSubmitMessageResponseBody {
-        event_ref: Some(event.event_id.clone()),
         delivery: MimiDelivery {
             status: MimiDeliveryStatus::Accepted,
             delivered_to_ids: Vec::new(),

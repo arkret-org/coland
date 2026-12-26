@@ -54,7 +54,6 @@ fn candidate(fixture: &OriginFixture, label: &str) -> (AgentPrincipalRecord, Ide
     );
     let outcome = AgentProvisionResponseBody {
         agent_id: fixture.agent.principal_id.clone(),
-        did: arkret_wire::DidKey::new(fixture.agent_did.as_str().to_owned()).unwrap(),
         initial_resolution: serde_json::from_value(
             fixture.genesis.event.payload["object"]["initial_resolution"].clone(),
         )

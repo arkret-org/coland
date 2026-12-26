@@ -956,12 +956,12 @@ pub(crate) async fn admit_self_direct_conversation_founding_unit(
                         if transaction.producer_signer_fact!=Some(retained.producer_signer_fact.clone().into()){
                             return Err(conflict(ConflictCode::FailedPrecondition,"forwarded producer fact changed").into());
                         }
+                        crate::account_device_signer_evidence::retain_forwarded_producer_evidence_in_connection(conn,&transaction.event,&transaction.commit,retained).await?;
                         // The shared forwarding proof does not replace each Commit's
                         // original signer fact used by replication and replay.
                         crate::producer_signer_keys::retain_prepared_account_device_in_connection(
                             conn, &transaction.event, &transaction.commit, &retained.producer_signer_fact,
                         ).await?;
-                        crate::account_device_signer_evidence::retain_forwarded_producer_evidence_in_connection(conn,&transaction.event,&transaction.commit,retained).await?;
                     }
                     coland_storage::DirectForwardProducer::Agent(producer)=>{
                         crate::agent_producer_evidence::retain_in_connection(conn,&transaction.event,&transaction.commit,producer).await?;

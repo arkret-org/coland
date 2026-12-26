@@ -117,7 +117,6 @@ fn bundle_for_service(
     )
     .unwrap();
     let bundle = RealmAuthorityBundle {
-        realm_id: original.event.require_realm_id().expect("Realm fixture"),
         genesis_event: original.event.clone(),
         genesis_commit: original.commit.clone(),
         producer_signer_fact: Some(fact.clone()),

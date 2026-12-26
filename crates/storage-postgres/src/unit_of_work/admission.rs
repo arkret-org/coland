@@ -317,6 +317,14 @@ pub(super) async fn commit_prepared_event_authority(
             )
         })
         .await?;
+        // The first forwarded event can introduce the remote endpoint bundle.
+        // Signer retention resolves it by reference in this same transaction.
+        if let Some(retained) = request.forwarded_producer_evidence.as_ref() {
+            crate::account_device_signer_evidence::retain_forwarded_producer_evidence_in_connection(
+                conn, event, commit, retained,
+            )
+            .await?;
+        }
         if let Some(prepared) = self_pcr_outcome {
             crate::producer_signer_keys::retain_self_outcome_in_connection(
                 conn, event, commit, prepared,
@@ -382,12 +390,6 @@ pub(super) async fn commit_prepared_event_authority(
             )
         })
         .await?;
-        if let Some(retained) = request.forwarded_producer_evidence.as_ref() {
-            crate::account_device_signer_evidence::retain_forwarded_producer_evidence_in_connection(
-                conn, event, commit, retained,
-            )
-            .await?;
-        }
         if let Some(producer) = request.forwarded_agent_producer.as_ref() {
             crate::agent_producer_evidence::retain_in_connection(conn, event, commit, producer)
                 .await?;

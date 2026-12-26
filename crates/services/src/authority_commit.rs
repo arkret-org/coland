@@ -1546,7 +1546,6 @@ impl AuthorityCommitApplication {
         )
         .map_err(|error| ServiceError::Internal(error.to_string()))?;
         let bundle = RealmAuthorityBundle {
-            realm_id: request.realm_id.clone(),
             genesis_event,
             genesis_commit,
             producer_signer_fact,

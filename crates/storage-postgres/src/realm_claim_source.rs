@@ -185,7 +185,7 @@ async fn validate_result(
                 agent_key_authorize_event_id,
             } => {
                 request.target_agent_id.as_ref() == Some(recipient_agent_id)
-                    && claim.agent_id.as_ref() == Some(recipient_agent_id)
+                    && claim.actor_id.signing_principal_id() == Some(recipient_agent_id)
                     && claim.agent_verification_method.as_ref()
                         == Some(recipient_agent_verification_method)
                     && claim.agent_key_authorize_event_id.as_ref()

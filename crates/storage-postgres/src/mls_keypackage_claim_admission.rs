@@ -1205,10 +1205,9 @@ fn outcome_matches_row(
         row.owner_actor_id.clone()
     };
     if claim.keypackage_ref != row.keypackage_ref
-        || claim.principal_id.as_ref() != recipient.signing_principal_id()
         || claim
-            .principal_id
-            .as_ref()
+            .actor_id
+            .signing_principal_id()
             .is_some_and(|id| id.as_str() != row.actor_id)
         || claim.actor_id != recipient
         || claim.device_id.as_ref().map(|id| id.as_str()) != row.device_id.as_deref()

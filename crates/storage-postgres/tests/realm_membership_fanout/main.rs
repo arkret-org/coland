@@ -5355,12 +5355,10 @@ fn recipient_claim_source(
         claim_id: delivery.keypackage_claim_ref.to_string(),
         keypackage_ref,
         actor_id: delivery.recipient_actor_id.clone(),
-        principal_id: delivery.recipient_actor_id.signing_principal_id().cloned(),
         device_id: Some(match &delivery.recipient_endpoint {
             arkret_wire::EndpointId::Device { device_id } => device_id.clone(),
             _ => unreachable!("fixture uses a device"),
         }),
-        agent_id: None,
         agent_verification_method: None,
         keypackage: "AQ".to_owned(),
         capabilities: vec![arkret_models_crypto::ARKRET_CONTENT_V1.to_owned()],

@@ -753,14 +753,18 @@ pub(crate) async fn admit_owned_agent_in_connection(
         || hash != outcome.request_hash
         || provision.commit.event.actor_id != outcome.authenticated_actor
         || genesis.commit.event.executed_by.as_ref() != Some(&outcome.authenticated_actor)
-        || request.agent_id.as_str() != principal.id
+        || request
+            .agent_id()
+            .map_err(|err| PersistenceError::SchemaViolation(err.to_string()))?
+            .as_str()
+            != principal.id
         || principal.agent_slug.as_deref() != Some(request.slug.as_str())
         || principal.requested_scope.as_ref()
             != Some(
                 &serde_json::to_value(&request.requested_scope)
                     .map_err(PersistenceError::database)?,
             )
-        || request.principal_control_realm_id.as_str() != principal.principal_control_realm_id
+        || request.principal_control_realm_id().as_str() != principal.principal_control_realm_id
         || request.provision_event.approval_signatures.is_some()
         || request.genesis_event.approval_signatures.is_some()
         || arkret_canonical::canonical_json_bytes(&request.provision_event.event)
@@ -831,7 +835,7 @@ pub(crate) async fn admit_owned_agent_in_connection(
     let refs = principal.provision_event_refs.as_ref().ok_or_else(|| {
         PersistenceError::SchemaViolation("Agent provision projection is missing".into())
     })?;
-    if response.did.as_str() != request.did.as_str()
+    if response.validate_for_request(&request).is_err()
         || initial
             != Some(
                 &serde_json::to_value(&response.initial_resolution)

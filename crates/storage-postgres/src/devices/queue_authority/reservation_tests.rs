@@ -67,9 +67,7 @@ fn ledger(index: u8) -> PeerKeyPackageClaimLedgerRecord {
         claim_id: claim_id.to_string(),
         keypackage_ref,
         actor_id: ActorId::account(actor.clone()),
-        principal_id: Some(actor.principal_id.clone()),
         device_id: None,
-        agent_id: Some(actor.principal_id.clone()),
         agent_verification_method: Some(method),
         // This queue-port test does not parse MLS TLS or issue a native claim.
         keypackage: arkret_canonical::base64url_encode(package.as_bytes()),

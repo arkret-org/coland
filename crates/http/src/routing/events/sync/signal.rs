@@ -1026,7 +1026,13 @@ fn structural_error(error: arkret_wire::WireError) -> AppError {
     let error_code = error.error_code();
     let message = error.to_string();
     if error_code == Some(arkret_wire::ErrorCode::InvalidRequest) {
-        return crate::app_error!(InvalidRequest, message);
+        let invalid = crate::app_error!(InvalidRequest, message);
+        return match error.reason_code() {
+            Some(arkret_wire::ReasonCode::SignalTtlOutOfRange) => {
+                invalid.with_reason_code(arkret_wire::ReasonCode::SIGNAL_TTL_OUT_OF_RANGE)
+            }
+            _ => invalid,
+        };
     }
     if error_code == Some(arkret_wire::ErrorCode::PayloadTooLarge) {
         return crate::app_error!(PayloadTooLarge, message);
@@ -1905,10 +1911,15 @@ mod tests {
 
     #[test]
     fn ttl_overrun_surfaces_the_registered_wire_code() {
-        let error = structural_error(arkret_wire::WireError::ProtocolCode {
+        let error = structural_error(arkret_wire::WireError::ProtocolReason {
             code: arkret_wire::ErrorCode::InvalidRequest,
-            message: "signal TTL 90s exceeds the Session class ceiling of 30s".to_owned(),
+            reason: arkret_wire::ReasonCode::SignalTtlOutOfRange,
+            message: "signal lifetime rejected".to_owned(),
         });
+        assert_eq!(
+            error.reason_code.as_deref(),
+            Some("signal_ttl_out_of_range")
+        );
         assert_eq!(error.wire_code(), "invalid_request");
         assert_eq!(error.http_status(), StatusCode::BAD_REQUEST);
     }
@@ -1916,8 +1927,9 @@ mod tests {
     #[test]
     fn other_structural_rejections_stay_on_the_generic_param_code() {
         let error = structural_error(arkret_wire::WireError::Protocol(
-            "signal expires_at must be strictly after sent_at".to_owned(),
+            "signal payload aead_profile must name an active MLS ciphersuite".to_owned(),
         ));
+        assert!(error.reason_code.is_none());
         assert_eq!(error.wire_code(), "invalid_request");
     }
 

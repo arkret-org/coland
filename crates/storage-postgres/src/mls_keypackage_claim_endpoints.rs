@@ -685,19 +685,22 @@ pub(crate) async fn prepare(
         match (
             &claim.device_id,
             &claim.device_authorize_event_id,
-            &claim.agent_id,
             &claim.agent_verification_method,
             &claim.agent_key_authorize_event_id,
         ) {
-            (Some(id), Some(event), None, None, None) => {
+            (Some(id), Some(event), None, None) => {
                 let account = claim
                     .actor_id
                     .as_account_id()
                     .ok_or_else(|| denied("claim Device omits full Account"))?;
                 result.push(device(conn, account, id, event).await?);
             }
-            (None, None, Some(id), Some(method), Some(event)) => {
-                result.push(agent(conn, id, method, event).await?)
+            (None, None, Some(method), Some(event)) => {
+                let account = claim
+                    .actor_id
+                    .as_account_id()
+                    .ok_or_else(|| denied("claim Agent omits full Account"))?;
+                result.push(agent(conn, &account.principal_id, method, event).await?)
             }
             _ => return Err(denied("claim target endpoint branch is incomplete")),
         }

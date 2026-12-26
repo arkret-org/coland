@@ -8,6 +8,7 @@ use arkret_models_identity::{
     OrganizationRegistrationChallengeRequestBody, OrganizationRegistrationEnsureRequestBody,
 };
 use arkret_signatures::Ed25519DetachedJwsSigner;
+use arkret_wire::ReasonCode;
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::organization_registration::{
@@ -19,7 +20,7 @@ use salvo::prelude::*;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::AuthArgs;
+use crate::routing::federation::signature::verified_peer_source;
 use crate::state::AppState;
 
 struct CurrentReceiptSigner {
@@ -73,12 +74,11 @@ impl OrganizationRegistrationReceiptSigner for CurrentReceiptSigner {
 ))]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn prepare(
-    aa: AuthArgs,
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<OrganizationRegistrationChallenge> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    require_registry_admin(state, &aa.authenticated_session(state, req).await?.actor)?;
+    require_registry_admin(state, verified_peer_source(req)?)?;
     let body = parse_registration_body(req).await?;
     let issuer = DidCoreId::new(state.service_id().clone())
         .map_err(|error| AppError::internal(format!("service core id is invalid: {error}")))?;
@@ -109,12 +109,11 @@ pub(crate) async fn prepare(
 ))]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn ensure(
-    aa: AuthArgs,
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<OrganizationRegistrationResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    require_registry_admin(state, &aa.authenticated_session(state, req).await?.actor)?;
+    require_registry_admin(state, verified_peer_source(req)?)?;
     let body = parse_registration_body(req).await?;
     let signer = CurrentReceiptSigner::from_state(state)?;
     let outcome = state
@@ -135,31 +134,18 @@ pub(crate) async fn ensure(
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn get(
-    aa: AuthArgs,
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<OrganizationRegistrationResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let actor = aa.authenticated_session(state, req).await?.actor;
     let organization_id = DidCoreId::new(
         req.param::<String>("organization_id")
             .ok_or_else(|| AppError::param_invalid("missing organization_id"))?,
     )
     .map_err(|error| AppError::param_invalid(format!("invalid organization_id: {error}")))?;
-    let current = state
-        .organization_registrations()
-        .current(&organization_id)
-        .await
-        .map_err(map_error)?;
-    let actor_core_id = authenticated_actor_core_id(&actor);
-    let authorized = current.as_ref().is_some_and(|current| {
-        state.is_admin_principal(&actor)
-            || actor_core_id.as_ref() == Some(&current.generation.local_admin_subject_id)
-    });
-    if !authorized {
-        return Err(indistinguishable_not_found());
-    }
-    let mut outcome = current.expect("authorized current registration").outcome;
+    let mut outcome = require_registration_manager(state, req, &organization_id)
+        .await?
+        .outcome;
     outcome.created = false;
     json_ok(outcome)
 }
@@ -174,14 +160,13 @@ pub(crate) async fn get(
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 pub(crate) async fn revoke(
-    aa: AuthArgs,
     depot: &mut Depot,
     req: &mut Request,
     body: JsonBody<OrganizationRegistrationRevokeRequestBody>,
 ) -> JsonResult<OrganizationRegistrationResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let request = body.into_inner();
-    let current = require_registration_manager(state, &aa, req, &request.organization_id).await?;
+    let current = require_registration_manager(state, req, &request.organization_id).await?;
     let signer = CurrentReceiptSigner::from_state(state)?;
     let outcome = state
         .organization_registrations()
@@ -198,32 +183,26 @@ pub(crate) async fn revoke(
 
 async fn require_registration_manager(
     state: &AppState,
-    aa: &AuthArgs,
-    req: &mut Request,
+    req: &Request,
     organization_id: &DidCoreId,
 ) -> Result<coland_storage::OrganizationRegistrationCurrent, AppError> {
-    let actor = aa.authenticated_session(state, req).await?.actor;
-    let current = state
+    // The admin named in the control proof is a beneficiary, never a
+    // substitute for authenticating the Service that submits the request.
+    let source = verified_peer_source(req)?;
+    state
         .organization_registrations()
         .current(organization_id)
         .await
-        .map_err(map_error)?;
-    let actor_core_id = authenticated_actor_core_id(&actor);
-    if current.as_ref().is_some_and(|current| {
-        state.is_admin_principal(&actor)
-            || actor_core_id.as_ref() == Some(&current.generation.local_admin_subject_id)
-    }) {
-        return Ok(current.expect("authorized current registration"));
-    }
-    Err(indistinguishable_not_found())
+        .map_err(map_error)?
+        .filter(|current| {
+            state.is_admin_principal(source.as_str())
+                || source == &current.generation.local_admin_subject_id
+        })
+        .ok_or_else(indistinguishable_not_found)
 }
 
-fn authenticated_actor_core_id(actor: &str) -> Option<DidCoreId> {
-    DidCoreId::new(actor.to_owned()).ok()
-}
-
-fn require_registry_admin(state: &AppState, actor: &str) -> Result<(), AppError> {
-    if state.is_admin_principal(actor) {
+fn require_registry_admin(state: &AppState, source: &DidCoreId) -> Result<(), AppError> {
+    if state.is_admin_principal(source.as_str()) {
         return Ok(());
     }
     Err(AppError::capability_denied(
@@ -244,7 +223,8 @@ async fn parse_registration_body<T: DeserializeOwned>(req: &mut Request) -> Resu
                 return Err(crate::app_error!(
                     Unsupported,
                     "organization registration scope is unsupported",
-                ));
+                )
+                .with_rejection_code(ReasonCode::UNSUPPORTED_ORGANIZATION_REGISTRATION_SCOPE));
             }
         }
     }
@@ -253,7 +233,8 @@ async fn parse_registration_body<T: DeserializeOwned>(req: &mut Request) -> Resu
 }
 
 fn indistinguishable_not_found() -> AppError {
-    crate::app_error!(NotFound, "organization registration was not found",)
+    crate::app_error!(NotFound, "organization registration was not found")
+        .with_rejection_code(ReasonCode::DID_NOT_FOUND)
 }
 
 fn map_error(error: OrganizationRegistrationError) -> AppError {
@@ -265,35 +246,38 @@ fn map_error(error: OrganizationRegistrationError) -> AppError {
         OrganizationRegistrationErrorCode::DidNotFound => indistinguishable_not_found(),
         OrganizationRegistrationErrorCode::ChallengeInvalid => {
             crate::app_error!(InvalidRequest, detail)
+                .with_rejection_code(ReasonCode::ORGANIZATION_REGISTRATION_CHALLENGE_INVALID)
         }
         OrganizationRegistrationErrorCode::ControlProofInvalid => {
-            crate::app_error!(SignatureInvalid, detail,)
+            crate::app_error!(SignatureInvalid, detail)
+                .with_rejection_code(ReasonCode::ORGANIZATION_REGISTRATION_CONTROL_PROOF_INVALID)
         }
         OrganizationRegistrationErrorCode::QuorumNotMet => {
             crate::app_error!(InvalidRequest, detail)
+                .with_rejection_code(ReasonCode::ORGANIZATION_REGISTRATION_QUORUM_NOT_MET)
         }
         OrganizationRegistrationErrorCode::ScopeUnsupported => {
             crate::app_error!(Unsupported, detail)
+                .with_rejection_code(ReasonCode::UNSUPPORTED_ORGANIZATION_REGISTRATION_SCOPE)
         }
-        OrganizationRegistrationErrorCode::Revoked => {
-            crate::app_error!(FailedPrecondition, detail)
-        }
-        OrganizationRegistrationErrorCode::Stale => {
-            crate::app_error!(FailedPrecondition, detail)
-        }
+        OrganizationRegistrationErrorCode::Revoked => crate::app_error!(FailedPrecondition, detail)
+            .with_rejection_code(ReasonCode::ORGANIZATION_REGISTRATION_REVOKED),
+        OrganizationRegistrationErrorCode::Stale => crate::app_error!(FailedPrecondition, detail)
+            .with_rejection_code(ReasonCode::ORGANIZATION_REGISTRATION_STALE),
         OrganizationRegistrationErrorCode::Internal => AppError::internal(detail),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::authenticated_actor_core_id;
+    use super::*;
 
     #[test]
-    fn authenticated_actor_uses_the_session_principal_core() {
-        let core = authenticated_actor_core_id("ak:did_core:webvh:z6mkactor")
-            .expect("authenticated principal core");
-        assert_eq!(core.as_str(), "ak:did_core:webvh:z6mkactor");
-        assert!(authenticated_actor_core_id("did:webvh:z6mkactor:alice.example").is_none());
+    fn source_header_alone_cannot_identify_a_registration_manager() {
+        let mut request = Request::new();
+        request
+            .add_header("source-service-id", "ak:did_core:webvh:z6mkactor", true)
+            .unwrap();
+        assert!(verified_peer_source(&request).is_err());
     }
 }

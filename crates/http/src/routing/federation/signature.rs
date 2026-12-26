@@ -98,6 +98,19 @@ pub(in crate::routing) struct VerifiedPeerKeyDigest {
     pub method: [u8; 32],
 }
 
+/// Only a successful signature and policy check can install this identity.
+#[derive(Clone)]
+struct VerifiedPeerSource(arkret_identifiers::DidCoreId);
+
+pub(in crate::routing) fn verified_peer_source(
+    req: &Request,
+) -> Result<&arkret_identifiers::DidCoreId, AppError> {
+    req.extensions()
+        .get::<VerifiedPeerSource>()
+        .map(|source| &source.0)
+        .ok_or_else(|| AppError::unauthenticated("verified service identity required"))
+}
+
 /// Verify the inbound RFC 9421 HTTP Message Signature for a spec-canonical
 /// `/_arkret/peer/*` request and enforce the local peer deny policy.
 ///
@@ -129,7 +142,8 @@ pub(in crate::routing) async fn verify_inbound_peer_http_signature(
     if outcome.is_err() {
         apply_federation_auth_failure_delay(started_at).await;
     }
-    let digest = outcome?;
+    let (source, digest) = outcome?;
+    req.extensions_mut().insert(source);
     req.extensions_mut().insert(digest);
     Ok(())
 }
@@ -150,7 +164,7 @@ async fn verify_inbound_peer_http_signature_inner(
     state: &AppState,
     req: &Request,
     body_bytes: Option<&[u8]>,
-) -> Result<VerifiedPeerKeyDigest, AppError> {
+) -> Result<(VerifiedPeerSource, VerifiedPeerKeyDigest), AppError> {
     if !req.headers().contains_key("signature") || !req.headers().contains_key("signature-input") {
         return Err(signature_error_with_code(
             "missing transport signature",
@@ -174,7 +188,7 @@ async fn verify_inbound_peer_http_signature_inner(
     validate_destination_authority(state, &authority)?;
     let signature_input = http_signature::parse_signature_input_header(req)
         .map_err(|error| federation_verification_error(error, "outer", closed_peer_submit))?;
-    validate_signature_input(&signature_input, &source_id, "outer")?;
+    let controller = validate_signature_input(&signature_input, &source_id, "outer")?;
     let operation = ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path());
     let scenario = peer_scenario(operation);
     let mimi_claim = operation == Some(ServiceOperationId::PeerMimiKeyMaterialExchangeRequestV1);
@@ -311,10 +325,13 @@ async fn verify_inbound_peer_http_signature_inner(
         return Err(signature_error("peer is denied by local federation policy"));
     }
 
-    Ok(VerifiedPeerKeyDigest {
-        document: key_state_digest,
-        method: arkret_canonical::sha256_bytes(signature_input.key_id.as_bytes()),
-    })
+    Ok((
+        VerifiedPeerSource(controller),
+        VerifiedPeerKeyDigest {
+            document: key_state_digest,
+            method: arkret_canonical::sha256_bytes(signature_input.key_id.as_bytes()),
+        },
+    ))
 }
 
 /// federation.md §3.2 line 105-106: verify the signed `@authority` host matches
@@ -347,7 +364,7 @@ pub(in crate::routing) fn validate_signature_input(
     signature_input: &SignatureInput,
     expected_service_id: &str,
     label: &str,
-) -> Result<(), AppError> {
+) -> Result<arkret_identifiers::DidCoreId, AppError> {
     if signature_input.label != "sig1" {
         return Err(signature_error(format!(
             "{label} Signature-Input must use the sig1 label"
@@ -368,7 +385,7 @@ pub(in crate::routing) fn validate_signature_input(
             "{label} Signature-Input keyid mismatch; key_rotation_hint=refresh_origin_service_id"
         )));
     }
-    Ok(())
+    Ok(controller_core)
 }
 
 fn is_closed_peer_submit(method: &str, path: &str) -> bool {

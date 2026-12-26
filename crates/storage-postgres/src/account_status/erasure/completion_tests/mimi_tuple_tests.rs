@@ -28,7 +28,11 @@ async fn source_fixture() -> OriginFixture {
     Box::pin(OriginFixture::with_service_inception(inception)).await
 }
 
-async fn actual_blocked_pid(pool: &crate::PgPool, blocker: i64, query: &str) -> Option<i64> {
+pub(super) async fn actual_blocked_pid(
+    pool: &crate::PgPool,
+    blocker: i64,
+    query: &str,
+) -> Option<i64> {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let mut conn = pool.get().await.unwrap();

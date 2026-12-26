@@ -23,9 +23,7 @@ fn organization_registration_http_round_trip_and_get_are_non_enumerable() {
 }
 
 async fn organization_registration_http_round_trip_and_get_are_non_enumerable_body() {
-    let mut config = test_config();
-    config.admin_principal_ids = vec![fixture_actor_core_id("did:web:alice.example")];
-    let mut state = coland_test_support::app_state(config);
+    let mut state = coland_test_support::app_state(test_config());
     let persistence = state.test_persistence();
     let (organization_id, did, admin_id, pinned, control_signer) = organization_fixture();
     state.test_set_organization_registration_service(
@@ -36,15 +34,12 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
             }),
         ),
     );
-    let alice_token = dev_token(state.clone()).await;
-    let bob_token = dev_token_for_device(
-        state.clone(),
-        "did:web:bob.example",
-        "ak:device:01904100-0000-7000-8000-b0b000000001",
-        "Bob Desktop",
-    )
-    .await;
-    let app = app_from_state(state);
+    let manager = state.service_core_id();
+    assert_ne!(manager, admin_id);
+    let mut settings = (*state.settings()).clone();
+    settings.admin_principal_ids = vec![manager];
+    state.replace_settings(settings);
+    let app = app_from_state(state.clone());
 
     #[cfg(feature = "openapi")]
     {
@@ -84,18 +79,19 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
         }
     }
 
-    let mut unsupported_scope =
-        TestClient::post("http://server/_arkret/root/identity/organization-registrations/prepare")
-            .add_header("authorization", format!("Bearer {alice_token}"), true)
-            .add_header("content-type", "application/json", true)
-            .body(canonical_body(&serde_json::json!({
-                "organization_id": organization_id,
-                "organization_did": did,
-                "local_admin_subject_id": admin_id,
-                "requested_scopes": ["organization_unregistered_scope"],
-            })))
-            .send(&app)
-            .await;
+    let mut unsupported_scope = signed_registration(
+        &state,
+        "prepare",
+        Some(canonical_body(&serde_json::json!({
+            "organization_id": organization_id,
+            "organization_did": did,
+            "local_admin_subject_id": admin_id,
+            "requested_scopes": ["organization_unregistered_scope"],
+        }))),
+    )
+    .await
+    .send(&app)
+    .await;
     let unsupported_scope_body: serde_json::Value = unsupported_scope.take_json().await.unwrap();
     assert_eq!(
         unsupported_scope_body["status"], 422,
@@ -110,18 +106,19 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
         "unsupported_organization_registration_scope"
     );
 
-    let mut challenge_response =
-        TestClient::post("http://server/_arkret/root/identity/organization-registrations/prepare")
-            .add_header("authorization", format!("Bearer {alice_token}"), true)
-            .add_header("content-type", "application/json", true)
-            .body(canonical_body(&serde_json::json!({
-                "organization_id": organization_id,
-                "organization_did": did,
-                "local_admin_subject_id": admin_id,
-                "requested_scopes": ["organization_profile_manage"],
-            })))
-            .send(&app)
-            .await;
+    let mut challenge_response = signed_registration(
+        &state,
+        "prepare",
+        Some(canonical_body(&serde_json::json!({
+            "organization_id": organization_id,
+            "organization_did": did,
+            "local_admin_subject_id": admin_id,
+            "requested_scopes": ["organization_profile_manage"],
+        }))),
+    )
+    .await
+    .send(&app)
+    .await;
     let challenge_status = challenge_response.status_code;
     let challenge_body: serde_json::Value = challenge_response.take_json().await.unwrap();
     let challenge: OrganizationRegistrationChallenge =
@@ -140,10 +137,8 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
         handle_attestation: None,
     };
     let outcome: OrganizationRegistrationResponseBody =
-        TestClient::post("http://server/_arkret/root/identity/organization-registrations/ensure")
-            .add_header("authorization", format!("Bearer {alice_token}"), true)
-            .add_header("content-type", "application/json", true)
-            .body(canonical_body(&ensure))
+        signed_registration(&state, "ensure", Some(canonical_body(&ensure)))
+            .await
             .send(&app)
             .await
             .take_json()
@@ -153,57 +148,61 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
     assert_eq!(outcome.registration_generation(), 1);
     outcome.validate().unwrap();
 
-    let visible: OrganizationRegistrationResponseBody = TestClient::get(format!(
-        "http://server/_arkret/root/identity/organization-registrations/{organization_id}"
-    ))
-    .add_header("authorization", format!("Bearer {alice_token}"), true)
-    .send(&app)
-    .await
-    .take_json()
-    .await
-    .unwrap();
-    assert!(!visible.created);
-
-    let retired =
-        TestClient::post("http://server/_arkret/root/identity/organization-registrations/refresh")
-            .add_header("authorization", format!("Bearer {alice_token}"), true)
-            .send(&app)
-            .await;
-    assert!(!retired.status_code.unwrap().is_success());
-    let revoked: OrganizationRegistrationResponseBody =
-        TestClient::post("http://server/_arkret/root/identity/organization-registrations/revoke")
-            .add_header("authorization", format!("Bearer {alice_token}"), true)
-            .add_header("content-type", "application/json", true)
-            .body(canonical_body(&OrganizationRegistrationRevokeRequestBody {
-                organization_id: organization_id.clone(),
-                reason_code: None,
-            }))
+    let visible: OrganizationRegistrationResponseBody =
+        signed_registration(&state, organization_id.as_str(), None)
+            .await
             .send(&app)
             .await
             .take_json()
             .await
             .unwrap();
+    assert!(!visible.created);
+    assert_eq!(
+        visible.registration_receipt.local_admin_subject_id,
+        admin_id
+    );
+
+    let retired = signed_registration(&state, "refresh", Some(canonical_body(&ensure)))
+        .await
+        .send(&app)
+        .await;
+    assert!(!retired.status_code.unwrap().is_success());
+    let revoked: OrganizationRegistrationResponseBody = signed_registration(
+        &state,
+        "revoke",
+        Some(canonical_body(&OrganizationRegistrationRevokeRequestBody {
+            organization_id: organization_id.clone(),
+            reason_code: None,
+        })),
+    )
+    .await
+    .send(&app)
+    .await
+    .take_json()
+    .await
+    .unwrap();
     assert_eq!(revoked.registration_generation(), 1);
     assert_eq!(
         revoked.registration_receipt.status,
         OrganizationRegistrationStatus::Revoked
     );
 
-    let mut unauthorized = TestClient::get(format!(
-        "http://server/_arkret/root/identity/organization-registrations/{organization_id}"
-    ))
-    .add_header("authorization", format!("Bearer {bob_token}"), true)
-    .send(&app)
-    .await;
+    // Keep the service and signing key unchanged while withdrawing its local permission.
+    let mut settings = (*state.settings()).clone();
+    settings.admin_principal_ids.clear();
+    state.replace_settings(settings);
+    let mut unauthorized = signed_registration(&state, organization_id.as_str(), None)
+        .await
+        .send(&app)
+        .await;
     assert_eq!(unauthorized.status_code.unwrap(), StatusCode::NOT_FOUND);
     let unauthorized_body: serde_json::Value = unauthorized.take_json().await.unwrap();
 
-    let mut absent = TestClient::get(
-        "http://server/_arkret/root/identity/organization-registrations/ak:did_core:webvh:z6mkfixtureabsentexample",
-    )
-    .add_header("authorization", format!("Bearer {bob_token}"), true)
-    .send(&app)
-    .await;
+    let mut absent =
+        signed_registration(&state, "ak:did_core:webvh:z6mkfixtureabsentexample", None)
+            .await
+            .send(&app)
+            .await;
     assert_eq!(absent.status_code.unwrap(), StatusCode::NOT_FOUND);
     let absent_body: serde_json::Value = absent.take_json().await.unwrap();
     assert_eq!(
@@ -211,10 +210,78 @@ async fn organization_registration_http_round_trip_and_get_are_non_enumerable_bo
         "https://arkret.org/problems/not_found"
     );
     assert_eq!(unauthorized_body["reason_code"], "did_not_found");
+    assert_eq!(unauthorized_body["reason_code"], absent_body["reason_code"]);
     assert_eq!(unauthorized_body["type"], absent_body["type"]);
     assert_eq!(unauthorized_body["detail"], absent_body["detail"]);
 }
 
 fn canonical_body(value: &impl serde::Serialize) -> Vec<u8> {
     arkret_canonical::canonical_json_bytes(value).unwrap()
+}
+
+async fn signed_registration(
+    state: &AppState,
+    action: &str,
+    body: Option<Vec<u8>>,
+) -> salvo::test::RequestBuilder {
+    use arkret_signatures::http_signature::{
+        ContentDigest, ContentDigestAlgorithm, HttpSignatureScenario, SignedRequestParts,
+        sign_http_message_for_scenario,
+    };
+    let target = format!(
+        "{}/_arkret/root/identity/organization-registrations/{action}",
+        state.config().public_base_url.trim_end_matches('/')
+    );
+    let uri: salvo::http::uri::Uri = target.parse().unwrap();
+    let mut headers = vec![
+        ("source-service-id".to_owned(), state.service_id().clone()),
+        (
+            "destination-service-id".to_owned(),
+            state.service_id().clone(),
+        ),
+    ];
+    let digest = body
+        .as_ref()
+        .map(|bytes| ContentDigest::compute(bytes, ContentDigestAlgorithm::Sha256).wire_value);
+    if let Some(value) = &digest {
+        headers.push(("content-digest".to_owned(), value.clone()));
+    }
+    let (_, method) = state.current_service_receipt_binding().await.unwrap();
+    let signature = sign_http_message_for_scenario(
+        &SignedRequestParts {
+            method: if body.is_some() { "POST" } else { "GET" }.to_owned(),
+            target_uri: target.clone(),
+            authority: uri.authority().unwrap().as_str().to_owned(),
+            path: uri.path().to_owned(),
+            headers: headers.clone(),
+            body_digest: digest,
+        },
+        HttpSignatureScenario::ServiceToServiceV1,
+        if body.is_some() {
+            &["content-digest"]
+        } else {
+            &[]
+        },
+        "sig1",
+        method.as_str(),
+        arkret_canonical::Timestamp::now().as_second(),
+        &state.station_signing_key(),
+    )
+    .unwrap();
+    let mut request = match body {
+        Some(bytes) => TestClient::post(target)
+            .add_header("content-type", "application/json", true)
+            .body(bytes),
+        None => TestClient::get(target),
+    };
+    for (name, value) in headers {
+        request = request.add_header(
+            name.parse::<salvo::http::header::HeaderName>().unwrap(),
+            value,
+            true,
+        );
+    }
+    request
+        .add_header("signature-input", signature.signature_input_header, true)
+        .add_header("signature", signature.signature_header, true)
 }

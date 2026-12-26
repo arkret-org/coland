@@ -1695,6 +1695,8 @@ CREATE INDEX canonical_events_realm_pk_idx
 
 CREATE INDEX canonical_events_actor_received_idx ON public.canonical_events USING btree (actor_id, received_at, id);
 
+CREATE INDEX canonical_events_committed_member_actor_idx ON public.canonical_events USING hash ((envelope#>'{payload,member_actor_id}')) WHERE state='committed' AND envelope#>'{payload,member_actor_id}' IS NOT NULL;
+
 CREATE INDEX canonical_events_kind_idx ON public.canonical_events USING btree (kind);
 
 CREATE INDEX canonical_events_call_media_participant_idx ON public.canonical_events
@@ -4898,6 +4900,8 @@ CREATE TABLE member_state_current_states (
 );
 CREATE INDEX member_state_current_state_membership
  ON member_state_current_states(realm_id,membership,member_id);
+
+CREATE INDEX member_state_current_join_commit_idx ON public.member_state_current_states(current_commit_id,realm_id) WHERE membership='join';
 
 CREATE TABLE call_state_current_states (
  realm_id TEXT,

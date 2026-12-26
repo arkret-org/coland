@@ -7,6 +7,8 @@ use horme::{OptionalExtension as _, RunQueryDsl as _};
 
 use crate::AsyncPgConnection;
 
+mod recovery;
+
 #[derive(QueryableByName)]
 struct SelectorRow {
     #[diesel(sql_type = Jsonb)]
@@ -214,16 +216,7 @@ pub(super) async fn purge(
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-    // Episode-local inventory and census copies are private discovery state.
-    // The signed Recovery R/C and accepted PCR originals remain intact.
-    sql_query("DELETE FROM content_recovery_census_sources c USING content_recovery_episodes e WHERE c.authorization_event_ref=e.authorization_event_ref AND e.actor_id=$1")
-        .bind::<Jsonb,_>(&actor_json).execute(&mut *conn).await.map_err(PersistenceError::database)?;
-    sql_query("WITH erased AS (DELETE FROM content_recovery_episodes WHERE actor_id=$1 RETURNING inventory_blob_ref)
-        DELETE FROM blobs WHERE id IN (SELECT inventory_blob_ref FROM erased) AND storage_backend='recovery_inventory'")
-        .bind::<Jsonb, _>(&actor_json)
-        .execute(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)?;
+    recovery::purge(conn, &actor_json, &actor).await?;
     // External Gateway receipts must already be durably verified. An active
     // registration or unfinished revoke is an infrastructure-pending execution.
     let push = sql_query("SELECT pk FROM accounts WHERE pk=$1 AND (EXISTS(SELECT 1 FROM push_devices WHERE payload->'account_id'=$2) OR EXISTS(SELECT 1 FROM push_registration_handoff_intents WHERE local_account_id=$2 AND (desired_state<>'revoked' OR status<>'receipt_verified')))")

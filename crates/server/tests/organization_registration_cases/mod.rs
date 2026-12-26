@@ -1,4 +1,4 @@
-//! Real SDK / DPoP / TCP / PostgreSQL organization registration lifecycle.
+//! Real SDK / signed Service / TCP / PostgreSQL organization registration lifecycle.
 use std::sync::Arc;
 
 use arkret_models_identity::{
@@ -43,7 +43,7 @@ async fn organization_registration_sdk_uses_delegate_core_and_durable_generation
             .clone(),
     );
     let mut session = account_grant_session_at(&pcr, Some(base.clone())).await;
-    let principal = pcr.history.account.principal_id.clone();
+    let principal = session.state.service_core_id();
     admin(&session, true, &principal);
     let (organization, did, _, pinned, key) = organization_fixture();
     let registrations = OrganizationRegistrationService::with_resolver(
@@ -59,18 +59,18 @@ async fn organization_registration_sdk_uses_delegate_core_and_durable_generation
     let server = tokio::spawn(async move {
         salvo::Server::new(acceptor).serve(service(state)).await;
     });
-    let dpop_key = session.holder_key.clone();
     let sdk = arkret_http_client::Client::builder(url::Url::parse(&base).unwrap())
         .allow_insecure_localhost()
-        .auth(arkret_http_client::Auth::Dpop(
-            arkret_http_client::DpopAuth::with_dpop_token(session.token.clone(), move |request| {
-                arkret_signatures::dpop::build_dpop_proof(&request, &dpop_key)
-                    .map(|proof| proof.header_value)
-                    .map_err(|error| arkret_http_client::Error::Protocol(error.to_string()))
-            }),
-        ))
         .build()
-        .unwrap();
+        .unwrap()
+        .with_service_http_signer(
+            principal.clone(),
+            session.state.service_core_id(),
+            arkret_http_client::HttpMessageSigner::new(
+                format!("{}#station-signing", session.state.service_did()),
+                session.state.station_signing_key().as_ref().clone(),
+            ),
+        );
     let mut prepare = OrganizationRegistrationChallengeRequestBody {
         organization_id: organization.clone(),
         organization_did: did.clone(),

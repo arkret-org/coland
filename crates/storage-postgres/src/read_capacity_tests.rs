@@ -359,6 +359,13 @@ async fn seed_current(conn: &mut AsyncPgConnection, first: i64, last: i64, width
                 jsonb_build_object('active_decisions', '[]'::jsonb), now()
          FROM generate_series({first},{last}) r, generate_series(1,{width}) m;"
     )).await.unwrap();
+    if first > 1 {
+        // After the hot-only stage the planner has seen just one member
+        // Realm. Refresh that estimate before the sidecar eligibility joins.
+        conn.batch_execute("ANALYZE member_state_current_states")
+            .await
+            .unwrap();
+    }
     seed_snapshot_families(conn, first, last, width).await;
 }
 
@@ -426,8 +433,24 @@ async fn seed_snapshot_families(conn: &mut AsyncPgConnection, first: i64, last: 
         } else {
             ("realm_id,".to_owned(), format!("{realm},"))
         };
-        conn.batch_execute(&format!("INSERT INTO {table}({scope_column}{columns},current_commit_id,current_stream_position,value,updated_at) SELECT {scope_value}{expressions},{covering},{position},{value},now() {rows}"))
-            .await.unwrap_or_else(|error| panic!("capacity seed {table}: {error}"));
+        // These two inserts refresh private-key eligibility for every row.
+        // Bound the trigger work per statement for both the wide hot Realm
+        // and the batches of narrow cold Realms. Keep all triggers enabled.
+        let batch_rows = match table {
+            "sidecar_current_states" => 100,
+            "agent_key_current_states" => 50,
+            _ => (last - first + 1) * width,
+        };
+        let realm_batch = (batch_rows / width).max(1);
+        let member_batch = batch_rows.min(width);
+        for start in (first..=last).step_by(realm_batch as usize) {
+            let end = (start + realm_batch - 1).min(last);
+            for lower in (1..=width).step_by(member_batch as usize) {
+                let upper = (lower + member_batch - 1).min(width);
+                conn.batch_execute(&format!("INSERT INTO {table}({scope_column}{columns},current_commit_id,current_stream_position,value,updated_at) SELECT {scope_value}{expressions},{covering},{position},{value},now() FROM generate_series({start},{end}) r, generate_series({lower},{upper}) m"))
+                    .await.unwrap_or_else(|error| panic!("capacity seed {table} realms {start}..={end} members {lower}..={upper}: {error}"));
+            }
+        }
     }
     conn.batch_execute(&format!(
         "INSERT INTO realm_bootstrap_current_states(realm_id,state_family,current_commit_id,current_stream_position,value,updated_at)
@@ -445,6 +468,29 @@ async fn seed_snapshot_families(conn: &mut AsyncPgConnection, first: i64, last: 
          INSERT INTO direct_conversation_binding_current_states(realm_id,pair_key,current_commit_id,current_stream_position,value,updated_at)
          SELECT {realm},'pair-' || r,'capacity-' || r || '-1',1,jsonb_build_object('pair_key','pair-' || r,'unordered_participant_ids','[{{}},{{}}]'::jsonb,'main_strand_id','strand','founding_unit_digest','digest','authorization_basis','{{}}'::jsonb,'initial_exact_pair_group_state_event_id','event'),now() FROM generate_series({first},{last}) r;"
     )).await.unwrap();
+}
+
+// Refresh every application table, including the tables only used by
+// triggers. A database-wide ANALYZE shares one timeout across all of them.
+async fn analyze_capacity_tables(conn: &mut AsyncPgConnection) {
+    #[derive(QueryableByName)]
+    struct Target {
+        #[diesel(sql_type = Text)]
+        analyze_sql: String,
+    }
+    let targets = sql_query(
+        "SELECT format('ANALYZE %I.%I', schemaname, tablename) AS analyze_sql \
+         FROM pg_catalog.pg_tables WHERE schemaname='public' ORDER BY tablename",
+    )
+    .load::<Target>(&mut *conn)
+    .await
+    .unwrap();
+    assert!(!targets.is_empty());
+    for target in targets {
+        conn.batch_execute(&target.analyze_sql)
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", target.analyze_sql));
+    }
 }
 
 fn measured_current(plan: Value, label: &str, bound: f64) {
@@ -564,7 +610,7 @@ async fn typed_current_and_self_reads_stay_bounded_across_one_hundred_and_one_th
             }
             seeded = realms;
         }
-        conn.batch_execute("ANALYZE").await.unwrap();
+        analyze_capacity_tables(&mut conn).await;
         for realm in [
             "ak:realm:capacity-1".to_owned(),
             format!("ak:realm:capacity-{realms}"),

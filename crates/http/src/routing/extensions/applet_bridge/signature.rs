@@ -117,20 +117,6 @@ pub(super) async fn verify_ghost_lookup(
     verify_self_service(state, req, true).await
 }
 
-pub(crate) async fn verify_self_service_grant_read(
-    state: &AppState,
-    req: &mut Request,
-) -> Result<VerifiedAppletService, AppError> {
-    if arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
-        != Some(arkret_wire::ServiceOperationId::SelfAuthzEffectiveGrantReadResolveV1)
-    {
-        return Err(AppError::unauthenticated(
-            "Service grant read operation differs",
-        ));
-    }
-    verify_self_service(state, req, false).await
-}
-
 /// Authenticate the registered Applet Service. The receiving operation
 /// checks its authority over the requested Realm actor.
 async fn verify_self_service(

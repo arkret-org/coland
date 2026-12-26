@@ -625,3 +625,6 @@ async fn actual_queue_batch_returns_terminal_recipient_unknown_and_sender_typed_
 
 #[path = "completion_tests/mimi_tuple_tests.rs"]
 mod mimi_tuple_tests;
+
+#[path = "completion_tests/recovery_hold_tests.rs"]
+mod recovery_hold_tests;

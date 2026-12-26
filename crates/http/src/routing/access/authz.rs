@@ -118,22 +118,11 @@ async fn effective_grants(
     req: &mut Request,
 ) -> coland_http::result::JsonResult<EffectiveGrantSnapshot> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let service_read = req.headers().contains_key("source-service-id");
-    let (session_actor, device_id, session_id) = if service_read {
-        let service =
-            crate::routing::extensions::applet_bridge::verify_self_service_grant_read(state, req)
-                .await?;
-        (ActorId::service(service.service_id), None, None)
-    } else {
-        let session = aa.authenticated_session(state, req).await?;
-        (
-            crate::routing::identity::session_actor::session_actor_from_credential(
-                state, &session,
-            )?,
-            session.human_device_id().cloned(),
-            Some(session.token_hash.clone()),
-        )
-    };
+    let session = aa.authenticated_session(state, req).await?;
+    let session_actor =
+        crate::routing::identity::session_actor::session_actor_from_credential(state, &session)?;
+    let device_id = session.human_device_id().cloned();
+    let session_id = Some(session.token_hash.clone());
     if req.uri().query().is_some() {
         return Err(AppError::param_invalid(
             "authorization selectors belong in the body",
@@ -183,7 +172,7 @@ async fn effective_grants(
     let caller_can_query_subject = effective_grants_subject_allowed(
         &subject_actor,
         &session_actor,
-        !service_read && session_owns_realm(state, &session_actor, &realm_id).await?,
+        session_owns_realm(state, &session_actor, &realm_id).await?,
     );
     if !caller_can_query_subject {
         return Err(AppError::capability_denied(

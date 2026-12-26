@@ -131,7 +131,6 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
         && [
             arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1,
             arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1,
-            arkret_wire::ServiceOperationId::SelfAuthzEffectiveGrantReadResolveV1,
             arkret_wire::ServiceOperationId::SelfAgentResourceGetV1,
             arkret_wire::ServiceOperationId::SelfKeysBackupReadListV1,
             arkret_wire::ServiceOperationId::SelfKeysBackupUnlockChallengeCommandIssueV1,

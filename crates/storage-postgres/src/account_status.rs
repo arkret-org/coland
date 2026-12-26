@@ -232,7 +232,8 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
                 return Ok(outcome);
             }
 
-            if record.status == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+            if record.status
+                == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
                 && receipt.receiver_id == record.account_id.station_id
             {
                 // From this lock until commit, registration cannot cross the
@@ -354,7 +355,13 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
-    async fn erasure_evidence(&self,record:&AccountStatusRecord) -> PersistenceResult<Vec<arkret_models_kernel::governance::erasure::ErasureReceiptPackage>> {home_seal::evidence(&self.pool,record).await}
+    async fn erasure_evidence(
+        &self,
+        record: &AccountStatusRecord,
+    ) -> PersistenceResult<Vec<arkret_models_kernel::governance::erasure::ErasureReceiptPackage>>
+    {
+        home_seal::evidence(&self.pool, record).await
+    }
 
     async fn erasure_home_seal(
         &self,
@@ -396,12 +403,32 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
 
     async fn erasure_pending(&self, limit: u16) -> PersistenceResult<Vec<AccountStatusRecord>> {
         let mut conn = crate::pg_db(&self.pool);
+        // Apply the dispatch window to runnable intents, never to the
+        // immutable ledger. A completed purge awaiting fanout must still run.
         let rows = sql_query(
-            "SELECT record, receipt FROM account_status_replica_records \
-             WHERE record #>> '{status}' = 'erasure_pending' \
-             ORDER BY accepted_at, account_authority_id, account_id, status_sequence LIMIT $1",
+            r#"SELECT r.record, r.receipt FROM account_status_replica_records r
+               WHERE r.record->>'status' = 'erasure_pending'
+                 AND (r.receipt->>'receiver_id' <> r.account_id->>'station_id'
+                      OR EXISTS (SELECT 1 FROM erasure_home_seals s
+                                 WHERE s.account_status_record_id=r.record_id))
+                 AND NOT EXISTS (
+                     SELECT 1 FROM idempotency_keys i
+                     WHERE i.actor_key = '{"kind":"service","service_id":' || (r.receipt->'receiver_id')::text || '}'
+                       AND i.operation = $2
+                       AND i.idempotency_key = r.record_id || ':account_private_store:fanout_enqueued'
+                       AND i.authenticated_actor = jsonb_build_object('kind','service','service_id',r.receipt->'receiver_id')
+                       AND i.response_status=200
+                       AND i.response_body->>'state'='fanout_enqueued'
+                       AND i.response_body->>'storage_boundary'='account_private_store'
+                       AND i.response_body->'receiver_id'=r.receipt->'receiver_id'
+                       AND i.response_body->>'account_authority_id'=r.account_authority_id
+                       AND i.response_body->'account_id'=r.account_id
+                       AND i.response_body->>'triggering_status_record_id'=r.record_id
+                 )
+               ORDER BY r.accepted_at, r.account_authority_id, r.account_id, r.status_sequence LIMIT $1"#,
         )
         .bind::<BigInt, _>(i64::from(limit))
+        .bind::<Text, _>(coland_storage::INTERNAL_IDEMPOTENCY_OPERATION)
         .load::<RecordRow>(&mut conn)
         .await
         .map_err(PersistenceError::database)?;
@@ -1078,6 +1105,58 @@ mod tests {
             .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(account.station_id.as_str())
             .bind::<Text,_>(terminal.principal_control_realm_id.as_str()).execute(&mut conn).await.unwrap();
         drop(conn);
+        use arkret_models_collaboration::contact_operations::ContactPeer;
+        use coland_storage::{ContactPeerObservation, ContactStore};
+        let contacts = crate::contacts::PgContactStore {
+            pool: store.pool.clone(),
+        };
+        let local = ContactPeer::Human {
+            account_id: account.clone(),
+        };
+        let remote = ContactPeer::Human {
+            account_id: arkret_wire::AccountId::new(account.principal_id.clone(), receiver.clone()),
+        };
+        let mut contact = crate::ContactRecord {
+            requester_id: remote.contact_actor_id(),
+            target_id: local.contact_actor_id(),
+            contact_round_digest: None,
+            granted_to_target_scopes: vec![],
+            granted_to_requester_scopes: vec![],
+            status: "pending".into(),
+            pending_incoming_admitted: false,
+            request_event_ref: None,
+            request_slot_states: vec![],
+            request_receipts: vec![],
+            request_mirror_receipts: vec![],
+            contact_round_evidence: None,
+            current_state: Default::default(),
+            response_event_ref: None,
+            tombstone_event_ref: None,
+            message: None,
+            peer_host_id: Some(receiver.clone()),
+            peer_service_resolution: None,
+            created_at: prior.issued_at,
+            updated_at: prior.issued_at,
+        };
+        let first = ContactPeerObservation {
+            local: &local,
+            remote: &remote,
+            record: &contact,
+            expected: None,
+            result: None,
+        };
+        assert!(contacts.put_peer_observation(first).await.unwrap());
+        let mut conn = pg_conn(&store.pool).await.unwrap();
+        let source = sql_query(
+            "SELECT service_id FROM erasure_peer_history WHERE principal_id=$1 AND station_id=$2",
+        )
+        .bind::<Text, _>(account.principal_id.as_str())
+        .bind::<Text, _>(account.station_id.as_str())
+        .get_result::<AffectedServiceRow>(&mut conn)
+        .await
+        .unwrap();
+        assert_eq!(source.service_id, caller);
+        drop(conn);
         for _ in 0..2 {
             store
                 .register_erasure_peer(std::slice::from_ref(account), &receiver)
@@ -1086,6 +1165,35 @@ mod tests {
         }
         let receipt = signed_receipt(&terminal, &account.station_id);
         store.append(&terminal, &receipt).await.unwrap();
+        // A late authenticated observation must roll back its projection too.
+        contact.updated_at = terminal.issued_at;
+        let late = ContactPeerObservation {
+            local: &local,
+            remote: &remote,
+            record: &contact,
+            expected: Some(prior.issued_at),
+            result: None,
+        };
+        assert!(matches!(
+            contacts.put_peer_observation(late).await,
+            Err(PersistenceError::Conflict(reason)) if reason.contains("account_erased")
+        ));
+        assert_eq!(
+            contacts
+                .get(&contact.requester_id, &contact.target_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .updated_at,
+            prior.issued_at
+        );
+        assert!(
+            !store
+                .erasure_pending(u16::MAX)
+                .await
+                .unwrap()
+                .contains(&terminal)
+        );
         // Simulate interruption between terminal acceptance and sealing.
         for destination in [&receiver, &"ak:did_core:web:late.example".parse().unwrap()] {
             assert!(matches!(
@@ -1123,6 +1231,13 @@ mod tests {
             .seal_erasure_history(&terminal, &receipt, horizon, &signer)
             .await
             .unwrap();
+        assert!(
+            store
+                .erasure_pending(u16::MAX)
+                .await
+                .unwrap()
+                .contains(&terminal)
+        );
         assert_eq!(seal.peers.len(), 1);
         assert_eq!(seal.peers[0].service_id, receiver);
         assert!(matches!(
@@ -1171,6 +1286,30 @@ mod tests {
                 .unwrap(),
             PeerAccountStatusPage::Hidden
         ));
+        // A valid receipt from another receiver cannot authenticate the home cut.
+        let mut conn = pg_conn(&store.pool).await.unwrap();
+        sql_query("UPDATE account_status_replica_records SET receipt=$2 WHERE record_id=$1")
+            .bind::<Text, _>(terminal.account_status_record_id.as_str())
+            .bind::<Jsonb, _>(serde_json::to_value(signed_receipt(&terminal, &receiver)).unwrap())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        drop(conn);
+        assert!(matches!(
+            store
+                .peer_status_page(&request, caller, true)
+                .await
+                .unwrap(),
+            PeerAccountStatusPage::Hidden
+        ));
+        let mut conn = pg_conn(&store.pool).await.unwrap();
+        sql_query("UPDATE account_status_replica_records SET receipt=$2 WHERE record_id=$1")
+            .bind::<Text, _>(terminal.account_status_record_id.as_str())
+            .bind::<Jsonb, _>(serde_json::to_value(&receipt).unwrap())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        drop(conn);
         let mut foreign = request.clone();
         foreign.account_id.station_id = "ak:did_core:web:other.example".parse().unwrap();
         assert!(matches!(

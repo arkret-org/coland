@@ -257,9 +257,24 @@ pub struct CommittedContactCompletionIntent {
     pub intent: ContactCompletionIntent,
 }
 
+/// An authenticated Contact delivery at the exact local projection cut.
+/// Missing expected revision means insert only. A result is committed with
+/// the same projection and the verified remote Station's history.
+pub struct ContactPeerObservation<'a> {
+    pub local: &'a arkret_models_collaboration::contact_operations::ContactPeer,
+    pub remote: &'a arkret_models_collaboration::contact_operations::ContactPeer,
+    pub expected: Option<arkret_canonical::Timestamp>,
+    pub record: &'a ContactRecord,
+    pub result: Option<&'a crate::IdempotencyRecord>,
+}
+
 /// Trait for contact storage operations.
 #[async_trait]
 pub trait ContactStore: Send + Sync {
+    async fn put_peer_observation(
+        &self,
+        observation: ContactPeerObservation<'_>,
+    ) -> PersistenceResult<bool>;
     async fn scope_intervals(
         &self,
         domain: &arkret_wire::TrustDomainId,

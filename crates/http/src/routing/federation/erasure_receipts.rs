@@ -413,22 +413,25 @@ async fn verify_issuer(
             let issuer = &receipt.issuer_id;
             // The authenticated frozen roster is independent of the lifetime
             // and ordering of individual outbound scheduling rows.
-            let authority = if record.account_id.station_id==state.service_core_id() {
-                let Some(seal) = state.account_lifecycle().erasure_home_seal(&record).await
-                    .map_err(|_|tenure_unavailable())? else {return Ok((false,false))};
-                seal.peers.iter().any(|peer| &peer.service_id==issuer)
+            let authority = if record.account_id.station_id == state.service_core_id() {
+                let Some(seal) = state
+                    .account_lifecycle()
+                    .erasure_home_seal(&record)
+                    .await
+                    .map_err(|_| tenure_unavailable())?
+                else {
+                    return Ok((false, false));
+                };
+                seal.peers.iter().any(|peer| &peer.service_id == issuer)
             } else {
-                issuer==&record.account_authority_id || issuer==&record.account_id.station_id
+                issuer == &record.account_authority_id || issuer == &record.account_id.station_id
             };
             verified &= receipt.subject.kind == ErasureSubjectKind::Principal
                 && receipt.subject.subject_ref == record.account_id.principal_id.as_str()
                 && receipt.scope.as_ref().map_or(
                     issuer != &record.account_authority_id
                         && issuer != &record.account_id.station_id,
-                    |scope| {
-                        scope.realm_id.is_none()
-                            && scope.target_refs.is_none()
-                    },
+                    |scope| scope.realm_id.is_none() && scope.target_refs.is_none(),
                 )
                 && receipt
                     .verification_linkage
@@ -499,7 +502,7 @@ fn matches_event_trigger(
         return false;
     }
     let subject = receipt.subject.subject_ref.as_str();
-    match (event.kind, receipt.subject.kind) {
+    match (&event.kind, receipt.subject.kind) {
         (arkret_wire::EventKind::MessageRedact, ErasureSubjectKind::Event) => {
             arkret_wire::EventId::new(subject).is_ok_and(|target| {
                 event
@@ -560,6 +563,44 @@ fn lookup_record(
         created_at: now,
         expires_at: now + jiff::SignedDuration::from_hours(3650 * 24),
     })
+}
+
+/// A feedback retry must use the exact signed local original, including
+/// after an authority handoff. Never sign the material again on delivery.
+pub(crate) async fn local_erasure_receipt(
+    state: &AppState,
+    receipt_id: &str,
+) -> Result<Option<ErasureReceipt>, AppError> {
+    let local = state.service_core_id();
+    let Some(row) = state
+        .jobs()
+        .idempotency_record(&local, &receipt_key(&local, receipt_id))
+        .await
+        .map_err(|e| AppError::internal(e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let stored: StoredReceipt =
+        serde_json::from_value(row.response_body).map_err(|e| AppError::internal(e.to_string()))?;
+    let receipt = &stored.package.receipt;
+    if receipt.issuer_id != local
+        || receipt.receipt_id != receipt_id
+        || stored.acceptance.status != ErasureReceiptAcceptanceStatus::Accepted
+        || stored.acceptance.receipt_id != receipt_id
+        || stored.package.validate_bindings().is_err()
+        || stored
+            .package
+            .computed_receipt_digest()
+            .map_err(|e| AppError::internal(e.to_string()))?
+            .as_str()
+            != row.request_hash
+        || verify_receipt_signatures(state, receipt).await? != (true, true)
+    {
+        return Err(AppError::internal(
+            "local erasure evidence failed verification",
+        ));
+    }
+    Ok(Some(stored.package.receipt))
 }
 
 pub(crate) async fn persist_issued_package(

@@ -1,9 +1,7 @@
 //! Deployment-private Account Authority / home Station coordination.
 use arkret_canonical::Timestamp;
 use arkret_models_kernel::account_status::{AccountStatusReceipt, AccountStatusRecord};
-use arkret_models_kernel::governance::erasure::{
-    AccountErasureHomeSeal, ErasureReceiptPackage, 
-};
+use arkret_models_kernel::governance::erasure::{AccountErasureHomeSeal, ErasureReceiptPackage};
 use arkret_models_kernel::objects::account_status::AccountStatus;
 
 use super::*;
@@ -122,14 +120,28 @@ pub(crate) async fn read_home_receipt(
     {
         return Err(hidden());
     }
-    let seal = state.account_lifecycle().erasure_home_seal(&record).await
-        .map_err(|_|account_status_revision_unavailable())?.ok_or_else(hidden)?;
-    let packages = state.account_lifecycle().erasure_evidence(&record).await
-        .map_err(|_|account_status_revision_unavailable())?;
-    let allowed=seal.peers.iter().map(|peer|&peer.service_id).collect::<std::collections::BTreeSet<_>>();
+    let seal = state
+        .account_lifecycle()
+        .erasure_home_seal(&record)
+        .await
+        .map_err(|_| account_status_revision_unavailable())?
+        .ok_or_else(hidden)?;
+    let packages = state
+        .account_lifecycle()
+        .erasure_evidence(&record)
+        .await
+        .map_err(|_| account_status_revision_unavailable())?;
+    let allowed = seal
+        .peers
+        .iter()
+        .map(|peer| &peer.service_id)
+        .collect::<std::collections::BTreeSet<_>>();
     for package in &packages {
-        let issuer=&package.receipt.issuer_id;
-        if issuer!=&record.account_id.station_id && issuer!=&record.account_authority_id && !allowed.contains(issuer){
+        let issuer = &package.receipt.issuer_id;
+        if issuer != &record.account_id.station_id
+            && issuer != &record.account_authority_id
+            && !allowed.contains(issuer)
+        {
             return Err(account_status_revision_unavailable());
         }
     }

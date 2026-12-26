@@ -1152,11 +1152,16 @@ async fn retain_replica_source(
             accounts.push(account.clone());
         }
     }
-    if let (CommittedReplicaRole::OpeningJoin { member_account_id: target }
-        | CommittedReplicaRole::GovernanceTermination { target, .. }) = &replica.role
-        && target.station_id == replica.local_service_id
-    {
-        accounts.push(target.clone());
+    match &replica.role {
+        CommittedReplicaRole::OpeningJoin {
+            member_account_id: target,
+        }
+        | CommittedReplicaRole::GovernanceTermination { target, .. }
+            if target.station_id == replica.local_service_id =>
+        {
+            accounts.push(target.clone())
+        }
+        _ => {}
     }
     for welcome in &replica.welcomes {
         if let Some(recipient) = welcome.delivery.recipient_actor_id.as_account_id()

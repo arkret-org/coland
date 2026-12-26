@@ -397,15 +397,44 @@ fn advance_contact_revision(
     record.updated_at = now().max(expected_updated_at + jiff::SignedDuration::from_micros(1));
 }
 
-async fn save_contact_cas(
-    contacts: &coland_services::identity::ContactService,
-    expected_updated_at: arkret_canonical::Timestamp,
-    record: ContactRecord,
-) -> Result<(), AppError> {
-    let saved = contacts
-        .save_contact_if_updated_at(expected_updated_at, record)
+async fn save_peer_cut(
+    state: &AppState,
+    first: &ContactPeer,
+    second: &ContactPeer,
+    expected: Option<arkret_canonical::Timestamp>,
+    record: &ContactRecord,
+    result: Option<&coland_storage::IdempotencyRecord>,
+) -> Result<bool, AppError> {
+    let (local, remote) = if first.delivery_station_id().as_str() == state.service_id() {
+        (first, second)
+    } else if second.delivery_station_id().as_str() == state.service_id() {
+        (second, first)
+    } else {
+        return Err(contact_error(
+            "verified Contact pair has no local participant",
+        ));
+    };
+    state
+        .contacts()
+        .save_peer_observation(coland_storage::ContactPeerObservation {
+            local,
+            remote,
+            expected,
+            record,
+            result,
+        })
         .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
+        .map_err(|error| AppError::internal(error.to_string()))
+}
+
+async fn save_contact_cas(
+    state: &AppState,
+    first: &ContactPeer,
+    second: &ContactPeer,
+    expected: Option<arkret_canonical::Timestamp>,
+    record: &ContactRecord,
+) -> Result<(), AppError> {
+    let saved = save_peer_cut(state, first, second, expected, record, None).await?;
     if !saved {
         return Err(AppError::conflict(
             "Contact evidence changed concurrently; replay the exact request",
@@ -1087,15 +1116,17 @@ async fn handle_current_refresh(
         let result = deferred_current(state, request, PeerContactControlKind::CurrentRefresh)?;
         let expected = record.updated_at;
         advance_contact_revision(&mut record, expected);
-        if !state
-            .contacts()
-            .save_contact_with_result(
-                expected,
-                record,
-                frozen_control_record(wire_key, request, requester, &result)?,
-            )
-            .await
-            .map_err(|e| AppError::internal(e.to_string()))?
+        if !save_peer_cut(
+            state,
+            holder,
+            requester,
+            Some(expected),
+            &record,
+            Some(&frozen_control_record(
+                wire_key, request, requester, &result,
+            )?),
+        )
+        .await?
         {
             return Err(crate::app_error!(
                 TemporarilyUnavailable,
@@ -1124,15 +1155,17 @@ async fn handle_current_refresh(
         let result = deferred_current(state, request, PeerContactControlKind::CurrentRefresh)?;
         let expected = record.updated_at;
         advance_contact_revision(&mut record, expected);
-        if !state
-            .contacts()
-            .save_contact_with_result(
-                expected,
-                record,
-                frozen_control_record(wire_key, request, requester, &result)?,
-            )
-            .await
-            .map_err(|e| AppError::internal(e.to_string()))?
+        if !save_peer_cut(
+            state,
+            holder,
+            requester,
+            Some(expected),
+            &record,
+            Some(&frozen_control_record(
+                wire_key, request, requester, &result,
+            )?),
+        )
+        .await?
         {
             return Err(crate::app_error!(
                 TemporarilyUnavailable,
@@ -1187,15 +1220,17 @@ async fn handle_current_refresh(
     sync_contact_summary(&mut record);
     let expected = record.updated_at;
     advance_contact_revision(&mut record, expected);
-    if !state
-        .contacts()
-        .save_contact_with_result(
-            expected,
-            record,
-            frozen_control_record(wire_key, request, requester, &result)?,
-        )
-        .await
-        .map_err(|e| AppError::internal(e.to_string()))?
+    if !save_peer_cut(
+        state,
+        holder,
+        requester,
+        Some(expected),
+        &record,
+        Some(&frozen_control_record(
+            wire_key, request, requester, &result,
+        )?),
+    )
+    .await?
     {
         return Err(crate::app_error!(
             TemporarilyUnavailable,
@@ -1445,15 +1480,15 @@ async fn install_current_response(
     }
     if let Some(expected) = expected {
         advance_contact_revision(&mut record, expected);
-        Box::pin(save_contact_cas(state.contacts(), expected, record)).await?;
-    } else {
-        state
-            .contacts()
-            .save_contact(record)
-            .await
-            .map_err(|e| AppError::internal(e.to_string()))?;
     }
-    Ok(())
+    Box::pin(save_contact_cas(
+        state,
+        requester,
+        &contact_address.recipient,
+        expected,
+        &record,
+    ))
+    .await
 }
 pub(crate) async fn cache_contact_outcome_assertion_history(
     state: &AppState,
@@ -1690,7 +1725,19 @@ pub(crate) async fn persist_request_mirror_receipt(
         ));
     }
     advance_contact_revision(&mut record, expected);
-    Box::pin(save_contact_cas(state.contacts(), expected, record)).await
+    let original = record
+        .request_receipts
+        .iter()
+        .find(|r| r.core.request_event_ref == receipt.signed_event_ref)
+        .ok_or_else(|| contact_error("Contact mirror original is missing"))?;
+    Box::pin(save_contact_cas(
+        state,
+        &original.core.holder,
+        &original.core.peer,
+        Some(expected),
+        &record,
+    ))
+    .await
 }
 async fn apply_delivered_operation(
     wire_key: &str,
@@ -1726,11 +1773,7 @@ async fn apply_delivered_operation(
             let mut record = empty_contact(holder, peer);
             record.peer_host_id = Some(holder.delivery_station_id().clone());
             // Persist no authorizing fact before the exact result transaction.
-            state
-                .contacts()
-                .save_contact(record.clone())
-                .await
-                .map_err(|e| AppError::internal(e.to_string()))?;
+            Box::pin(save_contact_cas(state, holder, peer, None, &record)).await?;
             record = state
                 .contacts()
                 .contact_any(&holder.contact_actor_id(), &peer.contact_actor_id())
@@ -1823,7 +1866,14 @@ async fn apply_delivered_operation(
         // A valid old closure is committed independently; no gap invents a head.
         if matches!(operation, ContactOperationEvidence::Tombstone { .. }) {
             advance_contact_revision(&mut record, expected);
-            Box::pin(save_contact_cas(state.contacts(), expected, record.clone())).await?;
+            Box::pin(save_contact_cas(
+                state,
+                holder,
+                peer,
+                Some(expected),
+                &record,
+            ))
+            .await?;
         }
         Box::pin(queue_current_refresh(
             state,
@@ -2065,15 +2115,17 @@ async fn apply_delivered_operation(
     }
     sync_contact_summary(&mut record);
     advance_contact_revision(&mut record, expected);
-    if !state
-        .contacts()
-        .save_contact_with_result(
-            expected,
-            record,
-            frozen_control_record(wire_key, delivery, holder, response)?,
-        )
-        .await
-        .map_err(|e| AppError::internal(e.to_string()))?
+    if !save_peer_cut(
+        state,
+        peer,
+        holder,
+        Some(expected),
+        &record,
+        Some(&frozen_control_record(
+            wire_key, delivery, holder, response,
+        )?),
+    )
+    .await?
     {
         return Err(crate::app_error!(
             TemporarilyUnavailable,
@@ -2437,7 +2489,14 @@ pub(crate) async fn accept_outbound_contact_event_outcome(
             replace_direction_proof(&mut record.current_state, proof.clone())?;
             sync_contact_summary(&mut record);
             advance_contact_revision(&mut record, expected);
-            Box::pin(save_contact_cas(state.contacts(), expected, record)).await?;
+            Box::pin(save_contact_cas(
+                state,
+                holder,
+                peer,
+                Some(expected),
+                &record,
+            ))
+            .await?;
         } else {
             Box::pin(queue_current_refresh(
                 state,
@@ -2544,15 +2603,15 @@ async fn persist_verified_round_closure(
     sync_contact_summary(&mut record);
     if let Some(expected) = expected {
         advance_contact_revision(&mut record, expected);
-        Box::pin(save_contact_cas(state.contacts(), expected, record)).await?;
-    } else {
-        state
-            .contacts()
-            .save_contact(record)
-            .await
-            .map_err(|e| AppError::internal(e.to_string()))?;
     }
-    Ok(())
+    Box::pin(save_contact_cas(
+        state,
+        operation.holder(),
+        operation.peer(),
+        expected,
+        &record,
+    ))
+    .await
 }
 
 async fn persist_authenticated_observation(
@@ -2612,15 +2671,15 @@ async fn persist_authenticated_observation(
     sync_contact_summary(&mut record);
     if let Some(expected) = expected {
         advance_contact_revision(&mut record, expected);
-        Box::pin(save_contact_cas(state.contacts(), expected, record)).await?;
-    } else {
-        state
-            .contacts()
-            .save_contact(record)
-            .await
-            .map_err(|e| AppError::internal(e.to_string()))?;
     }
-    Ok(())
+    Box::pin(save_contact_cas(
+        state,
+        operation.holder(),
+        operation.peer(),
+        expected,
+        &record,
+    ))
+    .await
 }
 
 #[cfg(test)]

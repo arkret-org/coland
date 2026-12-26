@@ -60,14 +60,16 @@ pub(crate) async fn register(
         if lock_origin(conn, account).await?.is_none() {
             // Non-hosted identities have no local PCR. Never reconstruct the
             // history for an accepted PCR from only the current request.
-            if sql_query("SELECT realm_id AS service_id FROM pcr_genesis_units
-                          WHERE principal_id=$1 AND station_id=$2")
-                .bind::<Text, _>(account.principal_id.as_str())
-                .bind::<Text, _>(account.station_id.as_str())
-                .get_result::<AffectedServiceRow>(&mut *conn)
-                .await
-                .optional()?
-                .is_some()
+            if sql_query(
+                "SELECT realm_id AS service_id FROM pcr_genesis_units
+                          WHERE principal_id=$1 AND station_id=$2",
+            )
+            .bind::<Text, _>(account.principal_id.as_str())
+            .bind::<Text, _>(account.station_id.as_str())
+            .get_result::<AffectedServiceRow>(&mut *conn)
+            .await
+            .optional()?
+            .is_some()
             {
                 return Err(inconsistent().into());
             }
@@ -90,9 +92,9 @@ pub(crate) async fn register(
         .await
         .optional()?;
         if blocked.is_some() {
-            return Err(PersistenceError::Conflict(
-                "account_erased: sealed peer history".into(),
-            ).into());
+            return Err(
+                PersistenceError::Conflict("account_erased: sealed peer history".into()).into(),
+            );
         }
         sql_query(
             "INSERT INTO erasure_peer_history(principal_id,station_id,service_id)
@@ -206,21 +208,24 @@ pub(super) async fn freeze(
 
 /// Take all issuer and boundary originals at one MVCC statement snapshot.
 /// Re-check the exact internal key and digest before releasing any package.
-pub(super) async fn evidence(pool:&PgPool,record:&AccountStatusRecord)
--> PersistenceResult<Vec<arkret_models_kernel::governance::erasure::ErasureReceiptPackage>> {
+pub(super) async fn evidence(
+    pool: &PgPool,
+    record: &AccountStatusRecord,
+) -> PersistenceResult<Vec<arkret_models_kernel::governance::erasure::ErasureReceiptPackage>> {
     use arkret_models_kernel::governance::erasure::ErasureReceiptPackage;
     #[derive(QueryableByName)]
     struct Evidence {
         #[diesel(sql_type=Jsonb)]
         package: serde_json::Value,
         #[diesel(sql_type=Text)]
-        request_hash:String,
+        request_hash: String,
     }
-    let mut conn=pg_conn(pool).await?;
-    let owner=arkret_wire::ActorId::service(record.account_id.station_id.clone());
-    let trigger=arkret_models_kernel::events_payloads::event_wire::ErasureTrigger::AccountStatusRecord{
-        account_status_record_id:record.account_status_record_id.clone(),
-    };
+    let mut conn = pg_conn(pool).await?;
+    let owner = arkret_wire::ActorId::service(record.account_id.station_id.clone());
+    let trigger =
+        arkret_models_kernel::events_payloads::event_wire::ErasureTrigger::AccountStatusRecord {
+            account_status_record_id: record.account_status_record_id.clone(),
+        };
     sql_query("SELECT response_body->'package' AS package,request_hash FROM idempotency_keys
         WHERE authenticated_actor=$1 AND operation=$2
         AND response_body#>'{package,trigger}'=$3

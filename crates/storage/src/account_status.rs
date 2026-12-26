@@ -224,7 +224,10 @@ pub trait AccountStatusReplicaStore: Send + Sync {
         peer: &arkret_wire::DidCoreId,
     ) -> PersistenceResult<()>;
 
-    async fn erasure_evidence(&self,record:&AccountStatusRecord) -> PersistenceResult<Vec<arkret_models_kernel::governance::erasure::ErasureReceiptPackage>>;
+    async fn erasure_evidence(
+        &self,
+        record: &AccountStatusRecord,
+    ) -> PersistenceResult<Vec<arkret_models_kernel::governance::erasure::ErasureReceiptPackage>>;
 
     async fn erasure_home_seal(
         &self,

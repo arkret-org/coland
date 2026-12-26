@@ -73,7 +73,16 @@ impl AccountLifecycle<'_> {
             .await
     }
 
-    pub async fn erasure_evidence(&self,record:&arkret_models_kernel::account_status::AccountStatusRecord) -> PersistenceResult<Vec<arkret_models_kernel::governance::erasure::ErasureReceiptPackage>> {self.persistence.account_status_replicas().erasure_evidence(record).await}
+    pub async fn erasure_evidence(
+        &self,
+        record: &arkret_models_kernel::account_status::AccountStatusRecord,
+    ) -> PersistenceResult<Vec<arkret_models_kernel::governance::erasure::ErasureReceiptPackage>>
+    {
+        self.persistence
+            .account_status_replicas()
+            .erasure_evidence(record)
+            .await
+    }
 
     pub async fn erasure_home_seal(
         &self,

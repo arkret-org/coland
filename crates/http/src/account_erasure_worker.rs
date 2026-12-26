@@ -191,6 +191,7 @@ async fn run_execution(
 /// same admission transaction. No second command carrier or repair ledger exists.
 pub async fn run_once(state: &AppState) -> Result<usize, AppError> {
     let mut processed = 0_usize;
+    let mut first_error = None;
     for record in state
         .account_lifecycle()
         .erasure_pending_account_status_records(256)
@@ -200,24 +201,40 @@ pub async fn run_once(state: &AppState) -> Result<usize, AppError> {
         if state.is_draining() {
             break;
         }
-        // A terminal admission can survive a crash before the home signs
-        // its history. Leave that intent pending without stalling other jobs.
-        if record.account_id.station_id == state.service_core_id()
-            && state.account_lifecycle().erasure_home_seal(&record).await
-                .map_err(|error| AppError::internal(format!("home seal lookup: {error}")))?
-                .is_none()
-        {
-            continue;
+        // Keep failed intents pending without starving other Accounts in
+        // the same scan. Report the first error once all eligible rows ran.
+        let result = async {
+            if record.account_id.station_id == state.service_core_id()
+                && state
+                    .account_lifecycle()
+                    .erasure_home_seal(&record)
+                    .await
+                    .map_err(|error| AppError::internal(format!("home seal lookup: {error}")))?
+                    .is_none()
+            {
+                return Ok(false);
+            }
+            run_execution(
+                state,
+                &record.account_id,
+                &record.account_id.principal_id,
+                &record.account_status_record_id,
+                &record.account_authority_id,
+            )
+            .await?;
+            Ok(true)
         }
-        run_execution(
-            state,
-            &record.account_id,
-            &record.account_id.principal_id,
-            &record.account_status_record_id,
-            &record.account_authority_id,
-        )
-        .await?;
-        processed += 1;
+        .await;
+        match result {
+            Ok(true) => processed += 1,
+            Ok(false) => {}
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if let Some(error) = first_error {
+        return Err(error);
     }
     Ok(processed)
 }

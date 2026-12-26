@@ -358,6 +358,41 @@ mod tests {
         AppState::new(config, None)
     }
 
+    #[tokio::test]
+    async fn private_erasure_rejects_untrusted_callers_before_decoding() {
+        let service = salvo::Service::new(
+            salvo::Router::new()
+                .hoop(salvo::affix_state::inject(private_channel_state()))
+                .push(crate::routing::events::account_authority_private_router()),
+        );
+        for route in ["account-status/admit", "erasure-receipts/read"] {
+            let endpoint = format!("http://server/account-authority/{route}");
+            for token in ["Bearer incorrect", "Bearer "] {
+                let response = salvo::test::TestClient::post(&endpoint)
+                    .add_header("Authorization", token, true)
+                    .json(&serde_json::json!({}))
+                    .send(&service)
+                    .await;
+                assert!(matches!(
+                    response.status_code,
+                    Some(
+                        salvo::http::StatusCode::UNAUTHORIZED | salvo::http::StatusCode::FORBIDDEN
+                    )
+                ));
+            }
+            let response = salvo::test::TestClient::post(&endpoint)
+                .add_header("Authorization", format!("Bearer {CREDENTIAL}"), true)
+                .add_header("Idempotency-Key", "stable", true)
+                .json(&serde_json::json!({}))
+                .send(&service)
+                .await;
+            assert_eq!(
+                response.status_code,
+                Some(salvo::http::StatusCode::BAD_REQUEST)
+            );
+        }
+    }
+
     fn submission(
         kind: arkret_wire::EventKind,
         payload: serde_json::Value,

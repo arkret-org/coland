@@ -400,6 +400,13 @@ impl crate::identity::MimiConsentCorrelationPort for PersistenceMimiConsentCorre
 
 #[async_trait::async_trait]
 impl crate::identity::ContactPort for PersistenceContacts {
+    async fn save_peer_observation(
+        &self,
+        observation: coland_storage::ContactPeerObservation<'_>,
+    ) -> crate::ServiceResult<bool> {
+        Ok(self.0.contacts().put_peer_observation(observation).await?)
+    }
+
     async fn scope_intervals(
         &self,
         domain: &arkret_wire::TrustDomainId,

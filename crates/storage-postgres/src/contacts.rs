@@ -420,8 +420,132 @@ pub(crate) async fn put_if_updated_at_in_connection(
     Ok(affected == 1)
 }
 
+async fn insert_contact_in_connection(
+    conn: &mut AsyncPgConnection,
+    record: &ContactRecord,
+    replace_existing: bool,
+) -> PersistenceResult<bool> {
+    let request_slot_states =
+        encode_contact_json(&record.request_slot_states, "request_slot_states")?;
+    let request_receipts = encode_contact_json(&record.request_receipts, "request_receipts")?;
+    let request_mirror_receipts =
+        encode_contact_json(&record.request_mirror_receipts, "request_mirror_receipts")?;
+    let contact_round_evidence = record
+        .contact_round_evidence
+        .as_ref()
+        .map(|value| encode_contact_json(value, "contact_round_evidence"))
+        .transpose()?;
+    let current_state = encode_contact_json(&record.current_state, "current_state")?;
+
+    sql_query(
+            "INSERT INTO contacts \
+             (id, requester_id, target_id, contact_round_digest, granted_to_target_scopes, granted_to_requester_scopes, status, pending_incoming_admitted, request_event_ref, request_slot_states, request_receipts, request_mirror_receipts, contact_round_evidence, current_state, response_event_ref, tombstone_event_ref, message, peer_id, peer_service_resolution, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) \
+             ON CONFLICT (requester_id, target_id) DO UPDATE SET \
+                contact_round_digest = EXCLUDED.contact_round_digest, \
+                granted_to_target_scopes = EXCLUDED.granted_to_target_scopes, \
+                granted_to_requester_scopes = EXCLUDED.granted_to_requester_scopes, \
+                status = EXCLUDED.status, \
+                pending_incoming_admitted = EXCLUDED.pending_incoming_admitted, \
+                request_event_ref = EXCLUDED.request_event_ref, \
+                request_slot_states = EXCLUDED.request_slot_states, \
+                request_receipts = EXCLUDED.request_receipts, \
+                request_mirror_receipts = EXCLUDED.request_mirror_receipts, \
+                contact_round_evidence = EXCLUDED.contact_round_evidence, \
+                current_state = EXCLUDED.current_state, \
+                response_event_ref = EXCLUDED.response_event_ref, \
+                tombstone_event_ref = EXCLUDED.tombstone_event_ref, \
+                message = EXCLUDED.message, \
+                peer_id = EXCLUDED.peer_id, \
+                peer_service_resolution = EXCLUDED.peer_service_resolution, \
+                updated_at = EXCLUDED.updated_at WHERE $22",
+        )
+        .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::now_v7())
+        .bind::<Text, _>(record.requester_id.to_string())
+        .bind::<Text, _>(record.target_id.to_string())
+        .bind::<Nullable<Text>, _>(record.contact_round_digest.as_ref())
+        .bind::<Array<Text>, _>(&record.granted_to_target_scopes)
+        .bind::<Array<Text>, _>(&record.granted_to_requester_scopes)
+        .bind::<Text, _>(&record.status)
+        .bind::<diesel::sql_types::Bool, _>(record.pending_incoming_admitted)
+        .bind::<Nullable<Binary>, _>(parse_contact_event_ref(record.request_event_ref.as_ref())?)
+        .bind::<Jsonb, _>(&request_slot_states)
+        .bind::<Jsonb, _>(&request_receipts)
+        .bind::<Jsonb, _>(&request_mirror_receipts)
+        .bind::<Nullable<Jsonb>, _>(contact_round_evidence.as_ref())
+        .bind::<Jsonb, _>(&current_state)
+
+        .bind::<Nullable<Binary>, _>(parse_contact_event_ref(record.response_event_ref.as_ref())?)
+        .bind::<Nullable<Binary>, _>(parse_contact_event_ref(
+            record.tombstone_event_ref.as_ref(),
+        )?)
+        .bind::<Nullable<Text>, _>(record.message.as_deref())
+        .bind::<Nullable<Text>, _>(record.peer_host_id.as_ref())
+        .bind::<Nullable<Jsonb>, _>(record.peer_service_resolution.as_ref())
+        .bind::<Timestamptz, _>(record.created_at)
+        .bind::<Timestamptz, _>(record.updated_at)
+        .bind::<diesel::sql_types::Bool, _>(replace_existing)
+        .execute(&mut *conn)
+        .await
+        .map(|affected| affected == 1)
+        .map_err(crate::persistence_query_error)
+}
+
 #[async_trait]
 impl ContactStore for PgContactStore {
+    async fn put_peer_observation(
+        &self,
+        observation: coland_storage::ContactPeerObservation<'_>,
+    ) -> PersistenceResult<bool> {
+        use arkret_models_collaboration::contact_operations::ContactPeer;
+        use diesel_async::AsyncConnection as _;
+        let coland_storage::ContactPeerObservation {
+            local,
+            remote,
+            expected,
+            record,
+            result,
+        } = observation;
+        let a = local.contact_actor_id();
+        let b = remote.contact_actor_id();
+        let source = remote.delivery_station_id();
+        if !((record.requester_id == a && record.target_id == b)
+            || (record.requester_id == b && record.target_id == a))
+            || result.is_some_and(|result| {
+                result.authenticated_actor != ActorId::service(source.clone())
+            })
+        {
+            return Err(PersistenceError::SchemaViolation(
+                "Contact observation differs from the verified pair".into(),
+            ));
+        }
+        let account = match local {
+            ContactPeer::Human { account_id } => account_id,
+            ContactPeer::Agent {
+                controller_account_id,
+                ..
+            } => controller_account_id,
+        };
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, crate::PgTransactionError, _>(async |conn| {
+            let changed = match expected {
+                Some(expected) => put_if_updated_at_in_connection(conn, expected, record).await?,
+                None => insert_contact_in_connection(conn, record, false).await?,
+            };
+            if !changed {
+                return Ok(false);
+            }
+            crate::account_status::home_seal::register(conn, std::slice::from_ref(account), source)
+                .await?;
+            if let Some(result) = result {
+                crate::idempotency::record_exact_idempotency_in_connection(conn, result).await?;
+            }
+            Ok(true)
+        })
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)
+    }
+
     async fn scope_intervals(
         &self,
         domain: &arkret_wire::TrustDomainId,
@@ -515,70 +639,10 @@ impl ContactStore for PgContactStore {
     }
 
     async fn put(&self, record: &ContactRecord) -> PersistenceResult<()> {
-        let mut conn = crate::pg_db(&self.pool);
-        let request_slot_states =
-            encode_contact_json(&record.request_slot_states, "request_slot_states")?;
-        let request_receipts = encode_contact_json(&record.request_receipts, "request_receipts")?;
-        let request_mirror_receipts =
-            encode_contact_json(&record.request_mirror_receipts, "request_mirror_receipts")?;
-        let contact_round_evidence = record
-            .contact_round_evidence
-            .as_ref()
-            .map(|value| encode_contact_json(value, "contact_round_evidence"))
-            .transpose()?;
-        let current_state = encode_contact_json(&record.current_state, "current_state")?;
-
-        sql_query(
-            "INSERT INTO contacts \
-             (id, requester_id, target_id, contact_round_digest, granted_to_target_scopes, granted_to_requester_scopes, status, pending_incoming_admitted, request_event_ref, request_slot_states, request_receipts, request_mirror_receipts, contact_round_evidence, current_state, response_event_ref, tombstone_event_ref, message, peer_id, peer_service_resolution, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) \
-             ON CONFLICT (requester_id, target_id) DO UPDATE SET \
-                contact_round_digest = EXCLUDED.contact_round_digest, \
-                granted_to_target_scopes = EXCLUDED.granted_to_target_scopes, \
-                granted_to_requester_scopes = EXCLUDED.granted_to_requester_scopes, \
-                status = EXCLUDED.status, \
-                pending_incoming_admitted = EXCLUDED.pending_incoming_admitted, \
-                request_event_ref = EXCLUDED.request_event_ref, \
-                request_slot_states = EXCLUDED.request_slot_states, \
-                request_receipts = EXCLUDED.request_receipts, \
-                request_mirror_receipts = EXCLUDED.request_mirror_receipts, \
-                contact_round_evidence = EXCLUDED.contact_round_evidence, \
-                current_state = EXCLUDED.current_state, \
-                response_event_ref = EXCLUDED.response_event_ref, \
-                tombstone_event_ref = EXCLUDED.tombstone_event_ref, \
-                message = EXCLUDED.message, \
-                peer_id = EXCLUDED.peer_id, \
-                peer_service_resolution = EXCLUDED.peer_service_resolution, \
-                updated_at = EXCLUDED.updated_at",
-        )
-        .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::now_v7())
-        .bind::<Text, _>(record.requester_id.to_string())
-        .bind::<Text, _>(record.target_id.to_string())
-        .bind::<Nullable<Text>, _>(record.contact_round_digest.as_ref())
-        .bind::<Array<Text>, _>(&record.granted_to_target_scopes)
-        .bind::<Array<Text>, _>(&record.granted_to_requester_scopes)
-        .bind::<Text, _>(&record.status)
-        .bind::<diesel::sql_types::Bool, _>(record.pending_incoming_admitted)
-        .bind::<Nullable<Binary>, _>(parse_contact_event_ref(record.request_event_ref.as_ref())?)
-        .bind::<Jsonb, _>(&request_slot_states)
-        .bind::<Jsonb, _>(&request_receipts)
-        .bind::<Jsonb, _>(&request_mirror_receipts)
-        .bind::<Nullable<Jsonb>, _>(contact_round_evidence.as_ref())
-        .bind::<Jsonb, _>(&current_state)
-
-        .bind::<Nullable<Binary>, _>(parse_contact_event_ref(record.response_event_ref.as_ref())?)
-        .bind::<Nullable<Binary>, _>(parse_contact_event_ref(
-            record.tombstone_event_ref.as_ref(),
-        )?)
-        .bind::<Nullable<Text>, _>(record.message.as_deref())
-        .bind::<Nullable<Text>, _>(record.peer_host_id.as_ref())
-        .bind::<Nullable<Jsonb>, _>(record.peer_service_resolution.as_ref())
-        .bind::<Timestamptz, _>(record.created_at)
-        .bind::<Timestamptz, _>(record.updated_at)
-        .execute(&mut conn)
-        .await
-        .map(|_| ())
-        .map_err(crate::persistence_query_error)
+        let mut conn = pg_conn(&self.pool).await?;
+        insert_contact_in_connection(&mut conn, record, true)
+            .await
+            .map(|_| ())
     }
 
     async fn put_if_updated_at(

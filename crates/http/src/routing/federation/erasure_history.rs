@@ -73,24 +73,23 @@ pub(crate) async fn before_send(
     path: &str,
     body: &[u8],
 ) -> Result<(), String> {
-    if destination == state.service_id()
-        || !path.starts_with("/_arkret/peer/")
-        || body.is_empty()
-    {
+    if destination == state.service_id() || !path.starts_with("/_arkret/peer/") || body.is_empty() {
         return Ok(());
     }
     // An outbox row may survive a restart. Recheck its exact terminal
     // record and frozen destination just before signing every attempt.
-    if path=="/_arkret/peer/account-status" {
+    if path == "/_arkret/peer/account-status" {
         let publication:arkret_models_kernel::account_lifecycle::AccountStatusPublicationRequestBody =
             serde_json::from_slice(body).map_err(|error|error.to_string())?;
-        if publication.record.status==arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending {
+        if publication.record.status
+            == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+        {
             return require_frozen_destination(state, &publication.record, destination).await;
         }
     }
-    if path=="/_arkret/peer/erasure-receipts" {
-        let package:arkret_models_kernel::governance::erasure::ErasureReceiptPackage=
-            serde_json::from_slice(body).map_err(|error|error.to_string())?;
+    if path == "/_arkret/peer/erasure-receipts" {
+        let package: arkret_models_kernel::governance::erasure::ErasureReceiptPackage =
+            serde_json::from_slice(body).map_err(|error| error.to_string())?;
         if let arkret_models_kernel::events_payloads::event_wire::ErasureTrigger::AccountStatusRecord{account_status_record_id}=&package.receipt.trigger {
             let record=state.account_lifecycle().erasure_account_record(account_status_record_id)
                 .await.map_err(|error|error.to_string())?.ok_or("missing terminal receipt trigger")?;
@@ -123,11 +122,23 @@ pub(crate) async fn before_send(
         .map_err(|e| e.to_string())
 }
 
-async fn require_frozen_destination(state:&AppState,
-    record:&arkret_models_kernel::account_status::AccountStatusRecord,destination:&str)->Result<(),String> {
-    if record.account_id.station_id==state.service_core_id()
-        && state.account_lifecycle().erasure_home_seal(record).await.map_err(|e|e.to_string())?
-            .is_some_and(|seal|seal.peers.iter().any(|peer|peer.service_id.as_str()==destination)){
+async fn require_frozen_destination(
+    state: &AppState,
+    record: &arkret_models_kernel::account_status::AccountStatusRecord,
+    destination: &str,
+) -> Result<(), String> {
+    if record.account_id.station_id == state.service_core_id()
+        && state
+            .account_lifecycle()
+            .erasure_home_seal(record)
+            .await
+            .map_err(|e| e.to_string())?
+            .is_some_and(|seal| {
+                seal.peers
+                    .iter()
+                    .any(|peer| peer.service_id.as_str() == destination)
+            })
+    {
         return Ok(());
     }
     Err("destination is outside the sealed erasure history".into())

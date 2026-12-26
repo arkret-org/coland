@@ -169,6 +169,10 @@ pub struct ConsentService {
 
 #[async_trait]
 pub trait ContactPort: Send + Sync {
+    async fn save_peer_observation(
+        &self,
+        observation: coland_storage::ContactPeerObservation<'_>,
+    ) -> ServiceResult<bool>;
     async fn scope_intervals(
         &self,
         domain: &arkret_wire::TrustDomainId,
@@ -297,6 +301,13 @@ impl ContactService {
         actor_id: &arkret_wire::ActorId,
     ) -> ServiceResult<Vec<ContactRecord>> {
         self.contacts.contacts_for_actor(actor_id).await
+    }
+
+    pub async fn save_peer_observation(
+        &self,
+        observation: coland_storage::ContactPeerObservation<'_>,
+    ) -> ServiceResult<bool> {
+        self.contacts.save_peer_observation(observation).await
     }
 
     pub async fn save_contact(&self, contact: ContactRecord) -> ServiceResult<()> {

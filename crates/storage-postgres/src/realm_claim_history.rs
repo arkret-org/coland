@@ -124,6 +124,24 @@ pub(crate) async fn retain(
         &outcome, resolution,
     )
     .map_err(invalid)?;
+    // The authenticated source is about to receive a hosted KeyPackage.
+    // Share the exact allocation transaction, including last-resort and
+    // post-join claims. A Realm target is never guessed from its principal.
+    if let Some(target) = request
+        .target_account_id
+        .as_ref()
+        .or(request.target_agent_account_id.as_ref())
+        && target.station_id == request.service_binding.destination_id
+        && target.station_id != request.service_binding.source_id
+    {
+        crate::account_status::home_seal::register(
+            conn,
+            std::slice::from_ref(target),
+            &request.service_binding.source_id,
+        )
+        .await
+        .map_err(crate::PgTransactionError::into_persistence)?;
+    }
     if admission.request.target_actor_id.is_none() {
         sql_query("UPDATE keypackage_claim_sources SET claim_issuer_resolution=$3 WHERE source_id=$1 AND claim_request_token=$2")
             .bind::<Text,_>(&attempt.ledger.source_id).bind::<Text,_>(&attempt.ledger.claim_request_token)

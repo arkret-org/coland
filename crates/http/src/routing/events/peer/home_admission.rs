@@ -78,7 +78,7 @@ pub(super) async fn seal(
         .map_err(|_| AppError::internal("deactivation propagation window exceeds i64"))?;
     let deadline = Timestamp::now()
         .checked_add(SignedDuration::from_millis(window_ms))
-        .map_err(|_| AppError::internal("deactivation propagation deadline out of range"))?;
+        .ok_or_else(|| AppError::internal("deactivation propagation deadline out of range"))?;
     state
         .account_lifecycle()
         .seal_erasure_history(record, receipt, home.retention_expires_at, deadline, &sign)

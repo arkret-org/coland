@@ -29,7 +29,7 @@ struct HistoryEntry {
 
 /// Admission, registration and freezing share the PCR origin lock. The next
 /// statement after acquiring it must read the barrier under READ COMMITTED.
-pub(super) async fn lock_origin(
+pub(crate) async fn lock_origin(
     conn: &mut AsyncPgConnection,
     account: &arkret_wire::AccountId,
 ) -> Result<Option<String>, PgTransactionError> {

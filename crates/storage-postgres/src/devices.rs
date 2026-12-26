@@ -104,11 +104,47 @@ struct DeviceMessageSnapshotRow {
     updated_at: arkret_canonical::Timestamp,
 }
 
+fn delivery_source(message: &DeviceMessageRecord) -> &arkret_wire::DidCoreId {
+    use arkret_models_kernel::device_messages::DeviceMessageSender;
+    match &message.envelope.sender {
+        DeviceMessageSender::Station { sender_station_id } => sender_station_id,
+        DeviceMessageSender::Account {
+            sender_account_id, ..
+        } => &sender_account_id.station_id,
+        DeviceMessageSender::Agent {
+            sender_agent_account_id,
+            ..
+        } => &sender_agent_account_id.station_id,
+    }
+}
+
+// Take history locks in stable order before the private tuple and queue
+// locks. Only the final admitted insert may actually record an exposure.
+async fn lock_delivery_history<'a>(
+    conn: &mut AsyncPgConnection,
+    items: impl Iterator<Item = &'a DeviceMessageRecord> + Send,
+) -> Result<(), PgTransactionError> {
+    let accounts = items
+        .filter(|item| delivery_source(item) != &item.envelope.recipient_account_id.station_id)
+        .map(|item| &item.envelope.recipient_account_id)
+        .collect::<std::collections::BTreeSet<_>>();
+    for account in accounts {
+        crate::account_status::home_seal::lock_origin(conn, account).await?;
+    }
+    Ok(())
+}
+
 /// The caller holds the recipient delivery order lock and has verified admission.
 async fn insert_message(
     conn: &mut AsyncPgConnection,
     message: &DeviceMessageRecord,
 ) -> Result<(), PgTransactionError> {
+    crate::account_status::home_seal::register(
+        conn,
+        std::slice::from_ref(&message.envelope.recipient_account_id),
+        delivery_source(message),
+    )
+    .await?;
     sql_query(
         "INSERT INTO device_messages \
          (id, idempotency_key, sender, recipient, device_id, position, content, \
@@ -158,6 +194,7 @@ impl DeviceMessageStore for PgDeviceMessageStore {
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             queue_authority::validate_recipient(&message)?;
+            lock_delivery_history(conn, std::iter::once(&message)).await?;
             let mut selectors = vec![&message.recipient_device_authorization];
             selectors.extend(device_revocation_gate);
             crate::device_revocations::lock_artifact_devices_in_transaction(conn, &selectors)
@@ -291,6 +328,11 @@ impl DeviceMessageStore for PgDeviceMessageStore {
                     selectors.push(&message.recipient_device_authorization);
                 }
             }
+            lock_delivery_history(
+                conn,
+                batch.items.iter().filter_map(|item| item.message.as_ref()),
+            )
+            .await?;
             // Device locks always precede the shared idempotency ledger lock.
             crate::device_revocations::lock_artifact_devices_in_transaction(conn, &selectors)
                 .await?;

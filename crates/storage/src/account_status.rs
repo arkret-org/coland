@@ -175,7 +175,9 @@ pub type AccountErasureCompletionSigner<'a> = &'a (
 
 /// The erasure authorization cut is checked before any public ledger read.
 pub enum PeerAccountStatusPage {
-    RequiresActiveRelationship,
+    /// The caller has an active relationship. Resolve the authority head,
+    /// then recheck the relationship and erasure cut before reading records.
+    RequiresRefresh,
     Hidden,
     Records(Vec<AccountStatusRecord>),
 }
@@ -215,7 +217,7 @@ pub trait AccountStatusReplicaStore: Send + Sync {
         &self,
         request: &arkret_models_kernel::account_lifecycle::AccountStatusResolveRequestBody,
         caller: &str,
-        active_relationship: bool,
+        authority_refreshed: bool,
     ) -> PersistenceResult<PeerAccountStatusPage>;
 
     async fn register_erasure_peer(

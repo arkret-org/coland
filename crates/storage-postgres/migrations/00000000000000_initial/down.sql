@@ -1,3 +1,4 @@
+DROP VIEW IF EXISTS public.account_status_joined_members;
 DROP TABLE IF EXISTS recovery_census_pages, recovery_census_leases;
 DROP TABLE IF EXISTS mls_upload_receipts;
 DROP TABLE IF EXISTS blob_creation_keys;

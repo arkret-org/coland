@@ -51,7 +51,7 @@ pub(super) async fn read(
     pool: &PgPool,
     request: &AccountStatusResolveRequestBody,
     caller: &str,
-    active_relationship: bool,
+    authority_refreshed: bool,
 ) -> PersistenceResult<Page> {
     request
         .validate()
@@ -79,10 +79,37 @@ pub(super) async fn read(
                 return Ok(Page::Hidden);
             };
             Some(seal)
-        } else if active_relationship {
-            None
         } else {
-            return Ok(Page::RequiresActiveRelationship);
+            // The caller may govern the joined Realm without hosting any of
+            // its members. Use authenticated current rows, never an in-flight
+            // delivery target, a historical observation or a routing hint.
+            if caller != authority && caller != account.station_id.as_str() {
+                let actor = arkret_wire::ActorId::account(account.clone());
+                let related = sql_query(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM account_status_joined_members m
+                        JOIN realm_authorities a ON a.realm_id=m.realm_id
+                        WHERE m.member_id=$1 AND (a.service_id=$2 OR EXISTS (
+                            SELECT 1 FROM account_status_joined_members peer
+                            WHERE peer.realm_id=m.realm_id
+                              AND peer.actor->>'kind'='account'
+                              AND peer.actor#>>'{account_id,station_id}'=$2
+                            FOR SHARE OF peer
+                        ))
+                        FOR SHARE OF m,a
+                    ) AS present"
+                )
+                .bind::<Text,_>(actor.to_string())
+                .bind::<Text,_>(caller)
+                .get_result::<crate::query_rows::ExistsRow>(&mut *conn).await?;
+                if !related.present {
+                    return Ok(Page::Hidden);
+                }
+            }
+            if !authority_refreshed {
+                return Ok(Page::RequiresRefresh);
+            }
+            None
         };
         // Only after eligibility: bind the frozen manifest to the actual
         // signed terminal head, then read no later than that sequence.

@@ -434,9 +434,9 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         &self,
         request: &arkret_models_kernel::account_lifecycle::AccountStatusResolveRequestBody,
         caller: &str,
-        active_relationship: bool,
+        authority_refreshed: bool,
     ) -> PersistenceResult<coland_storage::PeerAccountStatusPage> {
-        peer_status::read(&self.pool, request, caller, active_relationship).await
+        peer_status::read(&self.pool, request, caller, authority_refreshed).await
     }
 
     async fn register_erasure_peer(
@@ -669,14 +669,8 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         // rebuilt. A bare locator or unproven product row is not a relationship.
         let governance = sql_query(
             "SELECT DISTINCT 'realm_membership'::text AS source, a.service_id AS candidate \
-             FROM member_state_current_states m JOIN realm_authorities a ON a.realm_id=m.realm_id \
-             LEFT JOIN stream_commits c ON c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position \
-             WHERE m.member_id=$1 AND m.membership='join' AND (c.commit_id IS NOT NULL OR EXISTS( \
-                 SELECT 1 FROM replica_authorization_rows r WHERE r.realm_id=m.realm_id \
-                 AND r.selector=jsonb_build_object('kind','member_state','actor_id',$2::jsonb) \
-                 AND r.source_stream_ref=jsonb_build_object('kind','realm','realm_id',m.realm_id) \
-                 AND r.current_commit_id=m.current_commit_id AND r.current_stream_position=m.current_stream_position AND r.value=m.value))",
-        ).bind::<Text,_>(&account_actor).bind::<Jsonb,_>(serde_json::json!(arkret_wire::ActorId::account(account_id.clone())))
+             FROM account_status_joined_members m JOIN realm_authorities a ON a.realm_id=m.realm_id WHERE m.member_id=$1",
+        ).bind::<Text,_>(&account_actor)
             .load::<AffectedCandidateRow>(&mut conn).await.map_err(PersistenceError::database)?;
         for row in governance {
             push_unique_observation(
@@ -1093,6 +1087,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn current_status_needs_a_bound_membership_before_and_after_refresh() {
+        use arkret_models_kernel::account_lifecycle::AccountStatusResolveRequestBody;
+        use coland_storage::PeerAccountStatusPage as Page;
+        let store = PgAccountStatusReplicaStore {
+            pool: test_pool().await,
+        };
+        let prior = propagation_record(&store, &unique_namespace()).await;
+        let request = AccountStatusResolveRequestBody {
+            account_authority_id: prior.account_authority_id.clone(),
+            account_id: prior.account_id.clone(),
+            from_status_sequence: 1,
+            limit: 128,
+        };
+        let page = async |source: &str, refreshed: bool| {
+            store
+                .peer_status_page(&request, source, refreshed)
+                .await
+                .unwrap()
+        };
+        let governor = "ak:did_core:web:governor.example";
+        let peer = "ak:did_core:web:other.example";
+        let realm = unique_namespace();
+        let mut conn = pg_conn(&store.pool).await.unwrap();
+        sql_query("INSERT INTO realm_authorities(realm_id,generation,service_id,authority_ref) VALUES($1,0,$2,'{}')")
+            .bind::<Text,_>(&realm).bind::<Text,_>(governor)
+            .execute(&mut conn).await.unwrap();
+        let actor = arkret_wire::ActorId::account(prior.account_id.clone());
+        let other = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+            prior.account_id.principal_id.clone(),
+            peer.parse().unwrap(),
+        ));
+        for member in [&actor, &other] {
+            sql_query("INSERT INTO member_state_current_states(realm_id,member_id,membership,current_commit_id,current_stream_position,value,updated_at)
+                VALUES($1,$2,'join',$3,1,'{\"membership\":\"join\"}',now())")
+                .bind::<Text,_>(&realm).bind::<Text,_>(member.to_string())
+                .bind::<Text,_>(unique_namespace()).execute(&mut conn).await.unwrap();
+        }
+        drop(conn);
+        assert!(matches!(page(governor, false).await, Page::Hidden));
+        assert!(matches!(page(peer, true).await, Page::Hidden));
+        for member in [&other, &actor] {
+            let mut conn = pg_conn(&store.pool).await.unwrap();
+            sql_query("INSERT INTO replica_authorization_rows
+                SELECT realm_id,jsonb_build_object('kind','member_state','actor_id',member_id::jsonb),
+                   jsonb_build_object('kind','realm','realm_id',realm_id),current_commit_id,current_stream_position,value,now()
+                FROM member_state_current_states WHERE realm_id=$1 AND member_id=$2")
+                .bind::<Text,_>(&realm).bind::<Text,_>(member.to_string())
+                .execute(&mut conn).await.unwrap();
+            drop(conn);
+            if member == &other {
+                assert!(matches!(page(governor, true).await, Page::Hidden));
+            }
+        }
+        for caller in [
+            governor,
+            peer,
+            prior.account_authority_id.as_str(),
+            prior.account_id.station_id.as_str(),
+        ] {
+            assert!(matches!(page(caller, false).await, Page::RequiresRefresh));
+            assert!(matches!(page(caller,true).await, Page::Records(rows) if rows.len()==2));
+        }
+        assert!(matches!(
+            page("ak:did_core:web:stranger.example", true).await,
+            Page::Hidden
+        ));
+        let mut conn = pg_conn(&store.pool).await.unwrap();
+        sql_query(
+            "DELETE FROM replica_authorization_rows WHERE realm_id=$1 AND selector->'actor_id'=$2",
+        )
+        .bind::<Text, _>(&realm)
+        .bind::<Jsonb, _>(serde_json::json!(actor))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        drop(conn);
+        assert!(matches!(page(governor, true).await, Page::Hidden));
+        assert!(matches!(page(peer, true).await, Page::Hidden));
+    }
+
+    #[tokio::test]
     async fn sealed_status_gap_is_account_bound_capped_and_expires_without_relation_fallback() {
         use arkret_models_kernel::account_lifecycle::AccountStatusResolveRequestBody;
         use coland_storage::PeerAccountStatusPage;
@@ -1410,7 +1485,7 @@ mod tests {
                 .peer_status_page(&foreign, caller, false)
                 .await
                 .unwrap(),
-            PeerAccountStatusPage::RequiresActiveRelationship
+            PeerAccountStatusPage::Hidden
         ));
         let mut conn = pg_conn(&store.pool).await.unwrap();
         sql_query("UPDATE erasure_home_seals SET retention_expires_at=clock_timestamp() WHERE account_status_record_id=$1")

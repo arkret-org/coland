@@ -21,12 +21,12 @@ impl AccountLifecycle<'_> {
         &self,
         request: &arkret_models_kernel::account_lifecycle::AccountStatusResolveRequestBody,
         caller: &str,
-        active_relationship: bool,
+        authority_refreshed: bool,
     ) -> crate::ServiceResult<coland_storage::PeerAccountStatusPage> {
         Ok(self
             .persistence
             .account_status_replicas()
-            .peer_status_page(request, caller, active_relationship)
+            .peer_status_page(request, caller, authority_refreshed)
             .await?)
     }
 

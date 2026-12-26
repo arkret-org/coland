@@ -4903,6 +4903,26 @@ CREATE INDEX member_state_current_state_membership
 
 CREATE INDEX member_state_current_join_commit_idx ON public.member_state_current_states(current_commit_id,realm_id) WHERE membership='join';
 
+-- Current membership evidence used for both relationship checks and discovery.
+-- Imported rows must still match their authenticated authorization snapshot.
+CREATE VIEW public.account_status_joined_members AS
+SELECT m.realm_id, m.member_id, m.member_id::jsonb AS actor
+FROM public.member_state_current_states m
+WHERE m.membership='join' AND (
+    EXISTS (
+        SELECT 1 FROM public.stream_commits c
+        WHERE c.commit_id=m.current_commit_id AND c.realm_id=m.realm_id
+          AND c.stream_position=m.current_stream_position
+    ) OR EXISTS (
+        SELECT 1 FROM public.replica_authorization_rows r
+        WHERE r.realm_id=m.realm_id
+          AND r.selector=jsonb_build_object('kind','member_state','actor_id',m.member_id::jsonb)
+          AND r.source_stream_ref=jsonb_build_object('kind','realm','realm_id',m.realm_id)
+          AND r.current_commit_id=m.current_commit_id
+          AND r.current_stream_position=m.current_stream_position AND r.value=m.value
+    )
+);
+
 CREATE TABLE call_state_current_states (
  realm_id TEXT,
  call_id TEXT NOT NULL,

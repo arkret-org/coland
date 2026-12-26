@@ -604,15 +604,8 @@ async fn peer_account_status_resolve(
     let mut records = match page {
         PeerAccountStatusPage::Hidden => return Err(account_status_resolve_not_found()),
         PeerAccountStatusPage::Records(records) => records,
-        PeerAccountStatusPage::RequiresActiveRelationship => {
-            let targets = crate::routing::identity::account::lifecycle::
-                deactivation_peer_service_targets_for_account(state, &request.account_id);
-            if !account_status_resolve_source_authorized(
-                &source_id,
-                &request.account_authority_id,
-                &request.account_id,
-                &targets,
-            ) || state
+        PeerAccountStatusPage::RequiresRefresh => {
+            if state
                 .principal_directory()
                 .principal_resolution_by_account_id(&request.account_id)
                 .await
@@ -664,19 +657,6 @@ async fn peer_account_status_resolve(
 
 fn account_status_resolve_not_found() -> AppError {
     AppError::not_found("account-status records not found")
-}
-
-fn account_status_resolve_source_authorized(
-    source_id: &str,
-    account_authority_id: &DidCoreId,
-    account_id: &arkret_wire::AccountId,
-    affected_services: &[Value],
-) -> bool {
-    source_id == account_authority_id.as_str()
-        || source_id == account_id.station_id.as_str()
-        || affected_services
-            .iter()
-            .any(|target| target.get("service_id").and_then(Value::as_str) == Some(source_id))
 }
 
 async fn enqueue_account_status_fanout(
@@ -2211,48 +2191,6 @@ mod account_authority_identity_tests {
                 state.service_core_id()
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod account_status_resolution_tests {
-    use super::*;
-
-    fn account_id() -> arkret_wire::AccountId {
-        arkret_wire::AccountId::new(
-            DidCoreId::new("ak:did_core:web:alice.example").unwrap(),
-            DidCoreId::new("ak:did_core:web:origin.example").unwrap(),
-        )
-    }
-
-    #[test]
-    fn resolve_admits_only_authority_origin_or_indexed_affected_service() {
-        let authority = DidCoreId::new("ak:did_core:web:authority.example").unwrap();
-        let account_id = account_id();
-        let affected = vec![json!({
-            "service_id": "ak:did_core:web:affected.example",
-            "realm_ids": [],
-            "membership_frontier": []
-        })];
-
-        for authorized in [
-            authority.as_str(),
-            account_id.station_id.as_str(),
-            "ak:did_core:web:affected.example",
-        ] {
-            assert!(account_status_resolve_source_authorized(
-                authorized,
-                &authority,
-                &account_id,
-                &affected,
-            ));
-        }
-        assert!(!account_status_resolve_source_authorized(
-            "ak:did_core:web:unrelated.example",
-            &authority,
-            &account_id,
-            &affected,
-        ));
     }
 }
 

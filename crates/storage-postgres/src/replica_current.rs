@@ -566,6 +566,7 @@ async fn install_redaction(
         .map_err(malformed)?;
     current.validate_realm(realm_id).map_err(malformed)?;
     if let Some(stub) = current.redacted_message {
+        let stub = serde_json::to_value(stub).map_err(malformed)?;
         let changed=diesel::sql_query("INSERT INTO message_revision_current_states(realm_id,message_id,current_commit_id,current_stream_position,redacted_message,updated_at) VALUES($1,$2,$3,$4,$5,$6)
                         ON CONFLICT(message_id) DO UPDATE SET value=NULL,redacted_message=EXCLUDED.redacted_message,current_commit_id=EXCLUDED.current_commit_id,current_stream_position=EXCLUDED.current_stream_position,updated_at=EXCLUDED.updated_at
                         WHERE message_revision_current_states.realm_id=EXCLUDED.realm_id AND (message_revision_current_states.current_stream_position<EXCLUDED.current_stream_position OR (message_revision_current_states.current_stream_position=EXCLUDED.current_stream_position AND message_revision_current_states.current_commit_id=EXCLUDED.current_commit_id AND message_revision_current_states.redacted_message=EXCLUDED.redacted_message))")
@@ -1540,9 +1541,10 @@ pub(crate) async fn check_scan_redaction(
         // A later cut may omit fields, but cannot repopulate a field that
         // was absent at the previous cut, even when the allow-list permits it.
         if let (Some(before), Some(after)) = (&previous.redacted_message, &current.redacted_message)
-            && ["created_at", "created_by", "updated_at", "updated_by"]
-                .iter()
-                .any(|key| after.get(*key).is_some_and(|v| before.get(*key) != Some(v)))
+            && ((after.created_at.is_some() && after.created_at != before.created_at)
+                || (after.created_by.is_some() && after.created_by != before.created_by)
+                || (after.updated_at.is_some() && after.updated_at != before.updated_at)
+                || (after.updated_by.is_some() && after.updated_by != before.updated_by))
         {
             return Err(unavailable());
         }
@@ -3318,7 +3320,7 @@ mod tests {
         let at =
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let mut strand = Strand::new(strand_id.clone(), realm_id.clone(), "Before", actor.clone());
-        strand.created_at = at;
+        strand.created_at = Some(at);
         let before = serde_json::to_value(strand).unwrap();
         let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm_id.clone(),
@@ -3443,7 +3445,7 @@ mod tests {
         .map(|(strand_id, state)| {
             let mut strand =
                 Strand::new(strand_id.clone(), realm_id.clone(), "Tracks", actor.clone());
-            strand.created_at = at;
+            strand.created_at = Some(at);
             strand.state = Some(state);
             arkret_wire::CurrentState::Value {
                 selector: arkret_wire::CurrentSelector::Strand {
@@ -3626,7 +3628,7 @@ mod tests {
             "Snapshot Strand",
             actor.clone(),
         );
-        strand.created_at = at;
+        strand.created_at = Some(at);
         let stream = arkret_wire::StreamRef::Realm {
             realm_id: realm.clone(),
         };

@@ -67,7 +67,7 @@ pub struct KeyBackupDeleteChallengeRecord {
     pub account_id: arkret_wire::AccountId,
     pub backup_id: String,
     pub request_id: String,
-    pub challenge: Value,
+    pub challenge: arkret_models_crypto::KeysBackupsDeleteChallenge,
     pub issued_at: arkret_canonical::Timestamp,
     pub expires_at: arkret_canonical::Timestamp,
     pub consumed_at: Option<arkret_canonical::Timestamp>,

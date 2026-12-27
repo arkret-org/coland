@@ -486,7 +486,7 @@ fn contact_scope_strings(scopes: &[ContactScope]) -> Vec<String> {
 }
 
 async fn replay<
-    T: DeserializeOwned + TryFrom<ContactCommandResult, Error = arkret_wire::WireError>,
+    T: DeserializeOwned + TryFrom<ContactCommandOutcome, Error = arkret_wire::WireError>,
 >(
     state: &AppState,
     binding: &coland_storage::ContactCompletionBinding,
@@ -1113,8 +1113,8 @@ pub(crate) async fn contact_assertion_signer(
     completion::receipt_key_at_acceptance(state, at).await
 }
 
-fn route_result<R: TryFrom<ContactCommandResult, Error = arkret_wire::WireError>>(
-    value: ContactCommandResult,
+fn route_result<R: TryFrom<ContactCommandOutcome, Error = arkret_wire::WireError>>(
+    value: ContactCommandOutcome,
 ) -> JsonResult<R> {
     json_ok(R::try_from(value).map_err(|error| AppError::internal(error.to_string()))?)
 }
@@ -1125,7 +1125,10 @@ fn commit<'a, R>(
     body: SignedCommand,
 ) -> impl std::future::Future<Output = JsonResult<R>> + Send + 'a
 where
-    R: DeserializeOwned + TryFrom<ContactCommandResult, Error = arkret_wire::WireError> + Send + 'a,
+    R: DeserializeOwned
+        + TryFrom<ContactCommandOutcome, Error = arkret_wire::WireError>
+        + Send
+        + 'a,
 {
     // Keep construction of this large state machine out of its caller's poll frame.
     Box::pin(async move {
@@ -1201,7 +1204,7 @@ where
                         }
                         return Err(contact_admission_error(error));
                     }
-                    return route_result(ContactCommandResult::Failed { reason_code });
+                    return route_result(ContactCommandOutcome::Failed { reason_code });
                 }
                 ContactCommitPlan::Ready {
                     projection,

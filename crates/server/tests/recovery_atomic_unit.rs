@@ -953,6 +953,7 @@ async fn fixture_with_damage(
         TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap();
     let receipt_id = ReceiptId::new(format!("ak:receipt:{}", uuid::Uuid::now_v7())).unwrap();
     let mut receipt = RecoveryReceipt {
+        extensions: Default::default(),
         schema: SchemaId::RECOVERY_RECEIPT_V1.to_owned(),
         receipt_id: receipt_id.clone(),
         transaction_id: transaction_id.clone(),

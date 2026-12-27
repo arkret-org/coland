@@ -602,6 +602,7 @@ impl Cut {
                     return Err(unavailable("accepted grant derived root or depth differs"));
                 }
                 let grant = CapabilityGrant {
+                    extensions: Default::default(),
                     id: GrantId::from_event_id(&event.event_id),
                     schema: b.schema,
                     realm_id: Some(event_realm_id.clone()),

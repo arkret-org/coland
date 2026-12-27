@@ -226,10 +226,10 @@ pub(crate) async fn exact(
         return Ok(SelfExactCurrentRead::NotFound);
     }
 
-    let state_selector = json!({
-        "kind": "realm_actor_state",
-        "actor_id": selector.actor_id,
-    });
+    let state_selector = serde_json::to_value(arkret_wire::CurrentSelector::RealmActorState {
+        actor_id: selector.actor_id.clone(),
+    })
+    .map_err(PersistenceError::database)?;
     let Some(state_row) = sql_query(
         "SELECT value FROM realm_actor_current_states \
          WHERE realm_id=$1 AND actor_id=$2 AND selector=$3",

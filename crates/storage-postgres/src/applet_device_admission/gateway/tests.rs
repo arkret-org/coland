@@ -58,6 +58,7 @@ fn disjoint_channels_do_not_partition_the_gateway_set() {
     };
     let at = Timestamp::now();
     let parent = CapabilityGrant {
+        extensions: Default::default(),
         id: GrantId::from_event_id(&event_id(2)),
         schema: arkret_wire::SchemaId::CAPABILITY_V1.to_owned(),
         realm_id: Some(realm.clone()),

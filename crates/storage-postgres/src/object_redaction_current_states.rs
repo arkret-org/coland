@@ -410,7 +410,7 @@ pub(crate) async fn message_redaction_current_value(
         &arkret_canonical::format_timestamp_canonical(commit.committed_at),
         event.event_id.as_str(),
     );
-    value.redacted_message = Some(stub.clone());
+    value.redacted_message = Some(serde_json::from_value(stub.clone()).map_err(schema_violation)?);
     let revision = arkret_wire::CurrentRevision {
         commit_id: commit.commit_id.clone(),
         stream_position: commit.stream_position,

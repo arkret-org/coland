@@ -86,8 +86,8 @@ pub(crate) fn space_create_current_values(
             != event
                 .require_realm_id()
                 .map_err(coland_storage::PersistenceError::wire_validation)?
-        || object.created_by != event.actor_id
-        || object.created_at != event.created_at
+        || object.created_by.as_ref() != Some(&event.actor_id)
+        || object.created_at != Some(event.created_at)
         || object
             .state
             .as_ref()

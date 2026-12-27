@@ -124,7 +124,7 @@ pub(super) async fn record_failure(
     expected: arkret_canonical::Timestamp,
     reason: arkret_models_collaboration::contact_operations::ContactOperationRejectReason,
 ) -> PersistenceResult<()> {
-    use arkret_models_collaboration::contact_operations::ContactCommandResult;
+    use arkret_models_collaboration::contact_operations::ContactCommandOutcome;
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async move |conn| {
         let pair = super::lock_pair_contact_in_connection(conn, &binding.authenticated_actor, peer)
@@ -145,7 +145,7 @@ pub(super) async fn record_failure(
                 idempotency_key: binding.idempotency_key.clone(),
                 request_hash: binding.request_hash.clone(),
                 response_status: 200,
-                response_body: serde_json::to_value(ContactCommandResult::Failed {
+                response_body: serde_json::to_value(ContactCommandOutcome::Failed {
                     reason_code: reason,
                 })
                 .map_err(invalid)?,
@@ -716,7 +716,7 @@ async fn persist_result(
         ContactCompletionResult::Accepted { outcome } => (
             200,
             serde_json::to_value(
-                arkret_models_collaboration::contact_operations::ContactCommandResult::Accepted {
+                arkret_models_collaboration::contact_operations::ContactCommandOutcome::Accepted {
                     outcome: outcome.response()?,
                 },
             )

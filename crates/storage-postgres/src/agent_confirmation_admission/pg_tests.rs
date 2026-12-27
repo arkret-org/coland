@@ -257,14 +257,14 @@ async fn install(f: &Fixture, conn: &mut AsyncPgConnection, confirmation: &Event
         .await
         .unwrap();
 }
-fn assert_required(result: PersistenceResult<()>) {
+fn assert_required(target: &Event, result: PersistenceResult<()>) {
     let failure = result.unwrap_err();
     let PersistenceError::ApprovalShortfall(problem) = &failure else {
         panic!("missing typed controller confirmation shortfall: {failure:?}")
     };
     problem.validate().unwrap();
     let body = serde_json::to_value(problem).unwrap();
-    assert_eq!(body["action"], "ak.message.create");
+    assert_eq!(body["action"], target.kind.as_str());
     assert_eq!(body["effective_min_approver_count"], 1);
     assert_eq!(body["counted_approver_count"], 0);
     assert_eq!(
@@ -299,9 +299,15 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
         .unwrap(),
     );
     let delegated = signed(&f, delegated, &agent(&f), target.created_at);
-    assert_required(require_publication(&mut conn, &delegated, &covering).await);
+    assert_required(
+        &delegated,
+        require_publication(&mut conn, &delegated, &covering).await,
+    );
     request(&f, &pool, &target).await;
-    assert_required(require_publication(&mut conn, &target, &covering).await);
+    assert_required(
+        &target,
+        require_publication(&mut conn, &target, &covering).await,
+    );
     let mut wrong = approval(&f, &target, "approval-wrong", "BBBBBBBBBBBBBBBBBBBBBB");
     wrong.payload.insert(
         "request_id".into(),
@@ -318,7 +324,10 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
             .await
             .is_err()
     );
-    assert_required(require_publication(&mut conn, &target, &covering).await);
+    assert_required(
+        &target,
+        require_publication(&mut conn, &target, &covering).await,
+    );
     let confirmed = approval(&f, &target, "approval-1", "AAAAAAAAAAAAAAAAAAAAAA");
     install(&f, &mut conn, &confirmed, 2).await;
     // The publication created_at is irrelevant. Equality at expires_at admits.
@@ -327,7 +336,10 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
         .await
         .unwrap();
     covering.committed_at += jiff::SignedDuration::from_millis(1);
-    assert_required(require_publication(&mut conn, &target, &covering).await);
+    assert_required(
+        &target,
+        require_publication(&mut conn, &target, &covering).await,
+    );
     covering.committed_at = at(&f) + jiff::SignedDuration::from_secs(10);
     let changed = signed(
         &f,
@@ -343,7 +355,10 @@ async fn private_request_selects_agent_actor_and_confirmation_uses_covering_comm
     changed
         .validate_proof_bindings_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
         .unwrap();
-    assert_required(require_publication(&mut conn, &changed, &covering).await);
+    assert_required(
+        &changed,
+        require_publication(&mut conn, &changed, &covering).await,
+    );
     // No nonce is newly allocated while the publication gate is evaluated.
     let reused = approval(&f, &target, "approval-2", "AAAAAAAAAAAAAAAAAAAAAA");
     assert!(
@@ -516,7 +531,10 @@ async fn private_request_selects_agent_actor_when_controller_is_the_producer() {
         .validate_proof_bindings_with_digest_suite(arkret_canonical::DigestSuite::Sha256)
         .unwrap();
     request(&f, &pool, &target).await;
-    assert_required(require_publication(&mut conn, &target, &commit(&f, &target, 2)).await);
+    assert_required(
+        &target,
+        require_publication(&mut conn, &target, &commit(&f, &target, 2)).await,
+    );
     install(
         &f,
         &mut conn,
@@ -544,7 +562,10 @@ async fn private_request_selects_agent_actor_when_controller_is_the_producer() {
     sql_query("UPDATE agent_action_approval_current_states SET controller_actor_key=$1 WHERE approved_event_id=$2")
         .bind::<Text,_>(ActorId::account(other).to_string()).bind::<Text,_>(target.event_id.as_str())
         .execute(&mut conn).await.unwrap();
-    assert_required(require_publication(&mut conn, &target, &commit(&f, &target, 2)).await);
+    assert_required(
+        &target,
+        require_publication(&mut conn, &target, &commit(&f, &target, 2)).await,
+    );
 }
 
 #[tokio::test]
@@ -736,5 +757,8 @@ async fn exact_pre_authored_confirmation_needs_no_retired_draft_or_private_reque
         .await
         .unwrap();
     covering.committed_at = at(&f) + jiff::SignedDuration::from_secs(11);
-    assert_required(require_publication(&mut conn, &target, &covering).await);
+    assert_required(
+        &target,
+        require_publication(&mut conn, &target, &covering).await,
+    );
 }

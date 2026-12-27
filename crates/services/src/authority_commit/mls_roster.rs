@@ -1079,17 +1079,18 @@ mod tests {
                 .service_resolutions
                 .insert(claim_issuer_resolution_digest.as_str().to_owned(), original);
         }
-        for _ in 0..3 {
+        // Every normalized DID document fits its own 256 KiB bound.
+        // Sixteen distinct histories fit one peer page, seventeen do not.
+        for _ in 1..17 {
             facts.records.push(facts.records[1].clone());
         }
-        pad(&mut facts, 1, "x".repeat(1_100_000));
-        pad(&mut facts, 2, "w".repeat(1_100_000));
-        pad(&mut facts, 3, "a".repeat(1_100_000));
-        pad(&mut facts, 4, "b".repeat(1_100_000));
+        for idx in 1..=17 {
+            pad(&mut facts, idx, format!("{idx:02}{}", "x".repeat(249_998)));
+        }
         let key = SigningKey::from_bytes(&[41; 32]);
         let now = attestation.claimed_at;
         let first = page(sign_page(&request, &issuer, &method, &key, now, facts.clone()).unwrap());
-        assert_eq!((first.records.len(), first.manifest.page_count), (4, 2));
+        assert_eq!((first.records.len(), first.manifest.page_count), (17, 2));
         assert!(
             arkret_canonical::canonical_json_bytes(&first)
                 .unwrap()
@@ -1120,7 +1121,7 @@ mod tests {
         );
 
         let mut changed = facts.clone();
-        pad(&mut changed, 2, "y".repeat(1_100_000));
+        pad(&mut changed, 2, "y".repeat(250_000));
         assert!(matches!(
             sign_page(&request, &issuer, &method, &key, now, changed).unwrap(),
             MlsRosterAuthorityApplicationRead::RevisionUnavailable
@@ -1128,7 +1129,14 @@ mod tests {
 
         let mut oversized = facts;
         oversized.records.truncate(2);
-        pad(&mut oversized, 1, "z".repeat(MLS_ROSTER_PEER_BYTES));
+        let MlsRosterRecord::Add {
+            proposal_wire_base64url,
+            ..
+        } = &mut oversized.records[1]
+        else {
+            panic!()
+        };
+        *proposal_wire_base64url = Base64UrlString::new("A".repeat(MLS_ROSTER_PEER_BYTES)).unwrap();
         request.cursor = None;
         assert!(matches!(
             sign_page(&request, &issuer, &method, &key, now, oversized).unwrap(),

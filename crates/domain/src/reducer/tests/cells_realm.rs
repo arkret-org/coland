@@ -1449,7 +1449,7 @@ fn every_bootstrap_facet_kind_is_reachable_through_the_dispatch_registry() {
     let cases = [
         (
             arkret_wire::EventKind::RealmAlias,
-            serde_json::json!({ "alias": "#room:example.org" }),
+            serde_json::json!({ "alias": "room:example.org" }),
         ),
         (
             arkret_wire::EventKind::RealmSettingsUpdate,
@@ -1460,10 +1460,9 @@ fn every_bootstrap_facet_kind_is_reachable_through_the_dispatch_registry() {
     for (kind, payload) in cases {
         let mut state = ProjectionState::new();
         let operation = make_operation(kind.clone(), realm_id, payload.clone());
-        let effect = state.apply(
-            &operation,
-            &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap(),
-        );
+        let hlc =
+            ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap();
+        let effect = state.apply(&operation, &hlc);
         assert!(
             matches!(
                 effect,
@@ -1474,15 +1473,27 @@ fn every_bootstrap_facet_kind_is_reachable_through_the_dispatch_registry() {
         if kind == arkret_wire::EventKind::RealmSettingsUpdate {
             continue;
         }
-        // second accepted Event of the same kind would silently redefine it.
+        // A second bootstrap declaration cannot rename an existing alias
+        // without the covering Commit required for a successor.
+        let target = FacetRef::singleton(facet::REALM_ALIAS);
+        assert_eq!(state.facet_value(realm_id, &target), Some(&payload));
+        let revision = state.facet_revision(realm_id, &target);
+        let replacement = make_operation(
+            kind,
+            realm_id,
+            serde_json::json!({ "alias": "renamed:example.org" }),
+        );
+        let effect = state.apply(&replacement, &hlc);
         assert!(
             matches!(
-                state.apply(&operation, &ServerHlc::new(&"ak:did_core:web:test.example".parse().unwrap(), &[1; 32]).unwrap()),
+                effect,
                 ProjectionEffect::Rejected { ref reason }
-                    if reason == arkret_wire::ErrorCode::CAS_CONFLICT
+                    if reason == arkret_wire::ErrorCode::FAILED_PRECONDITION
             ),
-            "{kind:?} must be write-once"
+            "unexpected bootstrap alias replacement result: {effect:?}"
         );
+        assert_eq!(state.facet_value(realm_id, &target), Some(&payload));
+        assert_eq!(state.facet_revision(realm_id, &target), revision);
     }
 }
 

@@ -115,7 +115,13 @@ async fn freeze(
                 .map_err(wire_refusal)?;
             state
                 .device_credentials()
-                .retain_forward_current_signer_evidence(&item.event, &projected, &resolutions)
+                .retain_forward_current_signer_evidence(
+                    &item.event,
+                    target,
+                    &hash,
+                    &projected,
+                    &resolutions,
+                )
                 .await?;
         }
         Some(evidence)

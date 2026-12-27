@@ -911,30 +911,26 @@ fn replace_direction_proof(
 }
 fn sync_contact_summary(record: &mut ContactRecord) {
     if let Some(basis) = &record.current_state.round_basis {
-        record.contact_round_digest = Some(basis.contact_round_digest.clone());
         if record.status != "tombstoned" {
+            // Authenticated current recovery can establish the round before
+            // the response delivery arrives. A competing request is not the
+            // response. Preserve later direction heads on same-round refresh.
+            let new_round =
+                record.contact_round_digest.as_ref() != Some(&basis.contact_round_digest);
+            let response = &basis.normal_response_receipt;
+            if new_round || record.request_event_ref.is_none() {
+                record.request_event_ref =
+                    Some(response.request_receipt.core.request_event_ref.clone());
+            }
+            if new_round || record.response_event_ref.is_none() {
+                record.response_event_ref = Some(response.response_event_ref.clone());
+            }
             record.status = "accepted".into();
         }
+        record.contact_round_digest = Some(basis.contact_round_digest.clone());
     }
     record.contact_round_evidence = record.current_state.evidence_bundle().ok();
-    for direction in &record.current_state.directions {
-        let scopes = direction
-            .scope_instances
-            .iter()
-            .map(|i| {
-                serde_json::to_value(i.contact_scope)
-                    .expect("scope serializes")
-                    .as_str()
-                    .expect("scope string")
-                    .to_owned()
-            })
-            .collect();
-        if direction.head_operation.holder().contact_actor_id() == record.requester_id {
-            record.granted_to_target_scopes = scopes;
-        } else {
-            record.granted_to_requester_scopes = scopes;
-        }
-    }
+    record.sync_direction_scopes();
 }
 /// Keep the old (requester Actor, wire key) namespace injectively while
 /// placing this peer-service continuation under its actual authenticated role.
@@ -1443,6 +1439,30 @@ async fn install_current_response(
         .current_state
         .install_authenticated_current(material.clone())
         .map_err(contact_error)?;
+    // A revision gap can deliver the acceptance through current_refresh
+    // instead of the event carrier. Only our exact, still-pending request
+    // can acquire grants from this round. Never replay a past scope update.
+    if record.status == "pending"
+        && let Some(basis) = &record.current_state.round_basis
+        && let Some(local) = record.current_state.direction(requester)
+        && let ContactOperationEvidence::Request {
+            request_receipt, ..
+        } = &local.head_operation
+        && request_receipt == &basis.normal_response_receipt.request_receipt
+    {
+        record
+            .current_state
+            .establish(basis.clone(), record.current_state.round_events.clone())
+            .map_err(contact_error)?;
+        replace_direction_proof(&mut record.current_state, proof.clone())?;
+        let local_proof = Box::pin(sign_direction_proof(
+            state,
+            &record.current_state,
+            requester,
+        ))
+        .await?;
+        replace_direction_proof(&mut record.current_state, local_proof)?;
+    }
     sync_contact_summary(&mut record);
     let holder = &proof.holder.contact_actor_id();
     let next = coland_services::identity::ContactRequestSlotState {
@@ -1451,11 +1471,23 @@ async fn install_current_response(
         version: proof.revision,
         head_event_ref: proof.head_event_ref.clone(),
         operation_digest: Some(original_digest),
-        request_choice: if material.round_evidence.is_none()
+        request_choice: if let ContactOperationEvidence::Response {
+            response_receipt, ..
+        } = &material.head_operation
+        {
+            Some(coland_domain::identity::ContactRequestChoice::Normal {
+                request_event_ref: response_receipt
+                    .request_receipt
+                    .core
+                    .request_event_ref
+                    .clone(),
+            })
+        } else if material.round_evidence.is_none()
             && matches!(
                 material.head_operation,
                 ContactOperationEvidence::Request { .. }
-            ) {
+            )
+        {
             Some(coland_domain::identity::ContactRequestChoice::Open {
                 request_event_ref: proof.head_event_ref.clone(),
             })
@@ -2083,8 +2115,6 @@ async fn apply_delivered_operation(
                         vec![request, signed_event.clone()],
                     )
                     .map_err(contact_error)?;
-                record.status = "accepted".into();
-                record.response_event_ref = Some(signed_event.event_id.clone());
             }
             ContactOperationEvidence::Reject { .. } => {
                 record.status = "rejected".into();

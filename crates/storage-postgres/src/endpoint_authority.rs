@@ -433,6 +433,16 @@ mod tests {
         let id = &entry.endpoint_bundle_ref;
         assert_eq!(by_id_in_connection(&mut conn, id).await.unwrap(), entry);
         assert!(
+            authorization_original(
+                &mut conn,
+                account,
+                &event.event_id,
+                at + jiff::SignedDuration::from_millis(1)
+            )
+            .await
+            .is_err()
+        );
+        assert!(
             resolve_in_connection(&mut conn, account, &fixture.events[0].event_id, at)
                 .await
                 .is_err()
@@ -498,6 +508,12 @@ mod tests {
             entry
         );
         assert_eq!(by_id_in_connection(&mut conn, id).await.unwrap(), entry);
+        assert_eq!(
+            authorization_original(&mut conn, account, &event.event_id, at)
+                .await
+                .unwrap(),
+            entry
+        );
     }
 }
 
@@ -600,6 +616,19 @@ async fn snapshot(
     let Some(row) = rows.into_iter().next() else {
         return Ok(None);
     };
+    let revision = row.revision;
+    Ok(Some((
+        revision,
+        checked_ledger(conn, account, at, row).await?,
+    )))
+}
+
+async fn checked_ledger(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    at: Timestamp,
+    row: Snapshot,
+) -> PersistenceResult<Ledger> {
     if row.accepted_at > at
         || row.state_digest != arkret_canonical::canonical_sha256(&row.state).map_err(invalid)?
     {
@@ -634,7 +663,37 @@ async fn snapshot(
                 .push(serde_json::from_value(row.original).map_err(invalid)?);
         }
     }
-    Ok(Some((row.revision, ledger)))
+    Ok(ledger)
+}
+
+/// Select the authorization revision itself. A policy committed later, even
+/// in the same millisecond, must not replace a Device's historical original.
+/// Callers separately verify current eligibility at the business cut.
+pub(crate) async fn authorization_original(
+    conn: &mut AsyncPgConnection,
+    account: &AccountId,
+    authorization: &EventId,
+    accepted_at: Timestamp,
+) -> PersistenceResult<EndpointAuthBundleEntry> {
+    let row = sql_query(
+        "SELECT revision, accepted_at, state, state_digest FROM endpoint_authority_history
+         WHERE source_event_id=$1 AND principal_id=$2 AND station_id=$3 AND accepted_at=$4",
+    )
+    .bind::<Text, _>(authorization.as_str())
+    .bind::<Text, _>(account.principal_id.as_str())
+    .bind::<Text, _>(account.station_id.as_str())
+    .bind::<Timestamptz, _>(accepted_at)
+    .get_result::<Snapshot>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    let ledger = checked_ledger(conn, account, accepted_at, row).await?;
+    let grant = ledger
+        .grants
+        .iter()
+        .find(|g| &g.authorization == authorization)
+        .ok_or_else(|| invalid("missing original authorization"))?;
+    let original = ledger.verified_entry(grant, accepted_at)?;
+    by_id_in_connection(conn, &original.endpoint_bundle_ref).await
 }
 
 pub(crate) async fn resolve(

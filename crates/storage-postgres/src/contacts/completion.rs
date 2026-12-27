@@ -575,6 +575,7 @@ async fn install_evidence(
             .current_state
             .establish(basis, vec![original, event.clone()])
             .map_err(invalid)?;
+        record.sync_direction_scopes();
     }
     if let ContactOperationEvidence::Tombstone { lineage, .. } = &operation {
         record

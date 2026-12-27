@@ -1115,6 +1115,23 @@ pub async fn ensure_private_unit(
     _strand_id: &arkret_wire::StrandId,
 ) -> PrivateUnit {
     use coland_storage::SidecarEnsureReceipt;
+    let main = Box::pin(prepare_private_main(pool, create)).await;
+    let (outcome, genesis, group) = Box::pin(submit_ensure(pool, create, &main)).await.unwrap();
+    assert!(matches!(
+        outcome.unwrap(),
+        SidecarEnsureReceipt::Committed { .. }
+    ));
+    PrivateUnit {
+        main,
+        genesis,
+        group,
+    }
+}
+
+pub async fn prepare_private_main(
+    pool: &PgPool,
+    create: &EventCommitRequest,
+) -> EventCommitRequest {
     let event = &create.authority_commit.event;
     let realm_id = arkret_wire::RealmId::from_event_id(&event.event_id);
     let at = create.authority_commit.commit.committed_at;
@@ -1130,15 +1147,7 @@ pub async fn ensure_private_unit(
         at,
     );
     let main = request_for_event(&create.authority_commit, main, at);
-    let main = Box::pin(source_pcr_request(pool, main)).await;
-    let (outcome, genesis, group) = Box::pin(submit_ensure(pool, create, &main)).await.unwrap();
-    let outcome = outcome.unwrap();
-    assert!(matches!(outcome, SidecarEnsureReceipt::Committed { .. }));
-    PrivateUnit {
-        main,
-        genesis,
-        group,
-    }
+    Box::pin(source_pcr_request(pool, main)).await
 }
 
 pub async fn submit_private(
@@ -1235,7 +1244,23 @@ pub async fn submit_ensure(
             })
             .collect(),
     });
+    let outcome = Box::pin(submit_prepared_ensure(pool, create, main, &genesis)).await?;
+    Ok((outcome, genesis, group))
+}
+
+pub async fn submit_prepared_ensure(
+    pool: &PgPool,
+    create: &EventCommitRequest,
+    main: &EventCommitRequest,
+    genesis: &EventCommitRequest,
+) -> coland_storage::PersistenceResult<Option<coland_storage::SidecarEnsureReceipt>> {
     use arkret_models_collaboration::sidecar_operations::SidecarEnsureJournalEntry;
+    let blobs = &genesis
+        .authority_commit
+        .mls_state
+        .as_ref()
+        .unwrap()
+        .public_blobs;
     let body = SidecarEnsureJournalEntry {
         idempotency_key: arkret_wire::IdempotencyKey::new(uuid::Uuid::now_v7().to_string())
             .unwrap(),
@@ -1247,7 +1272,8 @@ pub async fn submit_ensure(
                 arkret_models_collaboration::sidecar_operations::SidecarMlsGenesisSubmission {
                     event: genesis.authority_commit.event.clone(),
                     mls_group_state_material: arkret_wire::MlsGroupStateMaterial::from_bytes(
-                        &info, &tree,
+                        &blobs[0].bytes,
+                        &blobs[1].bytes,
                     ),
                 },
             ),
@@ -1258,7 +1284,7 @@ pub async fn submit_ensure(
     let positions = [
         private_position(create),
         private_position(main),
-        private_position(&genesis),
+        private_position(genesis),
     ];
     let outcome = PgAuthorityCommitStore { pool: pool.clone() }
         .commit_sidecar_ensure(&body, &positions)
@@ -1276,5 +1302,5 @@ pub async fn submit_ensure(
             assert_eq!(reference.event_id, position.commit.event_ref);
         }
     }
-    Ok((outcome, genesis, group))
+    Ok(outcome)
 }

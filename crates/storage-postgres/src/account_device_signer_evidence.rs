@@ -434,6 +434,8 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
     async fn retain_forward_current(
         &self,
         event: &arkret_wire::Event,
+        destination: &arkret_wire::DidCoreId,
+        body_digest: &arkret_wire::Hash,
         evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
         producer_service_resolution: &Option<
             arkret_models_identity::AuthenticatedServiceResolution,
@@ -461,8 +463,8 @@ impl AccountDeviceSignerEvidenceStore for PgAccountDeviceSignerEvidenceArchive {
                 (evidence, producer_service_resolution, std::slice::from_ref(&entry)),
                 event,
                 &producer.account_id.station_id,
-                &source.destination_service_id,
-                &source.forward_body_digest,
+                destination,
+                body_digest,
                 suite,
                 attestation.attested_at,
             )

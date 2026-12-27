@@ -155,9 +155,13 @@ pub trait AccountDeviceSignerEvidenceStore: Send + Sync {
         reference: &SignerEvidenceRef,
     ) -> PersistenceResult<Option<arkret_models_identity::ForwardAccountDeviceSignerEvidence>>;
     /// Retain the source and exact original in the same producer-cut transaction.
+    /// Use the independently selected destination and business-body digest,
+    /// never the values claimed inside the evidence being checked.
     async fn retain_forward_current(
         &self,
         event: &arkret_wire::Event,
+        destination: &arkret_wire::DidCoreId,
+        body_digest: &arkret_wire::Hash,
         evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
         producer_service_resolution: &Option<
             arkret_models_identity::AuthenticatedServiceResolution,

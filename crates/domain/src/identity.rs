@@ -58,6 +58,29 @@ pub struct ContactRecord {
 }
 
 impl ContactRecord {
+    /// Project both directions from the same accepted cut. Before establishment
+    /// a pending request has no active scope instances.
+    pub fn sync_direction_scopes(&mut self) {
+        for direction in &self.current_state.directions {
+            let scopes = direction
+                .scope_instances
+                .iter()
+                .map(|i| {
+                    serde_json::to_value(i.contact_scope)
+                        .expect("scope serializes")
+                        .as_str()
+                        .expect("scope string")
+                        .to_owned()
+                })
+                .collect();
+            if direction.head_operation.holder().contact_actor_id() == self.requester_id {
+                self.granted_to_target_scopes = scopes;
+            } else {
+                self.granted_to_requester_scopes = scopes;
+            }
+        }
+    }
+
     pub fn conflicting_contact_request_choice(&self, owner: &ActorId, incoming: &EventId) -> bool {
         let Some(slot) = self
             .request_slot_states

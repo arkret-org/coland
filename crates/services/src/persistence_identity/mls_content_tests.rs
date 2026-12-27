@@ -314,15 +314,10 @@ async fn native_history_request_refuses_wrong_leaf_cut_low_order_and_invalid_win
         let mut created_at = base.event.created_at + jiff::SignedDuration::from_millis(1);
         match case {
             "leaf" => {
-                payload["recipient"]["signature_key_base64url"] = json!(
-                    base.producer_signer_fact
-                        .as_ref()
-                        .unwrap()
-                        .as_account_device()
-                        .unwrap()
-                        .key
-                        .public_key_base64url
-                )
+                let other = ed25519_dalek::SigningKey::from_bytes(&[0x37; 32]).verifying_key();
+                let key = arkret_canonical::base64url_encode(other.to_bytes());
+                assert_ne!(key, prepared.endpoint.signature_key_base64url);
+                payload["recipient"]["signature_key_base64url"] = json!(key);
             }
             "endpoint" => {
                 payload["recipient"]["endpoint"]["device_id"] =
@@ -364,7 +359,7 @@ async fn native_history_request_refuses_wrong_leaf_cut_low_order_and_invalid_win
         let error = uow
             .commit_event(request.clone())
             .await
-            .unwrap_err()
+            .expect_err(case)
             .to_string();
         let expected = match case {
             "leaf" | "endpoint" | "authorization" | "actor" => {
@@ -827,12 +822,8 @@ async fn sidecar_mls_genesis_refuses_mismatched_current_creator_without_membersh
         controller,
     ))
     .await;
-    let head = Box::pin(ordinary_realm::ensure_private(
-        &pool,
-        &create,
-        &discussion.strand_id,
-    ))
-    .await;
+    // Exercise the founding transaction before any MLS Genesis is installed.
+    let head = Box::pin(ordinary_realm::prepare_private_main(&pool, &create)).await;
     for case in ["device", "authorization"] {
         let request = Box::pin(mismatched_sidecar_creator(
             &pool,
@@ -845,9 +836,11 @@ async fn sidecar_mls_genesis_refuses_mismatched_current_creator_without_membersh
             .stream_head(&request.authority_commit.commit.stream_ref)
             .await
             .unwrap();
-        let error = Box::pin(ordinary_realm::submit_private(&pool, &request))
-            .await
-            .unwrap_err();
+        let error = Box::pin(ordinary_realm::submit_prepared_ensure(
+            &pool, &create, &head, &request,
+        ))
+        .await
+        .unwrap_err();
         assert!(
             error
                 .to_string()
@@ -905,13 +898,13 @@ async fn recover_encrypted_message(unresolved_claim: bool) {
         station,
     ))
     .await;
-    let mut conn = pool.get().await.unwrap();
-    let history=diesel::sql_query("SELECT value->'history_access' AS payload FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings'")
-        .bind::<Text,_>(fixture.pcr.history.events[0].require_realm_id().expect("fixture Realm").as_str()).get_result::<BindingRow>(&mut *conn).await.unwrap();
-    assert_eq!(history.payload, json!("since_join"));
-    drop(conn);
     let prepared = Box::pin(owner_recovery_group(&pool, &mut fixture)).await;
     let genesis = &prepared.request.authority_commit;
+    let mut conn = pool.get().await.unwrap();
+    let history=diesel::sql_query("SELECT value->'history_access' AS payload FROM realm_bootstrap_current_states WHERE realm_id=$1 AND state_family='realm_settings'")
+        .bind::<Text,_>(genesis.event.require_realm_id().expect("discussion Realm").as_str()).get_result::<BindingRow>(&mut *conn).await.unwrap();
+    assert_eq!(history.payload, json!("since_join"));
+    drop(conn);
     let endpoint = &prepared.endpoint;
     assert!(genesis.producer_signer_fact.is_some());
     assert_eq!(&current_binding(&pool, &prepared.request).await, endpoint);

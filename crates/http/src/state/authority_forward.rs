@@ -995,7 +995,13 @@ pub(crate) async fn fresh_non_managed_device_evidence(
     // fresh projection before retaining the complete signed origin root.
     state
         .device_credentials()
-        .retain_forward_current_signer_evidence(event, &evidence, producer_service_resolution)
+        .retain_forward_current_signer_evidence(
+            event,
+            destination,
+            body_digest,
+            &evidence,
+            producer_service_resolution,
+        )
         .await?;
     Ok(Some(evidence))
 }

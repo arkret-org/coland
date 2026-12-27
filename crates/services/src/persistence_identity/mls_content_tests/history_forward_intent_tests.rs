@@ -155,14 +155,36 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
         .await;
         let event = &request.event_submission.event;
         let evidence = request.producer_device_evidence.as_ref().unwrap();
+        let destination = &event.actual_signer().as_account_id().unwrap().station_id;
+        let digest = authority_forward_body_digest(&request).unwrap();
         assert_eq!(queued(&pool, event).await, None);
 
+        let other =
+            arkret_wire::DidCoreId::new("ak:did_core:web:another-destination.example").unwrap();
+        assert!(
+            archive
+                .retain_forward_current(
+                    event,
+                    &other,
+                    &digest,
+                    evidence,
+                    &request.producer_service_resolution
+                )
+                .await
+                .is_err()
+        );
         let mut bad = evidence.clone();
         bad.event_authorization.forward_body_digest =
             arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"changed-body")).unwrap();
         assert!(
             archive
-                .retain_forward_current(event, &bad, &request.producer_service_resolution)
+                .retain_forward_current(
+                    event,
+                    destination,
+                    &digest,
+                    &bad,
+                    &request.producer_service_resolution
+                )
                 .await
                 .is_err()
         );
@@ -204,7 +226,13 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
                 .await
         } else {
             archive
-                .retain_forward_current(event, evidence, &request.producer_service_resolution)
+                .retain_forward_current(
+                    event,
+                    destination,
+                    &digest,
+                    evidence,
+                    &request.producer_service_resolution,
+                )
                 .await
         };
         writer.batch_execute("DROP TRIGGER test_forward_source_writer_abort ON account_device_signer_evidence; DROP FUNCTION test_forward_source_writer_abort();")
@@ -234,7 +262,13 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
                 .unwrap()
         } else {
             archive
-                .retain_forward_current(event, evidence, &request.producer_service_resolution)
+                .retain_forward_current(
+                    event,
+                    destination,
+                    &digest,
+                    evidence,
+                    &request.producer_service_resolution,
+                )
                 .await
                 .unwrap()
         };
@@ -245,7 +279,13 @@ async fn signed_forward_source_retains_exact_unaccepted_original_atomically() {
         assert_eq!(retained["attempt_count"], 0);
         assert_eq!(
             archive
-                .retain_forward_current(event, evidence, &request.producer_service_resolution)
+                .retain_forward_current(
+                    event,
+                    destination,
+                    &digest,
+                    evidence,
+                    &request.producer_service_resolution
+                )
                 .await
                 .unwrap(),
             reference

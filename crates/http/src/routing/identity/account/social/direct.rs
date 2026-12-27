@@ -77,11 +77,11 @@ pub(crate) async fn fresh_direct_contact_evidence(
                 .find(|d| d.head_operation.holder() == holder)
                 .expect("direction exists")
                 .current_proof = Some(proof);
-        } else if direction
-            .current_proof
-            .as_ref()
-            .is_none_or(|p| p.cache_expires_at <= at)
-        {
+        } else if direction.current_proof.as_ref().is_none_or(|p| {
+            // A fresh pending proof can still name the winning request
+            // head. Only its issuer can attest the newly established round.
+            p.cache_expires_at <= at || p.contact_round_digest != record.contact_round_digest
+        }) {
             crate::routing::identity::contact_federation::request_remote_contact_current(
                 state,
                 direction.head_operation.peer(),

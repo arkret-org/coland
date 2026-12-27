@@ -352,52 +352,72 @@ pub(super) async fn exercise(
         .unwrap();
     guard.finish().await.unwrap();
     assert_eq!(delivered, replacement);
-    // A missing original index is not replaced by trusting an arbitrary new
-    // packet that merely claims the same public root ref.
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("UPDATE key_backup_identities SET content_index='[]'::jsonb WHERE id=$1")
-        .bind::<diesel::sql_types::Uuid, _>(
-            uuid::Uuid::parse_str(
-                original
-                    .backup_id
-                    .as_str()
-                    .strip_prefix("ak:backup:")
-                    .unwrap(),
-            )
+    // A signed Event binds the root, not the ID of a later backup.
+    // Both the original Event mapping and the replacement admission are
+    // independently required, even when retrying an already consumed proof.
+    let history = signed.content_history.as_ref().unwrap();
+    let event = history.source.event_id.as_str();
+    let root = history.root_refs[0].as_str();
+    let id = uuid::Uuid::parse_str(
+        replacement
+            .backup_id
+            .as_str()
+            .strip_prefix("ak:backup:")
             .unwrap(),
-        )
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-    drop(conn);
-    let error = store
+    )
+    .unwrap();
+    for (mapping, expected) in [
+        (true, "original root context unavailable"),
+        (false, "retained root package unavailable"),
+    ] {
+        use diesel::sql_types::{Jsonb, Text, Uuid};
+        let mut conn = pool.get().await.unwrap();
+        let saved = if mapping {
+            diesel::sql_query("DELETE FROM content_original_roots WHERE event_id=$1 AND root_ref=$2 RETURNING root_context AS payload")
+                .bind::<Text,_>(event).bind::<Text,_>(root)
+                .get_result::<super::super::BindingRow>(&mut *conn).await.unwrap().payload
+        } else {
+            let saved=diesel::sql_query("SELECT content_index AS payload FROM key_backup_identities WHERE id=$1 AND deleted_at IS NULL")
+                .bind::<Uuid,_>(id).get_result::<super::super::BindingRow>(&mut *conn).await.unwrap().payload;
+            assert_eq!(
+                diesel::sql_query(
+                    "UPDATE key_backup_identities SET content_index='[]'::jsonb WHERE id=$1"
+                )
+                .bind::<Uuid, _>(id)
+                .execute(&mut *conn)
+                .await
+                .unwrap(),
+                1
+            );
+            saved
+        };
+        drop(conn);
+        let error = store
+            .human_pcr_history_unlock_delivery(reader, &signed, "authenticated-session:jkt")
+            .await
+            .err()
+            .expect("missing root mapping must refuse");
+        assert!(error.to_string().contains(expected), "{error}");
+        let mut conn = pool.get().await.unwrap();
+        let restored = if mapping {
+            diesel::sql_query("INSERT INTO content_original_roots(event_id,root_ref,root_context) VALUES($1,$2,$3)")
+                .bind::<Text,_>(event).bind::<Text,_>(root).bind::<Jsonb,_>(saved).execute(&mut *conn).await.unwrap()
+        } else {
+            diesel::sql_query("UPDATE key_backup_identities SET content_index=$2 WHERE id=$1")
+                .bind::<Uuid, _>(id)
+                .bind::<Jsonb, _>(saved)
+                .execute(&mut *conn)
+                .await
+                .unwrap()
+        };
+        assert_eq!(restored, 1);
+    }
+    let (retried, guard) = store
         .human_pcr_history_unlock_delivery(reader, &signed, "authenticated-session:jkt")
         .await
-        .err()
-        .expect("missing original mapping must refuse");
-    assert!(
-        error
-            .to_string()
-            .contains("no original signed native binding"),
-        "{error}"
-    );
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("UPDATE key_backup_identities SET content_index=$2 WHERE id=$1")
-        .bind::<diesel::sql_types::Uuid, _>(
-            uuid::Uuid::parse_str(
-                original
-                    .backup_id
-                    .as_str()
-                    .strip_prefix("ak:backup:")
-                    .unwrap(),
-            )
-            .unwrap(),
-        )
-        .bind::<diesel::sql_types::Jsonb, _>(serde_json::to_value(&original.contents).unwrap())
-        .execute(&mut *conn)
-        .await
         .unwrap();
-    drop(conn);
+    guard.finish().await.unwrap();
+    assert_eq!(retried, delivered);
     let bag = open(
         &delivered,
         &material.backup_hpke_serialized_private_key,

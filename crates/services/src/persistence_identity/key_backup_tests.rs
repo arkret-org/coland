@@ -167,6 +167,9 @@ impl RootFixture {
         previous: &RecoveryPolicy,
         mut policy: RecoveryPolicy,
     ) -> RecoveryPolicy {
+        // A republished policy is signed at the current PCR cut, not at
+        // the original policy's issuance several revisions earlier.
+        policy.issued_at = pcr.history.commits.last().unwrap().committed_at;
         policy.signature_proof.signature =
             arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(
                 SigningKey::from_bytes(&pcr.history.founding_device_signing_seed)
@@ -213,6 +216,7 @@ impl RootFixture {
         )
         .await;
         let mut copy = fresh_deposit(original);
+        copy.created_at = copy.created_at.max(self.policy.issued_at);
         copy.recovery_policy_ref = Some(arkret_models_crypto::RecoveryPolicyRef {
             policy_id: self.policy.policy_id.clone(),
             policy_revision: self.policy.policy_revision,

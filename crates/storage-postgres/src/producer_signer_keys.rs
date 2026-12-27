@@ -862,11 +862,23 @@ pub(crate) async fn prepare_account_device_source_in_connection(
     .map_err(|_| {
         reject("Account Device historical producer signature differs from accepted authorization")
     })?;
-    let entry = crate::endpoint_authority::resolve_in_connection(
+    if source.accepted_at > admitted_at {
+        return Err(reject("local authorization follows the business admission"));
+    }
+    let current = crate::endpoint_authority::resolve_in_connection(
         conn,
         &producer.account_id,
         &source.key.authorization_ref.event_id,
         admitted_at,
+    )
+    .await?;
+    let mut pins = arkret_wire::EndpointAuthPins::default();
+    pins.advance(&current).map_err(|e| reject(&e.to_string()))?;
+    let entry = crate::endpoint_authority::authorization_original(
+        conn,
+        &producer.account_id,
+        &source.key.authorization_ref.event_id,
+        source.accepted_at,
     )
     .await?;
     let fact = arkret_models_kernel::authority_commit::AccountDeviceHistoricalSignerFact {
@@ -882,7 +894,7 @@ pub(crate) async fn prepare_account_device_source_in_connection(
         &fact,
         &entry,
         admitted_at,
-        &arkret_wire::EndpointAuthPins::default(),
+        &pins,
     )
     .map_err(|e| {
         PersistenceError::Conflict(format!("Human endpoint bundle chain is invalid: {e}"))

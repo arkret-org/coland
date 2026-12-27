@@ -42,6 +42,8 @@ impl DeviceCredentials<'_> {
     pub async fn retain_forward_current_signer_evidence(
         &self,
         event: &arkret_wire::Event,
+        destination: &arkret_wire::DidCoreId,
+        body_digest: &arkret_wire::Hash,
         evidence: &arkret_models_identity::ForwardAccountDeviceSignerEvidence,
         producer_service_resolution: &Option<
             arkret_models_identity::AuthenticatedServiceResolution,
@@ -49,7 +51,13 @@ impl DeviceCredentials<'_> {
     ) -> PersistenceResult<arkret_wire::SignerEvidenceRef> {
         self.persistence
             .account_device_signer_evidence()
-            .retain_forward_current(event, evidence, producer_service_resolution)
+            .retain_forward_current(
+                event,
+                destination,
+                body_digest,
+                evidence,
+                producer_service_resolution,
+            )
             .await
     }
 

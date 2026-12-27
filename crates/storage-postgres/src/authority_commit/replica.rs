@@ -1925,8 +1925,22 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
     if fact.and_then(|f| f.user_bundle_ref()) != endpoint.map(|entry| &entry.endpoint_bundle_ref) {
         return Err(invalid("bootstrap Genesis endpoint coverage differs").into());
     }
-    // Validate the original chain at admission and retain the verified bytes
-    // under the same transaction as the original, snapshot and stream anchor.
+    // A Human fact freezes the original Device authorization, not the
+    // later Realm Commit. Verify its static chain at that historical cut.
+    if let Some(device) = fact.and_then(|source| source.as_account_device()) {
+        if device.accepted_at > original.commit.committed_at {
+            return Err(invalid("Genesis precedes Device authorization").into());
+        }
+        let entry = endpoint.ok_or_else(|| invalid("missing Genesis Device certificate"))?;
+        arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain(
+            device,
+            entry,
+            device.accepted_at,
+        )
+        .map_err(invalid)?;
+    }
+    // Independently check the same key and chain at Genesis admission and
+    // retain the verified bytes with the original, snapshot and stream anchor.
     crate::endpoint_authority::verify_replica_endpoint(
         conn,
         fact,

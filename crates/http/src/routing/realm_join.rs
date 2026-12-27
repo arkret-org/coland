@@ -433,13 +433,9 @@ async fn peer_bootstrap(
             },
         )));
     }
-    let bundle =
-        local_authority_bundle(state, &body.realm_id, &nonce_for_request(&body.request_id)?)
-            .await?;
     let outcome = bootstrap_response(
         state,
         body.request_id,
-        bundle,
         snapshot,
         &body.known_endpoint_bundle_refs,
     )
@@ -480,7 +476,6 @@ async fn peer_bootstrap(
 async fn bootstrap_response(
     state: &AppState,
     request_id: arkret_wire::RequestId,
-    bundle: arkret_wire::RealmAuthorityBundle,
     snapshot: arkret_wire::RealmStateSnapshot,
     known: &[arkret_wire::EndpointBundleRef],
 ) -> Result<PeerRealmJoinBootstrapResponseBody, AppError> {
@@ -489,8 +484,20 @@ async fn bootstrap_response(
             TemporarilyUnavailable,
             "Realm Genesis admission evidence unavailable"
         )
-        .with_rejection_code("revision_unavailable")
+        .with_rejection_code(arkret_wire::ReasonCode::REVISION_UNAVAILABLE)
     };
+    // Membership and the opening cut have already been verified. Reading
+    // position zero can require the original endpoint bundle before the
+    // explicit signer-fact lookup below, even on a declared cache hit.
+    let bundle =
+        local_authority_bundle(state, &snapshot.realm_id, &nonce_for_request(&request_id)?)
+            .await
+            .map_err(|error| match error.code {
+                arkret_wire::ErrorCode::InternalError | arkret_wire::ErrorCode::NotFound => {
+                    revision()
+                }
+                _ => error,
+            })?;
     let producer_signer_fact = state
         .authority_commits()
         .producer_signer_fact(&bundle.genesis_event, &bundle.genesis_commit)

@@ -1413,7 +1413,9 @@ pub(crate) async fn agent(
                 || agent_key_scope_digest.as_str()
                     != arkret_canonical::canonical_sha256(&p.agent_key_scope).map_err(invalid)?
                 || cert.not_before != p.issued_at
-                || Some(cert.expires_at) != p.expires_at
+                // The signed authorization may be shorter than the certificate
+                // or omit its own limit. The ledger also verifies the full path.
+                || p.expires_at.is_some_and(|end| end <= p.issued_at || at >= end)
                 || p.accountable_principal_id != controller.principal_id
             {
                 return Err(invalid("Agent capability binding differs"));

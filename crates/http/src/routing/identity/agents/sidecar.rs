@@ -10,7 +10,7 @@ use salvo::extract::QueryParam;
 use super::*;
 
 fn sidecar_create_denied() -> AppError {
-    AppError::capability_denied("Sidecar creation denied")
+    crate::app_error!(FailedPrecondition, "Sidecar creation denied")
         .with_reason_code(arkret_wire::ReasonCode::SIDECAR_CREATE_DENIED)
 }
 
@@ -273,4 +273,26 @@ pub(super) async fn list_sidecars(
     page.validate()
         .map_err(|error| AppError::internal(error.to_string()))?;
     json_ok(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use salvo::prelude::*;
+    use salvo::test::ResponseExt as _;
+
+    #[tokio::test]
+    async fn sidecar_refusal_preserves_only_the_registered_generic_reason() {
+        let mut response = Response::new();
+        super::sidecar_create_denied()
+            .write(&mut Request::new(), &mut Depot::new(), &mut response)
+            .await;
+        assert_eq!(response.status_code, Some(StatusCode::CONFLICT));
+        let problem: arkret_wire::Problem = response.take_json().await.unwrap();
+        assert_eq!(problem.code(), arkret_wire::ErrorCode::FAILED_PRECONDITION);
+        assert_eq!(
+            problem.diagnostic_code(),
+            arkret_wire::ReasonCode::SIDECAR_CREATE_DENIED
+        );
+        assert_eq!(problem.extensions.len(), 1);
+    }
 }

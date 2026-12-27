@@ -275,7 +275,7 @@ async fn require_agent_controller(
 fn submit_refusal(refusal: ActorPrivateEventRefusal, effect: &ActorPrivateEventEffect) -> AppError {
     match refusal {
         ActorPrivateEventRefusal::PushRouteLimitExceeded => crate::app_error!(
-            FailedPrecondition,
+            QuotaExceeded,
             "device already has sixteen active push routes"
         )
         .with_reason_code(arkret_wire::ReasonCode::PUSH_ROUTE_LIMIT_EXCEEDED),

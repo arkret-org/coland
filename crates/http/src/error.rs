@@ -210,11 +210,14 @@ mod tests {
                 );
             }
         }
-        let original = AppError::new(ErrorCode::FailedPrecondition, "exact diagnostic")
+        let original = AppError::new(ErrorCode::CapabilityDenied, "exact diagnostic")
             .with_reason_code(arkret_wire::ReasonCode::ACCOUNTABILITY_GRANT_MISSING);
-        let typed = crate::app_error!(FailedPrecondition, "exact diagnostic")
+        let typed = crate::app_error!(CapabilityDenied, "exact diagnostic")
             .with_reason_code(arkret_wire::ReasonCode::ACCOUNTABILITY_GRANT_MISSING);
-        assert_eq!(rendered_error(original).await, rendered_error(typed).await);
+        let (status, problem) = rendered_error(typed).await;
+        assert_eq!(status, Some(StatusCode::FORBIDDEN));
+        assert_eq!(problem["reason_code"], "accountability_grant_missing");
+        assert_eq!(rendered_error(original).await, (status, problem));
     }
 
     #[test]

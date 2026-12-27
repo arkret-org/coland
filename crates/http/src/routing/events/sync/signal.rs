@@ -1125,7 +1125,7 @@ fn signal_invalid(message: impl Into<String>) -> AppError {
 }
 
 fn signal_proof_invalid(message: impl Into<String>) -> AppError {
-    crate::app_error!(InvalidRequest, message)
+    crate::app_error!(SignatureInvalid, message)
         .with_reason_code(arkret_wire::ReasonCode::PROOF_INVALID)
 }
 

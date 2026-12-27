@@ -107,7 +107,7 @@ pub(super) async fn enforce_key_backup_series_chain_typed(
     }
     let Some(predecessor) = predecessor else {
         return Err(crate::app_error!(
-            FailedPrecondition,
+            NotFound,
             "series_predecessor_not_found: `supersedes` references a backup_id that is not persisted",
         )
         .with_reason_code(arkret_wire::ReasonCode::SERIES_PREDECESSOR_NOT_FOUND));
@@ -433,7 +433,7 @@ pub(super) async fn put_key_backup(
                     .with_reason_code(arkret_wire::ReasonCode::SERIES_CHAIN_BROKEN);
                 }
                 Some(ConflictCode::SeriesPredecessorNotFound) => {
-                    return crate::app_error!(FailedPrecondition, "backup predecessor is missing")
+                    return crate::app_error!(NotFound, "backup predecessor is missing")
                         .with_reason_code(arkret_wire::ReasonCode::SERIES_PREDECESSOR_NOT_FOUND);
                 }
                 Some(ConflictCode::SeriesSeqNotMonotonic) => {

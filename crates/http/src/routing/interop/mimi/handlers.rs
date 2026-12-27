@@ -260,7 +260,7 @@ pub(super) async fn mimi_room_message(
     let room_binding = current_mimi_room_binding_for_uri(state, room_uri.as_str())
         .await?
         .ok_or_else(|| {
-            AppError::not_found("MIMI room is unbound")
+            crate::app_error!(FailedPrecondition, "MIMI room is unbound")
                 .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISSING)
         })?;
     enforce_mimi_writable_binding(&room_binding.binding)?;
@@ -660,8 +660,11 @@ async fn verify_mimi_request_consent_proofs(
 }
 
 fn mimi_consent_proof_invalid() -> AppError {
-    AppError::param_invalid("MIMI consent requester authority is unavailable")
-        .with_reason_code(arkret_wire::ReasonCode::PROOF_INVALID)
+    crate::app_error!(
+        SignatureInvalid,
+        "MIMI consent requester authority is unavailable"
+    )
+    .with_reason_code(arkret_wire::ReasonCode::PROOF_INVALID)
 }
 
 async fn verify_mimi_consent_requester_proof(
@@ -1035,8 +1038,11 @@ async fn verify_mimi_consent_actor_proof(
         .rsplit_once('#')
         .map(|(_, fragment)| fragment)
         .ok_or_else(|| {
-            AppError::param_invalid("MIMI consent proof method has no device fragment")
-                .with_reason_code(arkret_wire::ReasonCode::PROOF_INVALID)
+            crate::app_error!(
+                SignatureInvalid,
+                "MIMI consent proof method has no device fragment"
+            )
+            .with_reason_code(arkret_wire::ReasonCode::PROOF_INVALID)
         })?;
     let device_id = arkret_identifiers::DeviceId::new(device_id.to_owned()).map_err(|error| {
         AppError::param_invalid(format!(
@@ -1051,7 +1057,7 @@ async fn verify_mimi_consent_actor_proof(
         .as_account_id()
         .cloned()
         .ok_or_else(|| {
-            AppError::param_invalid("MIMI consent actor must be an account")
+            crate::app_error!(SignatureInvalid, "MIMI consent actor must be an account")
                 .with_reason_code(arkret_wire::ReasonCode::PROOF_INVALID)
         })?;
     verify_mimi_operation_proof(

@@ -43,7 +43,7 @@ pub(super) fn mimi_admission_error(error: coland_services::ServiceError) -> AppE
     if detail.contains("mimi_governance_binding_mismatch")
         || detail.contains("mimi_mls_group_id_mismatch")
     {
-        return AppError::capability_denied(detail)
+        return crate::app_error!(FailedPrecondition, detail)
             .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH);
     }
     crate::routing::identity::consent::consent_error(error)

@@ -918,7 +918,7 @@ pub(crate) fn profile_admission_error(
     use coland_storage::ConflictCode;
     match code {
         Some(ConflictCode::AccountabilityGrantMissing) => {
-            crate::app_error!(FailedPrecondition, detail)
+            crate::app_error!(CapabilityDenied, detail)
                 .with_reason_code(arkret_wire::ReasonCode::ACCOUNTABILITY_GRANT_MISSING)
         }
         Some(ConflictCode::FailedPrecondition) => {

@@ -49,7 +49,7 @@ fn storage_error(error: coland_storage::PersistenceError) -> AppError {
                 .with_reason_code(arkret_wire::ReasonCode::SERIES_SEQ_NOT_MONOTONIC)
         }
         Some(ConflictCode::SeriesPredecessorNotFound) => {
-            crate::app_error!(FailedPrecondition, error.to_string())
+            crate::app_error!(NotFound, error.to_string())
                 .with_reason_code(arkret_wire::ReasonCode::SERIES_PREDECESSOR_NOT_FOUND)
         }
         Some(ConflictCode::DuplicateConflict) => {

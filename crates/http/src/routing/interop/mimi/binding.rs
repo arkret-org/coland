@@ -42,7 +42,8 @@ pub(super) fn enforce_mimi_writable_binding(binding: &Value) -> Result<(), AppEr
     match binding_payload.get("status").and_then(Value::as_str) {
         Some("accepted") => {}
         Some(_) | None => {
-            return Err(AppError::param_invalid(
+            return Err(crate::app_error!(
+                FailedPrecondition,
                 "MIMI room binding is not writable in its current state",
             )
             .with_reason_code(arkret_wire::ReasonCode::MIMI_ROOM_STATE_INCOMPATIBLE));
@@ -60,10 +61,11 @@ pub(super) fn enforce_mimi_writable_binding(binding: &Value) -> Result<(), AppEr
             );
         }
         _ => {
-            return Err(
-                AppError::param_invalid("MIMI room binding has no writable provider role")
-                    .with_reason_code(arkret_wire::ReasonCode::MIMI_ROOM_STATE_INCOMPATIBLE),
-            );
+            return Err(crate::app_error!(
+                FailedPrecondition,
+                "MIMI room binding has no writable provider role"
+            )
+            .with_reason_code(arkret_wire::ReasonCode::MIMI_ROOM_STATE_INCOMPATIBLE));
         }
     }
 
@@ -76,7 +78,8 @@ pub(super) async fn enforce_mimi_submit_binding(
     body: &MimiSubmitMessageRequestBody,
 ) -> Result<Option<arkret_models_crypto::MlsGovernanceBindingPayload>, AppError> {
     let mismatch = || {
-        AppError::capability_denied(
+        crate::app_error!(
+            FailedPrecondition,
             "MIMI group and signed Event do not match the accepted MLS frontier",
         )
         .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH)
@@ -138,13 +141,17 @@ fn validate_mimi_group_ids(
     other_group_id: &str,
 ) -> Result<(), AppError> {
     let derived_group_id = scope.canonical_mls_group_id().map_err(|_| {
-        AppError::param_invalid("MIMI MLS scope cannot derive a group id")
-            .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH)
+        crate::app_error!(
+            FailedPrecondition,
+            "MIMI MLS scope cannot derive a group id"
+        )
+        .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH)
     })?;
     if room_binding_group_id != derived_group_id.as_str()
         || other_group_id != derived_group_id.as_str()
     {
-        return Err(AppError::param_invalid(
+        return Err(crate::app_error!(
+            FailedPrecondition,
             "MIMI MLS group id does not match the accepted security scope",
         )
         .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISMATCH));
@@ -159,15 +166,17 @@ pub(super) fn validate_mimi_room_binding_payload(binding: &Value) -> Result<(), 
         .and_then(Value::as_str)
         .is_none_or(|value| value.trim().is_empty())
     {
-        return Err(
-            AppError::param_invalid("MIMI room binding requires hub_provider_id")
-                .with_reason_code(arkret_wire::ReasonCode::MIMI_ROOM_STATE_INCOMPATIBLE),
-        );
+        return Err(crate::app_error!(
+            FailedPrecondition,
+            "MIMI room binding requires hub_provider_id"
+        )
+        .with_reason_code(arkret_wire::ReasonCode::MIMI_ROOM_STATE_INCOMPATIBLE));
     }
     match payload.get("local_provider_role").and_then(Value::as_str) {
         Some("hub" | "follower" | "observer") => {}
         _ => {
-            return Err(AppError::param_invalid(
+            return Err(crate::app_error!(
+                FailedPrecondition,
                 "MIMI room binding requires a known local_provider_role",
             )
             .with_reason_code(arkret_wire::ReasonCode::MIMI_ROOM_STATE_INCOMPATIBLE));
@@ -175,10 +184,11 @@ pub(super) fn validate_mimi_room_binding_payload(binding: &Value) -> Result<(), 
     }
     match payload.get("status").and_then(Value::as_str) {
         Some("proposed" | "accepted" | "revoked" | "migrating") => Ok(()),
-        _ => Err(
-            AppError::param_invalid("MIMI room binding requires a lifecycle status")
-                .with_reason_code(arkret_wire::ReasonCode::MIMI_ROOM_STATE_INCOMPATIBLE),
-        ),
+        _ => Err(crate::app_error!(
+            FailedPrecondition,
+            "MIMI room binding requires a lifecycle status"
+        )
+        .with_reason_code(arkret_wire::ReasonCode::MIMI_ROOM_STATE_INCOMPATIBLE)),
     }
 }
 
@@ -211,7 +221,8 @@ pub(super) async fn admit_mimi_room_binding_event(
         .and_then(Value::as_str)
         .or_else(|| binding.get("realm_id").and_then(Value::as_str))
         .ok_or_else(|| {
-            AppError::param_invalid(
+            crate::app_error!(
+                FailedPrecondition,
                 "room_binding requires `binding_scope.realm_id` or a top-level `realm_id`",
             )
             .with_reason_code(arkret_wire::ReasonCode::MIMI_GOVERNANCE_BINDING_MISSING)
@@ -296,32 +307,34 @@ fn validate_mimi_binding_transition_preflight(
             | (Some(Status::Migrating), Status::Accepted | Status::Revoked)
     );
     if !allowed {
-        return Err(
-            AppError::param_invalid("MIMI room binding status transition is invalid")
-                .with_reason_code(
-                    arkret_wire::ReasonCode::MIMI_ROOM_BINDING_STATUS_TRANSITION_INVALID,
-                ),
-        );
+        return Err(crate::app_error!(
+            FailedPrecondition,
+            "MIMI room binding status transition is invalid"
+        )
+        .with_reason_code(arkret_wire::ReasonCode::MIMI_ROOM_BINDING_STATUS_TRANSITION_INVALID));
     }
     if status == Some(Status::Migrating) && next.status == Status::Accepted {
         let proof = next.migration_proof.as_ref().ok_or_else(|| {
-            AppError::param_invalid("MIMI migration resolution requires committed lineage proof")
-                .with_reason_code(
-                    arkret_wire::ReasonCode::MIMI_ROOM_BINDING_MIGRATION_PROOF_INVALID,
-                )
+            crate::app_error!(
+                FailedPrecondition,
+                "MIMI migration resolution requires committed lineage proof"
+            )
+            .with_reason_code(arkret_wire::ReasonCode::MIMI_ROOM_BINDING_MIGRATION_PROOF_INVALID)
         })?;
         let current = current.expect("migrating status has current row");
         if current.source_event_id != proof.migrating_event_id
             || current.current.revision.commit_id != proof.migrating_commit_id
             || current.realm_id != next.binding_scope.realm_id
         {
-            return Err(AppError::param_invalid(
+            return Err(crate::app_error!(
+                FailedPrecondition,
                 "MIMI migration proof does not name current binding",
             )
             .with_reason_code(arkret_wire::ReasonCode::MIMI_ROOM_BINDING_MIGRATION_PROOF_INVALID));
         }
     } else if next.migration_outcome.is_some() || next.migration_proof.is_some() {
-        return Err(AppError::param_invalid(
+        return Err(crate::app_error!(
+            FailedPrecondition,
             "MIMI migration fields are not valid on this transition",
         )
         .with_reason_code(arkret_wire::ReasonCode::MIMI_ROOM_BINDING_MIGRATION_PROOF_INVALID));

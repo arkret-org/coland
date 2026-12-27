@@ -900,7 +900,7 @@ async fn handle_rtc_token_with_original(
     // no bans (everyone passes).
     if call_cells.actor_is_banned(&body.actor_id) {
         return Err(crate::app_error!(
-            FailedPrecondition,
+            CapabilityDenied,
             "actor was removed from the call (ban) and cannot re-issue a join token",
         )
         .with_reason_code(arkret_wire::ReasonCode::CALL_PARTICIPANT_REMOVED));
@@ -1083,7 +1083,7 @@ async fn handle_rtc_token_with_original(
             } else if message
                 .starts_with(arkret_wire::ReasonCode::MEDIA_PLAINTEXT_SERVICE_NOT_AUTHORISED)
             {
-                crate::app_error!(FailedPrecondition, message).with_reason_code(
+                crate::app_error!(CapabilityDenied, message).with_reason_code(
                     arkret_wire::ReasonCode::MEDIA_PLAINTEXT_SERVICE_NOT_AUTHORISED,
                 )
             } else {

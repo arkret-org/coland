@@ -4166,7 +4166,10 @@ async fn consume_keypackages(
         .await
         .map_err(|error| AppError::internal(format!("KeyPackage lookup failed: {error}")))?
         .ok_or_else(|| AppError::conflict("KeyPackage is missing or no longer claimable"))?;
-    if !keypackage_record_matches_consumer(&record, &body, &session) {
+    // Upload stores the controlling Account as the owner. The signed
+    // recipient checked above remains the actual Device or Agent principal.
+    let owner = local_keypackage_owner_account_id(state, &session).await?;
+    if !keypackage_record_matches_consumer(&record, &body, &session, &owner) {
         return Err(AppError::capability_denied(
             "KeyPackage consume endpoint is not the published owner",
         ));
@@ -4495,8 +4498,9 @@ fn keypackage_record_matches_consumer(
     record: &coland_services::events::MlsKeyPackageState,
     body: &RecipientMlsDurableReceipt,
     session: &SessionRecord,
+    owner: &arkret_wire::AccountId,
 ) -> bool {
-    if record.owner_actor_id != body.recipient_actor_id || session.actor != record.actor_id {
+    if record.owner_actor_id.as_account_id() != Some(owner) || session.actor != record.actor_id {
         return false;
     }
     match &body.recipient_endpoint {

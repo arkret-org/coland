@@ -89,6 +89,29 @@ pub(crate) async fn admit_agent_provision_in_connection(
         ));
     }
 
+    // Exact retries have already returned above. For competing declarations,
+    // a collision on the same Genesis takes precedence over an Agent collision.
+    // A missing declaration row cannot be locked with FOR UPDATE. Serialize
+    // first use across different controller PCRs before inspecting that slot.
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind::<Text, _>(format!("agent-pcr:{}", payload.principal_control_realm_id))
+        .execute(&mut *conn)
+        .await?;
+    let claimed = sql_query(
+        "SELECT TRUE AS present FROM agent_pcr_genesis_declaration_current_states \
+         WHERE principal_control_realm_id=$1 FOR UPDATE",
+    )
+    .bind::<Text, _>(payload.principal_control_realm_id.as_str())
+    .get_result::<crate::ExistsRow>(&mut *conn)
+    .await
+    .optional()?;
+    if claimed.is_some_and(|row| row.present) {
+        return Err(rejected(
+            ConflictCode::AgentPcrGenesisDeclarationConflict,
+            "an accepted provision already declares this Agent PCR id",
+        ));
+    }
+
     // The controller PCR lock taken above serializes every provision of this
     // PCR, so a missing row here stays missing until this unit commits.
     let already = sql_query(
@@ -111,24 +134,10 @@ pub(crate) async fn admit_agent_provision_in_connection(
             "an accepted provision in this controller PCR already declares the Agent",
         ));
     }
-    let claimed = sql_query(
-        "SELECT TRUE AS present FROM agent_pcr_genesis_declaration_current_states \
-         WHERE principal_control_realm_id=$1 FOR UPDATE",
-    )
-    .bind::<Text, _>(payload.principal_control_realm_id.as_str())
-    .get_result::<crate::ExistsRow>(&mut *conn)
-    .await
-    .optional()?;
-    if claimed.is_some_and(|row| row.present) {
-        return Err(rejected(
-            ConflictCode::AgentPcrGenesisDeclarationConflict,
-            "an accepted provision already declares this Agent PCR id",
-        ));
-    }
 
     // The selector namespace belongs to the controller principal, not a
     // pairing window or Station. Serialize this Station's observed claims,
-    // including provisions whose Agent genesis/binding has not finished yet.
+    // retaining each active name until an accepted terminal lifecycle.
     // This does not claim global uniqueness across unobserved remote Stations.
     sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind::<Text, _>(format!(

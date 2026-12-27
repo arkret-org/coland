@@ -87,6 +87,20 @@ pub struct PgAppletStore {
 }
 #[async_trait]
 impl AppletStore for PgAppletStore {
+    /// Recheck current disclosure authority and resolve any retained install before
+    /// doing package/network work. A fresh decision is checked again at commit.
+    async fn preflight_applet_install(
+        &self,
+        request: &arkret_models_applet::AppletInstallRequestBody,
+        key: &str,
+    ) -> PersistenceResult<Option<coland_storage::AppletAuthoringUnitOutcome>> {
+        let mut conn = pg_conn(&self.pool).await?;
+        conn.transaction::<_, PgTransactionError, _>(async |conn| {
+            Ok(crate::applet_admission::install_replay::preflight(conn, request, key).await?)
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
     async fn applet_install_authority(
         &self,
         intent: &arkret_models_applet::AppletInstallIntent,

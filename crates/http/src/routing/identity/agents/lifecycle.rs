@@ -30,8 +30,9 @@ async fn original_provision(
         return Ok(None);
     };
     if record.request_hash != hash {
-        return Err(AppError::conflict(
-            "Agent provision idempotency key was reused with different inputs",
+        return Err(crate::app_error!(
+            DuplicateConflict,
+            "Agent provision idempotency key was reused with different inputs"
         ));
     }
     if record.response_status != i32::from(StatusCode::OK.as_u16()) {

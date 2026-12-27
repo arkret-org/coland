@@ -82,6 +82,7 @@ pub(super) fn agent_provision_admission_error(
 ) -> AppError {
     use coland_storage::ConflictCode;
     match code {
+        Some(ConflictCode::DuplicateConflict) => crate::app_error!(DuplicateConflict, detail),
         Some(
             reason @ (ConflictCode::AgentProvisioningAlreadyDeclared
             | ConflictCode::AgentPcrGenesisDeclarationConflict),

@@ -71,18 +71,6 @@ impl ActorControl<'_> {
             .await
     }
 
-    /// Admit one controller-signed `ak.agent.provision` through its
-    /// controller-PCR unit.
-    pub async fn admit_agent_provision(
-        &self,
-        write: coland_storage::AgentProvisionAdmissionWrite,
-    ) -> PersistenceResult<coland_storage::AgentProvisionAdmissionOutcome> {
-        self.persistence
-            .actor_profiles()
-            .admit_agent_provision(write)
-            .await
-    }
-
     pub async fn organization_pcr_genesis_original(
         &self,
         request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
@@ -102,17 +90,6 @@ impl ActorControl<'_> {
         self.persistence
             .actor_profiles()
             .admit_organization_pcr_genesis(write)
-            .await
-    }
-
-    /// Admit one controller-executed Agent PCR genesis through its unit.
-    pub async fn admit_agent_pcr_genesis(
-        &self,
-        write: coland_storage::AgentPcrGenesisAdmissionWrite,
-    ) -> PersistenceResult<coland_storage::AgentPcrGenesisAdmissionOutcome> {
-        self.persistence
-            .actor_profiles()
-            .admit_agent_pcr_genesis(write)
             .await
     }
 

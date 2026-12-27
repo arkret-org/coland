@@ -868,7 +868,9 @@ CREATE TABLE public.applet_authoring_units (
     request_body jsonb NOT NULL,
     authoring_context jsonb NOT NULL,
     accepted_at timestamp with time zone NOT NULL,
-    PRIMARY KEY (actor_key, operation, idempotency_key)
+    -- Original signed evidence survives idempotency slot expiry and reuse.
+    -- Aliases live in idempotency_keys, never as another authoring unit.
+    PRIMARY KEY (actor_key, operation, canonical_request_hash)
 );
 
 -- Host-local widget credentials are independent of runtime authoring and sessions.

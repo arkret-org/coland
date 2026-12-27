@@ -415,6 +415,13 @@ pub trait AppletPort: Send + Sync {
         attester: coland_storage::AppletResolutionAttester,
         finalize: coland_storage::AppletUnitFinalizer,
     ) -> ServiceResult<coland_storage::AppletAuthoringUnitOutcome>;
+    /// Recheck current disclosure authority and resolve any retained install before
+    /// doing package/network work. A fresh decision is checked again at commit.
+    async fn preflight_applet_install(
+        &self,
+        request: &arkret_models_applet::AppletInstallRequestBody,
+        key: &str,
+    ) -> ServiceResult<Option<coland_storage::AppletAuthoringUnitOutcome>>;
     async fn applet_install_authority(
         &self,
         intent: &arkret_models_applet::AppletInstallIntent,
@@ -887,6 +894,15 @@ impl EventQueryService {
         self.applets
             .applet(applet_id, service_id, effective_scope_key)
             .await
+    }
+    /// Recheck current disclosure authority and resolve any retained install before
+    /// doing package/network work. A fresh decision is checked again at commit.
+    pub async fn preflight_applet_install(
+        &self,
+        request: &arkret_models_applet::AppletInstallRequestBody,
+        key: &str,
+    ) -> ServiceResult<Option<coland_storage::AppletAuthoringUnitOutcome>> {
+        self.applets.preflight_applet_install(request, key).await
     }
     pub async fn applet_install_authority(
         &self,

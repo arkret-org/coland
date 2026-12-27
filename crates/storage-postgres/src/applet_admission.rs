@@ -244,15 +244,7 @@ struct JsonRow {
     #[diesel(sql_type=Jsonb)]
     value: Value,
 }
-#[derive(QueryableByName)]
-struct CompletionRow {
-    #[diesel(sql_type=Text)]
-    canonical_request_hash: String,
-    #[diesel(sql_type=Jsonb)]
-    committed_event_refs: Value,
-    #[diesel(sql_type=Jsonb)]
-    response_body: Value,
-}
+pub(crate) mod install_replay;
 
 pub(crate) async fn admit_authoring_unit(
     pool: &PgPool,
@@ -351,30 +343,15 @@ async fn admit_in_connection(
         ));
     }
     let actor_key = input.admin_actor_id.canonical_key().map_err(rejected)?;
-    let identity_lock = format!(
-        "applet:{}:{}",
-        input.package.applet_id,
-        target_station(input)?
-    );
-    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind::<Text, _>(&identity_lock)
-        .execute(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)?;
-    let previous=sql_query("SELECT canonical_request_hash,committed_event_refs,response_body FROM applet_authoring_units WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3 FOR UPDATE")
-        .bind::<Text,_>(&actor_key).bind::<Text,_>(&input.operation).bind::<Text,_>(&input.idempotency_key).get_result::<CompletionRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    if let Some(row) = previous {
-        if row.canonical_request_hash != input.canonical_request_hash.as_str() {
-            return Err(rejected(
-                "idempotency payload differs from first accepted request",
-            ));
-        }
-        return Ok(AppletAuthoringUnitOutcome {
-            committed_event_refs: decode(row.committed_event_refs)?,
-            response_body: row.response_body,
-            replayed: true,
-        });
+    let coland_storage::AppletAdmissionRequest::Install(body) = &input.request;
+    if body.authoring_request_basis.install_actor_id != input.admin_actor_id
+        || body.applet_package != input.package
+    {
+        return Err(rejected(
+            "installation request is not bound to this administrator or package",
+        ));
     }
+    install_replay::lock_slot(conn, body, &input.idempotency_key).await?;
     // The closed original Events select this whole lock set. Do not lock a
     // portal/business Realm before discovering its native Human PCR source.
     let planning = validate_candidate(input).await?;
@@ -399,6 +376,9 @@ async fn admit_in_connection(
     for realm in realms {
         crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &realm).await?;
     }
+    if let Some(outcome) = install_replay::decide(conn, body, &input.idempotency_key).await? {
+        return Ok(outcome);
+    }
     let installation_id = choose_installation_id(conn, input).await?;
     let mut current_input = input.clone();
     current_input.accepted_at =
@@ -414,14 +394,7 @@ async fn admit_in_connection(
         )
         .await?;
         cut.require_open_lifecycle(&validated.events[0])?;
-        if !cut.actor_is_root_controller()
-            && !cut.grants_cover_any(
-                &[arkret_wire::CapabilityActionId::REALM_ADMIN],
-                input.accepted_at,
-            )
-        {
-            return Err(rejected("applet_registration_unauthorized"));
-        }
+        install_replay::require_admin(&cut, &validated.portal_realm, input.accepted_at)?;
         for (e, guard) in validated.events[..admin_count]
             .iter()
             .zip(&input.admin_producer_guards)
@@ -595,8 +568,7 @@ async fn admit_in_connection(
         return Err(rejected("finalization changed immutable request bindings"));
     }
     crate::unit_of_work::commit_applet_record(conn, finalization.applet_record).await?;
-    crate::idempotency::record_idempotency_in_connection(conn, &finalization.idempotency_record)
-        .await?;
+    install_replay::bind_slot(conn, &finalization.idempotency_record).await?;
     let context_json = Value::Null;
     sql_query("INSERT INTO applet_authoring_units(actor_key,operation,idempotency_key,canonical_request_hash,request_digest,committed_event_refs,response_body,request_body,authoring_context,accepted_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
         .bind::<Text,_>(&actor_key).bind::<Text,_>(&input.operation).bind::<Text,_>(&input.idempotency_key).bind::<Text,_>(input.canonical_request_hash.as_str()).bind::<Text,_>(input.request_digest.as_str()).bind::<Jsonb,_>(serde_json::to_value(&refs).map_err(rejected)?).bind::<Jsonb,_>(&finalization.response_body).bind::<Jsonb,_>(serde_json::to_value(&input.request).map_err(rejected)?).bind::<Jsonb,_>(context_json).bind::<Timestamptz,_>(input.accepted_at).execute(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -607,17 +579,11 @@ async fn admit_in_connection(
     })
 }
 
-/// Only installation owns this existing Applet serial fence. The generic batch
-/// no longer accepts installation mutations, so K cannot be acquired after M/I.
+/// The installation serial fence is held by install_replay::decide.
 async fn choose_installation_id(
     conn: &mut AsyncPgConnection,
     input: &AppletAuthoringUnitWrite,
 ) -> PersistenceResult<String> {
-    sql_query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind::<Text, _>(input.package.applet_id.as_str())
-        .execute(&mut *conn)
-        .await
-        .map_err(PersistenceError::database)?;
     let scope = effective_scope(input)?;
     let (identity, old) = crate::applet_current_states::lock_installation_records(
         conn,

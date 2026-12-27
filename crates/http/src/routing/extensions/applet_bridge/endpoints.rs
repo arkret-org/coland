@@ -213,7 +213,7 @@ async fn install_preview_endpoint(
         ));
     }
     require_realm_admin(state, &session, &basis.effective_scope).await?;
-    validate_preview_package(state, &preview.applet_package)?;
+    validate_preview_package(state, &preview.applet_package).await?;
     let plan = build_install_plan(state, &preview.applet_package, basis, None).await?;
     json_ok(AppletInstallPrepareResponseBody { plan })
 }
@@ -255,97 +255,129 @@ async fn install_endpoint(
             "installation actor or Station mismatch"
         ));
     }
-    if let Some(existing) = applet_record(
-        state,
-        commit.applet_package.applet_id.as_str(),
-        commit.applet_package.service_id.as_str(),
-        &basis.effective_scope,
-    )
-    .await?
-        && existing.idempotency_key == idempotency_key
-    {
-        require_exact_successful_install_replay(
-            &existing.idempotency_key,
-            existing.install_body_digest.as_str(),
-            &idempotency_key,
-            &body_digest,
-        )?;
-        res.status_code(StatusCode::OK);
-        return json_ok(existing.install_response);
-    }
-    basis
-        .validate()
-        .map_err(|e| AppError::param_invalid(e.to_string()))?;
-    let registration_epoch_evidence =
-        registration_epoch_evidence_from_event(&basis.registration_event)?;
-    let service_document =
-        validate_applet_package(state, &commit.applet_package, &registration_epoch_evidence)
-            .await?;
-    super::install::registration_epoch_signing_key_from_document(
-        &commit.applet_package,
-        &registration_epoch_evidence,
-        &service_document,
-    )?;
-    let validated_events =
-        validate_formal_install_events(state, &commit, &session_actor, state.service_id())?;
-    let intent = basis
-        .install_intent()
-        .map_err(|e| AppError::schema_violation(e.to_string()))?;
-    let recomputed_plan =
-        build_install_plan(state, &commit.applet_package, &intent, Some(basis)).await?;
-    if commit.plan_digest
-        != recomputed_plan
-            .compute_plan_digest()
-            .map_err(|error| AppError::internal(error.to_string()))?
-    {
-        return Err(
-            AppError::conflict("install plan digest does not match recomputed plan")
-                .with_rejection_code("applet_install_plan_mismatch"),
-        );
-    }
-
-    // Governance gate: the canonical install write projects a
-    // `ak.realm.admin`-scoped registration onto the effective_scope realm.
-    // Authentication alone is insufficient: the actor MUST hold realm admin
-    // over that realm in the durable authorization cut. fail-closed.
+    // Hearing a replay is itself a disclosure. Check current authority before
+    // consulting either the key or the original registration evidence.
     require_realm_admin(state, &session, &basis.effective_scope).await?;
+    if let Some(response) = preflight_install(state, &commit, &idempotency_key).await? {
+        res.status_code(StatusCode::OK);
+        return json_ok(response);
+    }
+    let result = async {
+        basis
+            .validate()
+            .map_err(|e| AppError::param_invalid(e.to_string()))?;
+        let registration_epoch_evidence =
+            registration_epoch_evidence_from_event(&basis.registration_event)?;
+        let service_document =
+            validate_applet_package(state, &commit.applet_package, &registration_epoch_evidence)
+                .await?;
+        super::install::registration_epoch_signing_key_from_document(
+            &commit.applet_package,
+            &registration_epoch_evidence,
+            &service_document,
+        )?;
+        let validated_events =
+            validate_formal_install_events(state, &commit, &session_actor, state.service_id())?;
+        let intent = basis
+            .install_intent()
+            .map_err(|e| AppError::schema_violation(e.to_string()))?;
+        let recomputed_plan =
+            build_install_plan(state, &commit.applet_package, &intent, Some(basis)).await?;
+        if commit.plan_digest
+            != recomputed_plan
+                .compute_plan_digest()
+                .map_err(|error| AppError::internal(error.to_string()))?
+        {
+            return Err(plan_mismatch());
+        }
 
-    let response = register_package_install(
-        state,
-        &session,
-        commit,
-        super::install::VerifiedInstallPlan {
-            plan: recomputed_plan,
-            validated_events,
-            service_document,
-        },
-        idempotency_key,
-        body_digest,
-        res,
-    )
-    .await?;
-    json_ok(response)
+        register_package_install(
+            state,
+            &session,
+            commit.clone(),
+            super::install::VerifiedInstallPlan {
+                plan: recomputed_plan,
+                validated_events,
+                service_document,
+            },
+            idempotency_key.clone(),
+            body_digest,
+            res,
+        )
+        .await
+    }
+    .await;
+    match result {
+        Ok(response) => json_ok(response),
+        Err(error) => {
+            // A racing winner may have changed the registration while fetching
+            // network evidence. Reapply the same locked priority before reporting
+            // a stale planning error, including after losing the final CAS.
+            if let Some(response) = preflight_install(state, &commit, &idempotency_key).await? {
+                res.status_code(StatusCode::OK);
+                return json_ok(response);
+            }
+            Err(error)
+        }
+    }
 }
 
-fn require_exact_successful_install_replay(
-    stored_key: &str,
-    stored_digest: &str,
-    requested_key: &str,
-    requested_digest: &str,
-) -> Result<(), AppError> {
-    if stored_key != requested_key {
-        return Err(
-            AppError::conflict("applet package is already installed in this scope")
-                .with_wire_code("duplicate_conflict"),
-        );
-    }
-    if stored_digest == requested_digest {
-        return Ok(());
-    }
-    Err(
-        AppError::conflict("Idempotency-Key was already used with a different applet install body")
-            .with_wire_code("duplicate_conflict"),
+fn plan_mismatch() -> AppError {
+    crate::app_error!(
+        FailedPrecondition,
+        "install plan digest does not match recomputed plan"
     )
+    .with_reason_code(arkret_wire::ReasonCode::APPLET_INSTALL_PLAN_MISMATCH)
+}
+
+fn install_preflight_error(error: coland_services::ServiceError) -> AppError {
+    use coland_storage::ConflictCode;
+    match error.conflict_code() {
+        Some(ConflictCode::DuplicateConflict) => crate::app_error!(
+            DuplicateConflict,
+            "install key already used for another request"
+        ),
+        Some(ConflictCode::CommitRevisionMismatch) => {
+            crate::app_error!(FailedPrecondition, "registration revision changed")
+                .with_reason_code(arkret_wire::ReasonCode::COMMIT_REVISION_MISMATCH)
+        }
+        Some(ConflictCode::CapabilityDenied) => {
+            AppError::capability_denied("install administrator authority required")
+                .with_reason_code(arkret_wire::ReasonCode::APPLET_REGISTRATION_UNAUTHORIZED)
+        }
+        Some(ConflictCode::RevisionUnavailable) => {
+            crate::app_error!(TemporarilyUnavailable, "registration authority unavailable")
+                .with_reason_code(arkret_wire::ReasonCode::REVISION_UNAVAILABLE)
+        }
+        _ => match error {
+            coland_services::ServiceError::SchemaViolation(_) => {
+                AppError::schema_violation("invalid installation request")
+            }
+            coland_services::ServiceError::Conflict(_) => {
+                crate::app_error!(FailedPrecondition, "installation precondition failed")
+            }
+            _ => crate::app_error!(TemporarilyUnavailable, "registration authority unavailable")
+                .with_reason_code(arkret_wire::ReasonCode::REVISION_UNAVAILABLE),
+        },
+    }
+}
+
+async fn preflight_install(
+    state: &AppState,
+    request: &AppletInstallRequestBody,
+    key: &str,
+) -> Result<Option<AppletInstallResponseBody>, AppError> {
+    let outcome = state
+        .event_queries()
+        .preflight_applet_install(request, key)
+        .await
+        .map_err(install_preflight_error)?;
+    outcome
+        .map(|row| {
+            serde_json::from_value(row.response_body)
+                .map_err(|_| AppError::internal("retained installation receipt invalid"))
+        })
+        .transpose()
 }
 
 pub(super) fn applet_authoring_preview_subject_key(
@@ -1385,28 +1417,43 @@ mod revoke_atomic_tests {
     }
 
     #[test]
-    fn successful_install_replay_rejects_changed_body() {
-        let error = require_exact_successful_install_replay(
-            "install-key",
-            "sha256:first",
-            "install-key",
-            "sha256:changed",
-        )
-        .unwrap_err();
-        assert_eq!(error.wire_code(), "duplicate_conflict");
-    }
-
-    #[test]
-    fn installed_applet_rejects_another_idempotency_key_before_reusing_authoring_preview() {
-        let error = require_exact_successful_install_replay(
-            "install-key",
-            "sha256:exact",
-            "another-key",
-            "sha256:exact",
-        )
-        .unwrap_err();
-        assert_eq!(error.wire_code(), "duplicate_conflict");
+    fn install_failures_preserve_actionable_reasons_without_disclosing_state() {
+        for (reason, code, status, expected) in [
+            ("duplicate_conflict", "duplicate_conflict", 409, None),
+            (
+                "commit_revision_mismatch",
+                "failed_precondition",
+                409,
+                Some("commit_revision_mismatch"),
+            ),
+            (
+                "capability_denied",
+                "capability_denied",
+                403,
+                Some("applet_registration_unauthorized"),
+            ),
+            (
+                "revision_unavailable",
+                "temporarily_unavailable",
+                503,
+                Some("revision_unavailable"),
+            ),
+        ] {
+            let error = install_preflight_error(coland_services::ServiceError::Conflict(format!(
+                "{reason}: sensitive-current-commit"
+            )));
+            assert_eq!(error.wire_code(), code);
+            assert_eq!(error.http_status().as_u16(), status);
+            assert_eq!(error.reason_code.as_deref(), expected);
+            assert!(!error.message.contains("sensitive-current-commit"));
+        }
+        let error = plan_mismatch();
+        assert_eq!(error.wire_code(), "failed_precondition");
         assert_eq!(error.http_status(), StatusCode::CONFLICT);
+        assert_eq!(
+            error.reason_code.as_deref(),
+            Some("applet_install_plan_mismatch")
+        );
     }
 
     #[test]

@@ -258,18 +258,6 @@ pub(super) async fn register_package_install(
         &effective_scope,
     )
     .await?;
-    if let Some(existing) = &existing_installation
-        && existing.idempotency_key == idempotency_key
-    {
-        if existing.install_body_digest.as_str() == body_digest {
-            res.status_code(StatusCode::OK);
-            return Ok(existing.install_response.clone());
-        }
-        return Err(AppError::conflict(
-            "Idempotency-Key was already used with a different applet install body",
-        )
-        .with_wire_code("duplicate_conflict"));
-    }
     let expected_installation = existing_installation
         .as_ref()
         .map(encode_applet_record)
@@ -446,20 +434,22 @@ pub(super) async fn register_package_install(
         .map_err(|error| {
             AppError::internal(format!("stored Applet outcome is invalid: {error}"))
         })?;
-    crate::routing::append_audit_log(
-        state,
-        Some(owner_actor_id),
-        "applet.install",
-        json!({
-            "applet_id": audit_package.applet_id,
-            "namespaces": &audit_package.namespaces,
-            "service_id": audit_package.service_id,
-            "registration_event_id": response.registration_event_ref,
-            "registration_epoch": audit_package.registration_epoch,
-        }),
-        "accepted",
-    )
-    .await;
+    if !accepted.replayed {
+        crate::routing::append_audit_log(
+            state,
+            Some(owner_actor_id),
+            "applet.install",
+            json!({
+                "applet_id": audit_package.applet_id,
+                "namespaces": &audit_package.namespaces,
+                "service_id": audit_package.service_id,
+                "registration_event_id": response.registration_event_ref,
+                "registration_epoch": audit_package.registration_epoch,
+            }),
+            "accepted",
+        )
+        .await;
+    }
     // The install operation has a single success binding for both first
     // acceptance and exact replay, including the durable idempotency record.
     res.status_code(StatusCode::OK);
@@ -589,7 +579,7 @@ pub(super) async fn validate_applet_package(
     package
         .validate_with_epoch_evidence(registration_epoch_evidence)
         .map_err(|e| AppError::schema_violation(e.to_string()))?;
-    validate_preview_package(state, package)?;
+    validate_preview_package(state, package).await?;
     let document =
         crate::jws_verify::resolve_did_document_async(state, &registration_epoch_evidence.did)
             .await
@@ -607,7 +597,7 @@ pub(super) async fn validate_applet_package(
     Ok(document)
 }
 
-pub(super) fn validate_preview_package(
+pub(super) async fn validate_preview_package(
     state: &AppState,
     package: &AppletPackage,
 ) -> Result<(), AppError> {
@@ -638,7 +628,7 @@ pub(super) fn validate_preview_package(
     proof.validate().map_err(|error| {
         AppError::param_invalid(format!("applet package proof invalid: {error}"))
     })?;
-    validate_controller_proof(state, package)?;
+    validate_controller_proof(state, package).await?;
     Ok(())
 }
 
@@ -726,7 +716,10 @@ pub(super) async fn package_controller_document(
         .map_err(AppError::param_invalid)
 }
 
-fn validate_controller_proof(state: &AppState, package: &AppletPackage) -> Result<(), AppError> {
+async fn validate_controller_proof(
+    state: &AppState,
+    package: &AppletPackage,
+) -> Result<(), AppError> {
     let proof = package
         .proof
         .as_ref()
@@ -737,14 +730,18 @@ fn validate_controller_proof(state: &AppState, package: &AppletPackage) -> Resul
         &proof.verification_method,
     )
     .map_err(|reason| {
-        AppError::param_invalid("applet package proof is not anchored to controller_principal_id")
-            .with_reason_code("proof_invalid")
-            .with_reason_detail(reason)
+        crate::app_error!(
+            SignatureInvalid,
+            "applet package proof is not anchored to controller_principal_id"
+        )
+        .with_reason_code("proof_invalid")
+        .with_reason_detail(reason)
     })?;
     let transcript = package
         .package_proof_transcript(proof)
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
-    crate::jws_verify::resolve_ed25519_pubkey(state, proof.verification_method.as_str())
+    crate::jws_verify::resolve_ed25519_pubkey_async(state, proof.verification_method.as_str())
+        .await
         .and_then(|key| {
             crate::jws_verify::verify_ed25519_signature_with_public_key(
                 &transcript,
@@ -753,9 +750,12 @@ fn validate_controller_proof(state: &AppState, package: &AppletPackage) -> Resul
             )
         })
         .map_err(|reason| {
-            AppError::param_invalid("applet package controller proof signature is invalid")
-                .with_reason_code("proof_invalid")
-                .with_reason_detail(reason)
+            crate::app_error!(
+                SignatureInvalid,
+                "applet package controller proof signature is invalid"
+            )
+            .with_reason_code("proof_invalid")
+            .with_reason_detail(reason)
         })
 }
 
@@ -978,14 +978,18 @@ pub(super) async fn require_realm_admin(
         &realm_id,
         arkret_canonical::Timestamp::now(),
     )
-    .await?
+    .await
+    .map_err(|_| {
+        crate::app_error!(TemporarilyUnavailable, "registration authority unavailable")
+            .with_reason_code(arkret_wire::ReasonCode::REVISION_UNAVAILABLE)
+    })?
     .allowed()
     {
         return Ok(());
     }
     Err(
         AppError::capability_denied("actor lacks ak.realm.admin over the applet install realm")
-            .with_rejection_code("applet_registration_unauthorized"),
+            .with_reason_code(arkret_wire::ReasonCode::APPLET_REGISTRATION_UNAUTHORIZED),
     )
 }
 
@@ -1186,8 +1190,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn validate_controller_proof_rejects_wrong_key_signature() {
+    #[tokio::test]
+    async fn validate_controller_proof_rejects_wrong_key_signature() {
         let state = production_test_state();
         // controller_principal_id is keyed by `controller_seed`, but the proof is signed
         // with `signer_seed` while still naming controller_principal_id's verification
@@ -1200,8 +1204,10 @@ mod tests {
         let package = signed_did_key_package(controller_seed, signer_seed, &controller_vm);
 
         let error = validate_controller_proof(&state, &package)
+            .await
             .expect_err("wrong-key controller proof must be rejected");
-        assert_eq!(error.wire_code(), "invalid_request");
+        assert_eq!(error.wire_code(), "signature_invalid");
+        assert_eq!(error.http_status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             error.reason_code.as_deref(),
             Some(arkret_wire::ReasonCode::PROOF_INVALID)
@@ -1233,8 +1239,8 @@ mod tests {
         assert_eq!(error.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
-    #[test]
-    fn validate_controller_proof_rejects_unanchored_verification_method() {
+    #[tokio::test]
+    async fn validate_controller_proof_rejects_unanchored_verification_method() {
         let state = production_test_state();
         // Sign with a verification_method belonging to a *different* DID than
         // controller_principal_id. The anchoring gate MUST reject before any crypto,
@@ -1244,18 +1250,21 @@ mod tests {
         let (_, other_vm) = did_key_for_seed(other_seed);
         let package = signed_did_key_package(controller_seed, other_seed, &other_vm);
 
-        let error = validate_controller_proof(&state, &package).expect_err(
-            "controller proof not anchored to controller_principal_id must be rejected",
-        );
-        assert_eq!(error.wire_code(), "invalid_request");
+        let error = validate_controller_proof(&state, &package)
+            .await
+            .expect_err(
+                "controller proof not anchored to controller_principal_id must be rejected",
+            );
+        assert_eq!(error.wire_code(), "signature_invalid");
+        assert_eq!(error.http_status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             error.reason_code.as_deref(),
             Some(arkret_wire::ReasonCode::PROOF_INVALID)
         );
     }
 
-    #[test]
-    fn validate_controller_proof_accepts_correct_controller_signature() {
+    #[tokio::test]
+    async fn validate_controller_proof_accepts_correct_controller_signature() {
         let state = production_test_state();
         // Same key for controller_principal_id and signer: a genuine controller proof
         // verifies against the resolved did:key public key.
@@ -1263,7 +1272,9 @@ mod tests {
         let (_, vm) = did_key_for_seed(seed);
         let package = signed_did_key_package(seed, seed, &vm);
 
-        validate_controller_proof(&state, &package).expect("genuine controller proof must verify");
+        validate_controller_proof(&state, &package)
+            .await
+            .expect("genuine controller proof must verify");
     }
 
     fn sample_package() -> AppletPackage {

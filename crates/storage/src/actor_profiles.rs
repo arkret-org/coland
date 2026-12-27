@@ -166,16 +166,6 @@ pub trait ActorProfileStore: Send + Sync {
         write: AccountabilityGrantAdmissionWrite,
     ) -> PersistenceResult<AccountabilityGrantAdmissionOutcome>;
 
-    /// Admit one controller-signed `ak.agent.provision` in the controller
-    /// PCR: the signing device is active at the same cut, the payload binds
-    /// the envelope, neither the Agent nor the declared Agent PCR id is
-    /// already declared, and the four typed results are written with the
-    /// Commit. Any refusal writes nothing.
-    async fn admit_agent_provision(
-        &self,
-        write: AgentProvisionAdmissionWrite,
-    ) -> PersistenceResult<AgentProvisionAdmissionOutcome>;
-
     /// Read the exact accepted Organization create from its immutable native
     /// authority, producer and hosting-source closure, without a new admission.
     async fn organization_pcr_genesis_original(
@@ -190,15 +180,6 @@ pub trait ActorProfileStore: Send + Sync {
         &self,
         write: crate::OrganizationPcrGenesisAdmissionWrite,
     ) -> PersistenceResult<arkret_wire::AuthoritySubmitResponseBody>;
-
-    /// Admit one Agent PCR genesis: an accepted provision in the controller's
-    /// PCR declares its realm id, the controller's signing device is active
-    /// at the Commit, and the Realm authority, genesis Commit and create
-    /// results are written together. Any refusal writes nothing.
-    async fn admit_agent_pcr_genesis(
-        &self,
-        write: AgentPcrGenesisAdmissionWrite,
-    ) -> PersistenceResult<AgentPcrGenesisAdmissionOutcome>;
 
     /// Admit one Agent PCR control Event under the Agent PCR lock: the
     /// provision binding, the controller device's active status and proof,

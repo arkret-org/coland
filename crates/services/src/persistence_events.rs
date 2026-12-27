@@ -483,6 +483,19 @@ impl crate::events::AppletPort for PersistenceEventReader {
             .admit_authoring_unit(input, author, attester, finalize)
             .await?)
     }
+    /// Recheck current disclosure authority and resolve any retained install before
+    /// doing package/network work. A fresh decision is checked again at commit.
+    async fn preflight_applet_install(
+        &self,
+        request: &arkret_models_applet::AppletInstallRequestBody,
+        key: &str,
+    ) -> crate::ServiceResult<Option<coland_storage::AppletAuthoringUnitOutcome>> {
+        Ok(self
+            .0
+            .applets()
+            .preflight_applet_install(request, key)
+            .await?)
+    }
     async fn applet_install_authority(
         &self,
         intent: &arkret_models_applet::AppletInstallIntent,

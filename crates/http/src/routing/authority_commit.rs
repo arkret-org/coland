@@ -23,7 +23,9 @@ pub(crate) fn trace_submission_refusal(
 ) {
     let code = error.and_then(ServiceError::conflict_code);
     let wire_code = code
-        .and_then(|code| ErrorCode::from_wire(code.as_str()))
+        .and_then(|code| {
+            arkret_wire::error_codes::problem_projection(code.as_str()).map(|(top, _, _)| top)
+        })
         .map(|code| code.as_str())
         .unwrap_or("unregistered");
     let reason_code = code
@@ -372,6 +374,32 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
             );
         }
         match error.conflict_code() {
+            Some(
+                code @ (coland_storage::ConflictCode::AgentPaused
+                | coland_storage::ConflictCode::AgentDeactivated),
+            ) => {
+                return crate::error::render_error_with_reason_code(
+                    res,
+                    StatusCode::FORBIDDEN,
+                    ErrorCode::ACCOUNT_STATE_BLOCKED,
+                    detail,
+                    code.as_str(),
+                    None,
+                );
+            }
+            Some(
+                code @ (coland_storage::ConflictCode::AccountabilityGrantMissing
+                | coland_storage::ConflictCode::AgentGrantExceedsKeyScope),
+            ) => {
+                return crate::error::render_error_with_reason_code(
+                    res,
+                    StatusCode::FORBIDDEN,
+                    ErrorCode::CAPABILITY_DENIED,
+                    detail,
+                    code.as_str(),
+                    None,
+                );
+            }
             Some(coland_storage::ConflictCode::RedactionProfilePathLocked) => {
                 return crate::error::render_error_with_reason_code(
                     res,
@@ -624,10 +652,6 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 | coland_storage::ConflictCode::GrantExceedsIssuerAuthority
                 | coland_storage::ConflictCode::AuthorityRegrantDenied
                 | coland_storage::ConflictCode::AuthorityExpiryWidening
-                | coland_storage::ConflictCode::AccountabilityGrantMissing
-                | coland_storage::ConflictCode::AgentPaused
-                | coland_storage::ConflictCode::AgentDeactivated
-                | coland_storage::ConflictCode::AgentGrantExceedsKeyScope
                 | coland_storage::ConflictCode::AgentRequestedScopeCommitmentInvalid
                 | coland_storage::ConflictCode::AgentPcrGenesisDeclarationMissing
                 | coland_storage::ConflictCode::ReducerProjectionFailed),
@@ -1680,9 +1704,10 @@ fn render_stream_scan(
             trace_stream_read_refusal(
                 "scan_storage",
                 diagnostic_stream_class(request),
-                error
-                    .conflict_code()
-                    .and_then(|code| ErrorCode::from_wire(code.as_str())),
+                error.conflict_code().and_then(|code| {
+                    arkret_wire::error_codes::problem_projection(code.as_str())
+                        .map(|(top, _, _)| top)
+                }),
             );
             if matches!(&error, ServiceError::NotFound(_))
                 || error.conflict_code() == Some(coland_storage::ConflictCode::CapabilityDenied)
@@ -1740,9 +1765,10 @@ fn render_peer_stream_scan(
             trace_stream_read_refusal(
                 "scan_storage",
                 diagnostic_stream_class(request),
-                error
-                    .conflict_code()
-                    .and_then(|code| ErrorCode::from_wire(code.as_str())),
+                error.conflict_code().and_then(|code| {
+                    arkret_wire::error_codes::problem_projection(code.as_str())
+                        .map(|(top, _, _)| top)
+                }),
             );
             render_service_error(res, error);
         }
@@ -2128,6 +2154,68 @@ mod tests {
             "https://arkret.org/problems/failed_precondition"
         );
         assert_eq!(body["reason_code"], "snapshot_capacity_exceeded");
+    }
+
+    #[tokio::test]
+    async fn controller_confirmation_shortfall_preserves_action_and_counts() {
+        let mut res = Response::new();
+        let shortfall = coland_storage::PersistenceError::approval_shortfall(
+            arkret_wire::CapabilityActionId::MessageCreate,
+            1,
+            0,
+        );
+        render_service_error(&mut res, shortfall.into());
+        assert_eq!(res.status_code, Some(StatusCode::FORBIDDEN));
+        let body: serde_json::Value = salvo::test::ResponseExt::take_json(&mut res).await.unwrap();
+        assert_eq!(body["type"], "https://arkret.org/problems/claim_required");
+        assert_eq!(body["reason_code"], "approval_required");
+        assert_eq!(body["action"], "ak.message.create");
+        assert_eq!(body["effective_min_approver_count"], 1);
+        assert_eq!(body["counted_approver_count"], 0);
+    }
+
+    #[tokio::test]
+    async fn insufficient_agent_authority_preserves_registered_capability_refusal() {
+        for reason in [
+            arkret_wire::ReasonCode::ACCOUNTABILITY_GRANT_MISSING,
+            arkret_wire::ReasonCode::AGENT_GRANT_EXCEEDS_KEY_SCOPE,
+        ] {
+            let mut res = Response::new();
+            render_service_error(
+                &mut res,
+                ServiceError::Conflict(format!("{reason}: authorization unavailable")),
+            );
+            assert_eq!(res.status_code, Some(StatusCode::FORBIDDEN));
+            let body: serde_json::Value =
+                salvo::test::ResponseExt::take_json(&mut res).await.unwrap();
+            assert_eq!(
+                body["type"],
+                "https://arkret.org/problems/capability_denied"
+            );
+            assert_eq!(body["reason_code"], reason);
+        }
+    }
+
+    #[tokio::test]
+    async fn inactive_agent_renders_registered_account_state_block() {
+        for reason in [
+            arkret_wire::ReasonCode::AGENT_PAUSED,
+            arkret_wire::ReasonCode::AGENT_DEACTIVATED,
+        ] {
+            let mut res = Response::new();
+            render_service_error(
+                &mut res,
+                ServiceError::Conflict(format!("{reason}: Agent inactive")),
+            );
+            assert_eq!(res.status_code, Some(StatusCode::FORBIDDEN));
+            let body: serde_json::Value =
+                salvo::test::ResponseExt::take_json(&mut res).await.unwrap();
+            assert_eq!(
+                body["type"],
+                "https://arkret.org/problems/account_state_blocked"
+            );
+            assert_eq!(body["reason_code"], reason);
+        }
     }
 
     #[tokio::test]

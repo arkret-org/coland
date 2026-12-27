@@ -239,8 +239,17 @@ async fn package(
             verification_linkage: Some(
                 arkret_models_kernel::governance::erasure::ErasureVerificationLinkage {
                     retained_digests: None,
-                    commit_inclusion: None,
-                    redaction_authorization_ref: Some(redaction.event.event_id.to_string()),
+                    commit_inclusion: Some(arkret_wire::CommittedEventRef {
+                        event_id: redaction.event.event_id.clone(),
+                        commit_id: redaction.commit.commit_id.clone(),
+                        stream_ref: redaction.commit.stream_ref.clone(),
+                        stream_position: redaction.commit.stream_position,
+                    }),
+                    redaction_authorization_ref: Some(
+                        arkret_models_kernel::governance::erasure::ErasureAuthorizationRef::Event(
+                            redaction.event.event_id.clone(),
+                        ),
+                    ),
                 },
             ),
             legal_hold_ref: None,
@@ -891,7 +900,13 @@ async fn run(departure: Option<&str>) {
     let mut tampered = serde_json::to_value(&request).unwrap();
     tampered["verification_linkage"]["redaction_authorization_ref"] =
         serde_json::json!(format!("ak:receipt:{}", uuid::Uuid::now_v7()));
-    invalids.push((tampered, 409));
+    invalids.push((tampered, 422));
+    let mut incomplete = serde_json::to_value(&request).unwrap();
+    incomplete["verification_linkage"]["commit_inclusion"]
+        .as_object_mut()
+        .unwrap()
+        .remove("stream_position");
+    invalids.push((incomplete, 422));
     let mut proof = serde_json::to_value(&request).unwrap();
     proof["proofs"][0]["signature"] = serde_json::json!("forged");
     invalids.push((proof, 422));

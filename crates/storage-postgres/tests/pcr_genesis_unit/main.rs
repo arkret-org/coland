@@ -3477,6 +3477,22 @@ async fn agent_provision_commits_four_families_or_none() {
     ));
     assert_eq!(provision_footprint(&pool, &realms).await, committed);
 
+    // A competing declaration for the very same Agent and Genesis
+    // identifies the Genesis slot even when its prepared head is stale.
+    let competing = provision(&agent, &agent_pcr, "summary-race", signed_at);
+    assert_eq!(
+        admit(
+            &controller_authority,
+            &competing,
+            station_successor(&head, &competing, &station_did, 1)
+        )
+        .await
+        .unwrap_err()
+        .conflict_code(),
+        Some(ConflictCode::AgentPcrGenesisDeclarationConflict)
+    );
+    assert_eq!(provision_footprint(&pool, &realms).await, committed);
+
     // Re-declaring the same Agent in this controller PCR, even for another
     // Agent PCR id, widens nothing and writes nothing.
     let redeclared = provision(

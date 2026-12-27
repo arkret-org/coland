@@ -5120,56 +5120,65 @@ async fn current_agent_keypackage_trust_binding(
             crate::app_error!(FailedPrecondition, "Agent key authorization is incomplete",)
                 .with_internal_reason("claim_generation_mismatch")
         })?;
-    let active_event =
-        crate::routing::identity::agents::accepted_active_agent_key_authorizations(state, &agent)
-            .await?
-            .into_iter()
-            .any(|(_, active_event_ref)| active_event_ref == event_ref);
-    if !active_event {
-        return Err(crate::app_error!(
+    // Use the same typed, committed PCR cut as direct Agent submissions.
+    // key_authorize binds the runtime method under public_key. The Agent is
+    // the actor, while the accountable controller executes the authorization.
+    let invalid = || {
+        crate::app_error!(
             FailedPrecondition,
-            "Agent key authorization is no longer active",
+            "Agent key authorization does not match current accepted state",
         )
-        .with_internal_reason("claim_generation_mismatch"));
+        .with_internal_reason("claim_generation_mismatch")
+    };
+    let actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+        principal.clone(),
+        state.service_core_id(),
+    ));
+    let method = arkret_wire::DidUrl::new(verification_method).map_err(|_| invalid())?;
+    let (_, current) =
+        crate::routing::identity::current_signer_evidence::current_agent_endpoint_key(
+            state, &actor, &method,
+        )
+        .await
+        .map_err(|_| invalid())?;
+    if current.event_id.as_str() != event_ref {
+        return Err(invalid());
     }
     let accepted = state
-        .event_queries()
-        .accepted_event(event_ref)
+        .authority_commits()
+        .committed_event(&current.event_id)
         .await
         .map_err(|error| {
             AppError::internal(format!("Agent key authorization lookup failed: {error}"))
         })?
-        .ok_or_else(|| {
-            crate::app_error!(
-                FailedPrecondition,
-                "Agent key authorization Event is unavailable",
-            )
-            .with_internal_reason("claim_generation_mismatch")
-        })?;
-    let event =
-        serde_json::from_value::<arkret_wire::Event>(accepted.envelope).map_err(|error| {
-            AppError::internal(format!(
-                "stored Agent key authorization Event invalid: {error}"
-            ))
-        })?;
-    let payload = serde_json::to_value(event.payload)
-        .map_err(|error| AppError::internal(format!("Agent key authorization payload: {error}")))?;
-    let expired = payload
-        .get("expires_at")
-        .and_then(Value::as_str)
-        .and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
-        .is_some_and(|expires_at| expires_at <= now());
-    if event.kind != arkret_wire::EventKind::AgentKeyAuthorize
-        || event.actor_id.require_signing_principal_id()?.as_str() != principal.as_str()
-        || payload.get("agent_id").and_then(Value::as_str) != Some(principal.as_str())
-        || payload.get("verification_method").and_then(Value::as_str) != Some(verification_method)
-        || expired
-    {
-        return Err(crate::app_error!(
-            FailedPrecondition,
-            "Agent key authorization does not match current accepted state",
+        .ok_or_else(invalid)?;
+    let event = &accepted.event;
+    let payload =
+        arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload::try_from(
+            event,
         )
-        .with_internal_reason("claim_generation_mismatch"));
+        .map_err(|_| invalid())?;
+    let controller = event
+        .executed_by
+        .as_ref()
+        .and_then(arkret_wire::ActorId::as_account_id)
+        .ok_or_else(invalid)?;
+    if accepted.commit.commit_id != current.commit_id
+        || accepted.commit.stream_ref != current.stream_ref
+        || accepted.commit.stream_position != current.stream_position
+        || accepted.commit.event_ref != current.event_id
+        || event.event_id != current.event_id
+        || event.actor_id != actor
+        || payload.agent_id != *principal
+        || payload.public_key.verification_method != method
+        || payload.accountable_principal_id != controller.principal_id
+        || controller.principal_id.as_str() != agent.controller_principal_id
+        || controller.station_id != state.service_core_id()
+        || payload
+            .expires_at
+            .is_some_and(|expires_at| expires_at <= now())
+    {
+        return Err(invalid());
     }
     Ok(Some(KeyPackageTrustBinding::agent_key_authorize(
         event_ref.to_owned(),

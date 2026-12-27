@@ -119,52 +119,89 @@ async fn evaluate(
         return Err(unavailable());
     }
 
-    let snapshot = state
+    let selector = arkret_wire::CurrentSelector::AgentKey {
+        agent_id: payload.agent_id.clone(),
+        agent_key_id: payload.key_id.clone(),
+    };
+    let arkret_wire::CurrentState::Value {
+        value,
+        revision,
+        selector: actual,
+    } = state
         .authority_commits()
-        .realm_state_snapshot_material(&view.principal_control_realm_id)
+        .current_agent_result(&view.principal_control_realm_id, &selector)
         .await
         .map_err(|_| unavailable())?
         .ok_or_else(unavailable)?;
-    let mut revoked = false;
-    let mut live = false;
-    let mut replaced = false;
-    for current in &snapshot.current_state_entries {
-        let arkret_wire::CurrentState::Value {
-            selector, value, ..
-        } = current;
-        let arkret_wire::CurrentSelector::AgentKey {
-            agent_id,
-            agent_key_id,
-        } = selector
-        else {
-            continue;
-        };
-        if *agent_id != payload.agent_id || agent_key_id.as_str() != payload.key_id.as_str() {
-            continue;
-        }
-        for witness in arkret_models_identity::agent_key_witnesses(value).ok_or_else(unavailable)? {
-            if witness["value"].get("revoked_by").is_some() {
-                revoked = true;
-            } else {
-                let tag = witness["tag_id"]
-                    .as_str()
-                    .and_then(|tag| tag.strip_suffix(":1"))
-                    .ok_or_else(unavailable)?;
-                if tag == id.as_str() {
-                    live = true;
-                } else {
-                    replaced = true;
-                }
-            }
+    if actual != selector {
+        return Err(unavailable());
+    }
+    // Rotation writes an empty witness to the old key selector, covered by
+    // the successor's Commit. Absence alone never proves supersession.
+    let source = state
+        .authority_commits()
+        .committed_event_by_commit_id(&revision.commit_id)
+        .await
+        .map_err(|_| unavailable())?
+        .ok_or_else(unavailable)?;
+    if source.commit.commit_id != revision.commit_id
+        || source.commit.stream_position != revision.stream_position
+        || source.commit.stream_ref != original.commit.stream_ref
+        || source.commit.event_ref != source.event.event_id
+        || source.event.realm_id() != event.realm_id()
+        || source.event.actor_id != event.actor_id
+        || source.event.executed_by != event.executed_by
+        || source.commit.stream_position < original.commit.stream_position
+        || source.commit.committed_at > now
+    {
+        return Err(unavailable());
+    }
+    let same = source.event.event_id == *id;
+    if same != (source.commit.commit_id == original.commit.commit_id)
+        || (!same && source.commit.stream_position <= original.commit.stream_position)
+    {
+        return Err(unavailable());
+    }
+    let witnesses = arkret_models_identity::agent_key_witnesses(&value).ok_or_else(unavailable)?;
+    if let [witness] = witnesses {
+        if witness["tag_id"]
+            .as_str()
+            .and_then(|tag| tag.strip_suffix(":1"))
+            != Some(source.event.event_id.as_str())
+            || witness["value"]
+                != serde_json::to_value(&source.event.payload).map_err(|_| unavailable())?
+        {
+            return Err(unavailable());
         }
     }
-    if !revoked && !live && !replaced {
-        return Err(unavailable());
+    let revoked = source.event.kind == arkret_wire::EventKind::AgentKeyRevoke;
+    if revoked {
+        let revoke: arkret_models_collaboration::events_payloads::agent::AgentKeyRevokePayload =
+            serde_json::from_value(
+                serde_json::to_value(&source.event.payload).map_err(|_| unavailable())?,
+            )
+            .map_err(|_| unavailable())?;
+        if witnesses.is_empty()
+            || revoke.revoked_by != controller.principal_id
+            || revoke.agent_id != payload.agent_id
+            || revoke.key_id != payload.key_id
+        {
+            return Err(unavailable());
+        }
+    } else {
+        let successor =
+            AgentKeyAuthorizePayload::try_from(&source.event).map_err(|_| unavailable())?;
+        if successor.agent_id != payload.agent_id
+            || successor.accountable_principal_id != controller.principal_id
+            || witnesses.is_empty() != (successor.key_id != payload.key_id)
+        {
+            return Err(unavailable());
+        }
     }
     let status = classify(
         revoked,
         generation > leaf.device_generation,
-        !live && replaced,
+        !same,
         now >= expires,
     );
     if status == Status::Current {

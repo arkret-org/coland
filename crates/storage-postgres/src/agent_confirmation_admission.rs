@@ -95,11 +95,24 @@ fn terminal_closed() -> PersistenceError {
     )
 }
 
-fn required() -> PersistenceError {
-    PersistenceError::Conflict(
-        "approval_required: Agent confirmation is absent or no longer authorizes this exact Event"
-            .into(),
-    )
+fn required(event: &Event) -> PersistenceError {
+    // This gate selects a single fresh controller confirmation of the exact
+    // Event. Detached grant votes cannot discharge this layer.
+    let actions = arkret_schema::capability_actions_for_event_kind(event.kind.as_str())
+        .map(|descriptor| descriptor.action)
+        .collect::<Vec<_>>();
+    let direct = actions
+        .iter()
+        .copied()
+        .find(|action| action.as_str() == event.kind.as_str());
+    let action = direct.or_else(|| match actions.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    });
+    match action {
+        Some(action) => PersistenceError::approval_shortfall(action, 1, 0),
+        None => invalid("Agent confirmation action is ambiguous or unregistered"),
+    }
 }
 
 async fn lock_request_terminal(
@@ -936,15 +949,15 @@ pub(crate) async fn require_publication(
                 false,
             )
             .await?;
-            return Err(required());
+            return Err(required(event));
         }
         return Ok(());
     }
     for source in requests {
         let request: AgentActionRequestPayload =
-            serde_json::from_value(source.request.clone()).map_err(|_| required())?;
-        let accepted: Event =
-            serde_json::from_value(source.source.ok_or_else(required)?).map_err(|_| required())?;
+            serde_json::from_value(source.request.clone()).map_err(|_| required(event))?;
+        let accepted: Event = serde_json::from_value(source.source.ok_or_else(|| required(event))?)
+            .map_err(|_| required(event))?;
         let Some(agent) = accepted.actor_id.as_account_id() else {
             continue;
         };
@@ -1007,7 +1020,7 @@ pub(crate) async fn require_publication(
         .map_err(PersistenceError::database)?;
         for row in &rows {
             let payload: AgentActionApprovePayload =
-                serde_json::from_value(row.value.clone()).map_err(|_| required())?;
+                serde_json::from_value(row.value.clone()).map_err(|_| required(event))?;
             if payload.agent_id != agent.principal_id
                 || payload.approved_event_id != event.event_id
                 || !payload.admits_commit_at(commit.committed_at)
@@ -1028,7 +1041,7 @@ pub(crate) async fn require_publication(
             }
         }
     }
-    Err(required())
+    Err(required(event))
 }
 
 /// Evaluate accepted confirmations when no local `agent_action_requests` row is
@@ -1155,7 +1168,11 @@ async fn require_selected_confirmation(
             Err(error) => return Err(error),
         }
     }
-    if selected { Err(required()) } else { Ok(false) }
+    if selected {
+        Err(required(event))
+    } else {
+        Ok(false)
+    }
 }
 
 fn confirmation_target_matches(payload: &AgentActionApprovePayload, event: &Event) -> bool {

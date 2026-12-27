@@ -1,6 +1,6 @@
 use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::{
-    ErasureAttemptOutcome, ErasureReceipt, ErasureReceiptAcceptance,
+    ErasureAttemptOutcome, ErasureAuthorizationRef, ErasureReceipt, ErasureReceiptAcceptance,
     ErasureReceiptAcceptanceStatus, ErasureReceiptPackage, ErasureReceiptRejection,
     ErasureReceiptRejectionReason, ErasureReceiptRejectionStatus, ErasureReceiptSubmitResponseBody,
     ErasureSubjectKind,
@@ -393,9 +393,10 @@ async fn verify_issuer(
 
     // Unverifiable evidence never certifies deletion. The signed trigger
     // itself must be an accepted local original, not a caller-supplied ID.
-    verified &= receipt.verification_linkage.as_ref().is_none_or(|link| {
-        link.retained_digests.as_ref().is_none_or(Vec::is_empty) && link.commit_inclusion.is_none()
-    });
+    verified &= receipt
+        .verification_linkage
+        .as_ref()
+        .is_none_or(|link| link.retained_digests.as_ref().is_none_or(Vec::is_empty));
     verified &=
         receipt.outcome != ErasureAttemptOutcome::Completed || receipt.legal_hold_ref.is_none();
     match &receipt.trigger {
@@ -436,7 +437,7 @@ async fn verify_issuer(
                 && receipt
                     .verification_linkage
                     .as_ref()
-                    .is_none_or(|link| link.redaction_authorization_ref.is_none());
+                    .is_none_or(|link| link.commit_inclusion.is_none() && link.redaction_authorization_ref.as_ref().is_none_or(|reference| matches!(reference,ErasureAuthorizationRef::AccountStatusRecord(id) if id == account_status_record_id)));
             Ok((authority, verified))
         }
         ErasureTrigger::Event { event_id } => {
@@ -464,20 +465,69 @@ async fn verify_issuer(
             if !authority {
                 return Ok((false, false));
             }
-            verified &= original.is_some_and(|original| {
-                matches_event_trigger(
-                    receipt,
-                    &original.event,
-                    &realm,
-                    receipt.issuer_id == governor.service_id,
-                )
-            });
+            let Some(original) = original else {
+                return Ok((false, false));
+            };
+            verified &= matches_event_trigger(
+                state,
+                receipt,
+                &original,
+                &realm,
+                receipt.issuer_id == governor.service_id,
+            )
+            .await?;
             Ok((authority, verified))
         }
     }
 }
 
-fn matches_event_trigger(
+async fn matches_event_trigger(
+    state: &AppState,
+    receipt: &ErasureReceipt,
+    original: &coland_storage::CommittedEventRecord,
+    realm: &arkret_wire::RealmId,
+    is_origin: bool,
+) -> Result<bool, AppError> {
+    let event = &original.event;
+    // An inline inclusion is a pointer, not an assertion of acceptance.
+    // Bind all four coordinates to the retained trigger or exact subject.
+    if let Some(reference) = receipt
+        .verification_linkage
+        .as_ref()
+        .and_then(|l| l.commit_inclusion.as_ref())
+    {
+        let target;
+        let admitted = if reference.event_id == event.event_id {
+            original
+        } else if receipt.subject.kind == ErasureSubjectKind::Event
+            && receipt.subject.subject_ref == reference.event_id.as_str()
+        {
+            target = state
+                .authority_commits()
+                .committed_event(&reference.event_id)
+                .await
+                .map_err(|_| tenure_unavailable())?;
+            let Some(target) = target.as_ref() else {
+                return Ok(false);
+            };
+            target
+        } else {
+            return Ok(false);
+        };
+        if admitted.event.event_id != reference.event_id
+            || admitted.event.require_realm_id().as_ref().ok() != Some(realm)
+            || admitted.commit.event_ref != reference.event_id
+            || admitted.commit.commit_id != reference.commit_id
+            || admitted.commit.stream_ref != reference.stream_ref
+            || admitted.commit.stream_position != reference.stream_position
+        {
+            return Ok(false);
+        }
+    }
+    Ok(matches_erasure_subject(receipt, event, realm, is_origin))
+}
+
+fn matches_erasure_subject(
     receipt: &ErasureReceipt,
     event: &arkret_wire::Event,
     realm: &arkret_wire::RealmId,
@@ -497,7 +547,7 @@ fn matches_event_trigger(
         .verification_linkage
         .as_ref()
         .and_then(|link| link.redaction_authorization_ref.as_ref())
-        .is_some_and(|id| id != event.event_id.as_str())
+        .is_some_and(|reference| !matches!(reference,ErasureAuthorizationRef::Event(id) if id==&event.event_id))
     {
         return false;
     }
@@ -522,7 +572,7 @@ fn matches_event_trigger(
                 .and_then(serde_json::Value::as_str)
                 == Some(subject)
         }
-        (arkret_wire::EventKind::RealmTombstone, ErasureSubjectKind::Space) => {
+        (arkret_wire::EventKind::RealmTombstone, ErasureSubjectKind::Realm) => {
             subject == realm.as_str()
         }
         _ => false,
@@ -642,7 +692,7 @@ pub(crate) async fn persist_issued_package(
             .event
             .require_realm_id()
             .map_err(|_| tenure_unavailable())?;
-        if !matches_event_trigger(&package.receipt, &original.event, &realm, false) {
+        if !matches_event_trigger(state, &package.receipt, &original, &realm, false).await? {
             return Err(AppError::internal(
                 "issued erasure trigger does not bind its subject",
             ));

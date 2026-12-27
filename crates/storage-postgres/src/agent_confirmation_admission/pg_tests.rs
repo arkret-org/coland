@@ -259,6 +259,14 @@ async fn install(f: &Fixture, conn: &mut AsyncPgConnection, confirmation: &Event
 }
 fn assert_required(result: PersistenceResult<()>) {
     let failure = result.unwrap_err();
+    let PersistenceError::ApprovalShortfall(problem) = &failure else {
+        panic!("missing typed controller confirmation shortfall: {failure:?}")
+    };
+    problem.validate().unwrap();
+    let body = serde_json::to_value(problem).unwrap();
+    assert_eq!(body["action"], "ak.message.create");
+    assert_eq!(body["effective_min_approver_count"], 1);
+    assert_eq!(body["counted_approver_count"], 0);
     assert_eq!(
         failure.conflict_code(),
         Some(coland_storage::ConflictCode::ApprovalRequired),

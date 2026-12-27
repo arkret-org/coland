@@ -246,6 +246,23 @@ impl Fixture {
             .unwrap();
         let profiles = PgActorProfileStore { pool: pool.clone() };
         let before = coland_test_support::native_control_source_footprint(&pool).await;
+        // Neither a single signed half nor a combined wrapper may be
+        // admitted through the generic Self Event protocol.
+        use arkret_models_kernel::authority_commit::SelfAuthoritySubmitHttpBody;
+        let provision_body = arkret_wire::EventAdmissionSubmission::new(provision.clone());
+        let genesis_body = arkret_wire::EventAdmissionSubmission::new(genesis.clone());
+        for wrapper in [
+            serde_json::json!({"events":[provision_body,genesis_body]}),
+            serde_json::json!({"provision_event":provision_body,"genesis_event":genesis_body}),
+        ] {
+            assert!(serde_json::from_value::<SelfAuthoritySubmitHttpBody>(wrapper).is_err());
+        }
+        for half in [&provision_body, &genesis_body] {
+            let result = serde_json::from_value::<SelfAuthoritySubmitHttpBody>(
+                serde_json::to_value(half).unwrap(),
+            );
+            assert!(result.is_err() || result.unwrap().into_submission(None).is_err());
+        }
         for half in [&provision, &genesis] {
             let rejected = state
                 .submit_self_event(&session, EventAdmissionSubmission::new(half.clone()))

@@ -25,6 +25,13 @@ pub fn bot_preview_subject_key(
     reason = "Storage operations bind the complete protocol authoring and authority context."
 )]
 pub trait AppletStore: Send + Sync {
+    /// Recheck current disclosure authority and resolve any retained install before
+    /// doing package/network work. A fresh decision is checked again at commit.
+    async fn preflight_applet_install(
+        &self,
+        request: &arkret_models_applet::AppletInstallRequestBody,
+        key: &str,
+    ) -> PersistenceResult<Option<AppletAuthoringUnitOutcome>>;
     async fn applet_install_authority(
         &self,
         intent: &arkret_models_applet::AppletInstallIntent,

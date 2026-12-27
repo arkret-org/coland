@@ -1032,25 +1032,6 @@ impl coland_storage::ActorProfileStore for PgActorProfileStore {
         .map_err(PgTransactionError::into_persistence)
     }
 
-    async fn admit_agent_provision(
-        &self,
-        write: coland_storage::AgentProvisionAdmissionWrite,
-    ) -> PersistenceResult<coland_storage::AgentProvisionAdmissionOutcome> {
-        write.commit.validate().map_err(|error| {
-            PersistenceError::SchemaViolation(format!(
-                "invalid Agent provision authority transaction: {error}"
-            ))
-        })?;
-        let mut conn = pg_conn(&self.pool)
-            .await
-            .map_err(PersistenceError::database)?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            crate::agent_provisioning::admit_agent_provision_in_connection(conn, &write).await
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-
     async fn organization_pcr_genesis_original(
         &self,
         request: &arkret_models_kernel::authority_commit::PeerAuthorityForwardEventRequestBody,
@@ -1076,25 +1057,6 @@ impl coland_storage::ActorProfileStore for PgActorProfileStore {
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
             crate::organization_pcr_genesis::admit_in_connection(conn, &write).await
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
-    }
-
-    async fn admit_agent_pcr_genesis(
-        &self,
-        write: coland_storage::AgentPcrGenesisAdmissionWrite,
-    ) -> PersistenceResult<coland_storage::AgentPcrGenesisAdmissionOutcome> {
-        write.commit.validate().map_err(|error| {
-            PersistenceError::SchemaViolation(format!(
-                "invalid Agent PCR genesis authority transaction: {error}"
-            ))
-        })?;
-        let mut conn = pg_conn(&self.pool)
-            .await
-            .map_err(PersistenceError::database)?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            crate::agent_pcr_genesis::admit_agent_pcr_genesis_in_connection(conn, &write).await
         })
         .await
         .map_err(PgTransactionError::into_persistence)
@@ -1227,5 +1189,48 @@ impl coland_storage::ActorProfileStore for PgActorProfileStore {
             }
         }
         Ok(false)
+    }
+}
+
+// Historical fixtures can exercise an isolated half. Production exposes only
+// the aggregate, which keeps both authority writes on the same connection.
+#[cfg(any(test, feature = "test-support"))]
+impl PgActorProfileStore {
+    pub async fn admit_agent_provision(
+        &self,
+        write: coland_storage::AgentProvisionAdmissionWrite,
+    ) -> PersistenceResult<coland_storage::AgentProvisionAdmissionOutcome> {
+        write.commit.validate().map_err(|error| {
+            PersistenceError::SchemaViolation(format!(
+                "invalid Agent provision authority transaction: {error}"
+            ))
+        })?;
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            crate::agent_provisioning::admit_agent_provision_in_connection(conn, &write).await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
+    }
+
+    pub async fn admit_agent_pcr_genesis(
+        &self,
+        write: coland_storage::AgentPcrGenesisAdmissionWrite,
+    ) -> PersistenceResult<coland_storage::AgentPcrGenesisAdmissionOutcome> {
+        write.commit.validate().map_err(|error| {
+            PersistenceError::SchemaViolation(format!(
+                "invalid Agent PCR genesis authority transaction: {error}"
+            ))
+        })?;
+        let mut conn = pg_conn(&self.pool)
+            .await
+            .map_err(PersistenceError::database)?;
+        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            crate::agent_pcr_genesis::admit_agent_pcr_genesis_in_connection(conn, &write).await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence)
     }
 }

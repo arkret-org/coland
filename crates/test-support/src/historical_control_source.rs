@@ -332,7 +332,7 @@ pub async fn admit_control(
     store.admit_agent_control_event(write).await
 }
 pub async fn admit_genesis(
-    store: &impl coland_storage::ActorProfileStore,
+    store: &coland_storage_postgres::PgActorProfileStore,
     pool: &PgPool,
     write: coland_storage::AgentPcrGenesisAdmissionWrite,
 ) -> coland_storage::PersistenceResult<coland_storage::AgentPcrGenesisAdmissionOutcome> {

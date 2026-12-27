@@ -155,6 +155,22 @@ fn redacted_snapshot(
     {
         return Err(corrupt("redacted snapshot subject mismatch"));
     }
+    // Decode the lifecycle branch before narrowing to the hydration projection.
+    // A preserved creation field must exist, since it was mandatory at creation.
+    if space {
+        let space: Space =
+            serde_json::from_value(value.clone()).map_err(PersistenceError::database)?;
+        if !space.is_erasure_tombstone() {
+            return Err(corrupt("redaction requires an erased Space tombstone"));
+        }
+    } else {
+        serde_json::from_value::<Strand>(value.clone()).map_err(PersistenceError::database)?;
+    }
+    for key in ["created_by", "created_at"] {
+        if value.get(key).is_some() != mask.iter().any(|path| path == key) {
+            return Err(corrupt("creation attribution differs from redaction mask"));
+        }
+    }
     let mut projected = value.clone();
     arkret_models_collaboration::events_payloads::redaction::project_redacted_object(
         &mut projected,
@@ -257,6 +273,7 @@ impl ObjectCurrentSnapshotStore for PgObjectCurrentSnapshotStore {
             let space: Space =
                 serde_json::from_value(row.value).map_err(PersistenceError::database)?;
             if space.id.as_ref().is_none_or(|id| id.as_str() != row.id)
+                || space.is_erasure_tombstone()
                 || space.realm_id.as_str() != row.realm_id
             {
                 return Err(corrupt("Space current identity mismatch"));
@@ -429,8 +446,8 @@ pub(crate) async fn lists_for_actor_in_connection(
             rank: space.rank,
             state,
             state_changed_at: space.state_changed_at,
-            created_by: Some(space.created_by),
-            created_at: Some(space.created_at),
+            created_by: space.created_by,
+            created_at: space.created_at,
             updated_at: space.updated_at,
         });
     }
@@ -615,8 +632,8 @@ pub(crate) async fn lists_for_actor_in_connection(
                 .map(|(_, position)| position.list_space_id.clone()),
             rank: placement.map(|(_, position)| position.rank),
             assigned_to_relations: assigned.into(),
-            created_by: Some(strand.created_by),
-            created_at: Some(strand.created_at),
+            created_by: strand.created_by,
+            created_at: strand.created_at,
             updated_by: strand.updated_by,
             updated_at: strand.updated_at,
         });
@@ -1100,7 +1117,7 @@ mod tests {
     fn redacted_snapshot_does_not_invent_erased_members() {
         let realm = "ak:realm:ARQRpvtCGBgQfVQzTK4_Hgbg0D0HSnc3gPCvXOQUICir";
         let id = "ak:strand:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW";
-        let mut value = serde_json::json!({"id":id,"realm_id":realm,"state":"redacted","state_changed_at":"2026-12-24T00:00:00.000Z","metadata":{"fields":{"note":"public"}}});
+        let mut value = serde_json::json!({"id":id,"schema":Strand::SCHEMA,"tracks":{"discussion":{"primary":true}},"realm_id":realm,"state":"redacted","state_changed_at":"2026-12-24T00:00:00.000Z","metadata":{"fields":{"note":"public"}}});
         assert!(redacted_snapshot(value.clone(), id, realm, vec![], false).is_err());
         let preserve = vec!["metadata.fields.note".to_owned()];
         let (obj, _) =
@@ -1114,6 +1131,22 @@ mod tests {
         );
         value["content"] = serde_json::json!({"body":"secret"});
         assert!(redacted_snapshot(value, id, realm, preserve, false).is_err());
+    }
+
+    #[test]
+    fn erased_space_requires_exact_creation_attribution() {
+        let realm = "ak:realm:ARQRpvtCGBgQfVQzTK4_Hgbg0D0HSnc3gPCvXOQUICir";
+        let id = "ak:space:ATw_yJRaz2EEXAz-44u3FE2jGCVrpM3MQQZhKmxheDqW";
+        let mut value = serde_json::json!({"id":id,"schema":"ak.schema.space.v1","kind":"board","realm_id":realm,
+            "state":"tombstoned","state_changed_at":"2026-12-24T00:00:00.000Z"});
+        let mask = vec!["created_at".to_owned()];
+        assert!(redacted_snapshot(value.clone(), id, realm, mask.clone(), true).is_err());
+        value["created_at"] = serde_json::json!("2026-12-23T00:00:00.000Z");
+        assert!(redacted_snapshot(value.clone(), id, realm, vec![], true).is_err());
+        let (obj, _) = redacted_snapshot(value.clone(), id, realm, mask.clone(), true).unwrap();
+        assert!(obj.created_at.is_some() && obj.created_by.is_none());
+        value["created_at"] = Value::Null;
+        assert!(redacted_snapshot(value, id, realm, mask, true).is_err());
     }
 
     #[test]
@@ -1153,7 +1186,7 @@ mod tests {
                 state: SpaceState::Active,
                 state_changed_at: None,
                 created_by: Some(actor.clone()),
-                created_at: Some(space.created_at),
+                created_at: space.created_at,
                 updated_at: None,
             }],
         };

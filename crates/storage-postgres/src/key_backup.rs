@@ -30,18 +30,19 @@ struct KeyBackupDeleteChallengeRow {
     consumed_at: Option<arkret_canonical::Timestamp>,
 }
 
-impl From<KeyBackupDeleteChallengeRow> for KeyBackupDeleteChallengeRecord {
-    fn from(row: KeyBackupDeleteChallengeRow) -> Self {
-        Self {
+impl TryFrom<KeyBackupDeleteChallengeRow> for KeyBackupDeleteChallengeRecord {
+    type Error = PersistenceError;
+    fn try_from(row: KeyBackupDeleteChallengeRow) -> PersistenceResult<Self> {
+        Ok(Self {
             challenge_token: row.challenge_token,
             account_id: arkret_wire::AccountId::new(row.principal_id, row.station_id),
             backup_id: row.backup_id,
             request_id: row.request_id,
-            challenge: row.challenge,
+            challenge: serde_json::from_value(row.challenge).map_err(PersistenceError::database)?,
             issued_at: row.issued_at,
             expires_at: row.expires_at,
             consumed_at: row.consumed_at,
-        }
+        })
     }
 }
 
@@ -981,9 +982,7 @@ impl KeyBackupStore for PgKeyBackupStore {
             series_tail_mutation_revision: i64,
         }
 
-        let mut challenge: arkret_models_crypto::KeysBackupsDeleteChallenge =
-            serde_json::from_value(record.challenge.clone())
-                .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
+        let mut challenge = record.challenge;
         challenge
             .validate_at(now)
             .map_err(|error| PersistenceError::SchemaViolation(error.to_string()))?;
@@ -1030,7 +1029,7 @@ impl KeyBackupStore for PgKeyBackupStore {
                     )
                     .into());
                 }
-                return Ok(KeyBackupDeleteChallengeRecord::from(held));
+                return Ok(KeyBackupDeleteChallengeRecord::try_from(held)?);
             }
 
             let stale = || {
@@ -1110,7 +1109,7 @@ impl KeyBackupStore for PgKeyBackupStore {
             .await
             .map_err(PersistenceError::database)?;
 
-            Ok(KeyBackupDeleteChallengeRecord::from(issued))
+            Ok(KeyBackupDeleteChallengeRecord::try_from(issued)?)
         })
         .await
         .map_err(crate::PgTransactionError::into_persistence)
@@ -1128,8 +1127,8 @@ impl KeyBackupStore for PgKeyBackupStore {
         .get_result::<KeyBackupDeleteChallengeRow>(&mut conn)
         .await
         .optional()
-        .map(|row| row.map(KeyBackupDeleteChallengeRecord::from))
-        .map_err(PersistenceError::database)
+        .map_err(PersistenceError::database)?
+        .map(KeyBackupDeleteChallengeRecord::try_from).transpose()
     }
 
     async fn consume_delete_challenge(

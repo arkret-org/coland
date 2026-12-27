@@ -134,6 +134,7 @@ impl Fixture {
             ciphertext_digest: wire::Hash::new(arkret_canonical::sha256_digest([0u8; 24])).unwrap(),
             plaintext_commitment: None,
             signature_proof: crypto::KeyBackupSignatureProof {
+                extensions: Default::default(),
                 agent_authorization_event_ref: None,
 
                 device_id: Some(device.clone()),

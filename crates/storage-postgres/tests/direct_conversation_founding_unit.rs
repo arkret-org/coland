@@ -5217,7 +5217,7 @@ async fn exercise_flat_topics(
         let mut space = Space::create_object(realm.clone(), "topic", "", founder.clone());
         space.title = None;
         space.encrypted_metadata = metadata();
-        space.created_at = head.commit.committed_at;
+        space.created_at = Some(head.commit.committed_at);
         space.rank = Some("a0".into());
         for kind in ["list", "board"] {
             let mut other = space.clone();
@@ -5258,9 +5258,9 @@ async fn exercise_flat_topics(
             .await
             .unwrap();
         head = create.authority_commit;
-        space.created_by = peer.clone();
+        space.created_by = Some(peer.clone());
         space.encrypted_metadata = metadata();
-        space.created_at = head.commit.committed_at;
+        space.created_at = Some(head.commit.committed_at);
         space.rank = Some("a1".into());
         let create = boxed_source(|| {
             sourced_cited(
@@ -5287,7 +5287,7 @@ async fn exercise_flat_topics(
             "discussion".into(),
             arkret_models_collaboration::objects::profiles::StrandTrack::discussion_primary(),
         );
-        chat.created_at = head.commit.committed_at;
+        chat.created_at = Some(head.commit.committed_at);
         let create = boxed_source(|| {
             sourced_cited(
                 pair,
@@ -5364,8 +5364,8 @@ async fn exercise_flat_topics(
         (EventKind::SpaceCreate, {
             let mut board = space.clone();
             board.kind = "board".into();
-            board.created_by = founder.clone();
-            board.created_at = head.commit.committed_at;
+            board.created_by = Some(founder.clone());
+            board.created_at = Some(head.commit.committed_at);
             serde_json::to_value(SpaceCreatePayload::new(board)).unwrap()
         }),
         (

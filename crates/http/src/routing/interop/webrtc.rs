@@ -540,6 +540,7 @@ async fn issue_ice_config(
     let mut ice_servers = Vec::new();
     if !turn_required && !ice.stun_urls.is_empty() {
         ice_servers.push(MediaIceServer {
+            extensions: Default::default(),
             urls: ice.stun_urls.clone(),
             username: None,
             credential: None,
@@ -570,6 +571,7 @@ async fn issue_ice_config(
         // HMAC is taken over the full REST-style username (SHA256, never SHA1).
         let turn_credential = turn_rest_credential(state, &turn_username)?;
         let turn_server = MediaIceServer {
+            extensions: Default::default(),
             urls: state.config().ice.turn_urls.clone(),
             username: Some(turn_username),
             credential: Some(turn_credential),

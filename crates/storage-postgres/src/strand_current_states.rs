@@ -170,8 +170,8 @@ pub(crate) fn strand_create_current_value(
             != event
                 .require_realm_id()
                 .map_err(coland_storage::PersistenceError::wire_validation)?
-        || object.created_by != event.actor_id
-        || object.created_at != event.created_at
+        || object.created_by.as_ref() != Some(&event.actor_id)
+        || object.created_at != Some(event.created_at)
         || object.stage.is_some()
         || object.stage_changed_at.is_some()
         || object.updated_by.is_some()

@@ -344,12 +344,11 @@ async fn ensure_identity_bundle(
         .webvh_history(stored.identity.did.as_str())
         .await
         .map_err(|error| anyhow::anyhow!("reading service WebVH history failed: {error}"))?;
-    if let Some(prior) = backend.load()? {
+    if let Some(prior) = backend.load_for_service(&stored.identity.service_id)? {
         prior.validate()?;
         validate_identity_bundle_history(&prior)?;
         anyhow::ensure!(
-            prior.identity.identity.service_id == stored.identity.service_id
-                && history.len() >= prior.webvh_history_entries.len()
+            history.len() >= prior.webvh_history_entries.len()
                 && history
                     .iter()
                     .zip(&prior.webvh_history_entries)

@@ -218,9 +218,7 @@ pub(super) async fn issue_key_backup_delete_challenge(
         account_id: challenge.account_id.clone(),
         backup_id: challenge.backup_id.as_str().to_owned(),
         request_id: challenge.request_id.as_str().to_owned(),
-        challenge: serde_json::to_value(&challenge).map_err(|error| {
-            AppError::internal(format!("delete challenge is not serializable: {error}"))
-        })?,
+        challenge: challenge.clone(),
         issued_at: challenge.issued_at,
         expires_at: challenge.expires_at,
         consumed_at: None,
@@ -243,10 +241,7 @@ pub(super) async fn issue_key_backup_delete_challenge(
     // The store returns the *held* challenge when one is still valid for this
     // `(account_id, backup_id, request_id)`, so a retry of this call keeps
     // returning the challenge the client may already be signing.
-    let issued: KeysBackupsDeleteChallenge =
-        serde_json::from_value(issued.challenge).map_err(|error| {
-            AppError::internal(format!("stored delete challenge is corrupt: {error}"))
-        })?;
+    let issued = issued.challenge;
     issued
         .validate()
         .map_err(|error| AppError::internal(format!("stored delete challenge invalid: {error}")))?;
@@ -465,10 +460,7 @@ async fn load_valid_challenge(
             "key backup delete challenge has expired",
         ));
     }
-    let challenge: KeysBackupsDeleteChallenge =
-        serde_json::from_value(record.challenge).map_err(|error| {
-            AppError::internal(format!("stored delete challenge is corrupt: {error}"))
-        })?;
+    let challenge = record.challenge;
     challenge
         .validate_at(now)
         .map_err(|error| AppError::capability_denied(error.to_string()))?;

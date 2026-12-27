@@ -1199,8 +1199,15 @@ pub async fn hydrate_projections_from_persistence(
                 rank: space.rank,
                 state,
                 state_changed_at: space.state_changed_at,
-                created_by: space.created_by.to_string(),
-                created_at: Some(space.created_at),
+                created_by: space
+                    .created_by
+                    .ok_or_else(|| {
+                        coland_storage::PersistenceError::Internal(
+                            "unredacted space missing created_by".to_owned(),
+                        )
+                    })?
+                    .to_string(),
+                created_at: space.created_at,
                 updated_by: space.updated_by.map(|id| id.to_string()),
                 updated_at: space.updated_at,
                 orphaned: false,
@@ -1247,8 +1254,15 @@ pub async fn hydrate_projections_from_persistence(
                 state_changed_at: strand.state_changed_at,
                 stage: strand.stage,
                 stage_changed_at: strand.stage_changed_at,
-                created_by: strand.created_by.to_string(),
-                created_at: Some(strand.created_at),
+                created_by: strand
+                    .created_by
+                    .ok_or_else(|| {
+                        coland_storage::PersistenceError::Internal(
+                            "unredacted strand missing created_by".to_owned(),
+                        )
+                    })?
+                    .to_string(),
+                created_at: strand.created_at,
                 updated_by: strand.updated_by.map(|id| id.to_string()),
                 updated_at: strand.updated_at,
                 schema_refs: strand.schema_refs.unwrap_or_default(),

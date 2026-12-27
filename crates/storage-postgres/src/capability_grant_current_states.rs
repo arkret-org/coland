@@ -861,6 +861,7 @@ fn materialized_grant(
     authority_root_ref: AuthorityRootRef,
 ) -> CapabilityGrant {
     CapabilityGrant {
+        extensions: Default::default(),
         id: grant_id,
         schema: body.schema,
         realm_id: Some(realm_id.clone()),
@@ -2170,6 +2171,7 @@ impl CapabilityGrantCurrentStateStore for PgCapabilityGrantCurrentStateStore {
             authority_generation: root.authority_generation,
         };
         let value = CapabilityGrant {
+            extensions: Default::default(),
             id: grant_id.clone(),
             schema: arkret_wire::SchemaId::CAPABILITY_V1.to_owned(),
             realm_id: Some(grant.realm_id.clone()),

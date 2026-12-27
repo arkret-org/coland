@@ -5,7 +5,7 @@ use arkret_models_kernel::governance::erasure::{
     ErasureAttemptOutcome, ErasureAuthorizationRef, ErasureReceipt, ErasureReceiptAcceptance,
     ErasureReceiptAcceptanceStatus, ErasureReceiptPackage, ErasureReceiptRejection,
     ErasureReceiptRejectionReason, ErasureReceiptRejectionStatus, ErasureReceiptSubmitResponseBody,
-    ErasureSubjectKind,
+    ErasureStorageBoundary, ErasureSubjectKind,
 };
 use arkret_wire::{DidCoreId, ReceiptId};
 use coland_http::error::AppError;
@@ -433,7 +433,17 @@ async fn verify_issuer(
                 else {
                     return Ok((false, false));
                 };
-                seal.peers.iter().any(|peer| &peer.service_id == issuer)
+                let Some(peer) = seal.peers.iter().find(|peer| &peer.service_id == issuer) else {
+                    return Ok((false, false));
+                };
+                // A rostered sender remains authenticated even when its
+                // signed inventory omits a mandatory boundary. Reject that
+                // proof without admitting it into the immutable history.
+                verified &= covers_floor(
+                    &peer.mandatory_storage_boundaries,
+                    &receipt.applicable_storage_boundaries,
+                );
+                true
             } else {
                 issuer == &record.account_authority_id || issuer == &record.account_id.station_id
             };
@@ -535,6 +545,21 @@ async fn matches_event_trigger(
         }
     }
     Ok(matches_erasure_subject(receipt, event, realm, is_origin))
+}
+
+fn covers_floor(floor: &[ErasureStorageBoundary], inventory: &[ErasureStorageBoundary]) -> bool {
+    floor.iter().all(|boundary| inventory.contains(boundary))
+}
+
+#[cfg(test)]
+#[test]
+fn empty_proofs_and_partial_inventories_must_cover_the_sealed_peer_floor() {
+    use ErasureStorageBoundary::{BlobStore, SearchIndex};
+    assert!(covers_floor(&[], &[]));
+    assert!(covers_floor(&[], &[SearchIndex]));
+    assert!(!covers_floor(&[BlobStore], &[]));
+    assert!(!covers_floor(&[BlobStore, SearchIndex], &[SearchIndex]));
+    assert!(covers_floor(&[BlobStore], &[BlobStore, SearchIndex]));
 }
 
 fn matches_erasure_subject(

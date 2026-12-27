@@ -176,13 +176,21 @@ async fn run_account_deactivation_fanout(
     let devices_revoked = revoke_devices_for_account(state, account_id)
         .await
         .map_err(AppError::internal)?;
-    state
-        .push_handoffs()
-        .begin_public_push_account_deactivation(account_id, now())
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let (to_device_messages_dropped, push_routes_revoked) =
-        purge_delivery_state_for_account(state, account_id).await?;
+    // Only the home Station owns the public Gateway handoff. A replica
+    // must not enumerate a local principal's routes for a foreign Account.
+    // Its exact-tuple private purge still refuses completion if it finds
+    // any active registration or unverified Gateway revocation.
+    let home = account_id.station_id == state.service_core_id();
+    let (to_device_messages_dropped, push_routes_revoked) = if home {
+        state
+            .push_handoffs()
+            .begin_public_push_account_deactivation(account_id, now())
+            .await
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        purge_delivery_state_for_account(state, account_id).await?
+    } else {
+        (0, 0)
+    };
     let keypackages_retired = retire_owner_account_keypackages(state, account_id.clone()).await?;
     // §7.1 Push-route completion criterion: when a push gateway independently
     // holds registration/delivery state, the local purge above does NOT
@@ -191,7 +199,7 @@ async fn run_account_deactivation_fanout(
     // failure raises `deactivation_partial` (retried by the reconciliation
     // worker) instead of failing the deactivation.
     let push_routes_complete =
-        crate::deactivation_push_fanout::ensure_fanout(state, account_id).await;
+        !home || crate::deactivation_push_fanout::ensure_fanout(state, account_id).await;
     Ok(AccountDeactivationFanout {
         push_routes_complete,
         sessions_revoked,

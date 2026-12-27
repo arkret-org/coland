@@ -728,6 +728,90 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
         .await
         .unwrap()
         .unwrap();
+    // The receiver's leased database contains an opening join but no
+    // authenticated Genesis. Compare the exact bytes, not just row counts.
+    async fn bootstrap_rows(pool: &coland_storage_postgres::PgPool) -> serde_json::Value {
+        #[derive(diesel::QueryableByName)]
+        struct Cut {
+            #[diesel(sql_type = diesel::sql_types::Jsonb)]
+            rows: serde_json::Value,
+        }
+        let mut conn = pool.get().await.unwrap();
+        diesel::sql_query(
+            "SELECT jsonb_build_array(
+              (SELECT jsonb_agg(to_jsonb(r) ORDER BY revision) FROM endpoint_remote_bundles r),
+              (SELECT jsonb_agg(to_jsonb(r) ORDER BY stream_key) FROM replica_stream_anchors r),
+              (SELECT jsonb_agg(to_jsonb(r) ORDER BY snapshot_id) FROM realm_state_snapshots r),
+              (SELECT jsonb_agg(to_jsonb(r) ORDER BY pk) FROM canonical_events r),
+              (SELECT jsonb_agg(to_jsonb(r) ORDER BY commit_id) FROM stream_commits r),
+              (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM producer_signer_keys r)
+             ) AS rows",
+        )
+        .get_result::<Cut>(&mut *conn)
+        .await
+        .unwrap()
+        .rows
+    }
+    let pending = bootstrap_rows(&member_pool).await;
+    // A governor's new signature and recomputed digest still cannot
+    // backdate an authorization which took effect only after Genesis.
+    let mut future = anchor(material.clone());
+    let (original, fact, _) = &mut future.genesis_original;
+    let device = fact.as_mut().unwrap().as_account_device_mut().unwrap();
+    device.accepted_at = original.commit.committed_at + jiff::SignedDuration::from_secs(1);
+    original.commit.producer_signer_fact_digest = Some(device.digest().unwrap());
+    historical_human::seal_commit(&mut original.commit, &source.pcr.history.station_did);
+    original.commit.validate_content_address().unwrap();
+    let failure = member.install_replica_anchor(&future).await.unwrap_err();
+    assert!(
+        matches!(
+            failure,
+            coland_storage::PersistenceError::SchemaViolation(_)
+        ),
+        "{failure}"
+    );
+    assert!(bootstrap_rows(&member_pool).await == pending);
+    let mut missing_bundle = anchor(material.clone());
+    let entry = missing_bundle.genesis_original.2.take().unwrap();
+    assert!(
+        member
+            .install_replica_anchor(&missing_bundle)
+            .await
+            .is_err()
+    );
+    assert!(bootstrap_rows(&member_pool).await == pending);
+    let mut corrupted = anchor(material.clone());
+    corrupted
+        .genesis_original
+        .2
+        .as_mut()
+        .unwrap()
+        .bundle
+        .account_id = member_account.clone();
+    assert!(member.install_replica_anchor(&corrupted).await.is_err());
+    assert!(bootstrap_rows(&member_pool).await == pending);
+
+    // Fail after the verified package and Genesis have been retained in the
+    // transaction. The same input must be retriable without manual cleanup.
+    let mut fault = member_pool.get().await.unwrap();
+    diesel::sql_query("ALTER TABLE realm_state_snapshots ADD CONSTRAINT fail_bootstrap_snapshot CHECK (false) NOT VALID")
+        .execute(&mut *fault).await.unwrap();
+    drop(fault);
+    let failure = member
+        .install_replica_anchor(&anchor(material.clone()))
+        .await
+        .unwrap_err();
+    let mut fault = member_pool.get().await.unwrap();
+    diesel::sql_query("ALTER TABLE realm_state_snapshots DROP CONSTRAINT fail_bootstrap_snapshot")
+        .execute(&mut *fault)
+        .await
+        .unwrap();
+    drop(fault);
+    assert!(
+        failure.to_string().contains("fail_bootstrap_snapshot"),
+        "{failure}"
+    );
+    assert!(bootstrap_rows(&member_pool).await == pending);
     // The integrated anchor command now requires the verified founding
     // original itself. Its first transaction must retain that source; the
     // upstream bootstrap wrapper below must name the identical original.
@@ -735,6 +819,15 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
         .install_replica_anchor(&anchor(material.clone()))
         .await
         .unwrap();
+    let installed = bootstrap_rows(&member_pool).await;
+    assert!(
+        installed[0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["original"] == serde_json::to_value(&entry).unwrap())
+    );
+    assert!(installed[1] != pending[1] && installed[2] != pending[2]);
     let founding = source.unit.transactions.as_slice().first().unwrap();
     let original = arkret_wire::CommittedEventFullView {
         event: founding.event.clone(),

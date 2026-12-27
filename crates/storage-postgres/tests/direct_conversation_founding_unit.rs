@@ -993,6 +993,16 @@ async fn direct_founding_members_read_exact_genesis_and_unmatched_slot_keeps_joi
     assert!(readers.contains(&(pair.peer.clone(), commits[2].clone())));
     for account in [&pair.founder, &pair.peer] {
         let page = exact_genesis_scan(&store, &realm, account, &pair.station).await;
+        let cut = store
+            .realm_stream_subscription_cut(&realm, account, &pair.station)
+            .await
+            .unwrap();
+        let coland_storage::AccountRealmStreamList::Listed(rows) = cut.listing else {
+            panic!("a Direct founder must be able to subscribe without a settings Event");
+        };
+        assert!(cut.history_digest.is_some());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].readable_floor, page.readable_floor);
         let floor = page.readable_floor.unwrap();
         assert_eq!(floor.oldest_position, 0);
         assert_eq!(floor.floor_commit_id, commits[0].commit_id);
@@ -2809,6 +2819,15 @@ async fn controller_owned_agent_founding_reads_provision_and_runtime_key_at_the_
         )
     })
     .await;
+    let subscription = store
+        .realm_stream_subscription_cut(&realm_id, &pair.peer, &pair.station)
+        .await
+        .unwrap();
+    assert!(matches!(
+        subscription.listing,
+        coland_storage::AccountRealmStreamList::Listed(ref streams) if streams.len() == 1
+    ));
+    assert!(subscription.history_digest.is_some());
     let add_ref = add.authority_commit.event.event_id.clone();
     let message = sourced_cited(
         &pair,

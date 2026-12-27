@@ -890,6 +890,14 @@ async fn enforce_agent_session_authority(
             "Agent session is missing its typed grant authority",
         ));
     };
+    enforce_agent_binding(state, grant, &session.actor).await
+}
+
+pub(in crate::routing::identity) async fn enforce_agent_binding(
+    state: &AppState,
+    grant: &arkret_models_kernel::session_grants::SessionGrantValidationMetadata,
+    actor: &str,
+) -> Result<(), (StatusCode, &'static str, &'static str)> {
     let arkret_models_identity::SessionGrantHolderBinding::AgentRuntime {
         agent_id,
         agent_key_authorization_ref,
@@ -903,7 +911,7 @@ async fn enforce_agent_session_authority(
             "Agent session has a human-device grant binding",
         ));
     };
-    if agent_id.as_str() != session.actor {
+    if agent_id.as_str() != actor || *agent_id != grant.account_id.principal_id {
         return Err((
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
@@ -926,8 +934,25 @@ async fn enforce_agent_session_authority(
         .await
         .map_err(|_| unavailable)?
         .ok_or(denied)?;
-    if record.state != arkret_models_collaboration::agent_operations::AgentLifecycleState::Active
-        || record.authorized_event_ref.as_deref() != Some(agent_key_authorization_ref.as_str())
+    use arkret_models_collaboration::agent_operations::AgentLifecycleState;
+    match record.state {
+        AgentLifecycleState::Paused => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                arkret_wire::ReasonCode::AGENT_PAUSED,
+                "Agent is paused",
+            ));
+        }
+        AgentLifecycleState::Deactivated => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                arkret_wire::ReasonCode::AGENT_DEACTIVATED,
+                "Agent is deactivated",
+            ));
+        }
+        AgentLifecycleState::Active => {}
+    }
+    if record.authorized_event_ref.as_deref() != Some(agent_key_authorization_ref.as_str())
         || record.authorized_verification_method.as_deref() != Some(verification_method.as_str())
     {
         return Err(denied);

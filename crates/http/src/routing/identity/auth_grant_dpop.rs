@@ -460,7 +460,7 @@ pub(super) async fn introspect_with_clock(
     grant_secret: &str,
     force_fresh: bool,
 ) -> Result<(SessionGrantValidationMetadata, Option<IssuerClock>), AuthError> {
-    introspect_with_lease(state, grant_secret, force_fresh)
+    introspect_with_lease(state, grant_secret, force_fresh, Presentation::Lookup)
         .await
         .map(|(grant, lease)| (grant, lease.issuer_clock.map(|clock| clock.detached())))
 }
@@ -471,7 +471,7 @@ pub(crate) async fn introspect_session_grant_cached(
     grant_secret: &str,
     force_fresh: bool,
 ) -> Result<SessionGrantValidationMetadata, AuthError> {
-    introspect_with_lease(state, grant_secret, force_fresh)
+    introspect_with_lease(state, grant_secret, force_fresh, Presentation::Lookup)
         .await
         .map(|(grant, _)| grant)
 }
@@ -493,10 +493,71 @@ fn require_current_read(
     Ok(())
 }
 
+enum Presentation<'a> {
+    Lookup,
+    Signed(&'a mut Request),
+    Dpop(&'a Request),
+}
+
+enum IssuerObservation {
+    Active(SessionGrantValidationMetadata, Timestamp),
+    Inactive(Option<SessionGrantValidationMetadata>),
+}
+
+// An authenticated negative result can refine a refusal after holder proof.
+// No inactive credential may yield a session, a cache entry or a read lease.
+async fn inactive_rejection(
+    state: &AppState,
+    secret: &str,
+    presentation: Presentation<'_>,
+    rejected: Option<SessionGrantValidationMetadata>,
+) -> AuthError {
+    let inactive = unauthenticated("session grant is not active");
+    let Some(grant) = rejected else {
+        return inactive;
+    };
+    if let Err(error) = require_introspection_metadata_context(state, &grant).await {
+        return error;
+    }
+    if !matches!(
+        session_binding_from_introspection(&grant),
+        Ok(SessionEndpointState::AgentRuntime { .. })
+    ) {
+        return inactive;
+    }
+    let req = match presentation {
+        Presentation::Lookup => return inactive,
+        Presentation::Dpop(req) => req,
+        Presentation::Signed(req) => {
+            if super::session_pop::verify_session_signature(
+                state,
+                req,
+                grant.session_public_key.as_str(),
+            )
+            .await
+            .is_err()
+            {
+                return inactive;
+            }
+            &*req
+        }
+    };
+    if let Err(error) = verify_grant_dpop_request(state, req, secret, Some(&grant.cnf_jkt)).await {
+        return error;
+    }
+    match super::auth::enforce_agent_binding(state, &grant, grant.account_id.principal_id.as_str())
+        .await
+    {
+        Err(reason) if reason.0 == StatusCode::FORBIDDEN => reason,
+        _ => inactive,
+    }
+}
+
 async fn introspect_with_lease(
     state: &AppState,
     grant_secret: &str,
     force_fresh: bool,
+    presentation: Presentation<'_>,
 ) -> Result<(SessionGrantValidationMetadata, IntrospectionReadLease), AuthError> {
     canonical_session_grant(grant_secret)?;
     let key = introspection_cache_key_for(state, grant_secret);
@@ -519,13 +580,13 @@ async fn introspect_with_lease(
         Instant::now(),
         INTROSPECTION_CACHE_MAX_ENTRIES,
     );
-    let Some((grant, evaluated_at)) = introspect_session_grant_remote(state, grant_secret).await?
-    else {
-        // A typed, authenticated inactive observation retires every earlier
-        // read of this exact key, regardless of response arrival order. There
-        // is no tombstone: a later read creates a distinct Arc identity.
-        INTROSPECTION_CACHE.lock().remove(&key);
-        return Err(unauthenticated("session grant is not active"));
+    let (grant, evaluated_at) = match introspect_session_grant_remote(state, grant_secret).await? {
+        IssuerObservation::Active(grant, at) => (grant, at),
+        IssuerObservation::Inactive(rejected) => {
+            // Retire all earlier reads before any further proof checks can yield.
+            INTROSPECTION_CACHE.lock().remove(&key);
+            return Err(inactive_rejection(state, grant_secret, presentation, rejected).await);
+        }
     };
     let bounds = state.config().issuer_clock_bounds;
     if bounds.sample.is_some() || bounds.sync_error_ms.is_some() {
@@ -600,7 +661,8 @@ pub(crate) async fn take_request_authoritative_grant(
         require_current_read(state, grant_secret, &lease)?;
         return Ok(grant);
     }
-    let (grant, lease) = introspect_with_lease(state, grant_secret, force_fresh).await?;
+    let (grant, lease) =
+        introspect_with_lease(state, grant_secret, force_fresh, Presentation::Signed(req)).await?;
     req.extensions_mut().insert(RequestAuthoritativeGrant {
         credential_key: introspection_cache_key_for(state, grant_secret),
         taken_fresh: force_fresh,
@@ -623,7 +685,7 @@ async fn request_authoritative_grant(
         require_current_read(state, grant_secret, &lease)?;
         return Ok((grant, lease));
     }
-    introspect_with_lease(state, grant_secret, force_fresh).await
+    introspect_with_lease(state, grant_secret, force_fresh, Presentation::Dpop(req)).await
 }
 
 fn memoized_grant(
@@ -648,7 +710,7 @@ fn memoized_grant(
 async fn introspect_session_grant_remote(
     state: &AppState,
     grant_secret: &str,
-) -> Result<Option<(SessionGrantValidationMetadata, Timestamp)>, AuthError> {
+) -> Result<IssuerObservation, AuthError> {
     let presented = canonical_session_grant(grant_secret)?;
     let audience = configured_service_audience(state)?;
     let expected_issuer = crate::routing::events::peer::trusted_account_authority_id(state)
@@ -683,7 +745,17 @@ async fn introspect_session_grant_remote(
     })?;
     let outcome = binding.response();
     if !outcome.active || outcome.status != SessionGrantAdminIntrospectionStatus::Active {
-        return Ok(None);
+        // Coauth can report a still-unexpired, unrevoked issuer record as
+        // inactive solely because the referenced Agent instance has ended.
+        let rejected = outcome.grant.as_ref().filter(|grant| {
+            outcome.status == SessionGrantAdminIntrospectionStatus::Revoked
+                && grant.revoked_at.is_none()
+                && matches!(
+                    grant.holder_binding,
+                    SessionGrantHolderBinding::AgentRuntime { .. }
+                )
+        });
+        return Ok(IssuerObservation::Inactive(rejected.cloned()));
     }
     let grant = outcome.grant.clone().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
@@ -700,12 +772,12 @@ async fn introspect_session_grant_remote(
             crate::wire::now(),
         )
         .map_err(|_| unauthenticated("exact credential result does not bind this request"))?;
-    Ok(Some((
+    Ok(IssuerObservation::Active(
         grant,
         outcome
             .evaluated_at
             .ok_or_else(retired_introspection_read)?,
-    )))
+    ))
 }
 
 /// Shared by ordinary admission and logout. Verify exact response bytes and
@@ -2539,6 +2611,26 @@ pub(crate) mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn inactive_agent_observation_never_discloses_current_state_without_holder_proof() {
+        let mut grant = test_introspection_grant();
+        grant.metadata = test_agent_metadata(&["ak.self.committed_event.read.scan.v1"]);
+        grant.validate().unwrap();
+        let state = state_for_introspection("https://issuer.example/introspect");
+        let missing = Request::new();
+        let mut unsigned = Request::new();
+        for presentation in [
+            Presentation::Lookup,
+            Presentation::Dpop(&missing),
+            Presentation::Signed(&mut unsigned),
+        ] {
+            let rejection =
+                inactive_rejection(&state, "invalid", presentation, Some(grant.clone())).await;
+            assert_eq!(rejection.0, StatusCode::UNAUTHORIZED);
+            assert_eq!(rejection.1, "unauthenticated");
+        }
     }
 
     #[test]

@@ -46,7 +46,11 @@ pub(super) async fn commit_upload(
         .execute(guard.held.connection())
         .await
         .map_err(PersistenceError::database)?;
-    crate::blobs::bind_creation(guard.held.connection(), creation).await?;
+    crate::blobs::bind_creation(
+        guard.held.connection(),
+        creation.map(|(key, intent)| (key, intent, &endpoint.authority.actor_id)),
+    )
+    .await?;
     let existing =
         crate::blobs::blob_for_delivery_in_connection(guard.held.connection(), reference).await?;
     let retained = if let Some(existing) = existing {

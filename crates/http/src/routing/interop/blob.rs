@@ -356,7 +356,11 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         .as_deref()
         .and_then(|filename| sanitize_blob_filename_value(filename).ok());
     let sha256 = sha256_hex(&bytes);
-    let key_hash = sha256_hex(format!("{actor}\0{key}").as_bytes());
+    let creator = native
+        .map(|n| &n.authority.actor_id)
+        .or(uploader.as_ref())
+        .expect("authenticated upload creator");
+    let key_hash = upload_key_hash(creator, &key);
     let mut intent = serde_json::json!({"media_type":media_type,"encryption":upload.encryption,"size_bytes":size,"content":{"size_bytes":size,"sha256":sha256}});
     if let Some(value) = &upload.filename {
         intent["filename"] = serde_json::json!(value);
@@ -507,13 +511,12 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             record,
             MAX_BLOB_ACCOUNT_BYTES as u64,
             MAX_BLOB_REALM_BYTES as u64,
-            creation
-                .zip(uploader.as_ref())
-                .map(|((key, intent), actor)| (key, intent, actor)),
+            (key_hash.as_str(), digest.as_str(), creator),
         )
         .await
     {
         Ok(retained) => retained,
+        Err(error) if render_terminal_upload(res, &error) => return,
         Err(coland_services::ServiceError::Conflict(detail)) if detail == "duplicate_conflict" => {
             render_error(
                 res,
@@ -751,7 +754,9 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             return;
         }
     }
-    let mut blob = match state.deliveries().blob(&blob_ref).await {
+    // A read cannot recreate an erased or uncommitted Blob from orphaned
+    // object bytes. The purpose parameter never supplies upload authority.
+    let blob = match state.deliveries().blob(&blob_ref).await {
         Ok(blob) => blob,
         Err(error) if presign_payload.is_some() => {
             tracing::warn!(%error, "Blob presign metadata unavailable");
@@ -769,12 +774,6 @@ async fn blob_get(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             return;
         }
     };
-    if blob.is_none()
-        && purpose == "profile_avatar"
-        && let Some(session) = session.as_ref()
-    {
-        blob = try_recover_profile_avatar_blob(state, &blob_ref, &session.actor).await;
-    }
     match blob.as_ref() {
         Some(blob) => {
             if blob.storage_backend == "recovery_inventory" {
@@ -1377,77 +1376,6 @@ fn clear_blob_content_headers(res: &mut Response) {
         "referrer-policy",
     ] {
         res.headers_mut().remove(name);
-    }
-}
-
-async fn try_recover_profile_avatar_blob(
-    state: &AppState,
-    blob_ref: &str,
-    uploaded_by: &str,
-) -> Option<BlobRecord> {
-    let token = arkret_identifiers::decode_digest_token(blob_ref, "ak:blob:")?;
-    if token[0] != 1 {
-        return None;
-    }
-    let sha256_owned = hex::encode(&token[1..]);
-    let sha256 = sha256_owned.as_str();
-    if !is_valid_sha256_hex(sha256) {
-        return None;
-    }
-    let storage_key = state.deliveries().object_key_for_sha256(sha256);
-    let bytes = match state
-        .deliveries()
-        .read_object_bounded(&storage_key, MAX_BLOB_UPLOAD_BYTES)
-        .await
-    {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            tracing::debug!(%error, %blob_ref, %storage_key, "profile avatar blob metadata missing and object is unavailable");
-            return None;
-        }
-    };
-    if bytes.len() > MAX_BLOB_UPLOAD_BYTES {
-        tracing::warn!(%blob_ref, size = bytes.len(), "refusing to recover oversized profile avatar blob");
-        return None;
-    }
-    let actual_sha256 = sha256_hex(&bytes);
-    if actual_sha256 != sha256 {
-        tracing::warn!(%blob_ref, %actual_sha256, "refusing to recover profile avatar blob with mismatched digest");
-        return None;
-    }
-    let media_type = infer_profile_avatar_media_type(&bytes)?;
-    let record = BlobRecord {
-        sha256: sha256.to_owned(),
-        size_bytes: bytes.len() as i64,
-        storage_backend: state.deliveries().object_storage_backend_name(),
-        storage_key,
-        media_type,
-        filename: None,
-        scope_ref: None,
-        encryption: None,
-        legal_hold: false,
-        redacted: false,
-        visibility: BlobVisibility::Public,
-        uploaded_by: uploaded_by.to_owned(),
-        created_at: now(),
-    };
-    let reference = BlobRef::new(blob_ref).ok()?;
-    match state
-        .deliveries()
-        .commit_blob_upload(
-            &reference,
-            record,
-            MAX_BLOB_ACCOUNT_BYTES as u64,
-            MAX_BLOB_REALM_BYTES as u64,
-            None,
-        )
-        .await
-    {
-        Ok(retained) => Some(retained),
-        Err(error) => {
-            tracing::warn!(%error, %blob_ref, "failed to persist recovered profile avatar blob metadata");
-            None
-        }
     }
 }
 
@@ -2167,22 +2095,6 @@ fn sanitize_media_type(raw: &str) -> Option<String> {
     (is_valid_mime_token(top) && is_valid_mime_token(sub)).then_some(media_type)
 }
 
-fn infer_profile_avatar_media_type(bytes: &[u8]) -> Option<String> {
-    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        return Some("image/jpeg".to_owned());
-    }
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Some("image/png".to_owned());
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some("image/gif".to_owned());
-    }
-    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp".to_owned());
-    }
-    None
-}
-
 fn is_valid_mime_token(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
@@ -2384,11 +2296,8 @@ impl PresignBlobBlock {
                 "blob is currently subject to a legal hold; presign refused",
             )
             .with_reason_code(arkret_wire::ReasonCode::LEGAL_HOLD_ACTIVE),
-            Self::Redacted => crate::app_error!(
-                FailedPrecondition,
-                "blob has been redacted; presign refused",
-            )
-            .with_reason_code(arkret_wire::ReasonCode::BLOB_REDACTED),
+            Self::Redacted => AppError::not_found("blob not found")
+                .with_rejection_code(arkret_wire::ReasonCode::BLOB_REDACTED),
             Self::ActorPrivate => crate::app_error!(
                 CapabilityDenied,
                 "blob is actor_private; only the owner may request a presign URL",
@@ -2502,6 +2411,9 @@ mod presign_block_tests {
             classify_presign_blob_block(&blob, "ak:did_core:web:alice.example"),
             Some(PresignBlobBlock::Redacted)
         );
+        let error = PresignBlobBlock::Redacted.as_error();
+        assert_eq!(error.http_status(), StatusCode::NOT_FOUND);
+        assert_eq!(error.wire_code(), "not_found");
     }
 
     #[test]
@@ -3243,26 +3155,79 @@ mod tests {
         )));
     }
 
-    #[test]
-    fn profile_avatar_media_type_inference_accepts_only_safe_image_types() {
-        assert_eq!(
-            infer_profile_avatar_media_type(&[0xff, 0xd8, 0xff, 0xdb]).as_deref(),
-            Some("image/jpeg")
-        );
-        assert_eq!(
-            infer_profile_avatar_media_type(b"\x89PNG\r\n\x1a\nrest").as_deref(),
-            Some("image/png")
-        );
-        assert_eq!(
-            infer_profile_avatar_media_type(b"GIF89arest").as_deref(),
-            Some("image/gif")
-        );
-        assert_eq!(
-            infer_profile_avatar_media_type(b"RIFF\x00\x00\x00\x00WEBPrest").as_deref(),
-            Some("image/webp")
-        );
-        assert_eq!(infer_profile_avatar_media_type(b"<svg></svg>"), None);
+    #[tokio::test]
+    async fn terminal_upload_denials_keep_the_protected_resource_status() {
+        use salvo::test::ResponseExt as _;
+        for code in [
+            coland_storage::ConflictCode::AccountErased,
+            coland_storage::ConflictCode::AccountDeactivated,
+        ] {
+            let mut res = Response::new();
+            let error =
+                coland_services::ServiceError::Conflict(format!("{}: closed", code.as_str()));
+            assert!(render_terminal_upload(&mut res, &error));
+            assert_eq!(res.status_code, Some(StatusCode::UNAUTHORIZED));
+            let problem: arkret_wire::Problem = res.take_json().await.unwrap();
+            assert_eq!(problem.status, 401);
+            assert_eq!(
+                problem.error_code(),
+                Some(arkret_wire::ErrorCode::AccountStateBlocked)
+            );
+            assert_eq!(problem.extensions["reason_code"], code.as_str());
+        }
     }
+
+    #[test]
+    fn upload_identity_includes_the_account_station() {
+        let hash = |station| {
+            let actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+                arkret_wire::DidCoreId::new("ak:did_core:web:owner.example").unwrap(),
+                arkret_wire::DidCoreId::new(station).unwrap(),
+            ));
+            upload_key_hash(&actor, "same-key")
+        };
+        assert_ne!(
+            hash("ak:did_core:web:first.example"),
+            hash("ak:did_core:web:other.example")
+        );
+    }
+}
+
+// An in-flight request can lose its Account after passing front-door auth.
+// Preserve that protected-resource refusal even at the final storage write.
+pub(super) fn render_terminal_upload(
+    res: &mut Response,
+    error: &coland_services::ServiceError,
+) -> bool {
+    use coland_storage::ConflictCode;
+    let Some(code @ (ConflictCode::AccountErased | ConflictCode::AccountDeactivated)) =
+        error.conflict_code()
+    else {
+        return false;
+    };
+    render_upload_problem(res, code.as_str(), error.to_string());
+    true
+}
+
+pub(super) fn render_upload_problem(res: &mut Response, diagnostic: &str, message: String) {
+    let problem = arkret_wire::Problem::from_code(diagnostic, message);
+    // The reason selects the protected-resource status, even when the
+    // top-level account_state_blocked code defaults to 403.
+    let status = arkret_wire::error_codes::problem_status_in(
+        diagnostic,
+        arkret_wire::ErrorStatusContext::ProtectedResource,
+    )
+    .unwrap_or(problem.status);
+    crate::error::render_problem_envelope(
+        res,
+        StatusCode::from_u16(status).expect("registered status"),
+        problem,
+    );
+}
+
+// Multipart and tus share the same creation namespace for one complete Actor.
+pub(super) fn upload_key_hash(actor: &arkret_wire::ActorId, key: &str) -> String {
+    sha256_hex(format!("{actor}\0{key}").as_bytes())
 }
 
 pub(super) fn creation_key(req: &Request, res: &mut Response) -> Option<String> {

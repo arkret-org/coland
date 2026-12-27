@@ -293,18 +293,7 @@ async fn request_owner(
             .map(|code| code.as_str())
             .filter(|code| arkret_wire::error_codes::problem_projection(code).is_some())
             .unwrap_or(arkret_wire::ErrorCode::INTERNAL_ERROR);
-        let problem = arkret_wire::Problem::from_code(diagnostic, error.to_string());
-        let status = if problem.error_code() == Some(arkret_wire::ErrorCode::AccountStateBlocked) {
-            arkret_wire::ErrorCode::AccountStateBlocked
-                .http_status_in(arkret_wire::ErrorStatusContext::ProtectedResource)
-        } else {
-            problem.status
-        };
-        crate::error::render_problem_envelope(
-            res,
-            StatusCode::from_u16(status).expect("registered HTTP status"),
-            problem,
-        );
+        super::blob::render_upload_problem(res, diagnostic, error.to_string());
         return None;
     }
     // This reuses the existing original-credential/current-native verifier.
@@ -579,8 +568,7 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     let Some((creator, mut owner)) = request_owner(state, &session, req, res).await else {
         return;
     };
-    let actor = session.actor.as_str();
-    let upload_id = hex::encode(Sha256::digest(format!("{actor}\0{key}")));
+    let upload_id = super::blob::upload_key_hash(&creator, &key);
     let selected = upload_id.clone();
     let prior = match owner_io(&mut owner, move |dir| read_meta(dir, &selected)).await {
         Ok(meta) => meta,
@@ -614,7 +602,7 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             .deliveries()
             .reserve_resumable_upload(
                 &upload_id,
-                actor,
+                &creator,
                 realm,
                 declared_size,
                 expires,
@@ -623,6 +611,9 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             )
             .await
         {
+            if super::blob::render_terminal_upload(res, &error) {
+                return;
+            }
             match error {
                 coland_services::ServiceError::Conflict(detail)
                     if detail == "duplicate_conflict" =>
@@ -670,7 +661,7 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
                 if prior.is_none() {
                     let _ = state
                         .deliveries()
-                        .release_resumable_upload(&upload_id, actor, true)
+                        .release_resumable_upload(&upload_id, &creator, true)
                         .await;
                 }
                 crate::error::render_error_with_reason_code(
@@ -688,7 +679,7 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
             if prior.is_none() {
                 let _ = state
                     .deliveries()
-                    .release_resumable_upload(&upload_id, actor, true)
+                    .release_resumable_upload(&upload_id, &creator, true)
                     .await;
             }
             render_error(
@@ -761,7 +752,7 @@ async fn tus_create(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     {
         let _ = state
             .deliveries()
-            .release_resumable_upload(&upload_id, actor, true)
+            .release_resumable_upload(&upload_id, &creator, true)
             .await;
         render_owner_io(res, error);
         return;
@@ -830,6 +821,7 @@ async fn confirm_upload(state: &AppState, meta: &StagedUpload, res: &mut Respons
         .await
     {
         Ok(()) => true,
+        Err(error) if super::blob::render_terminal_upload(res, &error) => false,
         Err(coland_services::ServiceError::Conflict(_)) => {
             render_error(
                 res,
@@ -1177,7 +1169,7 @@ async fn tus_delete(depot: &mut Depot, req: &mut Request, res: &mut Response) {
     }
     if state
         .deliveries()
-        .release_resumable_upload(&id, session.actor.as_str(), false)
+        .release_resumable_upload(&id, &creator, false)
         .await
         .is_err()
     {
@@ -1355,7 +1347,7 @@ async fn complete_resumable_upload(
         {
             let _ = state
                 .deliveries()
-                .release_resumable_upload(id, actor, false)
+                .release_resumable_upload(id, &meta.created_by, false)
                 .await;
         }
         crate::metrics::record_digest_mismatch("blob_resumable_patch");
@@ -1465,6 +1457,7 @@ async fn complete_resumable_upload(
         .await
     {
         Ok(result) => result,
+        Err(error) if super::blob::render_terminal_upload(res, &error) => return false,
         Err(coland_services::ServiceError::Conflict(reason))
             if reason.starts_with("blob_quota_exceeded") =>
         {

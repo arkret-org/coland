@@ -18,11 +18,24 @@ struct Completion {
 // Reservations share the multipart quota ledger. Station accounts are charged
 // to the local principal, but a receipt belongs to the complete authenticated
 // Actor, including its Station, even if another account uses the same DID.
-fn resumable_quota_owner(actor: &arkret_wire::ActorId) -> String {
+fn upload_quota_owner(actor: &arkret_wire::ActorId) -> String {
     match actor.as_account_id() {
         Some(account) => account.principal_id.to_string(),
         None => actor.to_string(),
     }
+}
+
+// Take the same Account SHARE lock as other private writers, before any Blob
+// table or reservation lock. A delayed request cannot publish after the
+// terminal cut, even if it passed HTTP authorization before the erasure.
+async fn lock_upload_creator(
+    conn: &mut diesel_async::AsyncPgConnection,
+    actor: &arkret_wire::ActorId,
+) -> PersistenceResult<()> {
+    if let Some(account) = actor.as_account_id() {
+        crate::pcr_private_authority::require_active_account_owner(conn, account).await?;
+    }
+    Ok(())
 }
 
 async fn completion(
@@ -30,7 +43,8 @@ async fn completion(
     id: &str,
     cut: arkret_canonical::Timestamp,
 ) -> PersistenceResult<Option<Completion>> {
-    sql_query("SELECT actor_id, outcome FROM resumable_blob_completions WHERE upload_id=$1 AND expires_at > $2")
+    sql_query("SELECT k.actor_id, c.outcome FROM resumable_blob_completions c
+        JOIN blob_creation_keys k ON k.key_hash=c.upload_id WHERE c.upload_id=$1 AND c.expires_at > $2")
         .bind::<Text,_>(id).bind::<diesel::sql_types::Timestamptz,_>(cut).get_result(conn).await.optional().map_err(PersistenceError::database)
 }
 
@@ -122,23 +136,24 @@ pub(crate) async fn put_blob_if_absent_in_connection(
 // The caller holds the exclusive quota/write table lock and owns the transaction.
 pub(crate) async fn bind_creation(
     conn: &mut diesel_async::AsyncPgConnection,
-    creation: Option<(&str, &str)>,
+    creation: Option<(&str, &str, &arkret_wire::ActorId)>,
 ) -> PersistenceResult<()> {
-    let Some((key, intent)) = creation else {
+    let Some((key, intent, creator)) = creation else {
         return Ok(());
     };
     let rows = sql_query(
-        "INSERT INTO blob_creation_keys(key_hash,intent) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+        "INSERT INTO blob_creation_keys(key_hash,intent,actor_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
     )
     .bind::<Text, _>(key)
     .bind::<Text, _>(intent)
+    .bind::<Text, _>(creator.to_string())
     .execute(conn)
     .await
     .map_err(PersistenceError::database)?;
     if rows == 0 {
-        let retained=sql_query("UPDATE blob_creation_keys k SET intent=$2 WHERE key_hash=$1 AND intent=$2 AND $2 <> 'tus'
+        let retained=sql_query("UPDATE blob_creation_keys k SET intent=$2 WHERE key_hash=$1 AND intent=$2 AND actor_id=$3 AND $2 <> 'tus'
             AND EXISTS (SELECT 1 FROM blobs b WHERE b.id=k.outcome->>'blob_ref' AND NOT b.redacted)")
-            .bind::<Text,_>(key).bind::<Text,_>(intent).execute(conn).await.map_err(PersistenceError::database)?;
+            .bind::<Text,_>(key).bind::<Text,_>(intent).bind::<Text,_>(creator.to_string()).execute(conn).await.map_err(PersistenceError::database)?;
         if retained != 1 {
             return Err(PersistenceError::Conflict("duplicate_conflict".into()));
         }
@@ -181,7 +196,7 @@ async fn check_available_quota(
         realm_bytes: i64,
     }
     let usage = sql_query("SELECT
-                    (COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE uploaded_by=$1 OR payload->'confirmed_uploaders' ? $1),0) + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE actor_id=$1 AND expires_at>$3))::bigint AS actor_bytes,
+                    (COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE uploaded_by=$1 OR payload->'confirmed_uploaders' ? $1),0) + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE quota_owner=$1 AND expires_at>$3))::bigint AS actor_bytes,
                     (COALESCE(SUM(GREATEST(size_bytes,0)) FILTER (WHERE realm_id=$2 AND storage_backend<>'capture'),0)
                      + (SELECT COALESCE(sum(reserved_bytes),0) FROM resumable_blob_reservations WHERE realm_id=$2 AND expires_at>$3)
                      + COALESCE((SELECT SUM(charged_bytes) FROM capture_blob_commits WHERE artifact#>>'{scope_ref,realm_id}'=$2),0)
@@ -231,7 +246,7 @@ async fn charge_blob_upload(
     conn: &mut diesel_async::AsyncPgConnection,
     reference: &arkret_wire::BlobRef,
     blob: &BlobRecord,
-    uploader: Option<&arkret_wire::ActorId>,
+    uploader: &arkret_wire::ActorId,
     account_limit: u64,
     scope_limit: u64,
 ) -> PersistenceResult<BlobRecord> {
@@ -263,10 +278,9 @@ async fn charge_blob_upload(
             && existing.visibility
                 == arkret_models_collaboration::objects::blob::BlobVisibility::Public
             && !existing.legal_hold
-            && let Some(actor) = uploader
-            && let Some(account) = actor.as_account_id()
+            && let Some(account) = uploader.as_account_id()
             && account.principal_id.as_str() == blob.uploaded_by
-            && !confirmed_uploader(conn, reference, actor).await?
+            && !confirmed_uploader(conn, reference, uploader).await?
         {
             check_available_quota(
                 arkret_canonical::Timestamp::now(),
@@ -283,7 +297,7 @@ async fn charge_blob_upload(
                 WHERE id=$1 AND NOT COALESCE(payload->'confirmed_uploaders' ? $2,false)")
                 .bind::<Text,_>(reference.as_str())
                 .bind::<Text,_>(&blob.uploaded_by)
-                .bind::<Jsonb,_>(serde_json::json!(actor))
+                .bind::<Jsonb,_>(serde_json::json!(uploader))
                 .execute(conn).await.map_err(PersistenceError::database)?;
             if changed != 1 {
                 return Err(PersistenceError::Conflict(
@@ -327,16 +341,23 @@ impl BlobStore for PgBlobStore {
         blob: BlobRecord,
         account_limit: u64,
         scope_limit: u64,
-        creation: Option<(&str, &str, &arkret_wire::ActorId)>,
+        creation: (&str, &str, &arkret_wire::ActorId),
     ) -> PersistenceResult<BlobRecord> {
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, crate::PgTransactionError, _>(async move |conn| {
+            let (key, intent, uploader) = creation;
+            if blob.uploaded_by != upload_quota_owner(uploader) {
+                return Err(PersistenceError::SchemaViolation(
+                    "Blob uploader differs from authenticated creator".into(),
+                )
+                .into());
+            }
+            lock_upload_creator(conn, uploader).await?;
             sql_query("LOCK TABLE blobs IN SHARE ROW EXCLUSIVE MODE")
                 .execute(conn)
                 .await?;
-            let uploader = creation.map(|(_, _, actor)| actor);
-            let creation = creation.map(|(key, intent, _)| (key, intent));
-            bind_creation(conn, creation).await?;
+            bind_creation(conn, Some(creation)).await?;
+            let creation = Some((key, intent));
             let retained =
                 charge_blob_upload(conn, reference, &blob, uploader, account_limit, scope_limit)
                     .await?;
@@ -369,24 +390,27 @@ impl BlobStore for PgBlobStore {
         identity: &str,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
-        let rows=sql_query("UPDATE blob_creation_keys SET intent=$3
-            WHERE key_hash=$1 AND intent IN ('tus',$3) AND (
-                EXISTS(SELECT 1 FROM resumable_blob_reservations WHERE upload_id=$1 AND actor_id=$2 AND expires_at>$5) OR
-                EXISTS(SELECT 1 FROM resumable_blob_completions WHERE upload_id=$1 AND actor_id=$4 AND expires_at>$5))")
-            .bind::<Text,_>(id)
-            .bind::<Text,_>(resumable_quota_owner(actor))
-            .bind::<Text,_>(identity)
-            .bind::<Text,_>(actor.to_string()).bind::<diesel::sql_types::Timestamptz,_>(arkret_canonical::Timestamp::now())
-            .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-        if rows != 1 {
-            return Err(PersistenceError::Conflict("upload unavailable".into()));
-        }
-        Ok(())
+        conn.transaction::<_, crate::PgTransactionError, _>(async move |conn| {
+            lock_upload_creator(conn, actor).await?;
+            let rows = sql_query("UPDATE blob_creation_keys SET intent=$3
+                WHERE key_hash=$1 AND actor_id=$2 AND intent IN ('tus',$3) AND (
+                    EXISTS(SELECT 1 FROM resumable_blob_reservations WHERE upload_id=$1 AND expires_at>$4) OR
+                    EXISTS(SELECT 1 FROM resumable_blob_completions WHERE upload_id=$1 AND expires_at>$4))")
+                .bind::<Text,_>(id)
+                .bind::<Text,_>(actor.to_string())
+                .bind::<Text,_>(identity)
+                .bind::<Timestamptz,_>(arkret_canonical::Timestamp::now())
+                .execute(conn).await?;
+            if rows != 1 {
+                return Err(PersistenceError::Conflict("upload unavailable".into()).into());
+            }
+            Ok(())
+        }).await.map_err(crate::PgTransactionError::into_persistence)
     }
     async fn reserve_resumable_upload(
         &self,
         id: &str,
-        actor: &str,
+        actor: &arkret_wire::ActorId,
         realm: Option<&str>,
         bytes: u64,
         expires: arkret_canonical::Timestamp,
@@ -397,21 +421,22 @@ impl BlobStore for PgBlobStore {
         let bytes = i64::try_from(bytes)
             .map_err(|_| PersistenceError::SchemaViolation("excessive upload length".into()))?;
         conn.transaction::<_,crate::PgTransactionError,_>(async move |conn| {
+            lock_upload_creator(conn, actor).await?;
+            let quota_owner = upload_quota_owner(actor);
             sql_query("LOCK TABLE blobs IN SHARE ROW EXCLUSIVE MODE").execute(conn).await?;
             // The caller exclusively holds the creator directory and found no published metadata.
-            sql_query("WITH abandoned AS (DELETE FROM resumable_blob_reservations WHERE upload_id=$1 AND actor_id=$2
-                AND EXISTS(SELECT 1 FROM blob_creation_keys WHERE key_hash=$1 AND intent='tus') RETURNING upload_id)
-                DELETE FROM blob_creation_keys WHERE key_hash IN (SELECT upload_id FROM abandoned)")
-                .bind::<Text,_>(id).bind::<Text,_>(actor).execute(conn).await?;
+            sql_query("DELETE FROM blob_creation_keys WHERE key_hash=$1 AND actor_id=$2 AND intent='tus'
+                AND EXISTS(SELECT 1 FROM resumable_blob_reservations WHERE upload_id=$1)")
+                .bind::<Text,_>(id).bind::<Text,_>(actor.to_string()).execute(conn).await?;
             let cut = arkret_canonical::Timestamp::now();
             sql_query("DELETE FROM resumable_blob_reservations WHERE expires_at <= $1").bind::<diesel::sql_types::Timestamptz,_>(cut).execute(conn).await?;
-            bind_creation(conn,Some((id,"tus"))).await?;
-            check_available_quota(cut,conn, actor, realm, bytes as u64, account_limit, scope_limit).await?;
-            let reserved = sql_query("INSERT INTO resumable_blob_reservations(upload_id,actor_id,realm_id,reserved_bytes,expires_at)
+            bind_creation(conn,Some((id,"tus",actor))).await?;
+            check_available_quota(cut,conn, &quota_owner, realm, bytes as u64, account_limit, scope_limit).await?;
+            let reserved = sql_query("INSERT INTO resumable_blob_reservations(upload_id,quota_owner,realm_id,reserved_bytes,expires_at)
                 SELECT $1,$2,$3,$4,$5 WHERE $5::timestamptz > $6
-                AND (SELECT count(*) FROM resumable_blob_reservations WHERE actor_id=$2) < 64
+                AND (SELECT count(*) FROM resumable_blob_reservations WHERE quota_owner=$2) < 64
                 AND ($3::text IS NULL OR (SELECT count(*) FROM resumable_blob_reservations WHERE realm_id=$3) < 256)")
-                .bind::<Text,_>(id).bind::<Text,_>(actor).bind::<Nullable<Text>,_>(realm)
+                .bind::<Text,_>(id).bind::<Text,_>(&quota_owner).bind::<Nullable<Text>,_>(realm)
                 .bind::<BigInt,_>(bytes).bind::<Timestamptz,_>(expires).bind::<diesel::sql_types::Timestamptz,_>(cut).execute(conn).await?;
             if reserved != 1 {
                 return Err(PersistenceError::Conflict("blob_quota_exceeded: upload reservation unavailable".into()).into());
@@ -422,13 +447,14 @@ impl BlobStore for PgBlobStore {
     async fn release_resumable_upload(
         &self,
         id: &str,
-        actor: &str,
+        actor: &arkret_wire::ActorId,
         unpublished: bool,
     ) -> PersistenceResult<()> {
         let mut conn = pg_conn(&self.pool).await?;
-        sql_query("WITH released AS (DELETE FROM resumable_blob_reservations WHERE upload_id=$1 AND actor_id=$2 RETURNING upload_id)
+        sql_query("WITH released AS (DELETE FROM resumable_blob_reservations r USING blob_creation_keys k
+            WHERE r.upload_id=$1 AND k.key_hash=r.upload_id AND k.actor_id=$2 RETURNING r.upload_id)
            DELETE FROM blob_creation_keys WHERE $3 AND intent='tus' AND key_hash IN (SELECT upload_id FROM released)")
-            .bind::<Text,_>(id).bind::<Text,_>(actor).bind::<Bool,_>(unpublished).execute(&mut *conn).await.map_err(PersistenceError::database)?;
+            .bind::<Text,_>(id).bind::<Text,_>(actor.to_string()).bind::<Bool,_>(unpublished).execute(&mut *conn).await.map_err(PersistenceError::database)?;
         Ok(())
     }
     async fn complete_resumable_blob_upload(
@@ -450,7 +476,7 @@ impl BlobStore for PgBlobStore {
                 .as_str()
                 .strip_prefix("sha256:")
                 != Some(blob.sha256.as_str())
-            || blob.uploaded_by != resumable_quota_owner(creator)
+            || blob.uploaded_by != upload_quota_owner(creator)
             || outcome.size_bytes != blob.size_bytes as u64
             || outcome.media_type.as_deref() != Some(blob.media_type.as_str())
         {
@@ -460,6 +486,7 @@ impl BlobStore for PgBlobStore {
         }
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, crate::PgTransactionError, _>(async move |conn| {
+            lock_upload_creator(conn, creator).await?;
             // This interlocks every Blob metadata INSERT, including managed-device
             // and capture storage. Only the transaction makes the object visible.
             sql_query("LOCK TABLE blobs IN SHARE ROW EXCLUSIVE MODE")
@@ -483,15 +510,17 @@ impl BlobStore for PgBlobStore {
             }
 
             let consumed = sql_query(
-                "DELETE FROM resumable_blob_reservations WHERE upload_id=$1
-                AND actor_id=$2 AND realm_id IS NOT DISTINCT FROM $3 AND reserved_bytes=$4
-                AND expires_at>$5",
+                "DELETE FROM resumable_blob_reservations r USING blob_creation_keys k
+                WHERE r.upload_id=$1 AND k.key_hash=r.upload_id AND k.actor_id=$2
+                AND r.realm_id IS NOT DISTINCT FROM $3 AND r.reserved_bytes=$4 AND r.expires_at>$5
+                AND r.quota_owner=$6",
             )
             .bind::<Text, _>(upload_id)
-            .bind::<Text, _>(&blob.uploaded_by)
+            .bind::<Text, _>(creator.to_string())
             .bind::<Nullable<Text>, _>(blob.realm_id())
             .bind::<BigInt, _>(blob.size_bytes)
             .bind::<diesel::sql_types::Timestamptz, _>(cut)
+            .bind::<Text, _>(&blob.uploaded_by)
             .execute(conn)
             .await?;
             if consumed != 1 {
@@ -504,7 +533,7 @@ impl BlobStore for PgBlobStore {
                 conn,
                 &outcome.blob_ref,
                 &blob,
-                Some(creator),
+                creator,
                 account_limit,
                 scope_limit,
             )
@@ -516,11 +545,10 @@ impl BlobStore for PgBlobStore {
             };
             let encoded = serde_json::to_value(&outcome).map_err(PersistenceError::database)?;
             let stored = sql_query(
-                "INSERT INTO resumable_blob_completions (upload_id,actor_id,outcome,expires_at)
-                SELECT $1,$2,$3,$4 WHERE $4>$5",
+                "INSERT INTO resumable_blob_completions (upload_id,outcome,expires_at)
+                SELECT $1,$2,$3 WHERE $3>$4",
             )
             .bind::<Text, _>(upload_id)
-            .bind::<Text, _>(creator.to_string())
             .bind::<Jsonb, _>(encoded)
             .bind::<Timestamptz, _>(expires_at)
             .bind::<diesel::sql_types::Timestamptz, _>(cut)
@@ -977,7 +1005,7 @@ async fn private_access(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use arkret_models_collaboration::objects::blob::BlobVisibility;
 
     use super::*;
@@ -990,7 +1018,18 @@ mod tests {
         arkret_identifiers::encode_digest_token("ak:blob:", token)
     }
 
-    fn upload_fixture(
+    async fn install_account(pool: &PgPool, actor: &arkret_wire::ActorId) {
+        let account = actor.as_account_id().unwrap();
+        let mut conn = pg_conn(pool).await.unwrap();
+        sql_query("INSERT INTO accounts(principal_id,station_id) VALUES ($1,$2)")
+            .bind::<Text, _>(account.principal_id.as_str())
+            .bind::<Text, _>(account.station_id.as_str())
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+
+    pub(crate) fn upload_fixture(
         bytes: &[u8],
         owner: &str,
     ) -> (arkret_wire::BlobRef, BlobRecord, BlobUploadResponseBody) {
@@ -1031,17 +1070,17 @@ mod tests {
         let expires = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(3);
         let owner = actor.to_string();
         let (left, right) = tokio::join!(
-            store.reserve_resumable_upload("left", &owner, None, 60, expires, 100, 100),
-            store.reserve_resumable_upload("right", &owner, None, 60, expires, 100, 100)
+            store.reserve_resumable_upload("left", &actor, None, 60, expires, 100, 100),
+            store.reserve_resumable_upload("right", &actor, None, 60, expires, 100, 100)
         );
         assert_ne!(left.is_ok(), right.is_ok());
         let key = if left.is_ok() { "left" } else { "right" };
         store
-            .release_resumable_upload(key, &owner, true)
+            .release_resumable_upload(key, &actor, true)
             .await
             .unwrap();
         store
-            .reserve_resumable_upload(key, &owner, None, 100, expires, 100, 100)
+            .reserve_resumable_upload(key, &actor, None, 100, expires, 100, 100)
             .await
             .unwrap();
         store
@@ -1055,25 +1094,25 @@ mod tests {
                 .is_err()
         );
         store
-            .release_resumable_upload(key, &owner, false)
+            .release_resumable_upload(key, &actor, false)
             .await
             .unwrap();
         store
-            .release_resumable_upload(key, &owner, false)
+            .release_resumable_upload(key, &actor, false)
             .await
             .unwrap();
         assert!(
-            matches!(store.reserve_resumable_upload(key,&owner,None,0,expires,100,100).await,Err(PersistenceError::Conflict(reason)) if reason=="duplicate_conflict")
+            matches!(store.reserve_resumable_upload(key,&actor,None,0,expires,100,100).await,Err(PersistenceError::Conflict(reason)) if reason=="duplicate_conflict")
         );
         let (a, ab, ao) = upload_fixture(b"a", &owner);
         let (b, bb, _) = upload_fixture(b"b", &owner);
         store
-            .reserve_resumable_upload("resumable", &ab.uploaded_by, None, 1, expires, 1, 1)
+            .reserve_resumable_upload("resumable", &actor, None, 1, expires, 1, 1)
             .await
             .unwrap();
         assert!(
             store
-                .reserve_resumable_upload("second", &ab.uploaded_by, None, 1, expires, 1, 1)
+                .reserve_resumable_upload("second", &actor, None, 1, expires, 1, 1)
                 .await
                 .is_err()
         );
@@ -1087,7 +1126,7 @@ mod tests {
                 1,
                 ao.clone()
             ),
-            store.commit_blob_upload(&b, bb.clone(), 1, 1, None),
+            store.commit_blob_upload(&b, bb.clone(), 1, 1, ("b", "first", &actor)),
         );
         if let Ok(outcome) = resumable {
             assert!(
@@ -1126,7 +1165,7 @@ mod tests {
             let mut duplicate = bb;
             duplicate.filename = Some("different-name".into());
             let retained = store
-                .commit_blob_upload(&b, duplicate, 0, 0, None)
+                .commit_blob_upload(&b, duplicate, 0, 0, ("b2", "again", &actor))
                 .await
                 .unwrap();
             assert_eq!(retained.uploaded_by, actor.to_string());
@@ -1146,15 +1185,27 @@ mod tests {
                 arkret_wire::DidCoreId::new(station).unwrap(),
             ))
         };
+        let first_actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+            arkret_wire::DidCoreId::new("ak:did_core:web:first.example").unwrap(),
+            arkret_wire::DidCoreId::new("ak:did_core:web:home.example").unwrap(),
+        ));
         let second = account("ak:did_core:web:home.example");
+        install_account(&store.pool, &first_actor).await;
+        install_account(&store.pool, &second).await;
         let foreign = account("ak:did_core:web:foreign.example");
         let (reference, first, _) = upload_fixture(b"x", "ak:did_core:web:first.example");
         store
-            .commit_blob_upload(&reference, first.clone(), 1, 1, None)
+            .commit_blob_upload(
+                &reference,
+                first.clone(),
+                1,
+                1,
+                ("first", "original", &first_actor),
+            )
             .await
             .unwrap();
         let (_, duplicate, _) = upload_fixture(b"x", "ak:did_core:web:second.example");
-        let creation = Some(("second", "same-bytes", &second));
+        let creation = ("second", "same-bytes", &second);
         assert!(
             !store
                 .confirmed_blob_uploader(&reference, &second)
@@ -1209,7 +1260,7 @@ mod tests {
         );
         let (next_ref, next, _) = upload_fixture(b"y", "ak:did_core:web:second.example");
         assert!(matches!(
-            store.commit_blob_upload(&next_ref, next, 1, 1, None).await,
+            store.commit_blob_upload(&next_ref, next, 1, 1, ("next","next-byte",&second)).await,
             Err(PersistenceError::Conflict(s)) if s.starts_with("blob_quota_exceeded:")
         ));
     }
@@ -1228,13 +1279,54 @@ mod tests {
         };
         let uploader = account("ak:did_core:web:first.example");
         let other = account("ak:did_core:web:second.example");
+        install_account(&store.pool, &uploader).await;
+        install_account(&store.pool, &other).await;
         let owner = "ak:did_core:web:owner.example";
         let expires = arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_mins(3);
         let (_, blob, outcome) = upload_fixture(b"x", owner);
         store
-            .reserve_resumable_upload("tus", owner, None, 1, expires, 1, 1)
+            .reserve_resumable_upload("tus", &uploader, None, 1, expires, 1, 1)
             .await
             .unwrap();
+        // Both Accounts are active and share the same quota principal.
+        // A foreign retry must not reset, confirm, release or consume this reservation.
+        assert!(
+            store
+                .reserve_resumable_upload("tus", &other, None, 1, expires, 10, 10)
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .confirm_resumable_upload("tus", &other, "published")
+                .await
+                .is_err()
+        );
+        store
+            .release_resumable_upload("tus", &other, true)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .complete_resumable_blob_upload(
+                    "tus",
+                    expires,
+                    &other,
+                    blob.clone(),
+                    1,
+                    1,
+                    outcome.clone()
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .get(outcome.blob_ref.as_str())
+                .await
+                .unwrap()
+                .is_none()
+        );
         store
             .confirm_resumable_upload("tus", &uploader, "published")
             .await
@@ -1287,15 +1379,17 @@ mod tests {
             Err(PersistenceError::Conflict(_))
         ));
 
-        // Old rows only named the quota principal. That value cannot prove
+        // A corrupted key naming only the quota principal cannot prove
         // which Station issued the account. Never infer it from the reader.
         let mut conn = pg_conn(&reopened.pool).await.unwrap();
-        let changed = sql_query("UPDATE resumable_blob_completions SET actor_id=$1 WHERE upload_id='tus' AND actor_id=$2")
-            .bind::<Text, _>(owner)
-            .bind::<Text, _>(uploader.to_string())
-            .execute(&mut *conn)
-            .await
-            .unwrap();
+        let changed = sql_query(
+            "UPDATE blob_creation_keys SET actor_id=$1 WHERE key_hash='tus' AND actor_id=$2",
+        )
+        .bind::<Text, _>(owner)
+        .bind::<Text, _>(uploader.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
         assert_eq!(changed, 1);
         drop(conn);
         for actor in [&uploader, &other] {

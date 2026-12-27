@@ -164,8 +164,6 @@ async fn blocked_by_moderation(
 ) -> PersistenceResult<bool> {
     #[derive(QueryableByName)]
     struct CoveredModeration {
-        #[diesel(sql_type = Text)]
-        event_id: String,
         #[diesel(sql_type = Nullable<Jsonb>)]
         value: Option<Value>,
     }
@@ -174,7 +172,7 @@ async fn blocked_by_moderation(
     // for this target is missing from the materialized state.
     let rows = sql_query(
         "WITH latest AS (SELECT DISTINCT ON (target_ref) \
-         e.envelope->'payload'->>'target_ref' AS target_ref,e.envelope->>'event_id' AS event_id, \
+         e.envelope->'payload'->>'target_ref' AS target_ref, \
          c.commit_id,c.stream_position FROM canonical_events e \
          JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=e.realm_id \
          WHERE e.realm_id=$1 AND e.state='committed' \

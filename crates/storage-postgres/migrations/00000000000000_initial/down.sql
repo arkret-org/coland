@@ -1,8 +1,9 @@
 DROP VIEW IF EXISTS public.account_status_joined_members;
 DROP TABLE IF EXISTS recovery_census_pages, recovery_census_leases;
 DROP TABLE IF EXISTS mls_upload_receipts;
-DROP TABLE IF EXISTS blob_creation_keys;
+DROP TABLE IF EXISTS resumable_blob_completions;
 DROP TABLE IF EXISTS resumable_blob_reservations;
+DROP TABLE IF EXISTS blob_creation_keys;
 DROP TABLE IF EXISTS public.tus_staging_volume;
 DROP TABLE IF EXISTS mls_roster_leaf_origins;
 DROP FUNCTION IF EXISTS member_join_eligible(text,text,text);
@@ -217,7 +218,6 @@ DROP TABLE IF EXISTS blob_presign_grants;
 DROP TABLE IF EXISTS blob_presign_revocations;
 DROP TABLE IF EXISTS capture_blob_commits;
 DROP TABLE IF EXISTS capture_blob_attempts;
-DROP TABLE IF EXISTS resumable_blob_completions;
 DROP TABLE IF EXISTS blobs CASCADE;
 DROP FUNCTION IF EXISTS public.enforce_blob_encryption_immutable();
 DROP TABLE IF EXISTS publication_evidence CASCADE;

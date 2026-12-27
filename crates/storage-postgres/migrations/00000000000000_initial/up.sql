@@ -955,15 +955,20 @@ CREATE INDEX blobs_sha256_idx ON public.blobs USING btree (sha256);
 
 CREATE INDEX blobs_space_created_idx ON public.blobs USING btree (realm_id, created_at);
 
+-- The exact authenticated Actor owns the creation, reservation and result.
+-- The quota principal is never sufficient to authorize access or erasure.
 CREATE TABLE blob_creation_keys (
     key_hash TEXT PRIMARY KEY,
+    actor_id TEXT NOT NULL,
     outcome JSONB,
     intent TEXT NOT NULL
 );
 
+CREATE INDEX blob_creation_actor ON blob_creation_keys(actor_id);
+
 CREATE TABLE resumable_blob_reservations (
-    upload_id text PRIMARY KEY,
-    actor_id text NOT NULL,
+    upload_id text PRIMARY KEY REFERENCES blob_creation_keys(key_hash) ON DELETE CASCADE,
+    quota_owner text NOT NULL,
     realm_id text,
     reserved_bytes bigint NOT NULL CHECK (reserved_bytes >= 0),
     expires_at timestamptz NOT NULL
@@ -971,8 +976,8 @@ CREATE TABLE resumable_blob_reservations (
 CREATE INDEX resumable_blob_reservations_expiry ON resumable_blob_reservations(expires_at);
 
 CREATE TABLE resumable_blob_completions (
-    upload_id text PRIMARY KEY CHECK (upload_id ~ '^[A-Za-z0-9_-]{1,64}$'),
-    actor_id text NOT NULL,
+    upload_id text PRIMARY KEY REFERENCES blob_creation_keys(key_hash) ON DELETE CASCADE
+        CHECK (upload_id ~ '^[A-Za-z0-9_-]{1,64}$'),
     outcome jsonb NOT NULL CHECK (jsonb_typeof(outcome) = 'object'),
     expires_at timestamptz NOT NULL
 );

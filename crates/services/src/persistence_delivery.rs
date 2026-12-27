@@ -157,7 +157,7 @@ impl crate::delivery::BlobPort for PersistenceBlobs {
         blob: crate::delivery::BlobState,
         account_limit: u64,
         scope_limit: u64,
-        creation: Option<(&str, &str, &arkret_wire::ActorId)>,
+        creation: (&str, &str, &arkret_wire::ActorId),
     ) -> crate::ServiceResult<crate::delivery::BlobState> {
         Ok(self
             .0
@@ -180,7 +180,7 @@ impl crate::delivery::BlobPort for PersistenceBlobs {
     async fn reserve_resumable_upload(
         &self,
         id: &str,
-        actor: &str,
+        actor: &arkret_wire::ActorId,
         realm: Option<&str>,
         bytes: u64,
         expires: arkret_canonical::Timestamp,
@@ -196,7 +196,7 @@ impl crate::delivery::BlobPort for PersistenceBlobs {
     async fn release_resumable_upload(
         &self,
         id: &str,
-        actor: &str,
+        actor: &arkret_wire::ActorId,
         unpublished: bool,
     ) -> crate::ServiceResult<()> {
         Ok(self

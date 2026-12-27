@@ -22,6 +22,8 @@ use futures_util::FutureExt as _;
 
 use super::*;
 
+mod uploads;
+
 #[derive(QueryableByName)]
 struct Count {
     #[diesel(sql_type = BigInt)]
@@ -371,7 +373,9 @@ async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_origina
             .unwrap(),
         coland_storage::AccountDataCasResult::Applied(_)
     ));
+    let uploads = uploads::Uploads::prepare(&fixture, &account).await;
     let pending = intent(&fixture, &account, &fixture.station).await;
+    uploads.assert_fenced().await;
     let signed = AtomicUsize::new(0);
     let sign = |at| {
         signed.fetch_add(1, Ordering::SeqCst);
@@ -388,6 +392,7 @@ async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_origina
         drop(conn);
         assert!(complete(&fixture.pool, &pending, &sign).await.is_err());
         assert_eq!(signed.load(Ordering::SeqCst), 1);
+        uploads.assert_ledger(false).await;
         assert_eq!(persistence.account_data().get(&actor,&data.account_data_key)
             .await.unwrap().unwrap().payload,data.payload);
         let mut conn=fixture.pool.get().await.unwrap();
@@ -419,6 +424,7 @@ async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_origina
             .unwrap()
             .is_none()
     );
+    uploads.assert_ledger(true).await;
     let bytes = arkret_canonical::canonical_json_bytes(&completed).unwrap();
     let cold = PgAccountStatusReplicaStore {
         pool: fixture.pool.clone(),
@@ -432,6 +438,8 @@ async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_origina
         bytes
     );
     assert_eq!(completed.package, replay.package);
+    uploads.assert_fenced().await;
+    uploads.assert_ledger(true).await;
     assert!(
         crate::pcr_private_authority::accepted_governance(
             &mut fixture.pool.get().await.unwrap(),

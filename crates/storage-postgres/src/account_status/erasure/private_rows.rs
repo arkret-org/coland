@@ -134,6 +134,9 @@ pub(super) async fn purge(
         .await
         .map_err(PersistenceError::database)?;
     for statement in [
+        // Delete only this Actor's private intents, reservations and results.
+        // Shared content-addressed bytes and other uploaders remain independent.
+        "DELETE FROM blob_creation_keys WHERE actor_id=$1",
         "DELETE FROM account_summary_current WHERE actor_key=$1",
         "DELETE FROM account_summary_versions WHERE actor_key=$1",
     ] {

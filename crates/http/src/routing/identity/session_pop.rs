@@ -99,6 +99,9 @@ fn auth_rejection(rejection: (StatusCode, &'static str, &'static str)) -> AppErr
     let (status, code, message) = rejection;
     match coland_http::error::ErrorCode::from_wire(code) {
         Some(code) => AppError::from_rejection(code, message),
+        None if status == StatusCode::FORBIDDEN => {
+            AppError::capability_denied(message).with_rejection_code(code)
+        }
         None if status.is_server_error() => AppError::internal(message).with_internal_reason(code),
         None => AppError::unauthenticated(message).with_internal_reason(code),
     }
@@ -135,13 +138,21 @@ async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), 
         return Ok(());
     }
     let jwk = session_signing_key_jwk(state, req).await?;
+    verify_session_signature(state, req, &jwk).await
+}
+
+pub(super) async fn verify_session_signature(
+    state: &AppState,
+    req: &mut Request,
+    jwk: &str,
+) -> Result<(), AppError> {
     if !req.headers().contains_key("signature-input") || !req.headers().contains_key("signature") {
         return Err(crate::app_error!(
             Unauthenticated,
             "session signature pair required"
         ));
     }
-    let (public_key, explicit_kid, thumbprint) = parse_session_jwk(&jwk)?;
+    let (public_key, explicit_kid, thumbprint) = parse_session_jwk(jwk)?;
 
     coland_http::http_signature::reject_content_encoding(req, || {
         AppError::unauthenticated("PoP-signed JSON requests must not use Content-Encoding")
@@ -349,6 +360,27 @@ mod tests {
     const RFC8037_X: &str = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
     // RFC 8037 §A.3 thumbprint of the key above.
     const RFC8037_THUMBPRINT: &str = "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k";
+
+    #[test]
+    fn agent_refusals_keep_their_registered_problem_after_pop() {
+        use arkret_wire::ReasonCode;
+        for (reason, expected) in [
+            (ReasonCode::AGENT_PAUSED, "account_state_blocked"),
+            (ReasonCode::AGENT_DEACTIVATED, "account_state_blocked"),
+            (
+                ReasonCode::DEVICE_UNAUTHORIZED,
+                "endpoint_revoked_or_fenced",
+            ),
+            (
+                ReasonCode::AGENT_KEY_AUTHORIZATION_EXPIRED,
+                "endpoint_revoked_or_fenced",
+            ),
+        ] {
+            let error = auth_rejection((StatusCode::FORBIDDEN, reason, "denied"));
+            assert_eq!(error.wire_code(), expected);
+            assert_eq!(error.reason_code.as_deref(), Some(reason));
+        }
+    }
 
     #[tokio::test]
     async fn agent_get_requires_a_session_even_with_a_service_header() {

@@ -115,9 +115,10 @@ pub(super) async fn submit_signal(
         .map_err(|error| crate::app_error!(PayloadTooLarge, error.to_string()))?;
     let batch = parse_signal_batch(body_bytes)?;
 
-    let received_at = arkret_canonical::Timestamp::now();
     let sender_actor =
         crate::routing::identity::session_actor::validated_session_actor(state, &session).await?;
+    crate::routing::identity::auth::revalidate_agent_operation(state, &session).await?;
+    let received_at = arkret_canonical::Timestamp::now();
     let mut outcomes = Vec::with_capacity(batch.signals.len());
     for envelope in &batch.signals {
         let digest = envelope

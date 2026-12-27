@@ -274,6 +274,7 @@ pub enum ConflictCode {
     /// The device is not authorized at the admission instant, or its
     /// forwarded authorization evidence has expired.
     DeviceUnauthorized,
+    AgentKeyAuthorizationExpired,
     /// A native DID successor fails its accepted method boundary.
     DidMethodSuccessorInvalid,
     /// The same identity already exists with different canonical bytes.
@@ -465,7 +466,7 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 115] = [
+    pub const ALL: [Self; 116] = [
         Self::AccountDeactivated,
         Self::AccountErased,
         Self::ApprovalNonceReused,
@@ -486,6 +487,7 @@ impl ConflictCode {
         Self::DeviceGenerationFenced,
         Self::DeviceRevoked,
         Self::DeviceUnauthorized,
+        Self::AgentKeyAuthorizationExpired,
         Self::RevisionUnavailable,
         Self::RevisionStale,
         Self::DidMethodSuccessorInvalid,
@@ -631,6 +633,9 @@ impl ConflictCode {
             Self::DeviceGenerationFenced => arkret_wire::ReasonCode::DEVICE_GENERATION_FENCED,
             Self::DeviceRevoked => "device_revoked",
             Self::DeviceUnauthorized => arkret_wire::ReasonCode::DEVICE_UNAUTHORIZED,
+            Self::AgentKeyAuthorizationExpired => {
+                arkret_wire::ReasonCode::AGENT_KEY_AUTHORIZATION_EXPIRED
+            }
             Self::RevisionUnavailable => arkret_wire::ReasonCode::REVISION_UNAVAILABLE,
             Self::RevisionStale => arkret_wire::ReasonCode::REVISION_STALE,
             Self::DuplicateConflict => "duplicate_conflict",

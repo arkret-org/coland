@@ -618,6 +618,9 @@ pub(crate) fn cors_handler_for_origin_spec(raw: &str) -> CorsHandler {
 }
 
 #[cfg(test)]
+mod selector_gate;
+
+#[cfg(test)]
 mod tests {
 
     use super::*;

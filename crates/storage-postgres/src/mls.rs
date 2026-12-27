@@ -903,6 +903,13 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             } else {
                 false
             };
+            let agent_deadline = if let Some(evidence) = &consumption {
+                crate::boxed_future(|| crate::mls_keypackage_consume::lock_agent_consumer(
+                    conn, evidence.request,
+                )).await?
+            } else {
+                None
+            };
             let row = sql_query(
                 "UPDATE mls_key_packages \
              SET consumed_at = $3 / 1000 \
@@ -994,6 +1001,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                     .into());
                 }
             }
+            crate::mls_keypackage_consume::finish_agent_consume(conn, agent_deadline).await?;
             Ok(Some(validated_keypackage_row(row)?))
         })
         .await

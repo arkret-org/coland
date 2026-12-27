@@ -4461,6 +4461,7 @@ async fn verify_keypackage_consumer_signature(
                     "Agent consume differs from session authorization",
                 ));
             }
+            crate::routing::identity::auth::revalidate_agent_operation(state, session).await?;
             if signature.kid.as_str() != recipient_agent_verification_method.as_str()
                 || !current_agent_key_authorization_matches_method(
                     state,

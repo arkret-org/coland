@@ -890,6 +890,14 @@ async fn enforce_agent_session_authority(
             "Agent session is missing its typed grant authority",
         ));
     };
+    enforce_agent_binding(state, grant, &session.actor).await
+}
+
+pub(in crate::routing::identity) async fn enforce_agent_binding(
+    state: &AppState,
+    grant: &arkret_models_kernel::session_grants::SessionGrantValidationMetadata,
+    actor: &str,
+) -> Result<(), (StatusCode, &'static str, &'static str)> {
     let arkret_models_identity::SessionGrantHolderBinding::AgentRuntime {
         agent_id,
         agent_key_authorization_ref,
@@ -903,39 +911,81 @@ async fn enforce_agent_session_authority(
             "Agent session has a human-device grant binding",
         ));
     };
-    if agent_id.as_str() != session.actor {
+    if agent_id.as_str() != actor || *agent_id != grant.account_id.principal_id {
         return Err((
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
             "Agent grant principal does not match the authenticated session",
         ));
     }
+    let denied = (
+        StatusCode::FORBIDDEN,
+        arkret_wire::ReasonCode::DEVICE_UNAUTHORIZED,
+        "Agent lifecycle or authorization is no longer current",
+    );
+    let unavailable = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        arkret_wire::ReasonCode::REVISION_UNAVAILABLE,
+        "Agent authorization revision unavailable",
+    );
     let record = state
         .agent_principals()
         .agent(agent_id.as_str())
         .await
-        .map_err(|_| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "temporarily_unavailable",
-                "Agent pairing authority is unavailable",
-            )
-        })?
-        .ok_or((
-            StatusCode::UNAUTHORIZED,
-            "unauthenticated",
-            "Agent pairing is not accepted",
-        ))?;
-    if record.state != arkret_models_collaboration::agent_operations::AgentLifecycleState::Active
-        || record.authorized_event_ref.as_deref() != Some(agent_key_authorization_ref.as_str())
+        .map_err(|_| unavailable)?
+        .ok_or(denied)?;
+    use arkret_models_collaboration::agent_operations::AgentLifecycleState;
+    match record.state {
+        AgentLifecycleState::Paused => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                arkret_wire::ReasonCode::AGENT_PAUSED,
+                "Agent is paused",
+            ));
+        }
+        AgentLifecycleState::Deactivated => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                arkret_wire::ReasonCode::AGENT_DEACTIVATED,
+                "Agent is deactivated",
+            ));
+        }
+        AgentLifecycleState::Active => {}
+    }
+    if record.authorized_event_ref.as_deref() != Some(agent_key_authorization_ref.as_str())
         || record.authorized_verification_method.as_deref() != Some(verification_method.as_str())
     {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "auth_expired",
-            "Agent lifecycle or key authorization is no longer active",
-        ));
+        return Err(denied);
     }
+    let realm = arkret_wire::RealmId::new(record.principal_control_realm_id.clone())
+        .map_err(|_| unavailable)?;
+    let controller = super::super::agent_pcr::agent_controller_account(state, &record)
+        .await
+        .map_err(|_| unavailable)?;
+    let evaluation = super::super::agents::evaluate_authorization(
+        state,
+        &grant.account_id,
+        &controller,
+        &realm,
+        agent_key_authorization_ref,
+        crate::wire::now(),
+    )
+    .await
+    .map_err(|_| unavailable)?;
+    use arkret_deployment_contracts::agent_runtime_key::RuntimeKeyStatus;
+    if evaluation.verification_method.as_ref() != Some(verification_method) {
+        return Err(denied);
+    }
+    let expired = (
+        StatusCode::FORBIDDEN,
+        arkret_wire::ReasonCode::AGENT_KEY_AUTHORIZATION_EXPIRED,
+        "Agent key authorization expired",
+    );
+    let deadline = match evaluation.status {
+        RuntimeKeyStatus::Expired => return Err(expired),
+        RuntimeKeyStatus::Current => evaluation.effective_expires_at.ok_or(unavailable)?,
+        _ => return Err(denied),
+    };
     // The grant's key authorization must still be the Agent's one active
     // accepted key under an active accepted lifecycle at the Agent PCR head:
     // a committed revoke, supersede, pause or deactivate ends the session.
@@ -949,19 +999,9 @@ async fn enforce_agent_session_authority(
         verification_method,
     )
     .await
-    .map_err(|_| {
-        (
-            StatusCode::UNAUTHORIZED,
-            "auth_expired",
-            "Agent key authorization or lifecycle is no longer active",
-        )
-    })?;
+    .map_err(|_| denied)?;
     if current.1.event_id != *agent_key_authorization_ref {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "auth_expired",
-            "Agent key authorization is no longer current",
-        ));
+        return Err(denied);
     }
     crate::routing::identity::agent_pcr::validate_agent_controller_binding(
         state,
@@ -969,13 +1009,27 @@ async fn enforce_agent_session_authority(
         crate::wire::now(),
     )
     .await
-    .map_err(|_| {
-        (
-            StatusCode::UNAUTHORIZED,
-            "auth_expired",
-            "Agent controller, PCR, or accountability authority is no longer current",
-        )
-    })
+    .map_err(|_| denied)?;
+    if crate::wire::now() >= deadline {
+        return Err(expired);
+    }
+    Ok(())
+}
+
+/// Parsing and validating the request body may have outlasted the original
+/// authority check. Reject the entire operation before dispatching any item.
+pub(crate) async fn revalidate_agent_operation(
+    state: &AppState,
+    session: &SessionRecord,
+) -> Result<(), crate::error::AppError> {
+    if session.agent_session().is_some() {
+        enforce_agent_session_authority(state, session)
+            .await
+            .map_err(|(_, reason, message)| {
+                crate::error::AppError::unauthenticated(message).with_rejection_code(reason)
+            })?;
+    }
+    Ok(())
 }
 
 /// The strictest introspection freshness this request will need.

@@ -271,34 +271,57 @@ pub(crate) async fn realm_stream_subscription_cut(
         let mut listing = list_streams_in_connection(conn, realm_id, &caller, issuer).await?;
         let mut history_digest = None;
         if let AccountRealmStreamList::Listed(streams) = &listing {
-            // Direct history is fixed by the founding Commit. It has no
-            // settings Event. Bind the exact source and the member revision
-            // on the same read cut used to select the readable floor.
+            // Direct history is fixed by the founding create. It has no mutable
+            // settings row. Bind the digest to its actual source and reject
+            // competing policy rows, including a purported Direct widening.
             let realm_policy = sql_query(
-                "SELECT jsonb_build_array(
-                     CASE WHEN h.state_family='realm_genesis' THEN h.value->'initial_history_access'
-                          ELSE h.value->'history_access' END,
-                     h.current_commit_id,h.current_stream_position,m.current_commit_id,m.current_stream_position,a.generation,a.service_id) AS value \
-                 FROM realm_bootstrap_current_states h \
-                 LEFT JOIN stream_commits hc ON hc.realm_id=h.realm_id AND hc.commit_id=h.current_commit_id AND hc.stream_position=h.current_stream_position AND hc.stream_ref=jsonb_build_object('kind','realm','realm_id',h.realm_id) \
-                 JOIN member_state_current_states m ON m.realm_id=h.realm_id AND m.member_id=$2 AND m.membership='join' AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id) \
-                 LEFT JOIN stream_commits mc ON mc.realm_id=m.realm_id AND mc.commit_id=m.current_commit_id AND mc.stream_position=m.current_stream_position AND mc.stream_ref=jsonb_build_object('kind','realm','realm_id',m.realm_id) \
-                 JOIN realm_authorities a ON a.realm_id=h.realm_id \
-                 WHERE h.realm_id=$1 AND (
-                     (h.state_family='realm_genesis' AND h.current_stream_position=0
-                      AND h.value->>'purpose'='direct_conversation'
-                      AND h.value->>'initial_history_access'='since_join')
-                     OR (h.state_family='realm_settings' AND NOT EXISTS (
-                         SELECT 1 FROM realm_bootstrap_current_states g
-                         WHERE g.realm_id=h.realm_id AND g.state_family='realm_genesis'
-                           AND g.value->>'purpose'='direct_conversation'
-                     ))
-                 ) \
-                 AND (hc.commit_id IS NOT NULL OR EXISTS(SELECT 1 FROM replica_authorization_rows r WHERE r.realm_id=h.realm_id AND r.selector=jsonb_build_object('kind',h.state_family) AND r.source_stream_ref=jsonb_build_object('kind','realm','realm_id',h.realm_id) AND r.current_commit_id=h.current_commit_id AND r.current_stream_position=h.current_stream_position AND r.value=h.value)) \
-                 AND (mc.commit_id IS NOT NULL OR EXISTS(SELECT 1 FROM replica_authorization_rows r WHERE r.realm_id=m.realm_id AND r.selector=jsonb_build_object('kind','member_state','actor_id',$3::jsonb) AND r.source_stream_ref=jsonb_build_object('kind','realm','realm_id',m.realm_id) AND r.current_commit_id=m.current_commit_id AND r.current_stream_position=m.current_stream_position AND r.value=m.value))",
-            ).bind::<Text,_>(realm_id.as_str()).bind::<Text,_>(caller.to_string())
-                .bind::<Jsonb,_>(serde_json::to_value(&caller).map_err(PersistenceError::database)?)
-                .get_result::<HistoryBindingRow>(&mut *conn).await.optional()?;
+                r#"SELECT jsonb_build_array(
+                       CASE h.state_family WHEN 'realm_genesis' THEN h.value->'initial_history_access'
+                                           ELSE h.value->'history_access' END,
+                       h.current_commit_id,h.current_stream_position,m.current_commit_id,
+                       m.current_stream_position,a.generation,a.service_id) AS value
+                   FROM realm_bootstrap_current_states h
+                   LEFT JOIN stream_commits hc ON hc.realm_id=h.realm_id AND hc.commit_id=h.current_commit_id
+                     AND hc.stream_position=h.current_stream_position
+                     AND hc.stream_ref=jsonb_build_object('kind','realm','realm_id',h.realm_id)
+                   JOIN member_state_current_states m ON m.realm_id=h.realm_id AND m.member_id=$2
+                     AND m.membership='join' AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id)
+                   LEFT JOIN stream_commits mc ON mc.realm_id=m.realm_id AND mc.commit_id=m.current_commit_id
+                     AND mc.stream_position=m.current_stream_position
+                     AND mc.stream_ref=jsonb_build_object('kind','realm','realm_id',m.realm_id)
+                   JOIN realm_authorities a ON a.realm_id=h.realm_id
+                   WHERE h.realm_id=$1 AND (
+                     (h.state_family='realm_settings' AND NOT EXISTS (
+                       SELECT 1 FROM realm_bootstrap_current_states g WHERE g.realm_id=h.realm_id
+                         AND g.state_family='realm_genesis' AND g.value->>'purpose'='direct_conversation'))
+                     OR (h.state_family='realm_genesis' AND h.current_stream_position=0
+                         AND h.value->>'purpose'='direct_conversation'
+                         AND h.value->>'initial_history_access'='since_join'
+                         AND h.value->>'initial_join_rule'='closed'
+                         AND h.value->>'initial_discoverability'='invite_only'
+                         AND NOT EXISTS (SELECT 1 FROM realm_bootstrap_current_states s
+                             WHERE s.realm_id=h.realm_id AND s.state_family='realm_settings')))
+                   AND ((hc.commit_id IS NOT NULL AND (h.state_family='realm_settings' OR EXISTS (
+                         SELECT 1 FROM canonical_events e WHERE e.pk=hc.event_pk AND e.state='committed'
+                           AND e.kind='ak.realm.create' AND e.envelope->'payload'->'object'=h.value)))
+                     OR EXISTS (SELECT 1 FROM replica_authorization_rows r WHERE r.realm_id=h.realm_id
+                         AND r.selector=jsonb_build_object('kind',h.state_family)
+                         AND r.source_stream_ref=jsonb_build_object('kind','realm','realm_id',h.realm_id)
+                         AND r.current_commit_id=h.current_commit_id
+                         AND r.current_stream_position=h.current_stream_position AND r.value=h.value))
+                   AND (mc.commit_id IS NOT NULL OR EXISTS (
+                       SELECT 1 FROM replica_authorization_rows r WHERE r.realm_id=m.realm_id
+                         AND r.selector=jsonb_build_object('kind','member_state','actor_id',$3::jsonb)
+                         AND r.source_stream_ref=jsonb_build_object('kind','realm','realm_id',m.realm_id)
+                         AND r.current_commit_id=m.current_commit_id
+                         AND r.current_stream_position=m.current_stream_position AND r.value=m.value))"#,
+            )
+            .bind::<Text, _>(realm_id.as_str())
+            .bind::<Text, _>(caller.to_string())
+            .bind::<Jsonb, _>(serde_json::to_value(&caller).map_err(PersistenceError::database)?)
+            .get_result::<HistoryBindingRow>(&mut *conn)
+            .await
+            .optional()?;
             if let Some(policy) = realm_policy {
                 if streams.iter().all(|row|row.stream_ref(realm_id).realm_id()==Some(realm_id)){
                     let bindings=vec![policy.value];

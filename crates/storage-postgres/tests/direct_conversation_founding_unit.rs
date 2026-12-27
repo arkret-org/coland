@@ -967,6 +967,60 @@ async fn exact_genesis_scan(
 }
 
 #[tokio::test]
+async fn direct_subscriptions_bind_both_readers_to_the_exact_founding_policy() {
+    use coland_storage::AccountRealmStreamList;
+
+    let (_database, pool) = contract_pool().await;
+    let pair = pair(&pool).await;
+    let store = pair.store();
+    let at = now();
+    let unit = founding_unit(&pair, &UnitShape::exact(&pair), key(), at).await;
+    let DirectConversationFoundingCommitOutcome::Committed(commits) = store
+        .admit_self_direct_conversation_founding_unit(&unit, &pair.guards(), at)
+        .await
+        .unwrap()
+    else {
+        panic!("actual founding must commit");
+    };
+    let realm = realm_of(&unit);
+    let mut digests = std::collections::BTreeSet::new();
+    for reader in [&pair.founder, &pair.peer] {
+        let cut = store
+            .realm_stream_subscription_cut(&realm, reader, &pair.station)
+            .await
+            .unwrap();
+        let AccountRealmStreamList::Listed(streams) = cut.listing else {
+            panic!("the founding policy must authorize subscription");
+        };
+        assert_eq!(streams.len(), 1);
+        assert_eq!(
+            streams[0].readable_floor.as_ref().unwrap().floor_commit_id,
+            commits[0].commit_id
+        );
+        assert!(digests.insert(cut.history_digest.unwrap()));
+    }
+
+    // Fault only the policy projection. A valid membership alone is insufficient.
+    for mutation in [
+        "value=jsonb_set(value,'{initial_history_access}',to_jsonb('all_history_for_current_members'::text))",
+        "value=jsonb_set(value,'{initial_history_access}',to_jsonb('since_join'::text)), current_commit_id='missing'",
+    ] {
+        let mut conn = pool.get().await.unwrap();
+        let affected = diesel::sql_query(format!(
+            "UPDATE realm_bootstrap_current_states SET {mutation} WHERE realm_id=$1 AND state_family='realm_genesis'"
+        )).bind::<Text, _>(realm.as_str()).execute(&mut *conn).await.unwrap();
+        assert_eq!(affected, 1);
+        drop(conn);
+        let cut = store
+            .realm_stream_subscription_cut(&realm, &pair.founder, &pair.station)
+            .await
+            .unwrap();
+        assert!(!matches!(cut.listing, AccountRealmStreamList::Listed(_)));
+        assert!(cut.history_digest.is_none());
+    }
+}
+
+#[tokio::test]
 async fn direct_founding_members_read_exact_genesis_and_unmatched_slot_keeps_join_floor() {
     let (_database, pool) = contract_pool().await;
     let pair = pair(&pool).await;

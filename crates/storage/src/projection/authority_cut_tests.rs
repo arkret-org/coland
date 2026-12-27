@@ -122,13 +122,10 @@ fn evaluate<'a>(
 
 #[test]
 fn realm_actor_audit_target_binds_the_complete_identity_without_extra_realm_field() {
-    let target_actor = ActorId::realm(
-        arkret_wire::RealmActorId::new(
-            realm(),
-            "ak:did_core:webvh:z6mkghost:ghost.example".parse().unwrap(),
-        )
-        .unwrap(),
-    );
+    let target_actor = ActorId::realm(arkret_wire::RealmActorId::from_creation(
+        realm(),
+        &event(232),
+    ));
     let target = WireResourceSelector::realm_actor(target_actor.clone()).unwrap();
     assert!(target.realm_id.is_none());
     let actions = [CapabilityActionId::REALM_ACTOR_AUDIT];
@@ -146,13 +143,10 @@ fn realm_actor_audit_target_binds_the_complete_identity_without_extra_realm_fiel
             .is_empty()
     );
 
-    let other_actor = ActorId::realm(
-        arkret_wire::RealmActorId::new(
-            realm(),
-            "ak:did_core:webvh:z6mkother:other.example".parse().unwrap(),
-        )
-        .unwrap(),
-    );
+    let other_actor = ActorId::realm(arkret_wire::RealmActorId::from_creation(
+        realm(),
+        &event(233),
+    ));
     let other = WireResourceSelector::realm_actor(other_actor).unwrap();
     assert!(
         evaluate(&authorization, &actions, &other, &facts)
@@ -767,13 +761,15 @@ fn ordinary_and_owned_current_windows_match_the_real_sdk_local_temporal_boundari
                 at(60) - skew - SignedDuration::from_millis(1),
                 false,
             ),
-            (None, Some(60), at(60) + skew, true),
+            // Only not_before tolerates clock skew. Expiry is exclusive.
             (
                 None,
                 Some(60),
-                at(60) + skew + SignedDuration::from_millis(1),
-                false,
+                at(60) - SignedDuration::from_millis(1),
+                true,
             ),
+            (None, Some(60), at(60), false),
+            (None, Some(60), at(60) + skew, false),
         ] {
             let mut source = grant(
                 190,
@@ -880,13 +876,10 @@ fn ordinary_and_owned_current_windows_match_the_real_sdk_local_temporal_boundari
 #[test]
 fn realm_actor_target_uses_its_embedded_realm_and_actual_named_audit_grant() {
     let holder = actor("auditor");
-    let managed = ActorId::realm(
-        arkret_wire::RealmActorId::new(
-            realm(),
-            "ak:did_core:webvh:z6mkfixtureaudit".parse().unwrap(),
-        )
-        .unwrap(),
-    );
+    let managed = ActorId::realm(arkret_wire::RealmActorId::from_creation(
+        realm(),
+        &event(234),
+    ));
     let target = WireResourceSelector::realm_actor(managed.clone()).unwrap();
     assert_eq!(
         serde_json::to_value(&target).unwrap(),
@@ -933,15 +926,8 @@ fn realm_actor_target_uses_its_embedded_realm_and_actual_named_audit_grant() {
 #[test]
 fn realm_actor_target_rejects_foreign_realm_and_noncanonical_or_all_selectors() {
     let holder = actor("auditor");
-    let managed = |owner| {
-        ActorId::realm(
-            arkret_wire::RealmActorId::new(
-                owner,
-                "ak:did_core:webvh:z6mkfixtureaudit".parse().unwrap(),
-            )
-            .unwrap(),
-        )
-    };
+    let managed =
+        |owner| ActorId::realm(arkret_wire::RealmActorId::from_creation(owner, &event(234)));
     let target = WireResourceSelector::realm_actor(managed(realm())).unwrap();
     let mut audit = grant(
         211,

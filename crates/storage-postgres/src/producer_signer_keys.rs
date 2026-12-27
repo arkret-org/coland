@@ -878,10 +878,11 @@ pub(crate) async fn prepare_account_device_source_in_connection(
         key: source.key,
         accepted_at: source.accepted_at,
     };
-    arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain(
+    arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain_dual_cut(
         &fact,
         &entry,
         admitted_at,
+        &arkret_wire::EndpointAuthPins::default(),
     )
     .map_err(|e| {
         PersistenceError::Conflict(format!("Human endpoint bundle chain is invalid: {e}"))
@@ -1009,10 +1010,11 @@ pub(crate) async fn retain_prepared_account_device_in_connection(
     validate_account_device_fact_binding(event, commit, Some(fact))?;
     let entry =
         crate::endpoint_authority::by_id_in_connection(conn, &fact.endpoint_bundle_ref).await?;
-    arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain(
+    arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain_dual_cut(
         fact,
         &entry,
         commit.committed_at,
+        &arkret_wire::EndpointAuthPins::default(),
     )
     .map_err(|e| {
         PersistenceError::Conflict(format!("Human endpoint bundle chain is invalid: {e}"))

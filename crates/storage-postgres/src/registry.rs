@@ -475,6 +475,13 @@ impl coland_storage::EndpointAuthorityStore for PgPersistenceStore {
     ) -> coland_storage::PersistenceResult<arkret_wire::EndpointAuthBundleEntry> {
         crate::endpoint_authority::by_id(&self.authority_commits.pool, id).await
     }
+    async fn cached_endpoint_bundle_refs_for_account(
+        &self,
+        account: &arkret_wire::AccountId,
+    ) -> coland_storage::PersistenceResult<Vec<arkret_wire::EndpointBundleRef>> {
+        crate::endpoint_authority::cached_refs_for_account(&self.authority_commits.pool, account)
+            .await
+    }
     async fn register_endpoint_reconfirmation(
         &self,
         issuer_device_id: &arkret_wire::DeviceId,

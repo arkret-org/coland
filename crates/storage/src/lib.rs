@@ -926,6 +926,12 @@ pub trait EndpointAuthorityStore: Send + Sync {
         &self,
         id: &arkret_wire::EndpointBundleRef,
     ) -> PersistenceResult<arkret_wire::EndpointAuthBundleEntry>;
+    async fn cached_endpoint_bundle_refs_for_account(
+        &self,
+        _account: &arkret_wire::AccountId,
+    ) -> PersistenceResult<Vec<arkret_wire::EndpointBundleRef>> {
+        Ok(Vec::new())
+    }
     async fn register_endpoint_reconfirmation(
         &self,
         issuer_device_id: &arkret_wire::DeviceId,

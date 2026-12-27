@@ -65,6 +65,15 @@ impl EndpointAuthority<'_> {
         self.persistence.endpoint_auth_bundle_by_id(id).await
     }
 
+    pub async fn cached_endpoint_bundle_refs_for_account(
+        &self,
+        account: &arkret_wire::AccountId,
+    ) -> PersistenceResult<Vec<arkret_wire::EndpointBundleRef>> {
+        self.persistence
+            .cached_endpoint_bundle_refs_for_account(account)
+            .await
+    }
+
     pub async fn verify_and_store_remote_endpoint_bundle(
         &self,
         entry: &arkret_wire::EndpointAuthBundleEntry,

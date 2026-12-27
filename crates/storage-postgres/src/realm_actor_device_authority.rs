@@ -123,6 +123,39 @@ pub(crate) async fn current(
     .map_err(PgTransactionError::into_persistence)
 }
 
+pub(crate) async fn actor_is_active_for_applet(
+    pool: &PgPool,
+    actor: &ActorId,
+    applet_id: &arkret_wire::AppletId,
+    source_service_id: &arkret_wire::DidCoreId,
+) -> PersistenceResult<bool> {
+    let mut conn = pg_conn(pool).await?;
+    conn.transaction::<_, PgTransactionError, _>(async |conn| {
+        sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *conn)
+            .await?;
+        if actor.as_realm_actor_id().is_none() {
+            return Ok(false);
+        }
+        let selector = serde_json::to_value(arkret_wire::CurrentSelector::RealmActorState {
+            actor_id: actor.clone(),
+        })
+        .map_err(invalid)?;
+        let Some((value, _)) =
+            crate::realm_actor_control::optional_current_source(conn, actor, selector).await?
+        else {
+            return Ok(false);
+        };
+        let state: RealmActorStateValue = decode(value)?;
+        Ok(&state.applet_id == applet_id
+            && &state.service_id == source_service_id
+            && state.owner_status == RealmActorStatusSetPayloadState::Active
+            && state.governance_status == RealmActorStatusSetPayloadState::Active)
+    })
+    .await
+    .map_err(PgTransactionError::into_persistence)
+}
+
 /// Callers that write must already hold the parent Realm authority lock.
 pub(crate) fn current_in_connection<'a>(
     conn: &'a mut AsyncPgConnection,

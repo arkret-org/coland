@@ -150,6 +150,10 @@ pub(super) async fn submit_signal(
     })
 }
 
+pub(crate) fn applet_signal_rejection_reason(error: &AppError) -> arkret_wire::ReasonCode {
+    signal_rejection(error).reason_code()
+}
+
 /// Only the closed Signal item dictionary may leave the admission boundary.
 fn signal_rejection(error: &AppError) -> SignalRejectionReason {
     use SignalRejectionReason as Reason;
@@ -229,12 +233,18 @@ pub(crate) async fn submit_applet_signal(
     envelope
         .validate_wire_shape()
         .map_err(|e| AppError::schema_violation(e.to_string()))?;
-    envelope.validate_structural().map_err(structural_error)?;
-    if !envelope.is_fresh_at(arkret_canonical::Timestamp::now()) {
-        return Err(signal_invalid("signal envelope is already expired"));
+    // Step 1: Managed actor ownership and active lifecycle in realm_control.
+    let active = state
+        .device_credentials()
+        .applet_managed_actor_active(&envelope.sender_actor_id, applet, source)
+        .await
+        .map_err(|_| signal_rail_unavailable("resolve managed Signal actor state"))?;
+    if !active {
+        return Err(AppError::capability_denied(
+            "Signal sender is not an active managed Realm actor of this Applet installation",
+        ));
     }
-    let authority =
-        verify_signal_scope_authority(state, envelope, &envelope.sender_actor_id).await?;
+    // Step 2: Current control_generation active device key and ak.signal_proof.v1 signature.
     managed_signal_key(
         state,
         envelope,
@@ -242,6 +252,17 @@ pub(crate) async fn submit_applet_signal(
         Some(state.service_id()),
     )
     .await?;
+    // Step 3: Class outer TTL span ceiling.
+    envelope.validate_structural().map_err(structural_error)?;
+    // Step 4: Send clock skew and receipt expiry window.
+    if !envelope.is_fresh_at(arkret_canonical::Timestamp::now()) {
+        return Err(signal_invalid("signal envelope is already expired"));
+    }
+    // Steps 5-7: Membership, installation epoch parent/child Grants + Policies,
+    // MLS genesis, authority_commit_id cut, winning MLS state + active leaf quadruple.
+    let authority =
+        verify_signal_scope_authority(state, envelope, &envelope.sender_actor_id).await?;
+    // Step 8: Local live relay append and single-attempt remote fanout.
     publish_admitted_signal(state, envelope, &authority).await?;
     Ok(())
 }

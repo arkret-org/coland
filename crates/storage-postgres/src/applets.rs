@@ -959,11 +959,11 @@ mod tests {
         }
         let complete = serde_json::to_value(
             arkret_models_applet::AppletTransactionResponseBody::Rejected {
-                rejections: vec![arkret_models_applet::AppletEventRejection {
-                    event_id: None,
-                    reason_code: arkret_wire::ReasonCode::from_wire("applet_revoked"),
-                    retry_after_ms: None,
-                }],
+                rejections: vec![arkret_models_applet::AppletEventRejection::for_signal(
+                    arkret_wire::Hash::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
+                    arkret_wire::ReasonCode::from_wire(arkret_wire::ReasonCode::PROOF_INVALID),
+                    None,
+                )],
                 retry_after_ms: None,
             },
         )

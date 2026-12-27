@@ -141,6 +141,19 @@ impl DeviceCredentials<'_> {
             .await?)
     }
 
+    pub async fn applet_managed_actor_active(
+        &self,
+        actor: &arkret_wire::ActorId,
+        applet_id: &arkret_wire::AppletId,
+        source_service_id: &arkret_wire::DidCoreId,
+    ) -> crate::ServiceResult<bool> {
+        Ok(self
+            .persistence
+            .device_revocations()
+            .applet_managed_actor_active(actor, applet_id, source_service_id)
+            .await?)
+    }
+
     pub async fn applet_managed_event_producer(
         &self,
         event: &arkret_wire::Event,

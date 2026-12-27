@@ -106,43 +106,29 @@ pub(super) async fn process_verified_transaction(
     }
 
     for signal in &transaction.signals {
-        let result = async {
-            require_signal_installation(
-                state,
-                &transaction.applet_id,
-                &transaction.source_id,
-                &verified.authenticated_document,
-                &signal.scope_ref,
-            )
-            .await?;
-            crate::routing::events::sync::signal::submit_applet_signal(
-                state,
-                signal,
-                &transaction.applet_id,
-                &transaction.source_id,
-            )
-            .await
-        }
+        let digest = signal
+            .envelope_digest()
+            .map_err(|error| AppError::schema_violation(error.to_string()))?;
+        let result = crate::routing::events::sync::signal::submit_applet_signal(
+            state,
+            signal,
+            &transaction.applet_id,
+            &transaction.source_id,
+        )
         .await;
         if let Err(error) = result {
             tracing::warn!(%error, applet_id = %applet_id, "applet transaction Signal rejected");
-            rejected.push(AppletEventRejection {
-                event_id: None,
-                reason_code: arkret_wire::ReasonCode::from_wire(
-                    error
-                        .reason_code
-                        .as_deref()
-                        .unwrap_or_else(|| error.wire_code()),
-                ),
-                retry_after_ms: None,
-            });
+            rejected.push(AppletEventRejection::for_signal(
+                digest,
+                crate::routing::events::sync::signal::applet_signal_rejection_reason(&error),
+                None,
+            ));
         }
     }
 
     let outcome = if rejected.is_empty() {
         AppletTransactionResponseBody::Accepted {
             committed_event_refs,
-            rejections: rejected,
             retry_after_ms: None,
         }
     } else if rejected.len() == item_count {
@@ -314,19 +300,23 @@ fn queue_full_outcome(
         rejections: transaction
             .events
             .iter()
-            .map(|event| AppletEventRejection {
-                event_id: Some(event.event_id.clone()),
-                reason_code: arkret_wire::ReasonCode::from_wire(
-                    arkret_wire::ReasonCode::QUEUE_FULL,
-                ),
-                retry_after_ms: Some(QUEUE_FULL_RETRY_AFTER_MS),
+            .map(|event| {
+                AppletEventRejection::for_event(
+                    event.event_id.clone(),
+                    arkret_wire::ReasonCode::from_wire(arkret_wire::ReasonCode::QUEUE_FULL),
+                    Some(QUEUE_FULL_RETRY_AFTER_MS),
+                )
             })
-            .chain(transaction.signals.iter().map(|_| AppletEventRejection {
-                event_id: None,
-                reason_code: arkret_wire::ReasonCode::from_wire(
-                    arkret_wire::ReasonCode::QUEUE_FULL,
-                ),
-                retry_after_ms: Some(QUEUE_FULL_RETRY_AFTER_MS),
+            .chain(transaction.signals.iter().map(|signal| {
+                let digest = signal.envelope_digest().unwrap_or_else(|_| {
+                    arkret_wire::Hash::new(format!("sha256:{}", "0".repeat(64)))
+                        .expect("zero sha256 hash")
+                });
+                AppletEventRejection::for_signal(
+                    digest,
+                    arkret_wire::ReasonCode::from_wire(arkret_wire::ReasonCode::QUEUE_FULL),
+                    Some(QUEUE_FULL_RETRY_AFTER_MS),
+                )
             }))
             .collect(),
         retry_after_ms: Some(QUEUE_FULL_RETRY_AFTER_MS),
@@ -336,6 +326,7 @@ fn queue_full_outcome(
 fn rejected_event(event_id: &str, reason_code: impl AsRef<str>) -> AppletEventRejection {
     AppletEventRejection {
         event_id: EventId::new(event_id.to_owned()).ok(),
+        envelope_digest: None,
         reason_code: arkret_wire::ReasonCode::from_wire(reason_code.as_ref()),
         retry_after_ms: None,
     }

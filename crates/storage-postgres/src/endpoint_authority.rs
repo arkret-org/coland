@@ -1691,6 +1691,31 @@ const RETAIN_REPLICA: &str = "
     WHERE endpoint_remote_bundles.original=EXCLUDED.original
     AND endpoint_remote_bundles.authorization_ref=EXCLUDED.authorization_ref";
 
+pub(crate) async fn cached_refs_for_account(
+    pool: &PgPool,
+    account: &arkret_wire::AccountId,
+) -> PersistenceResult<Vec<arkret_wire::EndpointBundleRef>> {
+    #[derive(diesel::QueryableByName)]
+    struct RefRow {
+        #[diesel(sql_type = Text)]
+        endpoint_bundle_ref: String,
+    }
+    let key = arkret_canonical::canonical_json_string(account).map_err(invalid)?;
+    let mut conn = pg_conn(pool).await?;
+    let rows = sql_query(
+        "SELECT endpoint_bundle_ref FROM endpoint_remote_bundles
+         WHERE account_key=$1
+         ORDER BY endpoint_bundle_ref ASC LIMIT 64",
+    )
+    .bind::<Text, _>(&key)
+    .load::<RefRow>(&mut conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    rows.into_iter()
+        .map(|row| arkret_wire::EndpointBundleRef::new(row.endpoint_bundle_ref).map_err(invalid))
+        .collect()
+}
+
 pub(crate) async fn verify_replica(
     conn: &mut AsyncPgConnection,
     replica: &coland_storage::CommittedReplica,
@@ -1727,6 +1752,7 @@ pub(crate) async fn verify_replica_endpoint(
     if &entry.endpoint_bundle_ref != id {
         return Err(invalid("replica certificate ID differs").into());
     }
+    entry.validate_content_address().map_err(invalid)?;
     let account = &entry.bundle.account_id;
     let anchor = &entry
         .bundle
@@ -1783,38 +1809,46 @@ pub(crate) async fn verify_replica_endpoint(
         .execute(conn)
         .await?;
     let mut pins = arkret_wire::EndpointAuthPins::default();
-    let earlier = sql_query(
+    let archived = sql_query(
         "SELECT original FROM endpoint_remote_bundles
          WHERE account_key=$1
-         AND observed_at<=$2
-         ORDER BY observed_at DESC, revision DESC LIMIT 1",
+         ORDER BY observed_at ASC, revision ASC",
     )
     .bind::<Text, _>(&key)
-    .bind::<Timestamptz, _>(at)
     .load::<Original>(conn)
     .await?;
-    if let Some(row) = earlier.into_iter().next() {
-        pins.advance(&serde_json::from_value(row.original).map_err(invalid)?)
+    for row in archived {
+        let prior: EndpointAuthBundleEntry =
+            serde_json::from_value(row.original).map_err(invalid)?;
+        prior.validate_content_address().map_err(invalid)?;
+        pins.observe_authenticated_history(&prior)
             .map_err(invalid)?;
     }
-    let verifier =
-        arkret_identity::WebvhEndpointVerifier::new(entry, account, at, &pins).map_err(invalid)?;
-    verify_endpoint_auth_bundle(entry, account, &subject, at, &verifier).map_err(invalid)?;
-    pins.advance(entry).map_err(invalid)?;
-    let later = sql_query(
-        "SELECT original FROM endpoint_remote_bundles
-         WHERE account_key=$1
-         AND observed_at>$2
-         ORDER BY observed_at, revision LIMIT 1",
-    )
-    .bind::<Text, _>(&key)
-    .bind::<Timestamptz, _>(at)
-    .load::<Original>(conn)
-    .await?;
-    if let Some(row) = later.into_iter().next() {
-        pins.advance(&serde_json::from_value(row.original).map_err(invalid)?)
+    match fact {
+        Fact::AccountDevice(f) => {
+            arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain_dual_cut(
+                f,
+                entry,
+                at,
+                &pins,
+            )
             .map_err(invalid)?;
+        }
+        Fact::AgentRuntime(f) => {
+            if f.accepted_at != at {
+                return Err(
+                    invalid("Agent runtime fact accepted_at differs from covering Commit").into(),
+                );
+            }
+            let verifier =
+                arkret_identity::WebvhEndpointVerifier::new_historical(entry, account, at, &pins)
+                    .map_err(invalid)?;
+            verify_endpoint_auth_bundle(entry, account, &subject, at, &verifier)
+                .map_err(invalid)?;
+        }
+        _ => return Err(invalid("unexpected user bundle on non-user signer fact").into()),
     }
+    pins.observe_authenticated_history(entry).map_err(invalid)?;
     let written = sql_query(RETAIN_REPLICA)
         .bind::<Text, _>(id.as_str())
         .bind::<Text, _>(&key)

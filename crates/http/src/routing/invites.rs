@@ -804,10 +804,11 @@ async fn self_invites_dispatch(
             "invite endpoint_auth_bundles entry exceeds 262144 canonical bytes",
         ));
     }
-    arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain(
+    arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain_dual_cut(
         &producer_signer_fact,
         &endpoint_auth_bundle,
-        producer_signer_fact.accepted_at,
+        invite_commit.committed_at,
+        &arkret_wire::EndpointAuthPins::default(),
     )
     .map_err(|error| {
         AppError::from_rejection(
@@ -1496,10 +1497,11 @@ async fn verify_invite_commit(
                 "delivered endpoint_auth_bundles entry conflicts with verified archive",
             ));
         }
-        arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain(
+        arkret_identity::account_device_signer_evidence::verify_historical_account_device_user_chain_dual_cut(
             fact,
             entry,
-            fact.accepted_at,
+            delivery.invite_commit.committed_at,
+            &arkret_wire::EndpointAuthPins::default(),
         )
         .map_err(|error| {
             AppError::from_rejection(

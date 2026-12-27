@@ -121,6 +121,21 @@ impl DeviceRevocationStore for PgDeviceRevocationStore {
         crate::realm_actor_device_authority::current(&self.pool, account, device_id, now).await
     }
 
+    async fn applet_managed_actor_active(
+        &self,
+        actor: &arkret_wire::ActorId,
+        applet_id: &arkret_wire::AppletId,
+        source_service_id: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<bool> {
+        crate::realm_actor_device_authority::actor_is_active_for_applet(
+            &self.pool,
+            actor,
+            applet_id,
+            source_service_id,
+        )
+        .await
+    }
+
     async fn pcr_device_generation(
         &self,
         account: &arkret_wire::AccountId,

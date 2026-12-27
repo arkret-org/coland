@@ -570,13 +570,13 @@ async fn verify_inbound_applet_service_signature(
             .await
             .map_err(super::configuration::service_error)?;
     }
-    for signal in &transaction.signals {
+    if !transaction.signals.is_empty() {
         super::transaction::require_signal_installation(
             state,
             &transaction.applet_id,
             &transaction.source_id,
             &authenticated_document,
-            &signal.scope_ref,
+            &arkret_wire::ScopeRef::realm(realm.clone()),
         )
         .await?;
     }

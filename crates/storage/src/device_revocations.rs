@@ -232,6 +232,15 @@ pub trait DeviceRevocationStore: Send + Sync {
         _now: Timestamp,
     ) -> PersistenceResult<Option<AppletManagedDeviceAuthority>>;
 
+    async fn applet_managed_actor_active(
+        &self,
+        _actor: &arkret_wire::ActorId,
+        _applet_id: &arkret_wire::AppletId,
+        _source_service_id: &arkret_wire::DidCoreId,
+    ) -> PersistenceResult<bool> {
+        Ok(false)
+    }
+
     async fn pcr_device_generation(
         &self,
         _account: &arkret_wire::AccountId,

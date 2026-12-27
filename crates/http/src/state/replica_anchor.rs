@@ -780,8 +780,10 @@ async fn verified_account_snapshot(
     )
     .await
     .map_err(|error| error.message)?;
+    let known_endpoint_bundle_refs =
+        cached_genesis_bundle_refs(state, &located.bundle.genesis_event).await;
     let request = PeerRealmJoinBootstrapRequestBody {
-        known_endpoint_bundle_refs: Vec::new(),
+        known_endpoint_bundle_refs,
         snapshot_id: None,
         cursor: None,
         governance_generation: None,
@@ -1692,8 +1694,10 @@ async fn anchor_stream_with_forward_source(
 ) -> Result<CommitStreamHead, String> {
     let realm_id = &anchor.realm_id;
     let join = &anchor.join_commit;
+    let known_endpoint_bundle_refs =
+        cached_genesis_bundle_refs(state, &located.bundle.genesis_event).await;
     let request = PeerRealmJoinBootstrapRequestBody {
-        known_endpoint_bundle_refs: Vec::new(),
+        known_endpoint_bundle_refs,
         snapshot_id: None,
         cursor: None,
         governance_generation: None,
@@ -1793,6 +1797,25 @@ async fn anchor_stream_with_forward_source(
     tracing::info!(%realm_id, anchor_position = head.stream_position,
         "held Realm replica anchored on its bootstrap snapshot");
     Ok(head)
+}
+
+async fn cached_genesis_bundle_refs(
+    state: &AppState,
+    genesis_event: &arkret_wire::Event,
+) -> Vec<arkret_wire::EndpointBundleRef> {
+    let Some(account) = genesis_event.actual_signer().as_account_id() else {
+        return Vec::new();
+    };
+    let mut refs = state
+        .persistence()
+        .endpoint_authority()
+        .cached_endpoint_bundle_refs_for_account(account)
+        .await
+        .unwrap_or_default();
+    refs.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    refs.dedup();
+    refs.truncate(64);
+    refs
 }
 
 async fn verify_bootstrap_genesis(

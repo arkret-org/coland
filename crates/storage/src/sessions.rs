@@ -83,7 +83,7 @@ mod tests {
                     "account_id":{"principal_id":"ak:did_core:web:agent.example","station_id":"ak:did_core:web:station.example"},
                     "audience_id":"ak:did_core:web:station.example",
                     "scopes":["ak.self.committed_event.read.scan.v1","ak.self.committed_event.stream.subscribe.v1"],
-                    "session_anchor_at":"2026-11-14T00:00:00.000Z",
+                    "session_anchor_at":"2026-11-13T23:55:00.000Z",
                     "not_before":"2026-11-14T00:00:00.000Z","expires_at":"2026-11-14T01:00:00.000Z","session_chain_handle":"local-metadata-test",
                     "session_public_key": key.as_str(), "cnf_jkt": key.thumbprint_sha256().unwrap(),
                     "credential_class":"standard", "holder_binding":{"kind":"agent_runtime","agent_id":"ak:did_core:web:agent.example",
@@ -112,5 +112,14 @@ mod tests {
         let encoded = serde_json::to_string(&payload).unwrap();
         assert!(!encoded.contains("session_grant_secret"));
         assert!(!encoded.contains("refresh_token"));
+
+        // A refreshed grant must retain the earlier chain anchor across restart.
+        assert!(restored.metadata.session_anchor_at < restored.metadata.not_before);
+        let mut missing_anchor = payload;
+        missing_anchor["agent_session"]["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("session_anchor_at");
+        assert!(decode_session_agent_payload(&missing_anchor).is_none());
     }
 }

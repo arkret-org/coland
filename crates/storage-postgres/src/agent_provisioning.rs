@@ -22,7 +22,9 @@ use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
 use horme::{OptionalExtension, RunQueryDsl};
 
-use crate::actor_profiles::{PcrSelfEventCut, corrupt, rejected, verify_pcr_self_event};
+use crate::actor_profiles::{
+    PcrSelfEventCut, corrupt, rejected, verify_pcr_self_event_before_current_guard,
+};
 use crate::{AsyncPgConnection, PgTransactionError};
 
 const WHAT: &str = "Agent provision";
@@ -71,13 +73,15 @@ pub(crate) async fn admit_agent_provision_in_connection(
     let values = record(event, &payload, commit.clone())?;
     // The Event actor is the controller account (checked above), so the
     // signer the cut verifies is the controller's own active device.
-    if let PcrSelfEventCut::Known(stored) =
-        verify_pcr_self_event(conn, &write.commit, None, WHAT).await?
-    {
-        return Ok(AgentProvisionAdmissionOutcome::Duplicate(record(
-            event, &payload, *stored,
-        )?));
-    }
+    let confirmed_head =
+        match verify_pcr_self_event_before_current_guard(conn, &write.commit, None, WHAT).await? {
+            PcrSelfEventCut::Known(stored) => {
+                return Ok(AgentProvisionAdmissionOutcome::Duplicate(record(
+                    event, &payload, *stored,
+                )?));
+            }
+            PcrSelfEventCut::Fresh(signer) => signer.confirmed_head,
+        };
     if payload.principal_control_realm_id
         == event
             .require_realm_id()
@@ -170,6 +174,15 @@ pub(crate) async fn admit_agent_provision_in_connection(
         ));
     }
 
+    // The winner also advances the controller PCR. Classify competing
+    // declarations under the same lock before treating unrelated head drift
+    // as transient. Never append a stale Commit.
+    if commit.previous_commit_ref.as_ref() != Some(&confirmed_head) {
+        return Err(rejected(
+            ConflictCode::TemporarilyUnavailable,
+            &format!("{WHAT} Commit does not extend the confirmed PCR head"),
+        ));
+    }
     let historical =
         crate::producer_signer_keys::prepare_admitted_own_pcr_in_connection(conn, event, commit)
             .await?;

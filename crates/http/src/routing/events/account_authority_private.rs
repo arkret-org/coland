@@ -330,11 +330,12 @@ mod tests {
     const CREDENTIAL: &str = "shared-internal-channel-credential";
 
     fn private_channel_state() -> AppState {
+        private_channel_state_for_domain("ak:trust_domain:coland.local")
+    }
+
+    fn private_channel_state_for_domain(trust_domain: &str) -> AppState {
         let values = std::collections::BTreeMap::from([
-            (
-                "COLAND_TRUST_DOMAIN".to_owned(),
-                "ak:trust_domain:coland.example".to_owned(),
-            ),
+            ("COLAND_TRUST_DOMAIN".to_owned(), trust_domain.to_owned()),
             ("COLAND_DEVELOPMENT_MODE".to_owned(), "true".to_owned()),
             (
                 "COLAND_ACCOUNT_AUTHORITY_URL".to_owned(),
@@ -346,7 +347,7 @@ mod tests {
             ),
             (
                 "COLAND_ACCOUNT_AUTHORITY_TRUST_DOMAIN".to_owned(),
-                "ak:trust_domain:auth.coland.example".to_owned(),
+                "ak:trust_domain:auth.coland.local".to_owned(),
             ),
         ]);
         let mut config = crate::config::AppConfig::from_values(
@@ -458,6 +459,28 @@ mod tests {
             .add_header("Authorization", format!("Bearer {CREDENTIAL}"), true)
         };
         let request = build(77, "alice");
+        // A reserved trust domain must be rejected even on the authenticated channel.
+        let reserved = private_channel_state_for_domain("ak:trust_domain:coland.example");
+        let reserved_service = salvo::Service::new(
+            salvo::Router::new()
+                .hoop(salvo::affix_state::inject(reserved.clone()))
+                .push(crate::routing::events::account_authority_private_router()),
+        );
+        let denied = WebvhAdmitRequest {
+            account_authority_id: reserved.service_core_id(),
+            anchor: request.anchor.clone(),
+        };
+        let response = post("admit").json(&denied).send(&reserved_service).await;
+        assert_eq!(response.status_code, Some(StatusCode::UNPROCESSABLE_ENTITY));
+        assert!(
+            reserved
+                .dids()
+                .log_events(denied.anchor.did().as_str())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
         let mut response = post("admit").json(&request).send(&service).await;
         assert_eq!(response.status_code, Some(StatusCode::OK));
         let original = response.take_json::<WebvhReceipt>().await.unwrap();

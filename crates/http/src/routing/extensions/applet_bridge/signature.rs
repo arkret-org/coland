@@ -236,11 +236,12 @@ async fn authority_material_current_service_identity(
             let authenticated =
         crate::routing::system::service_resolution::current_authenticated_service_resolution(state)
             .await?;
-            serde_json::from_value(
-                serde_json::to_value(authenticated.normalized_did_document)
-                    .map_err(|e| applet_signature_error_invalid(e.to_string()))?,
-            )
-            .map_err(|e| applet_signature_error_invalid(e.to_string()))?
+            // The authenticated projection and native W3C document have
+            // distinct wire shapes. Expand with the SDK's round-trip check.
+            authenticated
+                .normalized_did_document
+                .to_w3c()
+                .map_err(|e| applet_signature_error_invalid(e.to_string()))?
         } else {
             match state.dids().resolve_current_service_did(&did).await {
                 Ok(current) => current.document,

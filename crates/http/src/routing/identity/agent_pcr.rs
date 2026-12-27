@@ -547,11 +547,15 @@ async fn validate_active_agent_accountability(
         .accountability_verified_at(&controller_account_id.principal_id, &agent_id, accepted_at)
         .await
         .map_err(|error| AppError::internal(format!("accountability lookup failed: {error}")))?;
+    require_active_accountability(active)
+}
+
+fn require_active_accountability(active: bool) -> Result<(), AppError> {
     if !active {
-        return Err(failed_precondition(
+        return Err(AppError::capability_denied(
             "Agent accountability grant is missing or inactive",
-            arkret_wire::ReasonCode::ACCOUNTABILITY_GRANT_MISSING,
-        ));
+        )
+        .with_reason_code(arkret_wire::ReasonCode::ACCOUNTABILITY_GRANT_MISSING));
     }
     Ok(())
 }
@@ -716,6 +720,27 @@ fn failed_precondition(message: impl Into<String>, reason: &str) -> AppError {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn missing_accountability_reaches_the_issuer_as_a_registered_forbidden_problem() {
+        use salvo::prelude::*;
+        super::require_active_accountability(true).unwrap();
+        let mut response = Response::new();
+        super::require_active_accountability(false)
+            .unwrap_err()
+            .write(&mut Request::new(), &mut Depot::new(), &mut response)
+            .await;
+        assert_eq!(response.status_code, Some(StatusCode::FORBIDDEN));
+        let problem: arkret_wire::Problem = salvo::test::ResponseExt::take_json(&mut response)
+            .await
+            .unwrap();
+        problem.validate().unwrap();
+        assert_eq!(problem.code(), arkret_wire::ErrorCode::CAPABILITY_DENIED);
+        assert_eq!(
+            problem.diagnostic_code(),
+            arkret_wire::ReasonCode::ACCOUNTABILITY_GRANT_MISSING
+        );
+    }
+
     #[tokio::test]
     async fn agent_account_binding_uses_the_original_source_and_rejects_another_station() {
         let fixture = Box::pin(coland_test_support::agent_origin::OriginFixture::new()).await;

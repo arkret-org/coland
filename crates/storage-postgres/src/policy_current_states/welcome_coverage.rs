@@ -41,6 +41,8 @@ struct Original {
     kind: Option<String>,
     #[diesel(sql_type = Bool)]
     valid: bool,
+    #[diesel(sql_type = Nullable<Jsonb>)]
+    genesis: Option<serde_json::Value>,
 }
 
 struct RevisionWitness<'a> {
@@ -183,6 +185,7 @@ async fn covers_policy_history(
     }
     let originals=sql_query(
         "SELECT c.governance_generation AS generation,c.stream_position AS pos,c.commit_id AS id,c.previous_commit_ref AS prev,e.kind,
+         CASE WHEN c.stream_position=0 THEN e.envelope END AS genesis,
          COALESCE(c.commit_json->'stream_ref'=$2
          AND c.commit_json->>'governance_generation'=c.governance_generation::text
          AND c.commit_json->>'stream_position'=c.stream_position::text
@@ -202,7 +205,70 @@ async fn covers_policy_history(
         &selected.head_id,
         &signed,
         &originals,
+        superseded_bootstrap_settings(
+            &snapshot.realm_id,
+            snapshot.governance_generation,
+            &snapshot.current_state_entries,
+            &originals,
+        ),
     ))
+}
+
+/// realm-and-space §2.5 and realm_bootstrap_registry fix the required
+/// prefix of an atomic ordinary collaboration. An accepted genesis proves
+/// completion. A later signed RealmSettings can obscure the initial write,
+/// but that slot cannot write an Agent Policy (owned-agent-authority §3).
+/// This identifies only its writer family, never a value, revision or link.
+fn superseded_bootstrap_settings(
+    realm: &RealmId,
+    generation: u64,
+    current: &[CurrentState],
+    originals: &[Original],
+) -> Option<u64> {
+    use arkret_wire::runtime_contracts::{
+        RealmBootstrapPresence, RealmBootstrapProfile, realm_bootstrap_profile_descriptor,
+    };
+    let profile = realm_bootstrap_profile_descriptor(RealmBootstrapProfile::OrdinaryCollaboration);
+    if !profile.atomic || !profile.all_or_nothing || !profile.genesis_confirms_complete_unit {
+        return None;
+    }
+    let position = profile
+        .ordered_slots
+        .iter()
+        .take_while(|slot| slot.presence == RealmBootstrapPresence::Required)
+        .position(|slot| slot.event_kind == arkret_wire::event_kind_str::REALM_SETTINGS_UPDATE)?
+        as u64;
+    if generation != 0
+        || !current.iter().any(|entry| {
+            matches!(entry, CurrentState::Value { selector: CurrentSelector::RealmSettings, revision, .. }
+                if revision.stream_position > position)
+        })
+    {
+        return None;
+    }
+    let row = originals
+        .iter()
+        .find(|row| row.pos == 0 && row.valid && row.generation == 0)?;
+    let event: arkret_wire::Event = serde_json::from_value(row.genesis.clone()?).ok()?;
+    if event.executed_by.is_some()
+        || event.require_realm_id().ok()? != *realm
+        || !matches!(
+            arkret_wire::GenesisGovernance::from_genesis(&event),
+            Ok(arkret_wire::GenesisGovernance::Collaboration)
+        )
+    {
+        return None;
+    }
+    event
+        .verify_event_id_matches_content_with_digest_suite(realm.digest_suite_code().digest_suite())
+        .ok()?;
+    let genesis = current.iter().find(|entry| {
+        matches!(entry, CurrentState::Value { selector: CurrentSelector::RealmGenesis, revision, .. }
+            if revision.stream_position == 0 && revision.commit_id.as_str() == row.id)
+    })?;
+    // SnapshotPage assembly restores the full selector value, including schema.
+    let CurrentState::Value { value, .. } = genesis;
+    (event.payload.get("object")? == value).then_some(position)
 }
 
 fn positions_covered(
@@ -211,6 +277,7 @@ fn positions_covered(
     head_id: &str,
     signed: &BTreeMap<u64, RevisionWitness<'_>>,
     originals: &[Original],
+    replaced_settings: Option<u64>,
 ) -> bool {
     if signed.values().map(|w| w.id).collect::<BTreeSet<_>>().len() != signed.len() {
         return false;
@@ -256,6 +323,15 @@ fn positions_covered(
             .filter(|(_, w)| w.excludes_policy)
             .map(|(pos, _)| *pos),
     );
+    if let Some(pos) = replaced_settings
+        && pos <= head
+        && !signed.contains_key(&pos)
+        && !originals
+            .iter()
+            .any(|row| u64::try_from(row.pos).ok() == Some(pos))
+    {
+        covered.insert(pos);
+    }
     u64::try_from(covered.len()).ok() == head.checked_add(1)
 }
 
@@ -271,7 +347,106 @@ mod tests {
             prev: prev.map(str::to_owned),
             kind: Some(kind.to_owned()),
             valid: true,
+            genesis: None,
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn only_an_exact_ordinary_genesis_and_a_later_signed_settings_revision_prove_the_slot() {
+        use arkret_wire::{CurrentRevision, StreamCommitId};
+        let bootstrap = crate::test_fixtures::ordinary_realm::bootstrap_unit("policy-coverage");
+        let first = &bootstrap.transactions[0];
+        let realm = first.event.require_realm_id().unwrap();
+        let mut rows = [original(
+            0,
+            first.commit.commit_id.as_str(),
+            None,
+            "ak.realm.create",
+        )];
+        rows[0].genesis = Some(serde_json::json!(first.event));
+        let genesis = CurrentState::Value {
+            selector: CurrentSelector::RealmGenesis,
+            revision: CurrentRevision {
+                stream_position: 0,
+                commit_id: first.commit.commit_id.clone(),
+            },
+            value: first.event.payload["object"].clone(),
+        };
+        let mut current = [
+            genesis,
+            CurrentState::Value {
+                selector: CurrentSelector::RealmSettings,
+                revision: CurrentRevision {
+                    stream_position: 5,
+                    commit_id: StreamCommitId::from_digest([0x81; 32]),
+                },
+                value: bootstrap.transactions[2].event.payload["settings"].clone(),
+            },
+        ];
+        let prove = |entries: &[CurrentState], rows: &[Original]| {
+            superseded_bootstrap_settings(&realm, 0, entries, rows)
+        };
+        assert_eq!(prove(&current, &rows), Some(2));
+        assert_eq!(prove(&current, &[]), None);
+        assert_eq!(prove(&current[..1], &rows), None);
+        assert_eq!(prove(&current[1..], &rows), None);
+        let CurrentState::Value { revision, .. } = &mut current[1];
+        revision.stream_position = 2;
+        assert_eq!(prove(&current, &rows), None);
+        let CurrentState::Value { revision, .. } = &mut current[1];
+        revision.stream_position = 5;
+        rows[0].genesis.as_mut().unwrap()["payload"]["object"]["purpose"] = "agent_control".into();
+        assert_eq!(prove(&current, &rows), None);
+    }
+
+    #[test]
+    fn superseded_settings_cover_only_the_missing_required_slot() {
+        let mut signed = BTreeMap::new();
+        for (pos, id) in [
+            (0, "genesis"),
+            (1, "profile"),
+            (3, "member"),
+            (4, "strand"),
+            (5, "settings"),
+        ] {
+            signed.insert(
+                pos,
+                RevisionWitness {
+                    id,
+                    excludes_policy: true,
+                    policy: false,
+                },
+            );
+        }
+        let mut rows = vec![
+            original(6, "join", Some("settings"), "ak.member.state"),
+            original(0, "genesis", None, "ak.realm.create"),
+        ];
+        assert!(!positions_covered(0, 6, "join", &signed, &rows, None));
+        assert!(positions_covered(0, 6, "join", &signed, &rows, Some(2)));
+        signed.remove(&4);
+        assert!(!positions_covered(0, 6, "join", &signed, &rows, Some(2)));
+        signed.insert(
+            4,
+            RevisionWitness {
+                id: "strand",
+                excludes_policy: true,
+                policy: false,
+            },
+        );
+        signed.insert(
+            2,
+            RevisionWitness {
+                id: "policy",
+                excludes_policy: false,
+                policy: true,
+            },
+        );
+        assert!(!positions_covered(0, 6, "join", &signed, &rows, Some(2)));
+        signed.remove(&2);
+        rows.insert(1, original(2, "policy", Some("profile"), "ak.policy.set"));
+        assert!(!positions_covered(0, 6, "join", &signed, &rows, Some(2)));
     }
 
     #[test]
@@ -300,21 +475,21 @@ mod tests {
             original(3, "add", Some("policy"), "ak.mls.commit"),
             original(2, "policy", Some("profile"), "ak.policy.set"),
         ];
-        assert!(positions_covered(0, 3, "add", &signed, &originals));
+        assert!(positions_covered(0, 3, "add", &signed, &originals, None));
         originals[1].generation = 1;
-        assert!(!positions_covered(0, 3, "add", &signed, &originals));
+        assert!(!positions_covered(0, 3, "add", &signed, &originals, None));
         originals[1].generation = 0;
         originals[1].valid = false; // Includes canonical realm, stream, generation and Event checks.
-        assert!(!positions_covered(0, 3, "add", &signed, &originals));
+        assert!(!positions_covered(0, 3, "add", &signed, &originals, None));
         originals[1].valid = true;
         originals[1].prev = Some("different profile".into());
-        assert!(!positions_covered(0, 3, "add", &signed, &originals));
+        assert!(!positions_covered(0, 3, "add", &signed, &originals, None));
         originals[1].prev = Some("profile".into());
         originals[0].prev = Some("different policy".into());
-        assert!(!positions_covered(0, 3, "add", &signed, &originals));
+        assert!(!positions_covered(0, 3, "add", &signed, &originals, None));
         originals[0].prev = Some("policy".into());
         signed.remove(&1);
-        assert!(!positions_covered(0, 3, "add", &signed, &originals));
+        assert!(!positions_covered(0, 3, "add", &signed, &originals, None));
         signed.insert(
             1,
             RevisionWitness {
@@ -323,6 +498,6 @@ mod tests {
                 policy: true,
             },
         );
-        assert!(!positions_covered(0, 3, "add", &signed, &originals));
+        assert!(!positions_covered(0, 3, "add", &signed, &originals, None));
     }
 }

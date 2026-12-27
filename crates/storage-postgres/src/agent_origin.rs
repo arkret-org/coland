@@ -205,6 +205,18 @@ pub(crate) async fn retain_in_connection(
     Ok(())
 }
 
+// The shape and producer binding were checked before signature verification.
+// Preserve a cryptographic refusal across the storage/HTTP boundary.
+fn control_proof_refusal(error: arkret_signatures::VerifierError) -> PersistenceError {
+    match error {
+        arkret_signatures::VerifierError::Backend(_) => PersistenceError::Conflict(format!(
+            "{}: Agent control producer signature is invalid",
+            coland_storage::ConflictCode::SignatureInvalid
+        )),
+        other => invalid(other),
+    }
+}
+
 /// Freeze one accepted control producer root in the original transaction.
 /// The required Directory sibling must have been obtained before acceptance;
 /// a later projection or a Forward sibling is not interchangeable with it.
@@ -352,7 +364,7 @@ async fn validate_control_source(
         &key,
         suite,
     )
-    .map_err(invalid)?;
+    .map_err(control_proof_refusal)?;
     // Governance historical material is independently checked at its original
     // signature time, before being persisted for later offline assembly.
     let station = arkret_wire::project_did_to_core_id(
@@ -846,4 +858,37 @@ pub(crate) async fn assemble_state_in_connection(
         return Err(invalid("Agent state exceeds formal carrier byte bound"));
     }
     Ok(state)
+}
+
+#[cfg(test)]
+mod control_proof_tests {
+    use super::*;
+    use arkret_signatures::{
+        Ed25519DetachedJwsSigner, PublicKeyMaterial, verify_ed25519_raw_transcript_signature,
+    };
+
+    #[test]
+    fn control_proof_distinguishes_substituted_keys_from_malformed_signatures() {
+        let method = "did:web:controller.example#device";
+        let device = Ed25519DetachedJwsSigner::from_seed([1; 32], method);
+        let other = Ed25519DetachedJwsSigner::from_seed([2; 32], method);
+        let key = PublicKeyMaterial::Ed25519Raw {
+            bytes: device.verifying_key().to_bytes().to_vec(),
+        };
+        let message = b"Agent control producer";
+        let verify = |signature: &str| {
+            verify_ed25519_raw_transcript_signature(message, signature, &key)
+                .map_err(control_proof_refusal)
+        };
+        verify(&device.sign_raw_base64url(message)).unwrap();
+        let wrong = verify(&other.sign_raw_base64url(message)).unwrap_err();
+        assert_eq!(
+            wrong.conflict_code(),
+            Some(coland_storage::ConflictCode::SignatureInvalid)
+        );
+        assert!(matches!(
+            verify("dev-proof"),
+            Err(PersistenceError::SchemaViolation(_))
+        ));
+    }
 }

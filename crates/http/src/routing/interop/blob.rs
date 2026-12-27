@@ -1509,8 +1509,10 @@ async fn blob_presign(
                 AppError::capability_denied("Realm policy prohibits bearer downloads")
                     .with_reason_code(reason)
             }
+            arkret_wire::ReasonCode::BLOB_REDACTED => PresignBlobBlock::Redacted.as_error(),
             "blob_presign_authority_unavailable" => {
                 crate::app_error!(TemporarilyUnavailable, "Blob authority unavailable")
+                    .with_reason_code(arkret_wire::ReasonCode::SERVICE_UNAVAILABLE)
             }
             _ => AppError::not_found("blob not found"),
         });
@@ -2297,7 +2299,7 @@ impl PresignBlobBlock {
             )
             .with_reason_code(arkret_wire::ReasonCode::LEGAL_HOLD_ACTIVE),
             Self::Redacted => AppError::not_found("blob not found")
-                .with_rejection_code(arkret_wire::ReasonCode::BLOB_REDACTED),
+                .with_reason_code(arkret_wire::ReasonCode::BLOB_REDACTED),
             Self::ActorPrivate => crate::app_error!(
                 CapabilityDenied,
                 "blob is actor_private; only the owner may request a presign URL",
@@ -2414,6 +2416,25 @@ mod presign_block_tests {
         let error = PresignBlobBlock::Redacted.as_error();
         assert_eq!(error.http_status(), StatusCode::NOT_FOUND);
         assert_eq!(error.wire_code(), "not_found");
+    }
+
+    #[tokio::test]
+    async fn redacted_presign_renders_the_registered_not_found_problem() {
+        use salvo::test::ResponseExt as _;
+
+        let mut response = Response::new();
+        PresignBlobBlock::Redacted
+            .as_error()
+            .write(&mut Request::new(), &mut Depot::new(), &mut response)
+            .await;
+        assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
+        let problem: arkret_wire::Problem = response.take_json().await.unwrap();
+        problem.validate().unwrap();
+        assert_eq!(problem.code(), "not_found");
+        assert_eq!(
+            problem.diagnostic_code(),
+            arkret_wire::ReasonCode::BLOB_REDACTED
+        );
     }
 
     #[test]

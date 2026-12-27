@@ -208,6 +208,7 @@ and rollout-only switches that should be managed deliberately.
 | `COLAND_TURN_SECRET_ROTATION_WINDOW_SECS` | `86400` | Rotation window for the TURN shared secret used in credential derivation. |
 | `COLAND_TURN_SHARED_SECRET` | unset | Optional shared secret folded into derived TURN credentials (`*_FILE` form supported); when unset, credential material is unchanged. |
 | `COLAND_CAPTURE_BLOB_UPLOAD` | false | Advertise and accept independent capture uploads only on HTTPS with PostgreSQL. Requires the capture schema and live Service DID resolution. Keep disabled until producer authorization, revocation, Ready forwarding and playback have been verified. The flag grants no recording authority. |
+| `COLAND_ERASURE_AUDIT_POLICY` | unset | Absolute path to the [local erasure audit policy](#erasure-receipt-auditors). Without it, independent auditors have no read access. |
 | `COLAND_CAPTURE_HOST_POLICY` | unset | Absolute operator-controlled policy file outside the host inbox. Governors deny hosted forwarding without a matching policy. |
 | `COLAND_CAPTURE_HOST_INBOX` | unset | Private absolute directory on the HTTPS host. Both host settings are required for forwarding. Atomically rename the signed input to ready.json and consume result.json before starting another job. Check for a result with a controlled test job. |
 | `COLAND_CAPTURE_LEASE_INBOX` | unset | Private absolute directory for the HTTPS issuer and supervisor. Use an existing directory distinct from the host inbox, without symlinks. Requires capture uploads enabled. Publish lease.json atomically and verify the challenge response on the supervisor channel. |
@@ -226,6 +227,30 @@ Validate the env block on the target host once:
 ```bash
 coland --bind "${COLAND_BIND}" --help    # cheap startup sanity check
 ```
+
+### Erasure receipt auditors
+
+The receiving Station can authorize another Station to read a specific subject's
+signed receipts through the existing peer GET. The normal trust and HTTP
+signature checks still apply. Keep the policy in an operator-owned directory,
+outside all upload roots, writable only by the administrator. Use an absolute
+path to a regular JSON file of at most 1 MiB. Replace the entire file atomically.
+Each auditor request reads the current policy. Removing it, an I/O failure or
+invalid JSON denies independent auditor access.
+
+Start with an empty `grants` array. Set `receiver_id` to the local Station's
+service core ID. Each grant requires the authenticated `auditor_id`, the
+receipt's exact `issuer_id`, `trigger` and `subject` objects, canonical UTC
+`not_before` and `expires_at` timestamps, and one `access` object. IDs use
+the Arkret DID core form. Access begins at `not_before` and ends strictly
+before `expires_at`.
+
+Use `{"kind":"boundary","storage_boundary":"search_index"}` for one boundary.
+The receipt's own scope controls access, including for a superseded hold.
+Other entries in its inventory confer no rights. Only use
+`{"kind":"whole_subject"}` when the auditor may read every boundary and any
+zero-obligation proof for that issuer, trigger and subject. Grants never
+authorize deletion or receipt issuance.
 
 ### Mount shared Tus staging storage
 

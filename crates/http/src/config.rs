@@ -369,6 +369,8 @@ pub struct AppConfig {
     /// profiles, failing closed on optional extensions (MIMI interop, Applet,
     /// Agent, Media/Cadra, Push, authorized plaintext search, etc.).
     pub tier_0_core_only: bool,
+    /// Operator-managed receipt grants, rechecked on every auditor read.
+    pub erasure_audit_policy: Option<std::path::PathBuf>,
     pub capture_host_policy: Option<std::path::PathBuf>,
     pub capture_host_inbox: Option<std::path::PathBuf>,
     pub capture_lease_inbox: Option<std::path::PathBuf>,
@@ -997,6 +999,7 @@ impl AppConfig {
             livekit_foci: Default::default(),
             capture_blob_upload: false,
             tier_0_core_only: false,
+            erasure_audit_policy: None,
             capture_host_policy: None,
             capture_host_inbox: None,
             capture_lease_inbox: None,
@@ -1551,6 +1554,17 @@ impl AppConfig {
             ice,
             livekit,
             livekit_foci,
+            erasure_audit_policy: values
+                .get("COLAND_ERASURE_AUDIT_POLICY")
+                .map(|path| {
+                    let path = std::path::PathBuf::from(path);
+                    anyhow::ensure!(
+                        path.is_absolute(),
+                        "COLAND_ERASURE_AUDIT_POLICY must be an absolute path"
+                    );
+                    Ok::<_, anyhow::Error>(path)
+                })
+                .transpose()?,
             capture_host_policy: values
                 .get("COLAND_CAPTURE_HOST_POLICY")
                 .map(std::path::PathBuf::from),

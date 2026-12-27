@@ -1,3 +1,5 @@
+mod audit;
+
 use arkret_models_kernel::events_payloads::event_wire::ErasureTrigger;
 use arkret_models_kernel::governance::erasure::{
     ErasureAttemptOutcome, ErasureAuthorizationRef, ErasureReceipt, ErasureReceiptAcceptance,
@@ -226,15 +228,23 @@ async fn get(
         .await
         .map_err(|error| AppError::internal(error.to_string()))?
         .ok_or_else(hidden_receipt)?;
-    let stored: StoredReceipt = serde_json::from_value(stored.response_body)
-        .map_err(|error| AppError::internal(format!("stored erasure package: {error}")))?;
+    let digest = stored.request_hash;
+    let stored: StoredReceipt =
+        serde_json::from_value(stored.response_body).map_err(|_| hidden_receipt())?;
     let receipt = &stored.package.receipt;
     if receipt.issuer_id != issuer
         || receipt.receipt_id != id.as_str()
         || stored.acceptance.receipt_id != receipt.receipt_id
+        || stored.acceptance.status != ErasureReceiptAcceptanceStatus::Accepted
+        || stored.package.validate_bindings().is_err()
+        || !stored
+            .package
+            .computed_receipt_digest()
+            .is_ok_and(|hash| hash.as_str() == digest.as_str())
         || (source != issuer.as_str()
             && source != state.service_id().as_str()
-            && !authorized_reader(state, &stored, &source).await?)
+            && !authorized_reader(state, &stored, &source).await?
+            && !audit::allows(state, &source, receipt).await)
     {
         return Err(hidden_receipt());
     }

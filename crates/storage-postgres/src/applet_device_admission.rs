@@ -282,12 +282,35 @@ pub(crate) async fn installation_identity(
         .map_err(|_| {
             denied("current Service document does not bind the accepted registration epoch")
         })?;
-    let key = coland_storage::applet_effective_scope_key(scope)?;
     if writer {
         crate::applet_current_states::lock_existing_installation(conn, applet, service, scope)
             .await?;
     }
-    let locking = if writer {
+    let installation = active_installation(conn, &registration, scope, !writer).await?;
+    crate::managed_message_actor::require_managed_identity_in_connection(
+        conn,
+        actor,
+        applet,
+        &registration,
+        at,
+    )
+    .await?;
+
+    Ok((registration, installation))
+}
+
+/// Signal reads already hold a repeatable-read, read-only snapshot. Writers
+/// retain the existing installation lock or acquire a shared row lock.
+pub(crate) async fn active_installation(
+    conn: &mut AsyncPgConnection,
+    registration: &arkret_models_applet::AppletRegistrationPayload,
+    scope: &ScopeRef,
+    lock_rows: bool,
+) -> PersistenceResult<Value> {
+    let applet = &registration.applet_id;
+    let service = &registration.service_id;
+    let key = coland_storage::applet_effective_scope_key(scope)?;
+    let locking = if !lock_rows {
         ""
     } else {
         "FOR SHARE OF i,m NOWAIT"
@@ -326,16 +349,7 @@ pub(crate) async fn installation_identity(
         return Err(denied("native Applet exact installation is inactive"));
     }
 
-    crate::managed_message_actor::require_managed_identity_in_connection(
-        conn,
-        actor,
-        applet,
-        &registration,
-        at,
-    )
-    .await?;
-
-    Ok((registration, row.value))
+    Ok(row.value)
 }
 
 pub(crate) async fn installation_source(

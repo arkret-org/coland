@@ -502,7 +502,19 @@ async fn current_exact_endpoint_in_connection(
     endpoint: EndpointId,
     authorization: arkret_wire::EventId,
 ) -> PersistenceResult<ContentEndpoint> {
-    let rows = sql_query("SELECT binding AS payload FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND epoch=$2 AND current_event_ref=$3 AND actor_id=$4 AND binding->'endpoint'=$5 AND binding->>'authorization_event_id'=$6 LIMIT 2 FOR SHARE")
+    exact_endpoint_in_snapshot(conn, group, actor, endpoint, authorization, true).await
+}
+
+pub(crate) async fn exact_endpoint_in_snapshot(
+    conn: &mut AsyncPgConnection,
+    group: &MlsGroupValue,
+    actor: arkret_wire::ActorId,
+    endpoint: EndpointId,
+    authorization: arkret_wire::EventId,
+    lock_rows: bool,
+) -> PersistenceResult<ContentEndpoint> {
+    let locking = if lock_rows { "FOR SHARE" } else { "" };
+    let rows = sql_query(format!("SELECT binding AS payload FROM mls_endpoint_current_bindings WHERE scope_key=$1 AND epoch=$2 AND current_event_ref=$3 AND actor_id=$4 AND binding->'endpoint'=$5 AND binding->>'authorization_event_id'=$6 LIMIT 2 {locking}"))
         .bind::<Text,_>(crate::mls_group_current_states::scope_key(&group.effective_scope)?)
         .bind::<diesel::sql_types::BigInt,_>(i64::try_from(group.epoch).map_err(PersistenceError::database)?)
         .bind::<Text,_>(group.current_mls_commit_event_ref.as_str())

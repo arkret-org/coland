@@ -1,4 +1,5 @@
 //! Read-only Signal governance from covered canonical cuts, never UI mirrors.
+mod managed;
 pub(crate) mod private;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -914,12 +915,7 @@ async fn product_material(
     current: &Cut,
     head: &arkret_wire::CommitStreamHead,
 ) -> PersistenceResult<Option<Box<arkret_models_collaboration::SignalProductAuthority>>> {
-    use arkret_models_collaboration::{SignalAgentProductAuthority, SignalProductAuthority};
-    // Omit product evidence when the full installation and both Applet cuts
-    // cannot be proven. Ordinary sender grants cannot authorize a Realm Bot.
-    if query.sender.as_realm_actor_id().is_some() {
-        return Ok(None);
-    }
+    use arkret_models_collaboration::SignalAgentProductAuthority;
     let realm = query
         .scope
         .require_realm_id()
@@ -1004,7 +1000,7 @@ async fn product_material(
     // Direct profile permission has already been established from its accepted
     // stable pair and both independent contact permissions in this transaction.
     let direct = historical.direct && current.direct;
-    let mut material = arkret_models_collaboration::signal_delivery::RealmSignalProductAuthority {
+    let material = arkret_models_collaboration::signal_delivery::RealmSignalProductAuthority {
         current_realm_head: head.clone(),
         current_matches_historical: None,
         grants: if direct {
@@ -1041,7 +1037,22 @@ async fn product_material(
         agent,
         applet: None,
     };
+    bounded_material(material)
+}
+
+fn bounded_material(
+    mut material: arkret_models_collaboration::RealmSignalProductAuthority,
+) -> PersistenceResult<Option<Box<arkret_models_collaboration::SignalProductAuthority>>> {
+    use arkret_models_collaboration::SignalProductAuthority;
     material.compact_current_if_equal().map_err(unavailable)?;
+    if material.applet.as_ref().is_some_and(|a| {
+        a.historical_management_policies.len() > 64
+            || a.current_management_policies
+                .as_ref()
+                .is_some_and(|v| v.len() > 64)
+    }) {
+        return Ok(None);
+    }
     if material.agent.as_ref().is_some_and(|a| {
         a.controller_grants.len() > 64
             || a.current_controller_grants.as_ref().is_some_and(|v|v.len()>64)
@@ -1308,7 +1319,21 @@ async fn read_in_connection(
     {
         return Err(unavailable("MLS suite differs from its accepted genesis"));
     }
-    let product_authority = if include_product_authority {
+    let product_authority = if sender.as_realm_actor_id().is_some() {
+        match managed::authorize(
+            conn,
+            &query,
+            &historical,
+            &current,
+            &current_rows.head,
+            &current_mls,
+        )
+        .await?
+        {
+            Ok(material) => material,
+            Err(reason) => return Ok(Err(reason)),
+        }
+    } else if include_product_authority {
         product_material(conn, &query, &historical, &current, &current_rows.head)
             .await
             .unwrap_or_else(|error| {

@@ -441,12 +441,9 @@ async fn verify_inbound_applet_service_signature(
     let transaction: arkret_models_applet::applet_models::AppletEventTransactionRequestBody =
         serde_json::from_value(request_body.clone())
             .map_err(|error| AppError::schema_violation(error.to_string()))?;
-    transaction
-        .validate()
-        .map_err(|error| AppError::schema_violation(error.to_string()))?;
     let realm = transaction
         .owning_realm()
-        .map_err(|error| applet_signature_error_invalid(error.to_string()))?
+        .map_err(|error| AppError::schema_violation(error.to_string()))?
         .clone();
 
     let native_only = !transaction.events.is_empty()
@@ -533,6 +530,9 @@ async fn verify_inbound_applet_service_signature(
             &verifying_key,
             &verified.signature_input,
         )?;
+    transaction
+        .validate()
+        .map_err(|error| AppError::schema_violation(error.to_string()))?;
     // Authenticate RFC 9421/body first, then prove all item sources before a
     // replay slot/effect. Native maintenance retains its own target/manager gate.
     let guard = coland_storage::AppletEventProducerGuard {

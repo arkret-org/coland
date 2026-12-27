@@ -936,7 +936,7 @@ async fn run(departure: Option<&str>) {
         );
         assert_eq!(snapshot(&receiver.pool).await, accepted);
     }
-    for index in 0..4 {
+    for index in 0..6 {
         let mut invalid = package.clone();
         let receipt = &mut invalid.receipt;
         receipt.receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
@@ -947,6 +947,32 @@ async fn run(departure: Option<&str>) {
                     vec![ErasureStorageBoundary::ProjectionStore]
             }
             2 => receipt.supersedes_receipt_id = Some(receipt.receipt_id.clone()),
+            // Valid types, fresh receipt and a genuine issuer signature. Only
+            // comparison to the accepted original can reject these links.
+            3 => {
+                receipt
+                    .verification_linkage
+                    .as_mut()
+                    .unwrap()
+                    .redaction_authorization_ref = Some(
+                    arkret_models_kernel::governance::erasure::ErasureAuthorizationRef::Event(
+                        arkret_wire::EventId::from_digest(
+                            arkret_canonical::DigestSuite::Sha256,
+                            [0x67; 32],
+                        ),
+                    ),
+                );
+            }
+            4 => {
+                receipt
+                    .verification_linkage
+                    .as_mut()
+                    .unwrap()
+                    .commit_inclusion
+                    .as_mut()
+                    .unwrap()
+                    .stream_position += 1;
+            }
             _ => {
                 receipt.applicable_storage_boundaries.clear();
                 receipt.outcome = ErasureAttemptOutcome::NoApplicableBoundaries;

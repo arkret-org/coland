@@ -83,6 +83,16 @@ fn current_binding_stable(
     before == after
 }
 
+// A well-formed refresh with an invalid Device proof has the same
+// authentication failure at the Station gate and at the issuer.
+fn invalid_possession_proof(proof: &AcceptedDevicePossessionProof, message: &str) -> AppError {
+    match proof {
+        AcceptedDevicePossessionProof::Refresh(_) => crate::app_error!(SignatureInvalid, message)
+            .with_rejection_code(arkret_wire::ReasonCode::PROOF_INVALID),
+        AcceptedDevicePossessionProof::Issue(_) => schema_violation(message),
+    }
+}
+
 fn accepted_device_proof_requires_verification(
     origin_current_selector: Option<&coland_storage::DeviceRevocationGateSelector>,
 ) -> bool {
@@ -372,7 +382,8 @@ pub(super) async fn check_private_current_device(
         ) || !arkret_wire::ProtocolTimeToleranceScenario::AcceptedDevicePossession
             .accepts_window(issued_at, expires_at, now)
         {
-            return Err(schema_violation(
+            return Err(invalid_possession_proof(
+                proof,
                 "accepted-device possession proof is outside its validity window",
             ));
         }
@@ -395,7 +406,7 @@ pub(super) async fn check_private_current_device(
                 device_id = %request.device_id,
                 "accepted-device possession proof verification failed"
             );
-            schema_violation("accepted-device possession proof is invalid")
+            invalid_possession_proof(proof, "accepted-device possession proof is invalid")
         })?;
         Some(verified_binding)
     } else {
@@ -658,6 +669,22 @@ mod tests {
                 .unwrap(),
             signature: arkret_wire::Base64UrlString::new("A".repeat(86)).unwrap(),
         })
+    }
+
+    #[test]
+    fn refresh_device_proof_rejection_preserves_the_registered_authentication_error() {
+        let request = bound_request(DeviceRevocationDeniedAction::SessionGrantIssueOrRefresh);
+        let error = invalid_possession_proof(&refresh_proof(&request), "invalid proof window");
+        assert_eq!(error.http_status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(error.wire_code(), arkret_wire::ErrorCode::SIGNATURE_INVALID);
+        assert_eq!(
+            error.reason_code.as_deref(),
+            Some(arkret_wire::ReasonCode::PROOF_INVALID)
+        );
+        assert_eq!(
+            invalid_possession_proof(&issue_proof(&request), "invalid proof window").http_status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
     }
 
     #[test]

@@ -58,7 +58,7 @@ pub(crate) mod action_requests;
 mod authorization;
 pub(crate) mod evidence;
 mod runtime_key;
-pub(in crate::routing) use runtime_key::read_runtime_key;
+pub(in crate::routing) use runtime_key::{evaluate_authorization, read_runtime_key};
 mod lifecycle;
 pub(crate) use authorization::{
     ActiveAgentKey, accepted_active_agent_key_authorizations, accepted_agent_keys,

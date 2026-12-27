@@ -36,6 +36,27 @@ async fn evaluate(
     id: &EventId,
     now: Timestamp,
 ) -> Result<Evaluation, AppError> {
+    evaluate_authorization(
+        state,
+        &view.agent_account_id,
+        &view.controller_account_id,
+        &view.principal_control_realm_id,
+        id,
+        now,
+    )
+    .await
+}
+
+/// Use the same original, generation, selector and delegation deadlines for
+/// issuer reads and already authenticated self operations.
+pub(in crate::routing) async fn evaluate_authorization(
+    state: &AppState,
+    agent: &arkret_wire::AccountId,
+    controller: &arkret_wire::AccountId,
+    realm: &arkret_wire::RealmId,
+    id: &EventId,
+    now: Timestamp,
+) -> Result<Evaluation, AppError> {
     let unknown = || Evaluation {
         authorization_event_id: id.clone(),
         status: Status::Unknown,
@@ -54,28 +75,27 @@ async fn evaluate(
     };
     let event = &original.event;
     if event.kind != arkret_wire::EventKind::AgentKeyAuthorize
-        || event.realm_id().as_ref() != Some(&view.principal_control_realm_id)
-        || event.actor_id.as_account_id() != Some(&view.agent_account_id)
+        || event.realm_id().as_ref() != Some(realm)
+        || event.actor_id.as_account_id() != Some(agent)
         || event
             .executed_by
             .as_ref()
             .and_then(arkret_wire::ActorId::as_account_id)
-            != Some(&view.controller_account_id)
+            != Some(controller)
     {
         return Ok(unknown());
     }
     let payload = AgentKeyAuthorizePayload::try_from(event).map_err(|_| unavailable())?;
     let accepted = original.commit.committed_at;
-    let controller = &view.controller_account_id;
     let leaf = payload
         .endpoint_capability_certificate
         .as_ref()
         .ok_or_else(unavailable)?;
     if event.event_id != *id
         || original.commit.event_ref != *id
-        || original.commit.stream_ref.realm_id() != Some(&view.principal_control_realm_id)
+        || original.commit.stream_ref.realm_id() != Some(realm)
         || accepted > now
-        || payload.agent_id != view.agent_account_id.principal_id
+        || payload.agent_id != agent.principal_id
         || payload.accountable_principal_id != controller.principal_id
         || leaf.account_id != *controller
         || !matches!(&leaf.endpoint_subject, arkret_wire::EndpointSubject::OwnedAgentRuntime {
@@ -129,7 +149,7 @@ async fn evaluate(
         selector: actual,
     } = state
         .authority_commits()
-        .current_agent_result(&view.principal_control_realm_id, &selector)
+        .current_agent_result(realm, &selector)
         .await
         .map_err(|_| unavailable())?
         .ok_or_else(unavailable)?;

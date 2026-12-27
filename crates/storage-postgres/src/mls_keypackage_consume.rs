@@ -45,6 +45,73 @@ struct Binding {
     commit_event_ref: String,
 }
 
+/// Even when there is no late-Add winner, a runtime receipt must retain
+/// its exact authorization through the package and receipt writes.
+pub(super) async fn lock_agent_consumer(
+    conn: &mut AsyncPgConnection,
+    request: &arkret_models_crypto::RecipientMlsDurableReceipt,
+) -> PersistenceResult<Option<arkret_canonical::Timestamp>> {
+    let arkret_wire::EndpointId::AgentRuntime {
+        verification_method,
+    } = &request.recipient_endpoint
+    else {
+        return Ok(None);
+    };
+    let source = crate::committed_disclosure::accepted_full_event_in_connection(
+        conn,
+        &request.authorization_event_id,
+    )
+    .await?
+    .ok_or_else(|| denied("missing Agent authorization"))?;
+    if source.event.actor_id != request.recipient_actor_id {
+        return Err(denied(
+            "Agent receipt does not bind its authorization Actor",
+        ));
+    }
+    let controller = source
+        .event
+        .executed_by
+        .as_ref()
+        .and_then(arkret_wire::ActorId::as_account_id)
+        .ok_or_else(|| denied("Agent authorization has no controller"))?;
+    let agent = request
+        .recipient_actor_id
+        .as_account_id()
+        .ok_or_else(|| denied("Agent receipt has no Account"))?;
+    let endpoint = crate::mls_keypackage_claim_endpoints::agent(
+        conn,
+        &agent.principal_id,
+        verification_method,
+        &request.authorization_event_id,
+    )
+    .await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, endpoint.realm()).await?;
+    let end = crate::endpoint_authority::agent_consume_deadline(
+        conn,
+        controller,
+        &agent.principal_id,
+        verification_method,
+        &request.authorization_event_id,
+    )
+    .await?;
+    endpoint.require_current(conn).await?;
+    Ok(Some(end))
+}
+
+pub(super) async fn finish_agent_consume(
+    conn: &mut AsyncPgConnection,
+    deadline: Option<arkret_canonical::Timestamp>,
+) -> PersistenceResult<()> {
+    if let Some(deadline) = deadline
+        && clock(conn).await? >= deadline
+    {
+        return Err(PersistenceError::Conflict(
+            coland_storage::ConflictCode::AgentKeyAuthorizationExpired.to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Recover an ordinary winning Add independently of the request's age. The
 /// source Commit, current member generation and local endpoint share this cut.
 pub(super) async fn ordinary_winner(

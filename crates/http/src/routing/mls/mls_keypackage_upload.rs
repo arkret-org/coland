@@ -247,7 +247,16 @@ pub(super) async fn resolve(
 pub(super) fn service_error(error: coland_services::ServiceError) -> AppError {
     match error {
         coland_services::ServiceError::Conflict(detail) => {
-            let code = coland_storage::ConflictCode::from_detail(&detail)
+            let reason = coland_storage::ConflictCode::from_detail(&detail);
+            if let Some(
+                code @ (coland_storage::ConflictCode::DeviceUnauthorized
+                | coland_storage::ConflictCode::AgentKeyAuthorizationExpired),
+            ) = reason
+            {
+                return AppError::capability_denied("KeyPackage endpoint authorization ended")
+                    .with_rejection_code(code.as_str());
+            }
+            let code = reason
                 .and_then(|code| arkret_wire::ErrorCode::from_wire(code.as_str()))
                 .unwrap_or(arkret_wire::ErrorCode::FailedPrecondition);
             AppError::from_rejection(

@@ -1331,6 +1331,50 @@ pub(crate) async fn suspend(
     Ok(())
 }
 
+/// Hold the same controller lock as grant, revoke and generation changes until
+/// the consume transaction commits. An older instance never inherits renewal.
+pub(crate) async fn agent_consume_deadline(
+    conn: &mut AsyncPgConnection,
+    controller: &AccountId,
+    agent_id: &arkret_wire::DidCoreId,
+    method: &arkret_wire::DidUrl,
+    authorization: &EventId,
+) -> PersistenceResult<Timestamp> {
+    let denied =
+        || PersistenceError::Conflict(coland_storage::ConflictCode::DeviceUnauthorized.to_string());
+    let (_, ledger) = snapshot(conn, controller, Timestamp::now(), true)
+        .await?
+        .ok_or_else(denied)?;
+    let generation = ledger.generation()?;
+    let grant = ledger
+        .grants
+        .iter()
+        .find(|grant| {
+            grant.authorization == *authorization
+                && grant.generation == generation
+                && grant.suspended_at.is_none()
+                && matches!(&grant.subject, EndpointSubject::OwnedAgentRuntime {
+                agent_id: id, verification_method, ..
+            } if id == agent_id && verification_method == method)
+        })
+        .ok_or_else(denied)?;
+    let end = grant
+        .path
+        .iter()
+        .map(|cert| cert.expires_at)
+        .chain(grant.valid_until)
+        .min()
+        .ok_or_else(denied)?;
+    let at = Timestamp::now();
+    if at >= end {
+        return Err(PersistenceError::Conflict(
+            coland_storage::ConflictCode::AgentKeyAuthorizationExpired.to_string(),
+        ));
+    }
+    ledger.verified_entry(grant, at)?;
+    Ok(end)
+}
+
 pub(crate) async fn agent(
     conn: &mut AsyncPgConnection,
     event: &Event,

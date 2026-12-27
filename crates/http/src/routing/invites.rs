@@ -2317,9 +2317,33 @@ mod invite_locator_security_tests {
             &mut mismatched_bundle_ref.invite_commit,
             &pcr.history.station_did,
         );
-        let mut wrong_bundle = valid.clone();
-        wrong_bundle.endpoint_auth_bundles[0].bundle.account_id =
+        // Inconsistent account coordinates fail shape validation. Exercise
+        // content-address failure separately with a well-shaped bundle.
+        let mut malformed_bundle = valid.clone();
+        malformed_bundle.endpoint_auth_bundles[0].bundle.account_id =
             valid.invite_address.account_id.clone();
+        assert!(
+            malformed_bundle.endpoint_auth_bundles[0]
+                .bundle
+                .validate_shape()
+                .is_err()
+        );
+        let mut wrong_bundle = valid.clone();
+        let entry = &mut wrong_bundle.endpoint_auth_bundles[0];
+        entry
+            .bundle
+            .generation_entries
+            .last_mut()
+            .unwrap()
+            .certificate
+            .anchor_device_pop_signature =
+            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0x79; 64]))
+                .unwrap();
+        entry.bundle.validate_shape().unwrap();
+        assert_ne!(
+            entry.bundle.content_ref().unwrap(),
+            entry.endpoint_bundle_ref
+        );
         let mut wrong_digest = valid.clone();
         wrong_digest.invite_commit.producer_signer_fact_digest =
             Some(arkret_wire::Hash::new(arkret_canonical::sha256_digest(b"another fact")).unwrap());
@@ -2351,6 +2375,7 @@ mod invite_locator_security_tests {
                 mismatched_bundle_ref,
                 "signature_invalid",
             ),
+            ("malformed_bundle", malformed_bundle, "schema_violation"),
             ("wrong_bundle", wrong_bundle, "signature_invalid"),
             ("wrong_digest", wrong_digest, "signature_invalid"),
             ("wrong_real_key", wrong_key, "signature_invalid"),

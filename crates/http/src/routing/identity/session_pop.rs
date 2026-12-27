@@ -512,30 +512,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_service_claims_are_verified_before_session_pop() {
+    async fn service_headers_cannot_replace_the_agent_read_session() {
         let state = AppState::new(crate::config::AppConfig::test_default(), None);
-        let mut request = Request::new();
-        *request.uri_mut() = "/_arkret/self/agents/agent".parse().unwrap();
-        request
-            .headers_mut()
-            .insert("source-service-id", "untrusted".parse().unwrap());
-        request
-            .headers_mut()
-            .insert("signature-input", "sig1=()".parse().unwrap());
-        let error = enforce_session_pop(&state, &mut request).await.unwrap_err();
-        assert_eq!(error.wire_code(), "unauthenticated");
-        assert_eq!(
-            error.message.as_ref(),
-            "federation request authentication failed"
-        );
-
-        // Trust headers on a different self operation cannot select this branch.
-        *request.uri_mut() = "/_arkret/self/agents".parse().unwrap();
-        let error = enforce_session_pop(&state, &mut request).await.unwrap_err();
-        assert_eq!(
-            error.message.as_ref(),
-            "PoP presentation requires a session token"
-        );
+        for path in ["/_arkret/self/agents/agent", "/_arkret/self/agents"] {
+            let mut request = Request::new();
+            *request.uri_mut() = path.parse().unwrap();
+            request
+                .headers_mut()
+                .insert("source-service-id", "untrusted".parse().unwrap());
+            request
+                .headers_mut()
+                .insert("signature-input", "sig1=()".parse().unwrap());
+            let error = enforce_session_pop(&state, &mut request).await.unwrap_err();
+            assert_eq!(error.wire_code(), "unauthenticated", "{path}");
+            assert_eq!(
+                error.message.as_ref(),
+                "PoP presentation requires a session token",
+                "{path}"
+            );
+        }
     }
 
     #[tokio::test]

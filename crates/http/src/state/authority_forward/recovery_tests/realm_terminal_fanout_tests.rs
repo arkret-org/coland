@@ -52,10 +52,13 @@ impl Drop for LiveStation {
 
 impl LiveStation {
     async fn start() -> Self {
-        Self::start_with_receipt_fault(None).await
+        Self::start_with_receipts(None, None).await
     }
 
-    async fn start_with_receipt_fault(fault: Option<Arc<std::sync::atomic::AtomicU8>>) -> Self {
+    async fn start_with_receipts(
+        fault: Option<Arc<std::sync::atomic::AtomicU8>>,
+        policy: Option<&std::path::Path>,
+    ) -> Self {
         let tls = registered_tls_peer();
         let config = TestTlsConfig((*tls.tls).clone());
         drop(tls);
@@ -67,7 +70,7 @@ impl LiveStation {
             "https://{}/",
             acceptor.holdings()[0].local_addr.as_ipv4().unwrap()
         );
-        let (state, pool, lease) = station_with_webvh(url);
+        let (state, pool, lease) = station_with_receipt_policy(url, policy.map(ToOwned::to_owned));
         let mut service = crate::service(state.clone());
         if let Some(fault) = fault {
             service = service.hoop(erasure_receipt_tests::ReceiptAckFault(fault));

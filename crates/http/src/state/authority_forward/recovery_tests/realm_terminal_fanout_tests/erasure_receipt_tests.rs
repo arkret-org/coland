@@ -9,6 +9,8 @@ use salvo::prelude::*;
 use super::*;
 use crate::routing::federation::{erasure_receipts, outbox};
 
+mod empty_feedback;
+
 pub(super) struct ReceiptAckFault(pub(super) Arc<AtomicU8>);
 
 #[salvo::handler]
@@ -527,21 +529,21 @@ async fn unauthorized_erasure_submission_freezes_only_its_request_and_hides_rece
 
 #[tokio::test]
 async fn departed_leave_holder_receives_independent_signed_erasure_receipt() {
-    Box::pin(run(Some("leave"))).await;
+    Box::pin(run(Some("leave"), None)).await;
 }
 #[tokio::test]
 async fn departed_ban_holder_receives_independent_signed_erasure_receipt() {
-    Box::pin(run(Some("ban"))).await;
+    Box::pin(run(Some("ban"), None)).await;
 }
 #[tokio::test]
 async fn terminal_holder_receives_independent_signed_erasure_receipt() {
-    Box::pin(run(None)).await;
+    Box::pin(run(None, None)).await;
 }
 
-async fn run(departure: Option<&str>) {
-    let source = LiveStation::start().await;
+async fn run(departure: Option<&str>, empty_policy: Option<&std::path::Path>) {
+    let source = LiveStation::start_with_receipts(None, empty_policy).await;
     let fault = Arc::new(AtomicU8::new(1));
-    let receiver = LiveStation::start_with_receipt_fault(Some(fault.clone())).await;
+    let receiver = LiveStation::start_with_receipts(Some(fault.clone()), None).await;
     let outsider = LiveStation::start().await;
     install_verified_route(&source.state, &receiver.state).await;
     crate::state::test_station_routes::install_peers(
@@ -762,6 +764,13 @@ async fn run(departure: Option<&str>) {
         arkret_canonical::canonical_json_string(&package.clone()).unwrap()
     );
     let before = terminal_persistent_rows(&receiver.pool).await;
+    if let Some(path) = empty_policy {
+        Box::pin(empty_feedback::verify(
+            &source, &receiver, &outsider, &package, path,
+        ))
+        .await;
+        return;
+    }
     let before_receipt = snapshot(&receiver.pool).await;
     execute(&receiver.pool, &format!("CREATE FUNCTION fail_receipt_response() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.idempotency_key='{}' THEN RAISE EXCEPTION 'test-owned receipt response fault'; END IF; RETURN NEW; END $$", frozen.idempotency_key)).await;
     execute(&receiver.pool, "CREATE TRIGGER fail_receipt_response BEFORE INSERT ON idempotency_keys FOR EACH ROW EXECUTE FUNCTION fail_receipt_response()").await;

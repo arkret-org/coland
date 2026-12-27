@@ -1549,6 +1549,13 @@ async fn accepted_forward_witness_recovery_scenario() {
 fn station_with_webvh(
     url: String,
 ) -> (AppState, PgPool, Arc<dyn coland_storage::PersistenceStore>) {
+    station_with_receipt_policy(url, None)
+}
+
+fn station_with_receipt_policy(
+    url: String,
+    erasure_audit_policy: Option<std::path::PathBuf>,
+) -> (AppState, PgPool, Arc<dyn coland_storage::PersistenceStore>) {
     let mut external = coland_test_support::app_config();
     external.public_base_url = url.clone();
     external.station_signing_key_seed = Some([83; 32]);
@@ -1558,6 +1565,7 @@ fn station_with_webvh(
     let (leased, pool) = coland_test_support::app_state_with_pool(external.clone());
     let local = crate::config::AppConfig {
         public_base_url: url,
+        erasure_audit_policy,
         station_signing_key_seed: Some([83; 32]),
         seed_demo_data: false,
         development_mode: true,

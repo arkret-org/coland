@@ -13,7 +13,7 @@ use diesel_async::SimpleAsyncConnection;
 use horme::RunQueryDsl;
 use serde_json::Value;
 
-use crate::{AsyncPgConnection, QueryableByName, pg_conn, sql_query};
+use crate::{AsyncConnection, AsyncPgConnection, QueryableByName, pg_conn, sql_query};
 
 const HOT_HISTORY: i64 = 20_000;
 const COLD_HISTORY: i64 = 20;
@@ -111,30 +111,40 @@ async fn seed_history(
     } else {
         "CASE WHEN p = 0 THEN 'ak.realm.create' ELSE 'ak.message.create' END".to_owned()
     };
-    conn.batch_execute(&format!(
-        "INSERT INTO canonical_events \
-           (id, digest_suite, digest, actor_id, realm_id, scope_ref, kind, canonical_bytes, \
-            envelope, state, committed_at) \
-         SELECT '\\x01'::bytea || d.digest, 1, d.digest, 'actor', 'ak:realm:capacity-' || r, \
-                '{{}}'::jsonb, \
-                {event_kind}, \
-                '\\x00'::bytea, \
-                jsonb_build_object('event_id', 'ak:event:capacity-' || r || '-' || p, \
-                                   'payload', '{{}}'::jsonb), \
-                'committed', now() \
-         FROM generate_series({first}, {last}) r, generate_series(0, {history} - 1) p, \
-              LATERAL (SELECT sha256(convert_to(r || ':' || p, 'UTF8')) AS digest) d; \
-         INSERT INTO stream_commits \
-           (commit_id, realm_id, stream_key, stream_ref, stream_position, previous_commit_ref, \
-            event_pk, governance_generation, commit_json, committed_at) \
-         SELECT 'capacity-' || r || '-' || p, 'ak:realm:capacity-' || r, 'stream-' || r, \
-                jsonb_build_object('kind', 'realm', 'realm_id', 'ak:realm:capacity-' || r), p, \
-                CASE WHEN p = 0 THEN NULL ELSE 'capacity-' || r || '-' || (p - 1) END, \
-                e.pk, 0, '{{}}'::jsonb, now() \
-         FROM generate_series({first}, {last}) r CROSS JOIN generate_series(0, {history} - 1) p \
-         JOIN canonical_events e ON e.digest_suite = 1 \
-           AND e.digest = sha256(convert_to(r || ':' || p, 'UTF8'));"
-    ))
+    // Keep one timestamp and all production triggers, but bound each seed
+    // statement independently of the 30 s timeout used by the measured reads.
+    let batch_positions = (4_000 / (last - first + 1)).max(1);
+    conn.transaction::<_, diesel::result::Error, _>(async |conn| {
+        for start in (0..history).step_by(batch_positions as usize) {
+            let end = (start + batch_positions).min(history) - 1;
+            conn.batch_execute(&format!(
+                "INSERT INTO canonical_events \
+                   (id, digest_suite, digest, actor_id, realm_id, scope_ref, kind, canonical_bytes, \
+                    envelope, state, committed_at) \
+                 SELECT '\\x01'::bytea || d.digest, 1, d.digest, 'actor', 'ak:realm:capacity-' || r, \
+                        '{{}}'::jsonb, \
+                        {event_kind}, \
+                        '\\x00'::bytea, \
+                        jsonb_build_object('event_id', 'ak:event:capacity-' || r || '-' || p, \
+                                           'payload', '{{}}'::jsonb), \
+                        'committed', now() \
+                 FROM generate_series({first}, {last}) r, generate_series({start}, {end}) p, \
+                      LATERAL (SELECT sha256(convert_to(r || ':' || p, 'UTF8')) AS digest) d; \
+                 INSERT INTO stream_commits \
+                   (commit_id, realm_id, stream_key, stream_ref, stream_position, previous_commit_ref, \
+                    event_pk, governance_generation, commit_json, committed_at) \
+                 SELECT 'capacity-' || r || '-' || p, 'ak:realm:capacity-' || r, 'stream-' || r, \
+                        jsonb_build_object('kind', 'realm', 'realm_id', 'ak:realm:capacity-' || r), p, \
+                        CASE WHEN p = 0 THEN NULL ELSE 'capacity-' || r || '-' || (p - 1) END, \
+                        e.pk, 0, '{{}}'::jsonb, now() \
+                 FROM generate_series({first}, {last}) r CROSS JOIN generate_series({start}, {end}) p \
+                 JOIN canonical_events e ON e.digest_suite = 1 \
+                   AND e.digest = sha256(convert_to(r || ':' || p, 'UTF8'));"
+            ))
+            .await?;
+        }
+        Ok(())
+    })
     .await
     .unwrap();
 }

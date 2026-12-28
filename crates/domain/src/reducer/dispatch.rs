@@ -582,13 +582,8 @@ fn apply_agent_key_revoke_dispatch(
     s.apply_agent_key_revoke(op)
 }
 
-/// MID-1..6 (R3.1/R3.2, arkret @ b56cab1) — reducer-side dispatch for
-/// `ak.member.identity.update`. The full ordered-log projection +
-/// per-actor effective-set / `member_display_state_digest` materialization
-/// happens on `AppState::member_identity` (see
-/// `routing::events::projection::project_member_identity_update`);
-/// `ProjectionState` itself doesn't hold a MemberIdentity facet, so this
-/// dispatcher only emits the lifecycle effect.
+/// Emit the lifecycle effect. The durable member identity current state is
+/// materialized in the event commit transaction.
 fn apply_member_identity_update_dispatch(
     _s: &mut ProjectionState,
     op: &Operation,

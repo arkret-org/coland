@@ -259,10 +259,6 @@ impl PersistenceHandle {
         self.persistence.devices().revoke_account(account, at).await
     }
 
-    pub fn member_identity_store(&self) -> &dyn coland_storage::MemberIdentityStore {
-        self.persistence.member_identity()
-    }
-
     /// Server-internal seen-source ledger behind the per-holder new-source
     /// quota (`identity/consent-model.md` section 6.1.1.4). One ledger serves
     /// all three converging surfaces -- private invite delivery,

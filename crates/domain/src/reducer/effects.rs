@@ -166,13 +166,7 @@ pub enum ProjectionEffect {
         event_id: String,
         new_governance_station_id: DidCoreId,
     },
-    /// MID-1..6 (R3.1/R3.2, arkret @ b56cab1) —
-    /// `ak.member.identity.update` accepted into the ordered-log
-    /// `ak.component.member.identity.v1` cell. The actual replacement-edge
-    /// filter + per-actor effective-set / `member_display_state_digest`
-    /// materialization live on the `MemberIdentityRegistry`
-    /// (`AppState::member_identity`) because they span cells; this effect
-    /// just signals that an event landed.
+    /// Signals an accepted member identity update for this actor and segment.
     MemberIdentityProjected {
         realm_id: String,
         actor_id: String,

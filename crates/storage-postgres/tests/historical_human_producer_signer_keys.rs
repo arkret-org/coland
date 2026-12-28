@@ -1229,7 +1229,7 @@ mod forward_retention {
 
     async fn installed(pool: &PgPool) -> serde_json::Value {
         let mut conn = pool.get().await.unwrap();
-        sql_query("SELECT jsonb_build_object(        'commits',(SELECT count(*) FROM stream_commits),        'authorities',(SELECT count(*) FROM realm_authorities),        'anchors',(SELECT count(*) FROM replica_stream_anchors),'cuts',(SELECT count(*) FROM replica_authorization_cuts),'rows',(SELECT count(*) FROM replica_authorization_rows),'current_heads',(SELECT count(*) FROM current_state_heads),        'snapshots',(SELECT count(*) FROM realm_state_snapshots),        'members',(SELECT count(*) FROM member_state_current_states),        'facts',(SELECT count(*) FROM producer_signer_keys),        'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
+        sql_query("SELECT jsonb_build_object(        'commits',(SELECT count(*) FROM stream_commits),        'authorities',(SELECT count(*) FROM realm_authorities),        'anchors',(SELECT count(*) FROM replica_stream_anchors),'cuts',(SELECT count(*) FROM replica_authorization_cuts),'rows',(SELECT count(*) FROM replica_authorization_rows),        'snapshots',(SELECT count(*) FROM realm_state_snapshots),        'members',(SELECT count(*) FROM member_state_current_states),        'facts',(SELECT count(*) FROM producer_signer_keys),        'outbox',(SELECT count(*) FROM federation_outbox)) AS value")
             .get_result::<InstalledFootprint>(&mut *conn).await.unwrap().value
     }
 

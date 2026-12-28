@@ -3850,7 +3850,6 @@ async fn recovery_acceptance_rows(pool: &PgPool) -> serde_json::Value {
         'anchors',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM replica_stream_anchors r),\
         'facts',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM producer_signer_keys r),\
         'authority',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM realm_authorities r),\
-        'current_heads',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM current_state_heads r),\
         'current',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text),'[]') FROM current_state_versions r)\
     ) AS value").get_result::<Row>(&mut *conn).await.unwrap().value
 }

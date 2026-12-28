@@ -121,17 +121,6 @@ mod possession_tests {
                 method.as_ref().map(DidUrl::as_str),
                 case["source_proof"]["verification_method"].as_str()
             );
-            // A delete signature must use the original unlock proof's method.
-            // A root or service proof with its own valid DID URL is insufficient.
-            let original_method = method.as_ref().map_or("", DidUrl::as_str);
-            assert_eq!(
-                authorizes_recovery_unlock_method(&proof, original_method),
-                proof.proof_kind() == RecoveryProofKind::RecoveryUnlock,
-            );
-            assert!(!authorizes_recovery_unlock_method(
-                &proof,
-                "did:web:unrelated.example#key"
-            ));
             let bytes = match body {
                 Some(body) => {
                     let mut transcript: GenericRecoveryTranscript =
@@ -152,6 +141,28 @@ mod possession_tests {
                 case["transcript_digest"].as_str().unwrap()
             );
         }
+    }
+
+    #[test]
+    fn recovery_unlock_requires_the_bound_method_at_session_creation() {
+        let method = "did:web:principal.example#unlock";
+        let policy = serde_json::json!({"methods": [{
+            "kind": "recovery_unlock",
+            "keys": [{
+                "verification_method": method,
+                "not_before": "2026-01-01T00:00:00.000Z",
+                "revoked_at": "2026-01-02T00:00:00.000Z",
+                "expires_at": "2026-01-03T00:00:00.000Z"
+            }]
+        }]});
+        let valid = "2026-01-01T00:00:00.000Z".parse().unwrap();
+        let revoked = "2026-01-02T00:00:00.000Z".parse().unwrap();
+        let key = resolve_recovery_key_entry(&policy, method, valid).unwrap();
+        assert_eq!(key["verification_method"], method);
+        assert!(
+            resolve_recovery_key_entry(&policy, "did:web:principal.example#root", valid).is_err()
+        );
+        assert!(resolve_recovery_key_entry(&policy, method, revoked).is_err());
     }
 
     #[test]
@@ -320,14 +331,6 @@ pub(super) fn recovery_proof_summary(record: &RecoverySessionServiceState) -> Op
         return inline.proof_summary().ok();
     }
     verified_recovery_evidence(record).map(|(_, summary)| summary)
-}
-
-pub(super) fn authorizes_recovery_unlock_method(
-    proof: &RecoverySessionProof,
-    method: &str,
-) -> bool {
-    matches!(proof, RecoverySessionProof::RecoveryUnlock(unlock)
-        if unlock.verification_method.as_str() == method)
 }
 
 fn summarize_recovery_proof(

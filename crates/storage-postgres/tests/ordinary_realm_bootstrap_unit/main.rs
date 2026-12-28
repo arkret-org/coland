@@ -6765,8 +6765,7 @@ fn identity_payload(unit: &OrdinaryRealmBootstrapCommitUnit, name: &str) -> serd
 }
 
 #[tokio::test]
-async fn member_identity_snapshot_and_restart_keep_only_latest_complete_payload() {
-    use coland_storage::MemberIdentityStore as _;
+async fn member_identity_snapshot_keeps_only_latest_complete_payload() {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let (unit, head, _) = admitted_message_discussion(&pool).await;
@@ -6820,22 +6819,19 @@ async fn member_identity_snapshot_and_restart_keep_only_latest_complete_payload(
         .await
         .unwrap()
         .unwrap();
-    let entry = material.current_state_entries.iter().find(|entry| matches!(entry,arkret_wire::CurrentState::Value{selector:found,..} if found == &selector)).unwrap();
+    let mut entries = material.current_state_entries.iter().filter(|entry| {
+        matches!(entry, arkret_wire::CurrentState::Value { selector: found, .. } if found == &selector)
+    });
+    let entry = entries.next().expect("member identity current value");
+    assert!(
+        entries.next().is_none(),
+        "duplicate member identity current value"
+    );
     let arkret_wire::CurrentState::Value {
         revision, value, ..
     } = entry;
     assert_eq!(revision.commit_id, third.authority_commit.commit.commit_id);
     assert_eq!(value, &third_payload);
-    let restarted = coland_storage_postgres::PgMemberIdentityStore { pool: pool.clone() };
-    let records = restarted
-        .snapshot_events()
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|record| record.subject.realm_id == realm.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].raw_event["payload"], third_payload);
     let mut stale = identity_payload(&unit, "stale");
     stale["expected_commit_id"] = serde_json::json!(first.authority_commit.commit.commit_id);
     let request = realm_event_request_as(
@@ -6860,6 +6856,7 @@ async fn member_identity_snapshot_and_restart_keep_only_latest_complete_payload(
         .unwrap();
     assert_eq!(after.current_state_entries, material.current_state_entries);
     let mut wrong_member = identity_payload(&unit, "wrong member");
+    wrong_member["expected_commit_id"] = serde_json::Value::Null;
     wrong_member["member_actor_id"] = serde_json::json!(arkret_wire::ActorId::account(
         invite_account("other.example", "bootstrap-station.example")
     ));

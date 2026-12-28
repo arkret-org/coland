@@ -65,7 +65,6 @@ pub struct PgPersistenceStore {
     projection_events: PgProjectionEventStore,
     applets: PgAppletStore,
     device_messages: PgDeviceMessageStore,
-    member_identity: PgMemberIdentityStore,
     mls_key_packages: PgMlsKeyPackageStore,
     mls_groups: crate::mls_group_current_states::PgMlsGroupCurrentStore,
     agent_participation: PgAgentParticipationStore,
@@ -147,7 +146,6 @@ impl PgPersistenceStore {
             projection_events: PgProjectionEventStore { pool: pool.clone() },
             applets: PgAppletStore { pool: pool.clone() },
             device_messages: PgDeviceMessageStore { pool: pool.clone() },
-            member_identity: PgMemberIdentityStore { pool: pool.clone() },
             mls_key_packages: PgMlsKeyPackageStore { pool: pool.clone() },
             mls_groups: crate::mls_group_current_states::PgMlsGroupCurrentStore {
                 pool: pool.clone(),
@@ -262,10 +260,6 @@ impl IdentityStoreRegistry for PgPersistenceStore {
 
     fn messages(&self) -> &dyn MessageStore {
         &self.messages
-    }
-
-    fn member_identity(&self) -> &dyn MemberIdentityStore {
-        &self.member_identity
     }
 
     fn blobs(&self) -> &dyn BlobStore {

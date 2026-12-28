@@ -60,7 +60,6 @@ pub mod ids;
 mod invite_locators;
 mod invite_new_source_ledger;
 mod key_backup;
-mod member_identity;
 mod mls;
 mod notifications;
 #[cfg(test)]
@@ -118,7 +117,6 @@ pub use idempotency::*;
 pub use invite_locators::*;
 pub use invite_new_source_ledger::*;
 pub use key_backup::*;
-pub use member_identity::*;
 pub use mls::*;
 pub use notifications::*;
 pub use policy::*;
@@ -834,7 +832,6 @@ pub trait IdentityStoreRegistry: Send + Sync {
     fn mimi_consent_correlations(&self) -> &dyn MimiConsentCorrelationStore;
     fn realm_meta(&self) -> &dyn RealmMetaStore;
     fn messages(&self) -> &dyn MessageStore;
-    fn member_identity(&self) -> &dyn MemberIdentityStore;
     fn blobs(&self) -> &dyn BlobStore;
     fn devices(&self) -> &dyn DeviceInventoryStore;
     fn device_revocations(&self) -> &dyn DeviceRevocationStore;

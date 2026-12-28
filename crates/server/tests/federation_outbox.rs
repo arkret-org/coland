@@ -971,16 +971,12 @@ async fn operator_requeue_mints_a_new_intent_and_records_the_audit() {
         spawn_mock_peer_with_status("404 Not Found", br#"{"error":"unknown_peer"}"#);
     let database = coland_storage_postgres::TestDatabase::lease().await;
     let state = pg_restart(&database, &[standard_peer_route(&peer_url)]).await;
-    // The private operations rail carries its own envelope, so requeue
-    // revalidation only requires the stored body to still be parseable JSON.
-    // The peer-Event rail additionally re-runs `validate_federation_transport`,
-    // which a synthetic fixture body cannot satisfy — and must not, since
-    // replaying a body the wire contract rejects would only fail again.
+    // Requeue revalidates the stored committed replication against the peer Event contract.
     let row = enqueue_outbound(
         &state,
         &peer_url,
         PEER_SERVICE_ID,
-        "/_coland/peer/federation/operations",
+        FEDERATION_ENDPOINT,
         IDEMPOTENCY_KEY,
         &PAYLOAD_JSON,
     )
@@ -1031,6 +1027,7 @@ async fn operator_requeue_mints_a_new_intent_and_records_the_audit() {
     let replay = outbox_row(&state, &outcome.requeued_outbox_id).await;
     assert_eq!(replay.state, FederationOutboxState::Pending);
     assert_eq!(replay.attempts, 0);
+    assert_eq!(replay.endpoint, FEDERATION_ENDPOINT);
     assert_eq!(replay.payload_json, *PAYLOAD_JSON);
     assert_eq!(
         replay.supersedes_outbox_id.as_deref(),

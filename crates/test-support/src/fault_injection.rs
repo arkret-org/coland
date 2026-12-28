@@ -512,9 +512,6 @@ impl coland_storage::IdentityStoreRegistry for FaultInjectingStore {
     fn messages(&self) -> &dyn coland_storage::MessageStore {
         self.inner.messages()
     }
-    fn member_identity(&self) -> &dyn coland_storage::MemberIdentityStore {
-        self.inner.member_identity()
-    }
     fn blobs(&self) -> &dyn coland_storage::BlobStore {
         self.inner.blobs()
     }

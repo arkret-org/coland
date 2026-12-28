@@ -116,7 +116,6 @@ async fn seed_ordinary_material(
                         | "account_device_committed_evidence"
                         | "producer_signer_keys"
                         | "forwarded_producer_device_evidence"
-                        | "applet_managed_creation_service_sources"
                 )
         })
         .map(|t| (t.name.clone(), t))
@@ -178,7 +177,6 @@ async fn seed_ordinary_material(
                 "canonical_events"=>"WHERE t.scope_ref->>'kind'<>'realm_control'",
                 "stream_commits"=>"WHERE t.stream_ref->>'kind'<>'realm_control'",
                 "account_device_committed_evidence" | "producer_signer_keys" | "forwarded_producer_device_evidence" => "WHERE NOT EXISTS(SELECT 1 FROM stream_commits c WHERE c.commit_id=t.commit_id AND c.stream_ref->>'kind'='realm_control')",
-                "applet_managed_creation_service_sources" => "WHERE NOT EXISTS(SELECT 1 FROM canonical_events e WHERE e.pk=t.provision_event_pk AND e.scope_ref->>'kind'='realm_control')",
                 _=>"",
             };
             let rows=sql_query(format!("SELECT jsonb_build_object('row',to_jsonb(t),'nulls',array_remove(ARRAY[{nulls}]::text[],NULL)) AS value FROM {} t {predicate}",quoted(&table.name)))

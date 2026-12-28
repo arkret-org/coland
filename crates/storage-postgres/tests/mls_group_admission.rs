@@ -2705,7 +2705,7 @@ async fn same_station_add_installs_signed_history_atomically() {
         }
         let mut conn = origin_pool.get().await.unwrap();
 
-        let footprint = diesel::sql_query("SELECT (SELECT count(*) FROM stream_commits) + (SELECT count(*) FROM realm_authorities) + (SELECT count(*) FROM replica_stream_anchors) + (SELECT count(*) FROM replica_authorization_cuts) + (SELECT count(*) FROM replica_authorization_rows) + (SELECT count(*) FROM current_state_heads) + (SELECT count(*) FROM realm_state_snapshots) + (SELECT count(*) FROM member_state_current_states) + (SELECT count(*) FROM producer_signer_keys) + (SELECT count(*) FROM federation_outbox) AS installed")
+        let footprint = diesel::sql_query("SELECT (SELECT count(*) FROM stream_commits) + (SELECT count(*) FROM realm_authorities) + (SELECT count(*) FROM replica_stream_anchors) + (SELECT count(*) FROM replica_authorization_cuts) + (SELECT count(*) FROM replica_authorization_rows) + (SELECT count(*) FROM realm_state_snapshots) + (SELECT count(*) FROM member_state_current_states) + (SELECT count(*) FROM producer_signer_keys) + (SELECT count(*) FROM federation_outbox) AS installed")
             .get_result::<ForwardOnlyFootprint>(&mut *conn).await.unwrap();
         assert_eq!(footprint.installed, 0);
     }
@@ -3331,7 +3331,6 @@ async fn mls_complete_retry_footprint(pool: &PgPool) -> serde_json::Value {
         "stream_commits",
         "stream_commit_event_kinds",
         "realm_authorities",
-        "current_state_heads",
         "current_state_versions",
         "mls_group_current_states",
         "mls_endpoint_current_bindings",

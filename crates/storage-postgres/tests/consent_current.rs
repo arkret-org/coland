@@ -811,10 +811,8 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         "realm_authority_root_current_states",
         "realm_policy_bundle_current_states",
         "member_state_current_states",
-        "current_state_heads",
         "current_state_versions",
         "relation_current_states",
-        "governance_current_ready",
         "realm_meta",
         "principal_resolutions",
         "principal_resolution_current_states",
@@ -824,6 +822,10 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         "pcr_device_generation_current_states",
         "pcr_device_authorization_current_states",
         "pcr_device_revocations",
+        "device_revoke_approvals",
+        "secret_storage_rotation_needed",
+        "superseded_secret_storage",
+        "secret_storage_erase_receipts",
         "actor_profile_current_states",
         "actor_profile_result_versions",
         "consent_current_states",
@@ -927,6 +929,18 @@ async fn human_pcr_rejects_change_export_proxy_import_and_activation_without_any
         old_authority_signature: tail.signature.clone(),
         new_authority_acceptance_signature: tail.signature.clone(),
     };
+    let core = arkret_canonical::unsigned_value(
+        &handoff,
+        &[
+            "handoff_id",
+            "old_authority_signature",
+            "new_authority_acceptance_signature",
+        ],
+    )
+    .unwrap();
+    handoff.handoff_id = arkret_wire::RealmAuthorityHandoffId::from_digest(
+        arkret_canonical::sha256_bytes(arkret_canonical::canonical_json_bytes(&core).unwrap()),
+    );
     let unsigned = arkret_canonical::unsigned_value(
         &handoff,
         &[

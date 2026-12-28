@@ -493,8 +493,7 @@ pub struct AppConfig {
     /// propagation projection becomes `incomplete`.
     /// Env: `COLAND_DEACTIVATION_PROPAGATION_WINDOW_MS` (default 86_400_000).
     pub deactivation_propagation_window_ms: u64,
-    /// Default page size for `GET /_coland/admin/cells` and the rest of
-    /// the admin paginated read surfaces when the caller omits `limit`.
+    /// Default page size for admin reads when the caller omits the limit.
     /// Env: `COLAND_ADMIN_PAGE_LIMIT` (default `100`).
     pub admin_default_page_limit: usize,
     /// Hard cap on `limit` query for the admin paginated read surfaces;

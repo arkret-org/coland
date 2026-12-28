@@ -77,10 +77,6 @@ const TABLES: &[(&str, &str)] = &[
         "forwarded_producer_device_evidence",
         "EXISTS(SELECT 1 FROM stream_commits c WHERE c.realm_id=$1 AND c.stream_ref->>'kind'='realm_control' AND c.commit_id=t.commit_id)",
     ),
-    (
-        "applet_managed_creation_service_sources",
-        "EXISTS(SELECT 1 FROM canonical_events e WHERE e.realm_id=$1 AND e.scope_ref->>'kind'='realm_control' AND e.pk=t.provision_event_pk)",
-    ),
     ("realm_actor_creations", "t.realm_id=$1"),
     ("applet_configurations", "t.realm_id=$1"),
     ("realm_actor_current_states", "t.realm_id=$1"),
@@ -196,7 +192,6 @@ fn original_event_column(table: &str) -> Option<&'static str> {
     match table {
         "stream_commits" | "content_originals" => Some("event_pk"),
         "mls_welcome_deliveries" => Some("commit_event_pk"),
-        "applet_managed_creation_service_sources" => Some("provision_event_pk"),
         "idempotency_keys" => Some("source_event_pk"),
         _ => None,
     }

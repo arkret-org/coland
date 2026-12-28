@@ -4530,15 +4530,6 @@ BEGIN
 END;
 $$;
 
-
-CREATE TABLE current_state_heads (
- realm_id TEXT NOT NULL, selector_key TEXT COLLATE "C" NOT NULL,
- revision BIGINT NOT NULL CHECK(revision BETWEEN 0 AND 9007199254740991),
- target_kind TEXT NOT NULL CHECK(target_kind IN ('realm','strand','member','event')),
- target_key TEXT COLLATE "C" NOT NULL, payload JSONB NOT NULL,
- PRIMARY KEY(realm_id,selector_key)
-);
-CREATE INDEX current_state_head_target ON current_state_heads(realm_id,target_kind,target_key,selector_key);
 CREATE TABLE current_state_versions (
  realm_id TEXT NOT NULL, selector_key TEXT COLLATE "C" NOT NULL,
  revision BIGINT NOT NULL CHECK(revision BETWEEN 0 AND 9007199254740991),
@@ -6041,15 +6032,6 @@ CREATE TABLE agent_selector_claim_current_states (
  CHECK(value->>'visibility' IN ('public','restricted','private'))
 );
 
--- Irreversible composite subjects need an accepted origin association. This
--- records selector/target identity, never a second copy of a current value.
--- Governance result completeness is separate from account summary visibility.
-CREATE TABLE governance_current_ready (
- realm_id TEXT PRIMARY KEY, ready BOOLEAN NOT NULL,
- revision BIGINT NOT NULL CHECK(revision BETWEEN 0 AND 9007199254740991),
- next_expiry TIMESTAMPTZ NULL
-);
-
 CREATE TABLE public.key_backup_unlock_authorities (
  authority_id TEXT PRIMARY KEY, identity_key TEXT UNIQUE NOT NULL,
  account_id TEXT NOT NULL, device_id TEXT NOT NULL, kind TEXT NOT NULL,
@@ -6109,15 +6091,6 @@ CREATE INDEX account_device_signer_evidence_forward_event
 CREATE TABLE account_device_committed_evidence (
  commit_id TEXT PRIMARY KEY REFERENCES stream_commits(commit_id),
  evidence_ref TEXT NOT NULL REFERENCES account_device_signer_evidence(evidence_ref)
-);
-
--- Original portable Service history retained in the same native creation
--- transaction. It never overwrites a current DID floor or enters member history.
-CREATE TABLE applet_managed_creation_service_sources (
- provision_event_pk BIGINT PRIMARY KEY REFERENCES canonical_events(pk),
- service_id TEXT NOT NULL,
- service_resolution JSONB NOT NULL CHECK(jsonb_typeof(service_resolution)='object'),
- accepted_at TIMESTAMPTZ NOT NULL
 );
 
 -- Complete producer_device_evidence a governance Station verified for a

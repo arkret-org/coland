@@ -44,7 +44,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::account_registration_policy::AccountRegistrationPolicy;
-use super::member_identity::MemberIdentityRegistry;
 use super::notification::{EventBroadcast, EventNotification, Mutex};
 use super::{
     AccountAuthorityDevicePairingPort, PrivateAccountAuthorityDevicePairing,
@@ -230,19 +229,6 @@ pub struct AppState {
     /// is unset / file missing / file malformed — that's the dev-mode
     /// invariant in service-surface.md §3.0.
     verified_profiles: Arc<Vec<VerifiedProfileArtifactEntry>>,
-    /// MID-1..6 (R3.1 spec-sync 2026-05-27, arkret @ 7157ee8) — in-
-    /// memory registry of `ak.member.identity.update` events. Reducer
-    /// dispatch (`apply_member_identity_update`) and the sync roster
-    /// projection (`SYNC-MEM-1..3`) both go through this. See
-    /// [`MemberIdentityRegistry`] above for storage and effective-set
-    /// semantics; writers persist through the durable
-    /// [`coland_storage::MemberIdentityStore`] first and startup hydration
-    /// rebuilds this registry from it. Plaintext Ed25519 MemberIdentity
-    /// proofs are verified on
-    /// event ingest; encrypted/non-Ed25519 proof forms are refused
-    /// fail-closed. Reducer-shape validation (digest binding, segment
-    /// whitelist) IS real per MID-2.
-    member_identity: Arc<Mutex<MemberIdentityRegistry>>,
     /// In-memory projection of the spec's `deactivation_partial` flag
     /// (`account-lifecycle.md` §3 / §7.1): DIDs whose push-gateway
     /// deactivation fanout has failed and is still being retried. Durable
@@ -1278,7 +1264,6 @@ impl AppState {
             // crate::verified_profiles::load_from_configured_path for the file
             // schema and logging policy.
             verified_profiles,
-            member_identity: Arc::new(Mutex::new(MemberIdentityRegistry::new())),
             deactivation_push_partial: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
         }
     }
@@ -1729,35 +1714,6 @@ impl AppState {
         // Hydrate per-subject invite_receive_policy overrides into the
         // application-owned working projection.
         self.contacts.hydrate_runtime().await?;
-
-        // Hydrate the holder-private consent-cell working projection owned by
-        // the application service.
-
-        // MID-1..6 — rebuild the in-memory member-identity registry from the
-        // durable store so a restart does not reset the R3.2 effective-set
-        // revisions or the roster projection.
-        {
-            let store = self.persistence.member_identity_store();
-            match store.snapshot_events().await {
-                Ok(events) => {
-                    let mut registry = super::member_identity::MemberIdentityRegistry::new();
-                    let event_count = events.len();
-                    for event in events {
-                        registry.insert(event);
-                    }
-                    *self.member_identity.lock() = registry;
-                    if event_count > 0 {
-                        tracing::info!(
-                            event_count,
-                            "hydrated member identity registry from persistence store"
-                        );
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "failed to hydrate member identity events");
-                }
-            }
-        }
 
         self.identities.hydrate_account_lifecycles().await?;
 

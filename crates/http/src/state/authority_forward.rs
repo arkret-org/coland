@@ -325,20 +325,6 @@ pub(super) fn refuse_bare_mls_commit(event: &arkret_wire::Event) -> ServiceResul
     Ok(())
 }
 
-/// The actual Account Device producer determines whether this original
-/// requires a keeper source. Producer proof validation remains independent.
-fn needs_content_source(event: &Event) -> ServiceResult<bool> {
-    use arkret_event_draft::EventContentEnvelopesExt as _;
-    Ok(!event
-        .event_content_envelopes()
-        .map_err(wire_refusal)?
-        .is_empty()
-        && event
-            .account_device_producer()
-            .map_err(wire_refusal)?
-            .is_some())
-}
-
 pub(crate) async fn admit_forwarded_event(
     state: &AppState,
     peer: &AuthenticatedPeerContext,

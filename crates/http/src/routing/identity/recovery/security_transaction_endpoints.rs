@@ -548,16 +548,6 @@ fn verify_recovery_event_proof(
     })
 }
 
-fn security_transaction_service_error(error: coland_services::ServiceError) -> AppError {
-    if error.kind() == coland_services::ServiceErrorKind::Conflict
-        && error.detail().contains("different canonical bytes")
-    {
-        AppError::conflict(error.detail()).with_wire_code("duplicate_conflict")
-    } else {
-        recovery_service_error(error)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

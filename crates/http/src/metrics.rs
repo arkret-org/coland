@@ -838,9 +838,15 @@ mod tests {
     fn path_ids_are_normalized_for_operation_label() {
         assert_eq!(
             normalize_path_for_metrics(
-                "/_coland/self/realms/ak:realm:AS1N4QnbZ6JgVObAF-yTx1GWoK2XnO_vUaZ2qe0WCyQV/events"
+                "/_arkret/self/realms/ak:realm:AS1N4QnbZ6JgVObAF-yTx1GWoK2XnO_vUaZ2qe0WCyQV/streams"
             ),
-            "/_coland/self/realms/{id}/events"
+            "/_arkret/self/realms/{realm_id}/streams"
+        );
+        assert_eq!(
+            normalize_path_for_metrics(
+                "/_coland/admin/realms/ak:realm:AS1N4QnbZ6JgVObAF-yTx1GWoK2XnO_vUaZ2qe0WCyQV"
+            ),
+            "/_coland/admin/realms/{id}"
         );
     }
 }

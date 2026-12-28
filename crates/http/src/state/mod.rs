@@ -39,7 +39,6 @@ pub mod organization_hosting;
 pub(crate) use authority_sidecar_unit::commit_sidecar_ensure_unit;
 mod committed_replication;
 pub(crate) mod foreign_direct_mls;
-mod member_identity;
 mod notification;
 mod replica_anchor;
 pub(crate) use replica_anchor::{activate_project_views, ensure_historical_method_key};

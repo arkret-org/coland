@@ -930,9 +930,7 @@ struct ParentMembershipRow {
     current_stream_position: i64,
 }
 
-/// The exact typed revision of `actor`'s current parent Realm `member_state`,
-/// read from the durable current -- the value a Circle join signs as its
-/// `parent_membership_revision` (`circle.md` section 9.1).
+/// The durable parent Realm membership revision the joining actor signs.
 pub async fn parent_membership_revision(
     pool: &PgPool,
     realm_id: &arkret_wire::RealmId,

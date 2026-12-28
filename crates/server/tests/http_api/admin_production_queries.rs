@@ -578,16 +578,6 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
     }
     drop(conn);
     let base = format!("http://server/_coland/admin/capabilities?filter[realm_id]={realm}");
-    if let Ok(path) = std::env::var("R08_ACCEPTED_BROWSER_FIXTURE") {
-        let mut response = TestClient::get(&base)
-            .add_header("authorization", format!("Bearer {token}"), true)
-            .send(&app_from_state(state.clone()))
-            .await;
-        assert_eq!(response.status_code, Some(StatusCode::OK));
-        let page: Value = response.take_json().await.unwrap();
-        std::fs::write(path, serde_json::to_vec_pretty(&page).unwrap()).unwrap();
-    }
-
     let mut seen = Vec::new();
     let mut cursor = None::<String>;
     loop {

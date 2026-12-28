@@ -1550,16 +1550,12 @@ mod tests {
         );
 
         for (method, path) in [
-            ("GET", "/_arkret/root/identity/logs"),
+            ("POST", "/_arkret/self/applets/install"),
             ("POST", "/_arkret/self/events"),
-            // No registered operation binds QUERY on the Event submit path;
-            // the recovery read of committed history is the stream scan.
-            ("QUERY", "/_arkret/self/events"),
-            ("QUERY", "/_arkret/self/events/frontier"),
+            ("POST", "/_arkret/self/blobs/upload"),
             ("GET", "/_arkret/self/events"),
             ("GET", "/_arkret/self/keys/lookup"),
             ("GET", "/_arkret/self/mls/content-recoveries/authorization"),
-            ("POST", "/_arkret/root/identity/recovery-policy"),
             ("GET", "/_arkret/self/recovery-sessions"),
             ("POST", "/_arkret/self/security-transactions/1/cancel"),
         ] {

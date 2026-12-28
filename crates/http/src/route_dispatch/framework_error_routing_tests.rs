@@ -86,21 +86,20 @@ fn pattern_matches_concrete_path() {
     ));
 }
 
+const REALM_STREAMS: &str = "/_arkret/self/realms/{realm_id}/streams";
+const CONCRETE_STREAMS: &str =
+    "/_arkret/self/realms/ak:realm:AS1N4QnbZ6JgVObAF-yTx1GWoK2XnO_vUaZ2qe0WCyQV/streams";
+
 #[test]
 fn pattern_matches_param_segment() {
-    assert!(pattern_matches_path(
-        "/_coland/self/spaces/{space_id}",
-        "/_coland/self/spaces/ak:space:01"
-    ));
-    // Different segment count → no match.
+    assert!(pattern_matches_path(REALM_STREAMS, CONCRETE_STREAMS));
     assert!(!pattern_matches_path(
-        "/_coland/self/spaces/{space_id}",
-        "/_coland/self/spaces/ak:space:01/policy"
+        REALM_STREAMS,
+        &format!("{CONCRETE_STREAMS}/other")
     ));
-    // Param must be non-empty.
     assert!(!pattern_matches_path(
-        "/_coland/self/spaces/{space_id}",
-        "/_coland/self/spaces/"
+        REALM_STREAMS,
+        "/_arkret/self/realms//streams"
     ));
 }
 
@@ -125,10 +124,7 @@ fn known_routes_map_resolves_known_path() {
             "/_arkret/self/events".to_owned(),
             BTreeSet::from(["get".to_owned(), "post".to_owned()]),
         ),
-        (
-            "/_coland/self/spaces/{space_id}".to_owned(),
-            BTreeSet::from(["get".to_owned()]),
-        ),
+        (REALM_STREAMS.to_owned(), BTreeSet::from(["get".to_owned()])),
     ]));
 
     // Known path → returns the canonical method set (in
@@ -139,8 +135,8 @@ fn known_routes_map_resolves_known_path() {
     assert_eq!(methods, vec![Method::GET, Method::POST]);
 
     let methods = routes
-        .allow_methods_for_path("/_coland/self/spaces/ak:space:abc")
-        .expect("/_coland/self/spaces/{id} resolves with a concrete id");
+        .allow_methods_for_path(CONCRETE_STREAMS)
+        .expect("realm streams route resolves with a concrete realm ID");
     assert_eq!(methods, vec![Method::GET]);
 
     // Unknown path → `None`, which is the cue for `api_not_found`

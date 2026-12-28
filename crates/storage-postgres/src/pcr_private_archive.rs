@@ -33,10 +33,8 @@ const TABLES: &[(&str, &str)] = &[
         "t.realm_id=v.realm_id",
     ),
     ("member_state_current_states", "t.realm_id=v.realm_id"),
-    ("current_state_heads", "t.realm_id=v.realm_id"),
     ("current_state_versions", "t.realm_id=v.realm_id"),
     ("relation_current_states", "t.realm_id=v.realm_id"),
-    ("governance_current_ready", "t.realm_id=v.realm_id"),
     ("realm_meta", "t.realm_id=v.realm_id"),
     ("principal_resolutions", "t.pcr_realm_id=v.realm_id"),
     (

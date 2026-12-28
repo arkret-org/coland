@@ -8,26 +8,26 @@ use arkret_models_identity::{
     HistoricalSignerKeyQuerySender, SignerKeyQuerySelector, SignerKeyResolution,
 };
 use arkret_models_kernel::events_payloads::device_identity::{
-    DeviceAuthorizationBindingKind, DeviceOrPrincipalRef, DeviceReanchorPayload,
-    device_authorize_payload_digest,
+    DeviceAuthorizationBindingKind, DeviceOrPrincipalRef,
 };
 use arkret_wire::*;
 use coland_storage::{
-    RecoveryAuthorityContext, RecoveryPolicyPublicationWrite, RecoverySessionLifecycle,
-    RecoverySessionRecord, RecoveryUnitCommitWrite, SecurityTransactionRecord,
+    RecoveryPolicyPublicationWrite, RecoverySessionLifecycle, RecoveryUnitCommitWrite,
+    SecurityTransactionRecord,
 };
 use coland_test_support::device_authorization_history::{
     DeviceAuthorizationSpec, possession_with, sign_event,
 };
 use coland_test_support::pcr_genesis::PcrGenesisFixture;
+use coland_test_support::recovery_unit::{
+    REPLACEMENT_SIGNING_SEED, RecoveryProofDamage, signature,
+};
 use coland_test_support::{AppStateTestExt as _, http_api as http_common};
 use diesel::sql_types::Jsonb;
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use salvo::test::ResponseExt as _;
 use serde_json::{Value, json};
-
-const REPLACEMENT_SIGNING_SEED: [u8; 32] = [96; 32];
 
 fn own_claim_intent(fixture: &Fixture) -> KeyPackagesClaimRequestBody {
     let history = &fixture.pcr.history;
@@ -49,8 +49,7 @@ fn own_claim_intent(fixture: &Fixture) -> KeyPackagesClaimRequestBody {
         "target_account_id": history.account,
         "target_device_ids": [history.founding_device_id],
         "requester_account_id": history.account,
-        "intended_realm_id": realm,
-        "effective_scope": scope,
+        "intended_scope": scope,
         "mls_group_id": scope.canonical_mls_group_id().unwrap(),
         "claim_kind": "realm_membership",
         "required_capabilities": ["ak.content.v1"],
@@ -134,7 +133,7 @@ async fn recovery_freezes_unresolved_claims_without_fabricating_prepared_invento
     {
         assert_eq!(row["source_kind"], kind);
         assert_eq!(
-            row["authorization_event_id"],
+            row["authorization_event_ref"],
             json!(fixture.write.commits[1].event.event_id)
         );
         assert_eq!(row["effective_scope"], json!(request.intended_scope));
@@ -202,7 +201,18 @@ async fn damaged_native_claim_original_rolls_back_the_entire_recovery_unit() {
     assert_eq!(footprint(&fixture).await, before);
 }
 
-fn forward_genesis(fixture: &Fixture, replacement: bool) -> Event {
+async fn endpoint_bundle(fixture: &Fixture, authorization: &EventId) -> EndpointAuthBundleEntry {
+    coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
+        &coland_storage_postgres::PgPersistenceStore::new(fixture.pool.clone()),
+        &fixture.pcr.history.account,
+        authorization,
+        arkret_canonical::Timestamp::now(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn forward_genesis(fixture: &Fixture, replacement: bool) -> Event {
     let history = &fixture.pcr.history;
     let (device, method, seed, authorization) = if replacement {
         let event = &fixture.write.commits[1].event;
@@ -246,6 +256,8 @@ fn forward_genesis(fixture: &Fixture, replacement: bool) -> Event {
         device.clone(),
         arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(SigningKey::from_bytes(&seed)),
     )
+    .unwrap()
+    .with_endpoint_auth_bundle(endpoint_bundle(fixture, &authorization).await)
     .unwrap();
     let group = identity
         .create_group_with_governance_binding(&scope, &binding)
@@ -267,7 +279,6 @@ fn forward_genesis(fixture: &Fixture, replacement: bool) -> Event {
             "authorization_event_id": authorization,
         },
         "governance_binding": binding,
-        "created_at": arkret_canonical::format_timestamp_canonical(arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now())),
     }), &realm);
     event.created_at =
         arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
@@ -282,7 +293,7 @@ async fn replacement_cannot_issue_remote_mls_membership_sources_behind_the_censu
     let store = fixture.state.test_persistence();
     let destination = DidCoreId::new("ak:did_core:web:remote.example").unwrap();
     let digest = hash("native forward fence");
-    let before = forward_genesis(&fixture, false);
+    let before = forward_genesis(&fixture, false).await;
     assert!(
         store
             .account_device_signer_evidence()
@@ -297,24 +308,21 @@ async fn replacement_cannot_issue_remote_mls_membership_sources_behind_the_censu
         .await
         .unwrap();
     let cut = footprint(&fixture).await;
-    let event = forward_genesis(&fixture, true);
+    let event = forward_genesis(&fixture, true).await;
     let error = store
         .account_device_signer_evidence()
         .prepare_non_managed_forward_current(&event, &destination, &digest)
         .await
         .unwrap_err();
+    assert_eq!(
+        error.conflict_code(),
+        Some(coland_storage::ConflictCode::TemporarilyUnavailable)
+    );
     assert!(
         error.to_string().contains("membership fence is active"),
         "{error}"
     );
     assert_eq!(footprint(&fixture).await, cut);
-}
-
-#[derive(Clone, Copy)]
-enum RecoveryProofDamage {
-    Possession,
-    Reanchor,
-    Authorize,
 }
 
 struct Fixture {
@@ -329,34 +337,30 @@ fn hash(value: impl serde::Serialize) -> Hash {
     Hash::new(arkret_canonical::canonical_sha256(&value).unwrap()).unwrap()
 }
 
-fn signature(seed: [u8; 32], bytes: &[u8]) -> Base64UrlString {
-    Base64UrlString::new(arkret_canonical::base64url_encode(
-        SigningKey::from_bytes(&seed).sign(bytes).to_bytes(),
-    ))
-    .unwrap()
-}
-
 async fn fixture() -> Fixture {
     fixture_with_config(coland_test_support::app_config()).await
 }
 
-fn old_device_package(fixture: &Fixture, seed: [u8; 32]) -> coland_storage::MlsKeyPackageRow {
-    let actor = ActorId::account(fixture.pcr.history.account.clone());
+async fn old_device_package(fixture: &Fixture) -> coland_storage::MlsKeyPackageRow {
+    let history = &fixture.pcr.history;
+    let actor = ActorId::account(history.account.clone());
+    let authorization = history
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::DeviceAuthorize)
+        .unwrap();
     let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
         actor.clone(),
-        fixture.pcr.history.founding_device_id.clone(),
-        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(SigningKey::from_bytes(&seed)),
+        history.founding_device_id.clone(),
+        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(SigningKey::from_bytes(
+            &history.founding_device_signing_seed,
+        )),
     )
+    .unwrap()
+    .with_endpoint_auth_bundle(endpoint_bundle(fixture, &authorization.event_id).await)
     .unwrap();
     let package = identity.key_package_record().unwrap();
     let bytes = arkret_canonical::base64url_decode(package.keypackage.as_bytes()).unwrap();
-    let authorization = fixture
-        .pcr
-        .history
-        .events
-        .iter()
-        .find(|event| event.kind.as_str() == "ak.device.authorize")
-        .unwrap();
     let now = arkret_canonical::Timestamp::now().as_second();
     coland_storage::MlsKeyPackageRow {
         id: package.keypackage_id,
@@ -386,6 +390,59 @@ fn old_device_package(fixture: &Fixture, seed: [u8; 32]) -> coland_storage::MlsK
 
 #[tokio::test]
 async fn replacement_cannot_reuse_a_verified_old_keypackage_signing_key() {
+    // A human KeyPackage must use the key of its real authorization.
+    // Provision that key before attempting to reuse it in the new generation.
+    let fixture = fixture_with_options(
+        http_common::test_config(),
+        None,
+        coland_test_support::device_authorization_history::DeviceHistoryFixtureOptions {
+            founding_device_signing_seed: REPLACEMENT_SIGNING_SEED,
+            ..Default::default()
+        },
+    )
+    .await;
+    http_common::dev_token_for_device(
+        fixture.state.clone(),
+        fixture.pcr.history.did.as_str(),
+        fixture.pcr.history.founding_device_id.as_str(),
+        "Publishing device",
+    )
+    .await;
+    let store = fixture.state.test_persistence();
+    let package = old_device_package(&fixture).await;
+    assert!(store.mls_key_packages().put(&package).await.unwrap());
+    let before = footprint(&fixture).await;
+    let error = store
+        .security_transactions()
+        .commit_recovery_unit(fixture.write.clone())
+        .await
+        .unwrap_err();
+    let fact = &before["content_keypackage_signature_history"][0];
+    assert_eq!(fact["keypackage_id"], package.id);
+    let binding: arkret_models_crypto::ContentEndpoint =
+        serde_json::from_value(fact["binding"].clone()).unwrap();
+    assert_eq!(
+        binding.authorization_event_ref,
+        fixture.pcr.history.events[1].event_id
+    );
+    assert_eq!(
+        binding.signature_key_base64url,
+        arkret_canonical::base64url_encode(
+            SigningKey::from_bytes(&REPLACEMENT_SIGNING_SEED)
+                .verifying_key()
+                .as_bytes()
+        )
+    );
+    assert_eq!(
+        error.conflict_code(),
+        Some(coland_storage::ConflictCode::FailedPrecondition)
+    );
+    assert!(error.to_string().contains("already used"), "{error}");
+    assert_eq!(footprint(&fixture).await, before);
+}
+
+#[tokio::test]
+async fn missing_keypackage_signing_history_cannot_imply_a_fresh_replacement_key() {
     let fixture = fixture_with_config(http_common::test_config()).await;
     http_common::dev_token_for_device(
         fixture.state.clone(),
@@ -395,15 +452,32 @@ async fn replacement_cannot_reuse_a_verified_old_keypackage_signing_key() {
     )
     .await;
     let store = fixture.state.test_persistence();
-    let package = old_device_package(&fixture, REPLACEMENT_SIGNING_SEED);
+    let package = old_device_package(&fixture).await;
     assert!(store.mls_key_packages().put(&package).await.unwrap());
+    let mut conn = fixture.pool.get().await.unwrap();
+    assert_eq!(
+        diesel::sql_query(
+            "DELETE FROM content_keypackage_signature_history WHERE keypackage_id=$1"
+        )
+        .bind::<diesel::sql_types::Text, _>(&package.id)
+        .execute(&mut conn)
+        .await
+        .unwrap(),
+        1
+    );
+    drop(conn);
     let before = footprint(&fixture).await;
     let error = store
         .security_transactions()
         .commit_recovery_unit(fixture.write.clone())
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("already used"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("published KeyPackage has no original verified signature fact"),
+        "{error}"
+    );
     assert_eq!(footprint(&fixture).await, before);
 }
 
@@ -418,9 +492,10 @@ async fn invalid_keypackage_cannot_pollute_recovery_exclusion_and_episode_fences
     )
     .await;
     let store = fixture.state.test_persistence();
-    let control = old_device_package(&fixture, [97; 32]);
+    let valid = old_device_package(&fixture).await;
+    let control = old_device_package(&fixture).await;
     assert!(store.mls_key_packages().put(&control).await.unwrap());
-    let mut package = old_device_package(&fixture, [98; 32]);
+    let mut package = old_device_package(&fixture).await;
     let last = package.key_package_bytes.len() - 1;
     package.key_package_bytes[last] ^= 1;
     package.keypackage_digest = arkret_canonical::sha256_digest(&package.key_package_bytes);
@@ -436,9 +511,12 @@ async fn invalid_keypackage_cannot_pollute_recovery_exclusion_and_episode_fences
         .commit_recovery_unit(fixture.write.clone())
         .await
         .unwrap();
-    let valid = old_device_package(&fixture, [99; 32]);
     let before = footprint(&fixture).await;
     let error = store.mls_key_packages().put(&valid).await.unwrap_err();
+    assert_eq!(
+        error.conflict_code(),
+        Some(coland_storage::ConflictCode::TemporarilyUnavailable)
+    );
     assert!(
         error.to_string().contains("membership fence is active"),
         "{error}"
@@ -530,6 +608,10 @@ async fn pending_episode_fences_new_pairing_by_the_actual_replacement_device() {
         .admit_accepted_device_authorization(&write, queued_at)
         .await
         .unwrap_err();
+    assert_eq!(
+        error.conflict_code(),
+        Some(coland_storage::ConflictCode::TemporarilyUnavailable)
+    );
     assert!(
         error.to_string().contains("membership fence is active"),
         "{error}"
@@ -731,347 +813,26 @@ async fn fixture_with_damage(
     config: coland_http::config::AppConfig,
     damage: Option<RecoveryProofDamage>,
 ) -> Fixture {
+    fixture_with_options(config, damage, Default::default()).await
+}
+
+async fn fixture_with_options(
+    config: coland_http::config::AppConfig,
+    damage: Option<RecoveryProofDamage>,
+    mut options: coland_test_support::device_authorization_history::DeviceHistoryFixtureOptions,
+) -> Fixture {
     let (state, pool) = coland_test_support::app_state_with_pool(config);
     // A killed test can leave its DDL in a reused, exclusively leased database.
     let mut conn = pool.get().await.unwrap();
     conn.batch_execute("DROP FUNCTION IF EXISTS fail_policy_boundary() CASCADE; DROP FUNCTION IF EXISTS fail_recovery_boundary() CASCADE;").await.unwrap();
     drop(conn);
     let store = state.test_persistence();
-    let pcr = PcrGenesisFixture::new(state.service_did());
+    options.local_id = format!("pcr-{}", uuid::Uuid::now_v7().simple());
+    let pcr = PcrGenesisFixture::new_with(state.service_did(), options);
     pcr.register_private_owner(store.as_ref()).await.unwrap();
     pcr.admit_founding_device(store.as_ref()).await.unwrap();
-    let account = pcr.history.account.clone();
-    let realm = pcr.history.events[0].require_realm_id().unwrap().clone();
-    let now = arkret_canonical::Timestamp::from_millisecond(
-        arkret_canonical::Timestamp::now().as_millisecond(),
-    )
-    .ok()
-    .unwrap();
-    let expires = now + jiff::SignedDuration::from_mins(15);
-    let policy = pcr.history.initial_policy.clone();
-    let policy_id = policy.policy_id.clone();
-    let policy_commit = pcr.unit.transactions[2].commit.clone();
-    let predecessor = store
-        .authority_commits()
-        .stream_head(&policy_commit.stream_ref)
-        .await
-        .unwrap()
-        .unwrap();
-    let device_id = DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
-    let session_id =
-        RecoverySessionId::new(format!("ak:recovery_session:{}", uuid::Uuid::now_v7())).unwrap();
-    let replacement_seed = REPLACEMENT_SIGNING_SEED;
-    let replacement_method = DidUrl::new(format!("{}#{device_id}", pcr.history.did)).unwrap();
-    let mut authorize_payload = possession_with(
-        &account,
-        DeviceAuthorizationSpec {
-            device_id: device_id.clone(),
-            signing_seed: replacement_seed,
-            hpke_seed: [97; 32],
-            authorized_by: DeviceOrPrincipalRef::Principal(account.principal_id.clone()),
-            not_before: now,
-            expires_at: None,
-            binding: DeviceAuthorizationBindingKind::PcrRecovery,
-            authorized_device_generation: 2,
-        },
-    );
-    let original: arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload =
-        serde_json::from_value(serde_json::to_value(&pcr.history.events[1].payload).unwrap())
-            .unwrap();
-    let old = original.account_generation_certificate.unwrap();
-    let replacement = authorize_payload
-        .account_generation_certificate
-        .as_mut()
-        .unwrap();
-    replacement.initial_recovery_policy = old.initial_recovery_policy.clone();
-    replacement.previous_generation_cert_digest = Some(hash(&old));
-    replacement.previous_policy_digest = Some(hash(&old.initial_recovery_policy));
-    use arkret_signatures::endpoint_auth::{
-        generation_certificate_input, sign_endpoint_input, sign_generation_anchor_pop,
-    };
-    sign_generation_anchor_pop(replacement, &replacement_seed).unwrap();
-    replacement.authority_proof.signatures = vec![
-        sign_endpoint_input(
-            &generation_certificate_input(replacement).unwrap(),
-            &[70; 32],
-        )
-        .unwrap(),
-    ];
-    authorize_payload.recovery_session_id = Some(session_id.clone());
-    if matches!(damage, Some(RecoveryProofDamage::Possession)) {
-        authorize_payload
-            .account_generation_certificate
-            .as_mut()
-            .unwrap()
-            .anchor_device_pop_signature =
-            arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode([0; 64])).unwrap();
-    }
-    let authorize_value = serde_json::to_value(&authorize_payload).unwrap();
-    let root_key = arkret_canonical::ed25519_pubkey_to_did_key_multibase(
-        &SigningKey::from_bytes(&[70; 32]).verifying_key().to_bytes(),
-    );
-    let root_method = DidUrl::new(format!("did:key:{root_key}#{root_key}")).unwrap();
-    let context: PublicationAuthorityContext = serde_json::from_value(json!({
-        "authority_commit_id": policy_commit.commit_id, "scope_ref": policy_commit.stream_ref,
-        "authority_set_policy": {
-            "schema": "ak.schema.authority_set_policy.v1", "authority_set": AuthoritySetId::RECOVERY_IDENTITY_REANCHOR_V1,
-            "policy_kind": "principal_control", "scope_ref": policy_commit.stream_ref,
-            "source_commit_id": policy_commit.commit_id,
-            "authorization_rules": [{"rule_key": "did_root", "issuer_role": "identity_recovery",
-                "allowed_actions": ["ak.device.reanchor"], "issuers": [{"verification_method": root_method}], "min_signature_count": 1}]
-        }, "allowed_actions": ["ak.device.reanchor"]
-    })).unwrap();
-    context.validate_shape().unwrap();
-    let context_digest = hash(&context);
-    let request_id = RequestId::new(format!("ak:request:{}", uuid::Uuid::now_v7())).unwrap();
-    let grant_ref = SessionGrantRef {
-        issuer_id: account.station_id.clone(),
-        id: SessionGrantId::new(format!("ak:session_grant:{}", uuid::Uuid::now_v7())).unwrap(),
-    };
-    let challenge = Base64UrlString::new("Y2hhbGxlbmdl").unwrap();
-    let transcript = DidRootRecoveryTranscript {
-        schema: RECOVERY_PROOF_TRANSCRIPT_SCHEMA.to_owned(),
-        kind: RecoveryProofKind::DidRoot,
-        request_id: request_id.clone(),
-        session_grant_ref: grant_ref.clone(),
-        session_grant_cnf_jkt: Base64UrlString::new("A".repeat(43)).unwrap(),
-        account_id: account.clone(),
-        requesting_device_id: device_id.clone(),
-        requesting_device_public_key_did: DidKey::new(
-            authorize_payload.device_public_key_did.to_string(),
-        )
-        .unwrap(),
-        trust_domain: policy.trust_domain.clone(),
-        policy_id: policy_id.clone(),
-        policy_revision: 1,
-        recovery_session_id: session_id.clone(),
-        identity_model: RecoveryIdentityModel::PcrPolicy,
-        device_generation: 1,
-        publication_authority_context_digest: context_digest.clone(),
-        challenge: challenge.clone(),
-        expires_at: expires,
-        created_at: now,
-    };
-    let proof = RecoverySessionProof::DidRoot(DidRootProofBody {
-        kind: DidRootProofKind::DidRoot,
-        challenge: challenge.clone(),
-        verification_method: root_method,
-        signature_algorithm: DetachedSignatureAlgorithm::Ed25519,
-        signature: signature(
-            [70; 32],
-            &arkret_canonical::canonical_json_bytes(&transcript).unwrap(),
-        ),
-    });
-    // This is the verified-session storage input boundary, not a claim that
-    // the session HTTP factor verifier was exercised by this fixture.
-    store
-        .recovery_sessions()
-        .insert(RecoverySessionRecord {
-            request_id: request_id.to_string(),
-            create_intent_digest: hash(&transcript).to_string(),
-            recovery_session_id: session_id.to_string(),
-            session_grant_ref: grant_ref.clone(),
-            session_grant_cnf_jkt: "A".repeat(43),
-            principal_id: account.principal_id.clone(),
-            station_id: account.station_id.clone(),
-            requesting_device_id: device_id.to_string(),
-            requesting_device_public_key_did: authorize_payload.device_public_key_did.to_string(),
-            trust_domain: policy.trust_domain.to_string(),
-            policy_id: policy_id.to_string(),
-            policy_version: 1,
-            identity_model: RecoveryIdentityModel::PcrPolicy,
-            current_device_generation: 1,
-            accepted_stream_head: predecessor.clone(),
-            policy_payload: serde_json::to_value(&policy).unwrap(),
-            authority_context: RecoveryAuthorityContext {
-                realm_id: realm.clone(),
-                authority_generation: 0,
-                authority_ref: policy_commit.authority_ref.clone(),
-                realm_stream_head: predecessor.clone(),
-            },
-            publication_authority_context: context,
-            publication_authority_context_digest: context_digest,
-            challenge: challenge.to_string(),
-            state: RecoverySessionLifecycle::Verified,
-            proof_payload: Some(json!({"proof": proof})),
-            create_response: None,
-            proof_failures: Default::default(),
-            transaction_id: None,
-            created_at: now,
-            updated_at: now,
-            expires_at: expires,
-        })
-        .await
-        .unwrap();
-    let reanchor_payload = DeviceReanchorPayload {
-        account_generation_certificate: authorize_payload.account_generation_certificate.clone(),
-        recovery_authority_kind: RecoveryAuthorityKind::PcrPolicy,
-        recovery_policy_id: policy_id.clone(),
-        recovery_policy_revision: 1,
-        recovery_session_id: session_id.clone(),
-        previous_device_generation: 1,
-        new_device_generation: 2,
-        did_root_evidence_digest: None,
-        replacement_authorize_payload_digest: device_authorize_payload_digest(
-            &authorize_value,
-            arkret_canonical::DigestSuite::Sha256,
-        )
-        .unwrap(),
-    };
-    let mut reanchor = sign_event(
-        pcr.history.raw_event(
-            EventKind::DeviceReanchor,
-            serde_json::to_value(reanchor_payload).unwrap(),
-            &realm,
-        ),
-        replacement_method.clone(),
-        replacement_seed,
-    );
-    let mut authorize = sign_event(
-        pcr.history
-            .raw_event(EventKind::DeviceAuthorize, authorize_value, &realm),
-        replacement_method.clone(),
-        replacement_seed,
-    );
-    let damaged = match damage {
-        Some(RecoveryProofDamage::Reanchor) => Some(&mut reanchor),
-        Some(RecoveryProofDamage::Authorize) => Some(&mut authorize),
-        None | Some(RecoveryProofDamage::Possession) => None,
-    };
-    if let Some(event) = damaged {
-        let proof = event.producer_proof.as_mut().unwrap();
-        proof.signature = Some(arkret_canonical::base64url_encode([0; 64]));
-    }
-    let recovery_unit = RecoveryUnit {
-        predecessor_ref: predecessor.commit_id.clone(),
-        events: [
-            EventAdmissionSubmission::new(reanchor),
-            EventAdmissionSubmission::new(authorize),
-        ],
-    };
-    let transaction_id =
-        TransactionId::new(format!("ak:transaction:{}", uuid::Uuid::now_v7())).unwrap();
-    let receipt_id = ReceiptId::new(format!("ak:receipt:{}", uuid::Uuid::now_v7())).unwrap();
-    let mut receipt = RecoveryReceipt {
-        extensions: Default::default(),
-        schema: SchemaId::RECOVERY_RECEIPT_V1.to_owned(),
-        receipt_id: receipt_id.clone(),
-        transaction_id: transaction_id.clone(),
-        account_id: account.clone(),
-        expires_at: expires,
-        recovery_session_id: session_id.clone(),
-        session_grant_ref: grant_ref.clone(),
-        session_grant_cnf_jkt: Base64UrlString::new("A".repeat(43)).unwrap(),
-        policy_id: policy_id.clone(),
-        policy_revision: policy.policy_revision,
-        trust_domain: policy.trust_domain.clone(),
-        new_device_id: device_id.clone(),
-        identity_model: RecoveryIdentityModel::PcrPolicy,
-        recovery_authority_kind: RecoveryAuthorityKind::PcrPolicy,
-        previous_device_generation: 1,
-        new_device_generation: 2,
-        proof_summary: RecoveryProofSummary {
-            kind: transcript.kind,
-            proof_digest: hash(&transcript),
-        },
-        recovery_unit,
-        unlocked_backups: Vec::new(),
-        welcome_count: 0,
-        welcome_realm_summaries: None,
-        outcome: RecoveryReceiptOutcome::Completed,
-        outcome_reason_code: None,
-        started_at: now,
-        completed_at: now,
-        signature_proof: RecoveryReceiptSignatureProof {
-            verification_method: replacement_method.clone(),
-            signature_algorithm: "Ed25519".into(),
-            signature: Base64UrlString::new(arkret_canonical::base64url_encode([0; 64])).unwrap(),
-        },
-    };
-    arkret_signatures::recovery::sign_recovery_receipt(
-        &mut receipt,
-        &SigningKey::from_bytes(&replacement_seed),
-    )
-    .unwrap();
-    let request = SecurityTransactionCreateRequestBody::Recovery(
-        RecoveryTransactionCreateRequestBody::new(receipt.clone()).unwrap(),
-    );
-    let canonical_request = arkret_canonical::canonical_json_bytes(&request).unwrap();
-    let authority = store
-        .authority_commits()
-        .current_authority(&pcr.history.events[0].require_realm_id().unwrap())
-        .await
-        .unwrap()
-        .unwrap();
-    let commits = coland_services::authority_commit::AuthorityCommitApplication::new(
-        coland_services::persistence::PersistenceHandle::from_shared(store.clone()),
-        0,
-    )
-    .prepare_recovery_unit_commits(
-        &receipt.recovery_unit.events,
-        &authority,
-        &predecessor,
-        pcr.history.authority_method(),
-        &SigningKey::from_bytes(
-            &coland_test_support::device_authorization_history::STATION_AUTHORITY_SEED,
-        ),
-        now,
-    )
-    .unwrap();
-    let committed_ref = |index: usize| CommittedEventRef {
-        event_id: commits[index].event.event_id.clone(),
-        commit_id: commits[index].commit.commit_id.clone(),
-        stream_ref: commits[index].commit.stream_ref.clone(),
-        stream_position: commits[index].commit.stream_position,
-    };
-    let unsigned = UnsignedRecoveryCompletionAttestation::new(
-        UnsignedRecoveryCompletionAttestationBody {
-            transaction_id: transaction_id.clone(),
-            account_id: account.clone(),
-            recovery_session_id: session_id.clone(),
-            terminal_receipt_id: receipt_id,
-            terminal_receipt_digest: receipt.receipt_digest().unwrap(),
-            replacement_device_id: device_id.clone(),
-            new_device_generation: 2,
-            completed_at: now,
-            reanchor_event_ref: committed_ref(0),
-            device_authorization_event_ref: committed_ref(1),
-        },
-        pcr.history.authority_method(),
-    )
-    .unwrap();
-    let completion_signature = signature(
-        coland_test_support::device_authorization_history::STATION_AUTHORITY_SEED,
-        &unsigned.signing_bytes().unwrap(),
-    );
-    let completion = unsigned.attach_signature(completion_signature).unwrap();
-    let initial = SecurityTransactionRecord {
-        canonical_request,
-        resource: SecurityTransaction::Recovery(RecoveryTransactionCompletion {
-            transaction_id,
-            kind: SecurityTransactionKind::Recovery,
-            account_id: account.clone(),
-            created_at: now,
-            recovery_receipt: receipt,
-            completion_attestation: completion,
-        }),
-    };
-    let verified_session = store
-        .recovery_sessions()
-        .get(session_id.as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    let write = RecoveryUnitCommitWrite {
-        transaction: initial.clone(),
-        verified_session,
-        predecessor,
-        commits,
-        queued_at: now,
-    };
-    if damage.is_none() {
-        write.validate().unwrap();
-    }
+    let write = coland_test_support::recovery_unit::prepare(store, &pcr, damage).await;
+    let initial = write.transaction.clone();
     Fixture {
         state,
         pool,
@@ -1561,12 +1322,25 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
         fixture.write.commits[1].event.event_id
     );
     let before_read = footprint(&fixture).await;
+    // HTTP binding §3 rejects an absent subject before resolving the resource.
+    // Neither an absent credential nor any rejected holder may expose an episode.
+    let mut anonymous = http_common::TestClient::get(&preparation_url)
+        .send(&http_common::app_from_state(fixture.state.clone()))
+        .await;
+    assert_eq!(
+        anonymous.status_code,
+        Some(salvo::http::StatusCode::UNAUTHORIZED)
+    );
+    let problem: Value = anonymous.take_json().await.unwrap();
+    assert_eq!(http_common::problem_code(&problem), "unauthenticated");
+    assert!(problem.get("reason_code").is_none());
     let mut denied = Vec::new();
-    for token in [None, Some(&old_token), Some(&token)] {
-        let mut request = http_common::TestClient::get(&preparation_url);
-        if let Some(token) = token {
-            request = request.add_header("authorization", format!("Bearer {token}"), true);
-        }
+    for token in ["invalid-session", old_token.as_str(), token.as_str()] {
+        let request = http_common::TestClient::get(&preparation_url).add_header(
+            "authorization",
+            format!("Bearer {token}"),
+            true,
+        );
         let mut response = request
             .send(&http_common::app_from_state(fixture.state.clone()))
             .await;
@@ -1791,11 +1565,15 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
             &REPLACEMENT_SIGNING_SEED,
         )),
     )
+    .unwrap()
+    .with_endpoint_auth_bundle(endpoint_bundle(&fixture, &recovered_event.event_id).await)
     .unwrap();
     let package = mls_identity.key_package_record().unwrap();
     let package_upload = mls_identity
         .signed_key_packages_upload_request(&[package], proof.verification_method.as_str())
         .unwrap();
+    // The pending recovery episode still fences new membership sources.
+    let before_upload = footprint(&fixture).await;
     let mut published =
         http_common::TestClient::post("http://server/_arkret/self/keys/keypackages/upload")
             .add_header("authorization", format!("Bearer {token}"), true)
@@ -1806,13 +1584,15 @@ async fn completed_recovery_device_is_admitted_without_inventory_projection() {
     let published_body: Value = published.take_json().await.unwrap();
     assert_eq!(
         published.status_code,
-        Some(salvo::http::StatusCode::CONFLICT),
+        Some(salvo::http::StatusCode::SERVICE_UNAVAILABLE),
         "{published_body}"
     );
     assert_eq!(
         http_common::problem_code(&published_body),
-        "failed_precondition"
+        "temporarily_unavailable"
     );
+    assert_eq!(published_body["recovery_class"], "retry_exact_backoff");
+    assert_eq!(before_upload, footprint(&fixture).await);
     let mut viewer_response =
         http_common::TestClient::get("http://server/_arkret/self/account/viewer")
             .add_header("authorization", format!("Bearer {token}"), true)

@@ -20,6 +20,7 @@ pub mod mls_content;
 pub mod native_tls;
 pub mod organization_change;
 pub mod organization_origin;
+pub mod recovery_unit;
 pub mod signed_claim;
 pub mod signed_event;
 

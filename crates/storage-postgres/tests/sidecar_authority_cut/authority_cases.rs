@@ -97,6 +97,8 @@ enum Scenario {
     RenewAfterExpiry,
     PermissionBeforeAdd,
     FreshPermission,
+    GenerationBeforeAdd,
+    GenerationBeforeConsume,
     RevokeBeforeAdd,
     RevokeBeforeConsume,
     RevokeSender,
@@ -121,6 +123,85 @@ async fn sibling_claim_stops_before_add_when_reader_permission_changes() {
 #[tokio::test]
 async fn sibling_claim_with_fresh_reader_permission_reaches_consume() {
     fixture_step(fixture_future(|| owner_scenario(Scenario::FreshPermission))).await;
+}
+
+#[tokio::test]
+async fn recovery_fences_both_devices_between_claim_and_add() {
+    fixture_step(fixture_future(|| {
+        owner_scenario(Scenario::GenerationBeforeAdd)
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn recovery_fences_handoff_and_signed_consume_after_add() {
+    fixture_step(fixture_future(|| {
+        owner_scenario(Scenario::GenerationBeforeConsume)
+    }))
+    .await;
+}
+
+async fn advance_generation(
+    pool: &coland_storage_postgres::PgPool,
+    principal: &pcr_genesis::PcrGenesisFixture,
+    target: &pcr_genesis::AcceptedDevice,
+) {
+    use arkret_wire::AccountDeviceRevocationAdmissionDecision;
+    use coland_storage::DeviceRevocationStore;
+    let owner = &principal.history.account;
+    let devices = coland_storage_postgres::PgDeviceRevocationStore { pool: pool.clone() };
+    let store: std::sync::Arc<dyn coland_storage::PersistenceStore> =
+        std::sync::Arc::new(PgPersistenceStore::new(pool.clone()));
+    let write = fixture_future(|| {
+        coland_test_support::recovery_unit::prepare(store.clone(), principal, None)
+    })
+    .await;
+    let replacement = write.commits[1].event.event_id.clone();
+    let before = devices.pcr_device_generation(owner).await.unwrap().unwrap();
+    assert_eq!(before.current_device_generation, 1);
+    store
+        .security_transactions()
+        .commit_recovery_unit(write)
+        .await
+        .unwrap();
+    let after = devices.pcr_device_generation(owner).await.unwrap().unwrap();
+    assert_eq!(after.current_device_generation, 2);
+    let new_event = PgAuthorityCommitStore { pool: pool.clone() }
+        .committed_event(&replacement)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(new_event.event.kind, EventKind::DeviceAuthorize);
+    use coland_storage::DeviceRevocationGateStatus as Gate;
+    assert_eq!(
+        devices
+            .test_gate_status_in_transaction(&target.authorization)
+            .await
+            .unwrap(),
+        Gate::GenerationMismatch
+    );
+    let mut unrelated = target.authorization.clone();
+    unrelated.authorization_ref.event_id = replacement;
+    assert_eq!(
+        devices
+            .test_gate_status_in_transaction(&unrelated)
+            .await
+            .unwrap(),
+        Gate::AuthorityMismatch
+    );
+    for device in [
+        &principal.history.founding_device_id,
+        &arkret_wire::DeviceId::new(target.authorization.device_id.clone()).unwrap(),
+    ] {
+        let admission = devices
+            .pcr_device_admission(owner, device, arkret_canonical::Timestamp::now())
+            .await
+            .unwrap();
+        assert_eq!(
+            admission,
+            AccountDeviceRevocationAdmissionDecision::GenerationMismatch
+        );
+    }
 }
 
 #[tokio::test]
@@ -667,9 +748,12 @@ async fn exercise_winner(
         })
         .await;
     }
+    if scenario == Scenario::GenerationBeforeAdd {
+        fixture_future(|| advance_generation(pool, principal, target)).await;
+    }
     if matches!(
         scenario,
-        Scenario::RevokeBeforeAdd | Scenario::PermissionBeforeAdd
+        Scenario::RevokeBeforeAdd | Scenario::PermissionBeforeAdd | Scenario::GenerationBeforeAdd
     ) {
         let pcr = principal.history.events[0].require_realm_id().unwrap();
         let before = owned_welcome_footprint(pool, &sidecar, &pcr).await;
@@ -680,6 +764,13 @@ async fn exercise_winner(
             assert_eq!(
                 error.conflict_code(),
                 Some(coland_storage::ConflictCode::FailedPrecondition),
+                "{error}"
+            );
+        }
+        if scenario == Scenario::GenerationBeforeAdd {
+            assert_eq!(
+                error.conflict_code(),
+                Some(coland_storage::ConflictCode::DeviceGenerationFenced),
                 "{error}"
             );
         }
@@ -864,6 +955,9 @@ async fn exercise_winner(
         &receipt.canonical_signing_bytes().unwrap(),
     )
     .unwrap();
+    if scenario == Scenario::GenerationBeforeConsume {
+        fixture_future(|| advance_generation(pool, principal, target)).await;
+    }
     if matches!(
         scenario,
         Scenario::RevokeBeforeConsume | Scenario::RevokeSender
@@ -877,6 +971,13 @@ async fn exercise_winner(
             mls_device_revoke_fixture::accept_revoke(pool, principal, revoked, authorizer)
         })
         .await;
+    }
+    if matches!(
+        scenario,
+        Scenario::RevokeBeforeConsume | Scenario::RevokeSender | Scenario::GenerationBeforeConsume
+    ) {
+        let pcr = principal.history.events[0].require_realm_id().unwrap();
+        let before = owned_welcome_footprint(pool, &sidecar, &pcr).await;
         assert!(
             fixture_delivery_step(pool, controller, &controller.station_id, &input)
                 .await
@@ -897,6 +998,7 @@ async fn exercise_winner(
                 .await
                 .is_err()
         );
+        assert_eq!(before, owned_welcome_footprint(pool, &sidecar, &pcr).await);
         let unconsumed = packages
             .get_claim_welcome_binding(consume.claim_id.as_str())
             .await

@@ -540,6 +540,27 @@ pub(crate) async fn current_device_binding_in_transaction(
     station_id: &arkret_wire::DidCoreId,
     device_id: &str,
 ) -> PersistenceResult<Option<DeviceRevocationGateSelector>> {
+    Ok(
+        confirmed_device_binding(conn, principal_id, station_id, device_id)
+            .await?
+            .filter(|binding| binding.current_generation)
+            .map(|binding| binding.selector),
+    )
+}
+
+struct ConfirmedDeviceBinding {
+    selector: DeviceRevocationGateSelector,
+    current_generation: bool,
+}
+
+// Current-selector reads must omit fenced bindings. A write presenting an
+// exact historical selector still needs the generation decision at this cut.
+async fn confirmed_device_binding(
+    conn: &mut AsyncPgConnection,
+    principal_id: &arkret_wire::DidCoreId,
+    station_id: &arkret_wire::DidCoreId,
+    device_id: &str,
+) -> PersistenceResult<Option<ConfirmedDeviceBinding>> {
     let account = arkret_wire::AccountId::new(principal_id.clone(), station_id.clone());
     let device =
         arkret_wire::DeviceId::new(device_id.to_owned()).map_err(PersistenceError::database)?;
@@ -550,11 +571,11 @@ pub(crate) async fn current_device_binding_in_transaction(
     else {
         return Ok(None);
     };
-    let Some(authorization) = cut.authorization.filter(|authorization| {
-        Some(authorization.payload.authorized_device_generation) == cut.current_generation
-    }) else {
+    let (Some(authorization), Some(generation)) = (cut.authorization, cut.current_generation)
+    else {
         return Ok(None);
     };
+    let current_generation = authorization.payload.authorized_device_generation == generation;
     let row = sql_query(
         "SELECT c.stream_ref, c.stream_position FROM stream_commits c \
          JOIN canonical_events e ON e.pk=c.event_pk \
@@ -572,17 +593,20 @@ pub(crate) async fn current_device_binding_in_transaction(
             "PCR device authorization has no exact covering Commit".to_owned(),
         )
     })?;
-    Ok(Some(DeviceRevocationGateSelector {
-        principal_id: principal_id.clone(),
-        station_id: station_id.clone(),
-        device_id: device_id.to_owned(),
-        authorization_ref: arkret_wire::CommittedEventRef {
-            event_id: authorization.event_id,
-            commit_id: authorization.source_commit_id,
-            stream_ref: serde_json::from_value(row.stream_ref)
-                .map_err(PersistenceError::database)?,
-            stream_position: u64::try_from(row.stream_position)
-                .map_err(PersistenceError::database)?,
+    Ok(Some(ConfirmedDeviceBinding {
+        current_generation,
+        selector: DeviceRevocationGateSelector {
+            principal_id: principal_id.clone(),
+            station_id: station_id.clone(),
+            device_id: device_id.to_owned(),
+            authorization_ref: arkret_wire::CommittedEventRef {
+                event_id: authorization.event_id,
+                commit_id: authorization.source_commit_id,
+                stream_ref: serde_json::from_value(row.stream_ref)
+                    .map_err(PersistenceError::database)?,
+                stream_position: u64::try_from(row.stream_position)
+                    .map_err(PersistenceError::database)?,
+            },
         },
     }))
 }
@@ -699,7 +723,7 @@ pub(crate) async fn gate_status_in_transaction(
             committed_at: record.committed_at,
         });
     }
-    let Some(current) = current_device_binding_in_transaction(
+    let Some(binding) = confirmed_device_binding(
         conn,
         &selector.principal_id,
         &selector.station_id,
@@ -709,6 +733,14 @@ pub(crate) async fn gate_status_in_transaction(
     else {
         return Ok(DeviceRevocationGateStatus::AuthorityMismatch);
     };
+    let current = binding.selector;
+    if !binding.current_generation {
+        return Ok(if current == *selector {
+            DeviceRevocationGateStatus::GenerationMismatch
+        } else {
+            DeviceRevocationGateStatus::AuthorityMismatch
+        });
+    }
     if current.authorization_ref != selector.authorization_ref {
         return Ok(DeviceRevocationGateStatus::GenerationMismatch);
     }

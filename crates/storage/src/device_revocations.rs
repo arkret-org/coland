@@ -77,13 +77,13 @@ impl DeviceRevocationGateStatus {
         }
     }
 
-    /// Refuse anything but an admitted device with the SDK's registered code.
+    /// Storage dispatches on the registered reason. The shared Problem
+    /// code alone cannot distinguish revocation, fencing and lost authority.
     pub fn ensure_allowed(&self) -> PersistenceResult<()> {
-        match self.admission_decision().error_code() {
+        match self.admission_decision().reason_code() {
             None => Ok(()),
-            Some(code) => Err(PersistenceError::Conflict(format!(
-                "{}: device revocation gate does not admit the exact device generation",
-                code.as_str()
+            Some(reason) => Err(PersistenceError::Conflict(format!(
+                "{reason}: device revocation gate does not admit the exact device generation"
             ))),
         }
     }
@@ -316,6 +316,40 @@ pub trait DeviceRevocationStore: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_gate_preserves_each_typed_refusal() {
+        use DeviceRevocationGateStatus as Status;
+
+        use crate::ConflictCode;
+        let event_id =
+            arkret_wire::EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [7; 32]);
+        let revoked = Status::Revoked {
+            revoke_ref: arkret_wire::CommittedEventRef {
+                stream_ref: arkret_wire::StreamRef::Realm {
+                    realm_id: arkret_wire::RealmId::from_event_id(&event_id),
+                },
+                event_id,
+                commit_id: arkret_wire::StreamCommitId::from_digest([8; 32]),
+                stream_position: 3,
+            },
+            committed_at: Timestamp::now(),
+        };
+        Status::Active.ensure_allowed().unwrap();
+        for (status, expected) in [
+            (revoked, ConflictCode::DeviceRevoked),
+            (
+                Status::GenerationMismatch,
+                ConflictCode::DeviceGenerationFenced,
+            ),
+            (Status::AuthorityMismatch, ConflictCode::DeviceUnauthorized),
+        ] {
+            assert_eq!(
+                status.ensure_allowed().unwrap_err().conflict_code(),
+                Some(expected)
+            );
+        }
+    }
 
     #[test]
     fn missing_current_selector_fails_closed() {

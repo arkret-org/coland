@@ -110,6 +110,18 @@ async fn content_target(
             )));
         }
     };
+    // A personal stream and its main Strand are owned locally. They cannot
+    // name a governing project for issuance. H resolves the private binding
+    // from the controller and the signed source project selector.
+    if crate::sidecar_authority_cut::private_id(conn, &scope)
+        .await?
+        .is_some()
+    {
+        return Err(PersistenceError::Conflict(format!(
+            "{}: content ceiling requires a project selector",
+            coland_storage::ConflictCode::CapabilityDenied.as_str(),
+        )));
+    }
     Ok(ContentTarget {
         realm,
         scope,
@@ -306,6 +318,8 @@ pub(crate) async fn bound_native_key_scope(
 
 /// A private action is resolved solely at H and never enters a project
 /// content_intent. The session alone cannot replace the write-time gate.
+/// A project attachment places a private view, it does not grant reply rights
+/// or constrain native conversations (sidecar §4 and §8).
 async fn private_write_eligible(
     conn: &mut AsyncPgConnection,
     request: &AgentSessionAuthorityRequest,
@@ -331,7 +345,6 @@ async fn private_write_eligible(
     };
     crate::project_head::require_current(conn, realm, &owner.station_id).await?;
     if &cut.controller_account_id != owner
-        || !crate::sidecar_access::has_context(conn, owner, realm, &id).await?
         || !crate::sidecar_access::reply_allowed(conn, &cut, agent, i64::MAX as u64).await?
         || !crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
             conn,

@@ -178,7 +178,10 @@ async fn current(
         return Err(denied());
     }
     if let (Some(sidecar), Some(project)) = (sidecar, project.as_ref()) {
+        // Consuming a Welcome cannot upgrade an earlier read-only grant.
+        // Capture verifies its own action against the signed source below.
         if !permits(ServiceOperationId::SELF_KEYS_BACKUP_READ_LIST_V1)
+            || (capture.is_none() && !permits(arkret_wire::CapabilityActionId::SIDECAR_WRITE))
             || details.realm_ids.as_slice() != std::slice::from_ref(project)
             || !details.strand_ids.is_empty()
             || !details.resources.strand_ids.is_empty()
@@ -217,10 +220,7 @@ async fn current(
                 actions, details, &operation,
             )?;
         } else {
-            require_current_reply(
-                conn, project, sidecar, &account, owner, actions, details, ceilings, now,
-            )
-            .await?;
+            require_current_reply(project, &account, actions, details, ceilings, now)?;
         }
     } else {
         let service = &owner.station_id;
@@ -563,21 +563,14 @@ async fn current_prepare(
 
 /// A private write is scoped by its complete owner and one source project.
 /// Neither public message grants nor a Strand ceiling confer private access.
-#[allow(clippy::too_many_arguments)]
-async fn require_current_reply(
-    conn: &mut AsyncPgConnection,
+fn require_current_reply(
     realm: &arkret_wire::RealmId,
-    sidecar: &RealmId,
     agent: &arkret_wire::AccountId,
-    controller: &arkret_wire::AccountId,
     actions: &[String],
     details: &arkret_models_identity::SessionGrantScope,
     ceilings: [&arkret_models_collaboration::events_payloads::agent::AgentKeyScope; 2],
     now: Timestamp,
 ) -> PersistenceResult<()> {
-    if !crate::sidecar_access::has_context(conn, controller, realm, sidecar).await? {
-        return Err(denied());
-    }
     let actor = ActorId::account(agent.clone());
     let target = arkret_wire::WireResourceSelector::realm(realm.clone());
     let facts = coland_storage::OperationFacts {

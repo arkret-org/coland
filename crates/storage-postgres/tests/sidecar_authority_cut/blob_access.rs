@@ -394,7 +394,13 @@ async fn owned_consumer_device_messages_refusal(
         .await;
         fixture_commit_step(pool, leave).await.unwrap();
     }
-    let before = owned_welcome_footprint(pool, realm, &endpoint.pcr_realm_id).await;
+    let before = super::welcome_cases::expected_welcome_footprint(
+        pool,
+        realm,
+        &endpoint.pcr_realm_id,
+        policy_deny,
+    )
+    .await;
     // client-sync §10: only the affected Welcomes disappear. The endpoint
     // remains valid, and an empty page must not issue any ACK or cursor.
     let expected_state = if policy_deny {

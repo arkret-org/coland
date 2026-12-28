@@ -757,6 +757,24 @@ async fn exercise_winner(
     ) {
         let pcr = principal.history.events[0].require_realm_id().unwrap();
         let before = owned_welcome_footprint(pool, &sidecar, &pcr).await;
+        if scenario == Scenario::RevokeBeforeAdd {
+            use coland_storage::SidecarPort;
+            let actors = std::collections::BTreeSet::from([ActorId::account(controller.clone())]);
+            let endpoints = [(controller.clone(), endpoint.clone(), authorization.clone())];
+            let error = store
+                .sidecar_mls_authoring_is_current(
+                    &request.authority_commit.event,
+                    &actors,
+                    &endpoints,
+                )
+                .await
+                .expect_err("revoked recipient must fail the HTTP preflight");
+            assert_eq!(
+                error.conflict_code(),
+                Some(coland_storage::ConflictCode::CapabilityDenied),
+                "{error}"
+            );
+        }
         let error = Box::pin(try_submit_sidecar_mls(pool, &request))
             .await
             .unwrap_err();

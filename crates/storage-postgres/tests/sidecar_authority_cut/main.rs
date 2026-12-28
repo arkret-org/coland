@@ -555,6 +555,9 @@ async fn pending_agent_handshake_reads(
             group
                 .install_verified_leaf_bindings(accepted_bindings)
                 .unwrap();
+            if matches!(checks, PendingHandshakeChecks::NativeConversation) {
+                return (group, tracker, genesis, commit, None, info, tree);
+            }
             let mut context = make_request(
                 EventKind::SidecarContextAttach,
                 serde_json::json!({
@@ -569,7 +572,7 @@ async fn pending_agent_handshake_reads(
             Box::pin(ordinary_realm::submit_private(pool, &context))
                 .await
                 .unwrap();
-            (group, tracker, genesis, commit, context, info, tree)
+            (group, tracker, genesis, commit, Some(context), info, tree)
         })
         .await;
         fixture_future(|| async {
@@ -590,12 +593,21 @@ async fn pending_agent_handshake_reads(
             };
             // The owner's existing personal stream remains readable while
             // the independently desired Agent is still pending its first Add.
+            let (expected_len, tail) = match checks {
+                PendingHandshakeChecks::NativeConversation => {
+                    assert!(context.is_none());
+                    (4, &commit.authority_commit.event)
+                }
+                PendingHandshakeChecks::OwnerHistory | PendingHandshakeChecks::Full => {
+                    (5, &context.as_ref().unwrap().authority_commit.event)
+                }
+            };
             assert!(matches!(
                 store.scan_stream_for_account(&request, controller, &controller.station_id)
                     .await.unwrap(),
-                AccountStreamScan::Page(page) if page.committed_events.len() == 5
-                    && matches!(&page.committed_events[4], CommittedEventView::Full(row)
-                        if row.event == context.authority_commit.event)
+                AccountStreamScan::Page(page) if page.committed_events.len() == expected_len
+                    && matches!(&page.committed_events[expected_len - 1], CommittedEventView::Full(row)
+                        if &row.event == tail)
             ));
             if matches!(checks, PendingHandshakeChecks::OwnerHistory) {
                 return;
@@ -616,11 +628,10 @@ async fn pending_agent_handshake_reads(
                     .unwrap(),
                 coland_storage::AccountRealmStreamList::NotVisible
             ));
-            for original in [
-                &genesis.authority_commit,
-                &commit.authority_commit,
-                &context.authority_commit,
-            ] {
+            for original in [&genesis.authority_commit, &commit.authority_commit]
+                .into_iter()
+                .chain(context.iter().map(|row| &row.authority_commit))
+            {
                 assert!(matches!(
                     store
                         .committed_event_for_member(
@@ -692,7 +703,7 @@ async fn pending_agent_handshake_reads(
             ));
         })
         .await;
-        (context.authority_commit, group, tracker)
+        (context.unwrap_or(commit).authority_commit, group, tracker)
     })
     .await
     .expect("pending handshake fixture task")
@@ -725,6 +736,7 @@ async fn pending_sidecar_handshake_reads_keep_content_private_and_reject_stale_a
 #[derive(Clone, Copy)]
 enum PendingHandshakeChecks {
     OwnerHistory,
+    NativeConversation,
     Full,
 }
 
@@ -797,6 +809,8 @@ async fn owned_agent_welcome_delivery_rejects_accepted_runtime_key_revocation() 
 #[derive(Clone, Copy)]
 enum AgentScenario {
     Consume,
+    PrivateWrite,
+    NativePrivateWrite,
     History,
     Resume,
     Rejoin,

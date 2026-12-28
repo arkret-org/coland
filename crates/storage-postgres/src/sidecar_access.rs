@@ -170,9 +170,7 @@ pub(crate) async fn can_reply_in_connection(
     else {
         return Ok(false);
     };
-    if !reply_allowed(conn, &cut, agent, i64::MAX as u64).await?
-        || !has_context(conn, &owner, realm, sidecar).await?
-    {
+    if !reply_allowed(conn, &cut, agent, i64::MAX as u64).await? {
         return Ok(false);
     }
     Ok(
@@ -247,27 +245,6 @@ pub(crate) async fn reply_allowed(
     .await
     .map_err(PersistenceError::database)?;
     Ok(permitted.present)
-}
-
-/// The unique (owner, source project) pair identifies one private stream.
-/// A valid context is independently backed by the original owner attachment.
-pub(crate) async fn has_context(
-    conn: &mut AsyncPgConnection,
-    owner: &AccountId,
-    realm: &RealmId,
-    id: &RealmId,
-) -> PersistenceResult<bool> {
-    let row=sql_query("SELECT EXISTS(SELECT 1 FROM sidecar_context_current_states s
-        JOIN sidecar_current_states p ON p.sidecar_id=s.sidecar_id AND p.source_stream_ref=s.source_stream_ref
-        JOIN stream_commits c ON c.stream_ref=s.source_stream_ref AND c.commit_id=s.current_commit_id AND c.stream_position=s.current_stream_position
-        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.sidecar.context.attach'
-        WHERE p.source_realm_id=$1 AND s.sidecar_id=$2 AND p.controller_account_id=$3 AND p.value->>'state'='active'
-        AND e.envelope->'scope_ref'=s.source_stream_ref AND e.envelope->'actor_id'=$4 AND e.envelope->'payload'=s.value
-        AND s.value->'source_context_ref'=s.context_ref AND e.envelope->>'event_id'=s.attach_event_id) AS present")
-        .bind::<Text,_>(realm.as_str()).bind::<Text,_>(id.as_str()).bind::<Jsonb,_>(serde_json::json!(owner))
-        .bind::<Jsonb,_>(serde_json::json!(ActorId::account(owner.clone())))
-        .get_result::<crate::query_rows::ExistsRow>(conn).await.map_err(PersistenceError::database)?;
-    Ok(row.present)
 }
 
 /// Discover potential routes from the most recent committed tree membership.

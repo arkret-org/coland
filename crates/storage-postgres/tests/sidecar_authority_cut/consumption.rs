@@ -1,10 +1,15 @@
 use super::*;
+mod private_write;
 
 pub(super) async fn consumed_sidecar_agent_scenario(
     future_case: Option<OwnedWelcomeCase>,
     scenario: AgentScenario,
 ) {
     use coland_storage::AgentControlAdmissionWrite;
+    let private_writer = matches!(
+        scenario,
+        AgentScenario::PrivateWrite | AgentScenario::NativePrivateWrite
+    );
     eprintln!("[2135-stage] consumed_scenario_poll_started=1");
     let (database, resolution, principal, create, initial_main, source_strand, agent_did, agent, genesis,
         key_event, key_commit, join, project_parent, station_did, historical_station, content_scope) = fixture_step(fixture_future(move || async move {
@@ -84,7 +89,11 @@ pub(super) async fn consumed_sidecar_agent_scenario(
             &agent_did, controller, &genesis.commit.commit_id, key_at,
         );
         if let Some(scope) = &content_scope {
-            authorization["agent_key_scope"] = serde_json::to_value(scope).unwrap();
+            let mut key_scope = scope.clone();
+            if private_writer {
+                private_write::enable_reply(&mut key_scope);
+            }
+            authorization["agent_key_scope"] = serde_json::to_value(&key_scope).unwrap();
             authorization["audience"] = serde_json::json!([historical_station.core]);
         }
         let key_event = sidecar_agent::agent_control_event(
@@ -170,7 +179,11 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             &source_strand,
             &create.authority_commit.event.event_id,
             &agent,
-            PendingHandshakeChecks::Full,
+            if matches!(scenario, AgentScenario::NativePrivateWrite) {
+                PendingHandshakeChecks::NativeConversation
+            } else {
+                PendingHandshakeChecks::Full
+            },
         )
     })
     .await;
@@ -604,6 +617,10 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             status().await.unwrap().unwrap().1.is_empty(),
             "Add without durable consume stays pending"
         );
+        if private_writer {
+            let issue = private_write::issue_request(controller, &agent, realm_id, &key_event);
+            fixture_future(|| expect_content_session_current_denial(&pool, &issue)).await;
+        }
         let durable = recipient_group
             .identity()
             .sign_recipient_mls_durable_receipt(RecipientMlsDurableReceipt {
@@ -726,6 +743,17 @@ authorization_event_id:key_event.event_id.clone(),
             status().await.unwrap().unwrap().1,
             vec![agent.principal_id.clone()]
         );
+        if private_writer || matches!(scenario, AgentScenario::Consume) {
+            let issue = private_write::issue_request(controller, &agent, realm_id, &key_event);
+            if private_writer {
+                fixture_future(|| private_write::check_consumed(
+                    &pool, &issue, &initial_strand_id, &head, &request.authority_commit,
+                )).await;
+                return None;
+            }
+            // This otherwise effective runtime has a genuine read-only key.
+            fixture_future(|| expect_content_session_current_denial(&pool, &issue)).await;
+        }
         if matches!(scenario, AgentScenario::Rejoin) && prior_add.is_none() {
             fixture_future(|| membership_provenance::assert_accepted_agent_source_after_consume(
                 &pool, &principal, &agent, &request.authority_commit, &sidecar, &group, &recipient_group,

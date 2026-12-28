@@ -755,10 +755,10 @@ impl PgAccountDeviceSignerEvidenceArchive {
                     "{}: account-device current PCR cut is unavailable",
                     ConflictCode::TemporarilyUnavailable,
                 )))?;
-                if let Some(code) = cut.admission().error_code() {
+                if let Some(code) = cut.admission().reason_code() {
                     return Err(PersistenceError::Conflict(format!(
                         "{}: account-device is not active at the confirmed PCR cut",
-                        code.as_str(),
+                        code,
                     )).into());
                 }
                 if cut.authority.authorization.as_ref().is_none_or(|current| {

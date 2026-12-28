@@ -580,10 +580,9 @@ pub(crate) async fn recheck_pointer_basis(
                 "device status and pointer were read at different PCR heads",
             ));
         }
-        if let Some(code) = cut.admission().error_code() {
+        if let Some(code) = cut.admission().reason_code() {
             return Err(refused(
-                ConflictCode::from_detail(code.as_str())
-                    .unwrap_or(ConflictCode::DeviceUnauthorized),
+                ConflictCode::from_detail(code).unwrap_or(ConflictCode::DeviceUnauthorized),
                 "device is not active in the current generation at the PCR cut",
             ));
         }

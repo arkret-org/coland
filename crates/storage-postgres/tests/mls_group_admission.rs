@@ -1338,7 +1338,16 @@ async fn realm_mls_material_read_rejects_target_retention_and_redaction() {
     .bind::<Text, _>(event.event_id.as_str())
     .bind::<Text, _>(genesis.authority_commit.commit.commit_id.as_str())
     .bind::<BigInt, _>(genesis.authority_commit.commit.stream_position as i64)
-    .bind::<Jsonb, _>(serde_json::json!({"assertions": [{"test": true}]}))
+    .bind::<Jsonb, _>(serde_json::json!({
+        "assertions":[{"tag_id":format!("{}:0",event.event_id),"value":{"target_ref":event.event_id}}],
+        "redacted_event_stub":{
+            "event_id":event.event_id,"kind":event.kind,"scope_ref":event.scope_ref,
+            "redaction_revision":arkret_wire::CurrentRevision{
+                commit_id:genesis.authority_commit.commit.commit_id.clone(),
+                stream_position:genesis.authority_commit.commit.stream_position,
+            }
+        }
+    }))
     .execute(&mut conn)
     .await
     .unwrap();
@@ -1511,7 +1520,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
             .id
             .clone(),
         device_authorization_history::DeviceHistoryFixtureOptions {
-            founding_device_signing_seed: [112; 32],
+            founding_device_signing_seed: [114; 32],
             founding_not_before: created_at,
             created_at,
             ..Default::default()
@@ -1521,10 +1530,14 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
         .register_private_owner(&persistence)
         .await
         .expect("registered recipient account");
-    let recipient = source
-        .admit_founding_device(&persistence)
+    // An accepted device cannot revoke the founder that authorized it.
+    // Queue to one delegated device and revoke from its independent sibling.
+    source.admit_founding_device(&persistence).await.unwrap();
+    let receiver = source
+        .admit_accepted_device(&persistence, [112; 32])
         .await
-        .expect("accepted recipient device");
+        .unwrap();
+    let recipient = receiver.authorization.clone();
     let second_device = source
         .admit_accepted_device(&persistence, [41; 32])
         .await
@@ -1597,8 +1610,8 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
             &genesis,
             &join_request.authority_commit.commit.commit_id,
             &recipient,
-            &source.history.device_verification_method,
-            source.history.founding_device_signing_seed,
+            &receiver.verification_method,
+            receiver.signing_seed,
             replaced_leaf,
         )
     };
@@ -1616,7 +1629,9 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
     ))
     .await;
     let first_key = commit.authority_commit.welcomes[0].claim.clone().unwrap();
-    commit.authority_commit.recipient_queue_capacity = 2;
+    // The same Realm may occupy two slots only if a third is reserved
+    // for independent streams. Converting a claim must not count it twice.
+    commit.authority_commit.recipient_queue_capacity = 3;
     uow.commit_event(commit.clone()).await.unwrap();
     assert_eq!(welcome_count(&pool).await, 1);
     let commit_ref = commit.authority_commit.event.event_id.clone();
@@ -1666,7 +1681,7 @@ async fn mls_commit_welcome_queue_is_atomic_exact_endpoint_and_revocation_gated(
         Some(&replacement),
     ))
     .await;
-    full.authority_commit.recipient_queue_capacity = 2;
+    full.authority_commit.recipient_queue_capacity = 3;
     assert_zero_write_refusal(&pool, &full, ConflictCode::RecipientQueueAtCapacity).await;
 
     let (mut reused, _) = Box::pin(mls_local_add_fixture::add_for_identity(
@@ -3007,13 +3022,16 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
                 && claim_issuer_resolution_digest == &arkret_models_kernel::mls_roster_authority::resolution_digest(&source.claim_issuer_resolution).unwrap())));
     }
     assert_eq!(installed_add_claim_count(&pool).await, 2);
+    let mut peers = [remote_station, other_station];
+    peers.sort_unstable();
     assert_eq!(
         payloads
             .iter()
             .map(|(peer, _)| peer.as_str())
             .collect::<Vec<_>>(),
-        [remote_station, other_station]
+        peers
     );
+    let for_peer = |id: &str| &payloads.iter().find(|(peer, _)| peer == id).unwrap().1;
     let item = |payload: &serde_json::Value| payload["replications"][0].clone();
     for (_, payload) in &payloads {
         assert_eq!(
@@ -3022,18 +3040,18 @@ async fn a_remote_recipient_welcome_rides_the_commit_replication_intent() {
             "each signed peer item freezes the same accepted Genesis"
         );
     }
-    assert!(item(&payloads[1].1).get("welcomes").is_none());
+    assert!(item(for_peer(other_station)).get("welcomes").is_none());
     let expected = welcomes
         .iter()
         .filter(|welcome| welcome.claim.is_none())
         .map(|welcome| serde_json::to_value(&welcome.delivery).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(
-        item(&payloads[0].1)["welcomes"],
+        item(for_peer(remote_station))["welcomes"],
         serde_json::json!(expected)
     );
     let request: arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody =
-        serde_json::from_value(payloads[0].1.clone()).unwrap();
+        serde_json::from_value(for_peer(remote_station).clone()).unwrap();
     request.validate().unwrap();
     uow.commit_event(commit.clone()).await.unwrap();
     assert_eq!(

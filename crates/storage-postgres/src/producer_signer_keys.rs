@@ -641,7 +641,7 @@ pub(crate) async fn native_current_human_device_source_in_connection(
             "Account Device historical locked PCR differs from its original source",
         ));
     }
-    if let Some(code) = cut.admission().error_code() {
+    if let Some(code) = cut.admission().reason_code() {
         // Preserve the SDK's single current-device decision classification.
         // A locked terminal source must not become an untyped Conflict.
         return Err(PersistenceError::Conflict(format!(

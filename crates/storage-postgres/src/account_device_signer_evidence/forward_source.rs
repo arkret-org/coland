@@ -64,10 +64,10 @@ pub(crate) async fn prepare_context_in_connection(
     let cut = current_cut(conn, &producer.account_id, &producer.device_id)
         .await?
         .ok_or_else(|| denied("forward source lost its locked native cut"))?;
-    if let Some(code) = cut.admission().error_code() {
+    if let Some(code) = cut.admission().reason_code() {
         return Err(PersistenceError::Conflict(format!(
             "{}: forward source is not currently admitted",
-            code.as_str()
+            code
         ))
         .into());
     }

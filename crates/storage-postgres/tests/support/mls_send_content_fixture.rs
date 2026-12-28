@@ -193,7 +193,7 @@ struct Epoch {
 pub struct PublishedContent {
     current: Epoch,
     stale: Epoch,
-    packages: BTreeMap<String, KeyBackup>,
+    packages: BTreeMap<(String, u64), KeyBackup>,
     published_at: arkret_canonical::Timestamp,
     local_states: BTreeMap<(ActorId, String, u64), MlsGroupStateRecord>,
     originals: BTreeMap<arkret_wire::BackupId, serde_json::Value>,
@@ -445,86 +445,99 @@ pub async fn prepare(
                 serde_json::to_value(&principal.history.events[1].payload).unwrap(),
             )
             .unwrap();
-        let roots = [&stale, &current]
-            .into_iter()
-            .map(|epoch| ContentRootBackupEntry {
+        // Each epoch root is an independent deposit with its own series.
+        for epoch in [&stale, &current] {
+            let roots = vec![ContentRootBackupEntry {
                 item_kind: ContentRootItemKind::ContentEpochRoot,
                 secret_key: format!("epoch_root_{}", epoch.context.epoch),
                 root_context: epoch.context.clone(),
                 root_ref: content_root_ref(&epoch.root, &epoch.context).unwrap(),
                 root_base64url: epoch.root.clone(),
+            }];
+            let package = ContentRootBackupDraft {
+                backup_id: arkret_wire::BackupId::new(format!(
+                    "ak:backup:{}",
+                    uuid::Uuid::now_v7()
+                ))
+                .unwrap(),
+                actor_id: ActorId::account(principal.history.account.clone()),
+                created_at,
+                expires_at: None,
+                author: ContentRootBackupAuthor::Device {
+                    binding: arkret_crypto::backup::KeyBackupAuthorizationBinding {
+                        device_id: principal.history.founding_device_id.clone(),
+                        verification_method: principal.history.device_verification_method.clone(),
+                        signature_algorithm: KeyBackupSignatureAlgorithm::Ed25519,
+                        device_authorize_event_id: principal.history.events[1].event_id.clone(),
+                    },
+                    source: KeyBackupSourceCommitRef {
+                        stream_commit_id: head.commit_id.clone(),
+                        device_generation_ref: authorization.authorized_device_generation,
+                    },
+                },
+                recipient_key_ref: recipient.recipient_key_ref.to_string(),
+                recovery_policy_ref: recipient.recovery_policy_ref.clone(),
+                domain_separation: KeyBackupDomainSeparation {
+                    subdomain: "key_backup".into(),
+                    aead_aad_extensions: Default::default(),
+                },
+                series_id: arkret_wire::BackupSeriesId::new(format!(
+                    "ak:backup_series:{}",
+                    uuid::Uuid::now_v7()
+                ))
+                .unwrap(),
+                series_sequence: 0,
+                supersedes: None,
+            }
+            .seal(roots, &recovery.backup_hpke_public_key, |bytes| {
+                Ok(key.sign(bytes).to_bytes().to_vec())
             })
-            .collect();
-        let package = ContentRootBackupDraft {
-            backup_id: arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7()))
-                .unwrap(),
-            actor_id: ActorId::account(principal.history.account.clone()),
-            created_at,
-            expires_at: None,
-            author: ContentRootBackupAuthor::Device {
-                binding: arkret_crypto::backup::KeyBackupAuthorizationBinding {
-                    device_id: principal.history.founding_device_id.clone(),
-                    verification_method: principal.history.device_verification_method.clone(),
-                    signature_algorithm: KeyBackupSignatureAlgorithm::Ed25519,
-                    device_authorize_event_id: principal.history.events[1].event_id.clone(),
-                },
-                source: KeyBackupSourceCommitRef {
-                    stream_commit_id: head.commit_id,
-                    device_generation_ref: authorization.authorized_device_generation,
-                },
-            },
-            recipient_key_ref: recipient.recipient_key_ref.to_string(),
-            recovery_policy_ref: recipient.recovery_policy_ref,
-            domain_separation: KeyBackupDomainSeparation {
-                subdomain: "key_backup".into(),
-                aead_aad_extensions: Default::default(),
-            },
-            series_id: arkret_wire::BackupSeriesId::new(format!(
-                "ak:backup_series:{}",
-                uuid::Uuid::now_v7()
-            ))
-            .unwrap(),
-            series_sequence: 0,
-            supersedes: None,
-        }
-        .seal(roots, &recovery.backup_hpke_public_key, |bytes| {
-            Ok(key.sign(bytes).to_bytes().to_vec())
-        })
-        .unwrap();
-        package.validate().unwrap();
-        package.validate_ciphertext_digest().unwrap();
-        let store = PgKeyBackupStore { pool: pool.clone() };
-        store
-            .put(
-                package.backup_id.to_string(),
-                serde_json::to_value(&package).unwrap(),
-            )
-            .await
             .unwrap();
-        assert_eq!(
+            package.validate().unwrap();
+            package.validate_ciphertext_digest().unwrap();
+            let store = PgKeyBackupStore { pool: pool.clone() };
             store
-                .get(package.backup_id.as_str())
+                .put(
+                    package.backup_id.to_string(),
+                    serde_json::to_value(&package).unwrap(),
+                )
                 .await
-                .unwrap()
-                .unwrap(),
-            serde_json::to_value(&package).unwrap()
-        );
-        let original = retained_packet(pool, &package.backup_id).await;
-        assert_eq!(original["body"], serde_json::to_value(&package).unwrap());
-        assert_eq!(
-            original["index"],
-            serde_json::to_value(&package.contents).unwrap()
-        );
-        assert_eq!(
-            original["digest"],
-            arkret_canonical::canonical_sha256(&package).unwrap()
-        );
-        assert_eq!(original["actor"], package.actor_id.canonical_key().unwrap());
-        assert!(original["admission"].is_object());
-        assert!(original["deleted_at"].is_null());
-        originals.insert(package.backup_id.clone(), original);
-        published_at = published_at.max(package.created_at);
-        packages.insert(package.actor_id.canonical_key().unwrap(), package);
+                .unwrap();
+            assert_eq!(
+                store
+                    .get(package.backup_id.as_str())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                serde_json::to_value(&package).unwrap()
+            );
+            let original = retained_packet(pool, &package.backup_id).await;
+            assert_eq!(original["body"], serde_json::to_value(&package).unwrap());
+            assert_eq!(
+                original["index"],
+                serde_json::to_value(&package.contents).unwrap()
+            );
+            assert_eq!(
+                original["digest"],
+                arkret_canonical::canonical_sha256(&package).unwrap()
+            );
+            assert_eq!(original["actor"], package.actor_id.canonical_key().unwrap());
+            assert!(original["admission"].is_object());
+            assert!(original["deleted_at"].is_null());
+            originals.insert(package.backup_id.clone(), original);
+            published_at = published_at.max(package.created_at);
+            assert!(
+                packages
+                    .insert(
+                        (
+                            package.actor_id.canonical_key().unwrap(),
+                            epoch.context.epoch
+                        ),
+                        package
+                    )
+                    .is_none()
+            );
+        }
     }
     // Preserve the actual newly accepted PCR head for the later real revoke.
     let source_head = commits
@@ -625,7 +638,10 @@ impl PublishedContent {
                     .to_bytes()
             )
         );
-        let package = self.packages.get(&actor.canonical_key().unwrap()).unwrap();
+        let package = self
+            .packages
+            .get(&(actor.canonical_key().unwrap(), epoch.context.epoch))
+            .unwrap();
         assert_eq!(package.actor_id, actor);
         let content = arkret_models_crypto::ContentKdfContext {
             root_ref: content_root_ref(&epoch.root, &epoch.context).unwrap(),

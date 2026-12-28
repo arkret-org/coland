@@ -6,6 +6,7 @@ fn sibling_request(
     group: &arkret_wire::MlsGroupValue,
     token: u8,
     lifetime: jiff::SignedDuration,
+    permission_commit_id: Option<arkret_wire::StreamCommitId>,
     sender: &pcr_genesis::AcceptedDevice,
 ) -> arkret_models_crypto::KeyPackagesClaimRequestBody {
     use arkret_models_crypto::KeyOperationSignature;
@@ -21,7 +22,7 @@ fn sibling_request(
             genesis_event_id: group.genesis_event_ref.clone(),
             base_group_state_event_id: group.current_mls_commit_event_ref.clone(),
             epoch: group.epoch,
-            permission_commit_id: None,
+            permission_commit_id,
         })),
         leaf_allocation: None,
         target_membership_commit_id: None,
@@ -94,6 +95,8 @@ fn sibling_request(
 enum Scenario {
     Complete,
     RenewAfterExpiry,
+    PermissionBeforeAdd,
+    FreshPermission,
     RevokeBeforeAdd,
     RevokeBeforeConsume,
     RevokeSender,
@@ -105,6 +108,19 @@ async fn expired_uncommitted_claim_reopens_a_single_slot_for_competing_confirmat
         owner_scenario(Scenario::RenewAfterExpiry)
     }))
     .await;
+}
+
+#[tokio::test]
+async fn sibling_claim_stops_before_add_when_reader_permission_changes() {
+    fixture_step(fixture_future(|| {
+        owner_scenario(Scenario::PermissionBeforeAdd)
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn sibling_claim_with_fresh_reader_permission_reaches_consume() {
+    fixture_step(fixture_future(|| owner_scenario(Scenario::FreshPermission))).await;
 }
 
 #[tokio::test]
@@ -282,6 +298,7 @@ async fn exercise_slot(
             group,
             33,
             jiff::SignedDuration::from_secs(8),
+            None,
             sender,
         );
         let stale = fixture_future(|| {
@@ -324,6 +341,7 @@ async fn exercise_slot(
             group,
             34,
             jiff::SignedDuration::from_mins(4),
+            None,
             sender,
         );
         assert_eq!(
@@ -343,6 +361,12 @@ async fn exercise_slot(
         group,
         if group.epoch == 0 { 30 } else { 32 },
         jiff::SignedDuration::from_mins(4),
+        original
+            .sidecar_device_allocation
+            .as_ref()
+            .unwrap()
+            .permission_commit_id
+            .clone(),
         sender,
     );
     let left = fixture_future(|| {
@@ -358,7 +382,7 @@ async fn exercise_slot(
         packages.try_claim_peer(left.attempt(target)),
         packages.try_claim_peer(right.attempt(target)),
     );
-    let (won, accepted, lost, error) = match (a, b) {
+    let (mut won, accepted, lost, error) = match (a, b) {
         (Ok(Outcome::Claimed(_, accepted)), Err(error)) => (left, accepted, right, error),
         (Err(error), Ok(Outcome::Claimed(_, accepted))) => (right, accepted, left, error),
         (a, b) => panic!(
@@ -373,7 +397,14 @@ async fn exercise_slot(
         panic!("lost reply was not replayed")
     };
     assert_eq!(replay.request_digest, accepted.request_digest);
-    assert_eq!(replay.outcome, accepted.outcome);
+    // Finalization stamps and signs the actual winning time. Carry the
+    // frozen Station response, never the pre-transaction proposal, into Add.
+    assert_eq!(
+        arkret_canonical::canonical_sha256(&replay.outcome).unwrap(),
+        arkret_canonical::canonical_sha256(&accepted.outcome).unwrap()
+    );
+    won.outcome = serde_json::from_value(accepted.outcome.clone().unwrap()).unwrap();
+    won.ledger = *accepted;
     let row = packages
         .get(&lost.package.keypackage_id)
         .await
@@ -436,7 +467,27 @@ async fn exercise_winner(
     let sidecar = scope.realm_id().unwrap().clone();
 
     let base = group.clone();
-    let head = unit.head;
+    // Use the latest stream predecessor for Add. Only the signed reader
+    // cut is stale, so a stream CAS mismatch cannot mask the rejection.
+    let head = if scenario == Scenario::PermissionBeforeAdd {
+        let cut = read(pool, source, &sidecar, controller)
+            .await
+            .unwrap()
+            .unwrap();
+        fixture_future(|| {
+            grant_welcome_permission(
+                pool,
+                &unit.head,
+                &cut,
+                &principal.history.founding_device_id,
+                &base.genesis_event_ref,
+            )
+        })
+        .await
+    } else {
+        unit.head
+    };
+    let now = now.max(head.commit.committed_at);
     let mut group = unit.group;
     let previous = if base.epoch == 0 {
         Vec::new()
@@ -615,10 +666,33 @@ async fn exercise_winner(
             )
         })
         .await;
-        assert!(
-            Box::pin(try_submit_sidecar_mls(pool, &request))
-                .await
-                .is_err()
+    }
+    if matches!(
+        scenario,
+        Scenario::RevokeBeforeAdd | Scenario::PermissionBeforeAdd
+    ) {
+        let pcr = principal.history.events[0].require_realm_id().unwrap();
+        let before = owned_welcome_footprint(pool, &sidecar, &pcr).await;
+        let error = Box::pin(try_submit_sidecar_mls(pool, &request))
+            .await
+            .unwrap_err();
+        if scenario == Scenario::PermissionBeforeAdd {
+            assert_eq!(
+                error.conflict_code(),
+                Some(coland_storage::ConflictCode::FailedPrecondition),
+                "{error}"
+            );
+        }
+        assert_eq!(before, owned_welcome_footprint(pool, &sidecar, &pcr).await);
+        let persisted = packages
+            .get_peer_claim(&ledger.source_id, &ledger.claim_request_token)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(persisted.state, "claimed");
+        assert_eq!(
+            arkret_canonical::canonical_sha256(&persisted.outcome).unwrap(),
+            arkret_canonical::canonical_sha256(&ledger.outcome).unwrap()
         );
         let unchanged = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() }
             .current(&scope)
@@ -1006,12 +1080,45 @@ async fn owner_scenario(scenario: Scenario) {
     let target = fixture_future(|| principal.admit_accepted_device(&persistence, [113; 32]))
         .await
         .unwrap();
+    if matches!(
+        scenario,
+        Scenario::PermissionBeforeAdd | Scenario::FreshPermission
+    ) {
+        let (agent, genesis, _) = fixture_future(|| provision_owned_agent(&pool, &principal)).await;
+        let key_at = arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(3),
+        );
+        let (_, key) = fixture_future(|| {
+            pending_sidecar_handshake::authorize_first_runtime(
+                &pool, &principal, &agent, &genesis, key_at,
+            )
+        })
+        .await;
+        fixture_future(|| {
+            project_agent_change(
+                &pool,
+                &project_strand.authority_commit,
+                &controller,
+                &agent,
+                Some(&join.authority_commit.event.event_id),
+                key.committed_at,
+            )
+        })
+        .await;
+        let readers = read(&pool, realm_id, &sidecar, &controller)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(readers.desired_agents.len(), 1);
+        assert_eq!(readers.desired_agents[0].agent_account_id, agent);
+    }
     let original = sibling_request(
         &principal,
         &target,
         group.as_ref().unwrap(),
         29,
         jiff::SignedDuration::from_mins(4),
+        None,
         &founder_device,
     );
     assert_eq!(
@@ -1077,6 +1184,41 @@ async fn owner_scenario(scenario: Scenario) {
             .unwrap(),
         Some(true)
     );
+    let mut head = unit.genesis.authority_commit;
+    let original = if scenario == Scenario::FreshPermission {
+        let readers = read(&pool, realm_id, &sidecar, &controller)
+            .await
+            .unwrap()
+            .unwrap();
+        head = fixture_future(|| {
+            grant_welcome_permission(
+                &pool,
+                &head,
+                &readers,
+                &principal.history.founding_device_id,
+                &group.as_ref().unwrap().genesis_event_ref,
+            )
+        })
+        .await;
+        assert_eq!(
+            store
+                .personal_keypackage_claim_allowed(&original)
+                .await
+                .unwrap(),
+            Some(false)
+        );
+        sibling_request(
+            &principal,
+            &target,
+            group.as_ref().unwrap(),
+            35,
+            jiff::SignedDuration::from_mins(4),
+            Some(head.commit.commit_id.clone()),
+            &founder_device,
+        )
+    } else {
+        original
+    };
     let installed = fixture_future(|| {
         exercise_slot(
             &pool,
@@ -1086,7 +1228,7 @@ async fn owner_scenario(scenario: Scenario) {
             group.as_ref().unwrap(),
             &original,
             OwnerGroup {
-                head: unit.genesis.authority_commit,
+                head,
                 group: unit.group,
             },
             &founder_device,
@@ -1124,6 +1266,7 @@ async fn owner_scenario(scenario: Scenario) {
             &current,
             31,
             jiff::SignedDuration::from_mins(4),
+            None,
             &target,
         );
         let result = fixture_future(|| {
@@ -1145,7 +1288,10 @@ async fn owner_scenario(scenario: Scenario) {
         assert!(result.is_none());
         return;
     }
-    if scenario == Scenario::RenewAfterExpiry {
+    if matches!(
+        scenario,
+        Scenario::RenewAfterExpiry | Scenario::FreshPermission
+    ) {
         assert!(installed.is_some());
         return;
     }

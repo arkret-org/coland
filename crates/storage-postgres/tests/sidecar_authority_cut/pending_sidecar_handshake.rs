@@ -63,58 +63,14 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
             .unwrap()
             .is_some()
     );
-    let original_genesis: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
-        serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
-    let agent_did = original_genesis.object.initial_resolution.unwrap().did;
-    let delegation = genesis.event.event_id.to_string();
-    let key_at = genesis
-        .commit
-        .committed_at
-        .max(create.authority_commit.commit.committed_at);
-    let key_event = sidecar_agent::agent_control_event(
-        &principal.history,
-        &agent,
-        &genesis.event.require_realm_id().expect("Realm fixture"),
-        &delegation,
-        sidecar_agent::runtime_key_authorization(
-            &agent_did,
-            controller,
-            &genesis.commit.commit_id,
-            key_at,
-        ),
-        key_at,
-    );
-    let key_commit = sidecar_agent::station_successor(
-        &genesis.commit,
-        &key_event,
-        &station_did,
-        (key_at - genesis.commit.committed_at).as_secs() + 1,
-    );
-    let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
-    historical_control_source::admit_control(
-        &profiles,
+    let (agent_did, key_commit) = authorize_first_runtime(
         &pool,
-        AgentControlAdmissionWrite {
-            commit: coland_storage::AuthorityCommitTransaction {
-                expected_authority: genesis.expected_authority.clone(),
-                event: key_event.clone(),
-                commit: key_commit.clone(),
-                producer_signer_fact: None,
-                mls_state: None,
-                welcomes: Vec::new(),
-                recipient_queue_capacity: 0,
-            },
-            queued_at: key_commit.committed_at,
-            agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim(
-                &agent,
-                controller,
-                &genesis.event.require_realm_id().expect("Realm fixture"),
-                key_at,
-            )),
-        },
+        &principal,
+        &agent,
+        &genesis,
+        create.authority_commit.commit.committed_at,
     )
-    .await
-    .unwrap();
+    .await;
     let not_joined = read(&pool, realm_id, &sidecar, controller)
         .await
         .unwrap()
@@ -166,6 +122,8 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
     if matches!(checks, PendingHandshakeChecks::OwnerHistory) {
         return;
     }
+    let delegation = genesis.event.event_id.to_string();
+    let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
     let renewed_at = key_commit.committed_at + jiff::SignedDuration::from_secs(2);
     let renewed_authorization = sidecar_agent::runtime_key_authorization(
         &agent_did,
@@ -245,4 +203,66 @@ pub(super) async fn run(checks: PendingHandshakeChecks) {
             .unwrap(),
         coland_storage::AccountRealmStreamList::NotVisible
     ));
+}
+
+pub(super) async fn authorize_first_runtime(
+    pool: &coland_storage_postgres::PgPool,
+    principal: &super::pcr_genesis::PcrGenesisFixture,
+    agent: &arkret_wire::AccountId,
+    genesis: &coland_storage::AuthorityCommitTransaction,
+    not_before: arkret_canonical::Timestamp,
+) -> (arkret_wire::Did, arkret_wire::StreamCommit) {
+    use coland_storage::AgentControlAdmissionWrite;
+    let controller = &principal.history.account;
+    let original_genesis: arkret_models_kernel::events_payloads::realm::RealmCreatePayload =
+        serde_json::from_value(serde_json::to_value(&genesis.event.payload).unwrap()).unwrap();
+    let agent_did = original_genesis.object.initial_resolution.unwrap().did;
+    let delegation = genesis.event.event_id.to_string();
+    let key_at = genesis.commit.committed_at.max(not_before);
+    let key_event = sidecar_agent::agent_control_event(
+        &principal.history,
+        agent,
+        &genesis.event.require_realm_id().expect("Realm fixture"),
+        &delegation,
+        sidecar_agent::runtime_key_authorization(
+            &agent_did,
+            controller,
+            &genesis.commit.commit_id,
+            key_at,
+        ),
+        key_at,
+    );
+    let key_commit = sidecar_agent::station_successor(
+        &genesis.commit,
+        &key_event,
+        &principal.history.station_did,
+        (key_at - genesis.commit.committed_at).as_secs() + 1,
+    );
+    let profiles = coland_storage_postgres::PgActorProfileStore { pool: pool.clone() };
+    historical_control_source::admit_control(
+        &profiles,
+        pool,
+        AgentControlAdmissionWrite {
+            commit: coland_storage::AuthorityCommitTransaction {
+                expected_authority: genesis.expected_authority.clone(),
+                event: key_event.clone(),
+                commit: key_commit.clone(),
+                producer_signer_fact: None,
+                mls_state: None,
+                welcomes: Vec::new(),
+                recipient_queue_capacity: 0,
+            },
+            queued_at: key_commit.committed_at,
+            agent_runtime_key_claim: Some(sidecar_agent::first_runtime_key_claim(
+                agent,
+                controller,
+                &genesis.event.require_realm_id().expect("Realm fixture"),
+                key_at,
+            )),
+        },
+    )
+    .await
+    .unwrap();
+
+    (agent_did, key_commit)
 }

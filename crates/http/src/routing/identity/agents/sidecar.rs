@@ -66,11 +66,13 @@ pub(super) async fn ensure_sidecar(
     .await?;
     let device = controller_device(&session)?;
     let key = crate::routing::authority_commit::single_idempotency_key(req)
-        .map_err(AppError::param_invalid)?;
+        .map_err(AppError::param_invalid)?
+        .ok_or_else(|| AppError::param_invalid("missing Idempotency-Key"))?;
+    // Validate the whole signed batch before admitting any event or claim.
     let body = body
         .into_inner()
-        .into_submission(key)
-        .map_err(|e| AppError::param_invalid(e.to_string()))?;
+        .into_submission(Some(key))
+        .map_err(|e| AppError::schema_violation(e.to_string()))?;
     if owner.station_id != state.service_core_id() {
         return Err(sidecar_create_denied());
     }

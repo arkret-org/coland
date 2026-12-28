@@ -67,7 +67,7 @@ pub(crate) async fn normalize_blob_head_errors(req: &mut Request, res: &mut Resp
                 .status_code
                 .is_some_and(|status| status.is_client_error() || status.is_server_error())
             {
-                clear_blob_content_headers(res);
+                discard_blob_head_error(res);
             }
         });
     }
@@ -1354,7 +1354,7 @@ fn close_blob_head_cut(
     res.after_response_hook(move |_, res| {
         if !guard.permits_handoff() {
             render_error(res, StatusCode::NOT_FOUND, "not_found", "not found");
-            clear_blob_content_headers(res);
+            discard_blob_head_error(res);
         }
         tokio::spawn(async move {
             if let Err(error) = guard.finish().await {
@@ -1362,6 +1362,13 @@ fn close_blob_head_cut(
             }
         });
     });
+}
+
+fn discard_blob_head_error(res: &mut Response) {
+    // Salvo derives HEAD Content-Length from buffered bodies after response
+    // hooks run. Discard the problem body here so it cannot restore a length.
+    res.take_body();
+    clear_blob_content_headers(res);
 }
 
 fn clear_blob_content_headers(res: &mut Response) {

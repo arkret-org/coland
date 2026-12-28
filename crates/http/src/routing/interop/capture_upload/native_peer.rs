@@ -86,6 +86,14 @@ async fn capture_upload_cadra_native_peer() {
     );
     let mut child = Command::new(std::env::var_os("CADRA_TEST_BINARY").expect("Cadra test binary"))
         .env_clear()
+        // Preserve only the caller's temporary directory settings for
+        // Cadra's private ciphertext spool. Windows otherwise falls back
+        // to the system directory, which the test user cannot write to.
+        .envs(
+            ["TMP", "TEMP", "TMPDIR"]
+                .into_iter()
+                .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+        )
         .env(
             "SystemRoot",
             std::env::var_os("SystemRoot").unwrap_or_default(),

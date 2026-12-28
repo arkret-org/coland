@@ -53,8 +53,12 @@ pub(super) async fn consumed_sidecar_agent_scenario(
             let mut scope: arkret_models_collaboration::events_payloads::agent::AgentKeyScope =
                 serde_json::from_value(serde_json::json!({
                     "actions":[arkret_wire::ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1,
+                        arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
+                        arkret_wire::ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1,
                         arkret_wire::CapabilityActionId::EventRead],
                     "resources":[{"kind":"operation","operation":arkret_wire::ServiceOperationId::SELF_DEVICE_MESSAGES_READ_LIST_V1},
+                        {"kind":"operation","operation":arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1},
+                        {"kind":"operation","operation":arkret_wire::ServiceOperationId::SELF_SIGNER_KEYS_READ_RESOLVE_V1},
                         {"kind":"realm","realm_id":realm_id}]
                 })).unwrap();
             scope.actions = arkret_schema::agent_runtime_scope::complete_agent_runtime_scope(&scope.actions).unwrap();
@@ -444,6 +448,8 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             )),
         }];
         request.authority_commit.recipient_queue_capacity = 8;
+        request.authority_commit.commit.signature.verification_method =
+            arkret_wire::DidUrl::new(format!("{station_did}#authority")).unwrap();
         source_candidate(&pool, &mut request).await;
         let request = ordinary_realm::source_pcr_request(&pool, request).await;
         Box::pin(submit_sidecar_mls(&pool, &request)).await;
@@ -463,10 +469,8 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             assert!(matches!(
                 pending.committed_event_for_member(&accepted.event.event_id,
                     &selected, &controller.station_id).await.unwrap(),
-                coland_storage::MemberCommittedEventRead::Read(view)
-                    if matches!(*view, arkret_wire::CommittedEventView::Full(ref row)
-                        if row == &accepted)
-            ));
+                coland_storage::MemberCommittedEventRead::NotVisible
+            ), "an actor alone does not prove the pending endpoint");
             let original_genesis = pending.committed_event(&base.genesis_event_ref)
                 .await.unwrap().unwrap();
             let payload: arkret_models_kernel::events_payloads::mls::MlsGenesisPayload =
@@ -578,10 +582,11 @@ let join=project_agent_change(&pool,&project_strand.authority_commit,controller,
             let future_mls_genesis = base.genesis_event_ref.clone();
             let future_delivery = delivery.clone();
             let future_scope = scope.clone();
+            let station_history = historical_station.history.clone();
             // Poll the delivery cut on its own ordinary Tokio task rather
             // than nesting it beneath the large real MLS preparation frame.
             tokio::spawn(async move {
-                fixture_future(|| owned_welcome_held_delivery_scenario(HeldWelcomeDelivery { sidecar_head: &future_head, mls_genesis: &future_mls_genesis, pool: &future_pool, principal: &future_principal, agent: &future_agent, genesis: &future_genesis, key_event: &future_key_event, key_commit: &future_key_commit, realm_parent: &future_parent, welcome: &future_delivery, endpoint, evidence, scope: &future_scope }, case)).await;
+                fixture_future(|| owned_welcome_held_delivery_scenario(HeldWelcomeDelivery { station_history, sidecar_head: &future_head, mls_genesis: &future_mls_genesis, pool: &future_pool, principal: &future_principal, agent: &future_agent, genesis: &future_genesis, key_event: &future_key_event, key_commit: &future_key_commit, realm_parent: &future_parent, welcome: &future_delivery, endpoint, evidence, scope: &future_scope }, case)).await;
             }).await.unwrap();
             // The real recipient joined these exact producer-signed Welcome
             // bytes above. No consume/ACK is synthesized by this delivery test.

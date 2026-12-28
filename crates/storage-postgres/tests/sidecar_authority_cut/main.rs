@@ -763,6 +763,7 @@ enum OwnedWelcomeCase {
 }
 
 struct HeldWelcomeDelivery<'a> {
+    station_history: arkret_models_identity::AuthenticatedServiceResolution,
     sidecar_head: &'a coland_storage::AuthorityCommitTransaction,
     mls_genesis: &'a arkret_wire::EventId,
     pool: &'a coland_storage_postgres::PgPool,

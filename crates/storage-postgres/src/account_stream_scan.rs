@@ -1292,39 +1292,12 @@ pub(crate) async fn committed_event_for_member_in_connection(
             return Ok(Read::NotVisible);
         }
         let realm_id = crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
-        let floor = match crate::sidecar_authority_cut::caller_floor_in_connection(
+        // A bare actor does not identify the pending runtime. Pre-consume
+        // originals require the endpoint-bound private delivery transaction.
+        let floor = crate::sidecar_authority_cut::caller_floor_in_connection(
             conn, &realm_id, sidecar_id, caller,
         )
-        .await?
-        {
-            Some(floor) => Some(floor),
-            None => {
-                let handshake_floor = crate::sidecar_authority_cut::handshake_floor_in_connection(
-                    conn, &realm_id, sidecar_id, caller,
-                )
-                .await?;
-                if handshake_floor
-                    .as_ref()
-                    .is_some_and(|f| commit.stream_position >= f.oldest_position)
-                {
-                    let handshake = match &event {
-                        Some(event) => {
-                            crate::sidecar_access::handshake_event_in_connection(
-                                conn, event, caller,
-                            )
-                            .await?
-                        }
-                        None => false,
-                    };
-                    if !handshake {
-                        // Before consume, only the endpoint's handshake is visible.
-                        // A hidden business Event must not reveal its existence.
-                        return Ok(Read::NotVisible);
-                    }
-                }
-                handshake_floor
-            }
-        };
+        .await?;
         if floor.is_none_or(|floor| commit.stream_position < floor.oldest_position) {
             return Ok(Read::NotVisible);
         }

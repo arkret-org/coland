@@ -98,7 +98,7 @@ async fn self_query(
             .filter(|r| r.stream_position == 0)
             .map(|r| r.event_id.clone())
             .collect();
-        let (originals, guard) = state
+        let delivery = state
             .authority_commits()
             .private_sidecar_originals(
                 &reader,
@@ -108,8 +108,12 @@ async fn self_query(
                 &state.service_core_id(),
             )
             .await
-            .map_err(|_| hidden())?
-            .ok_or_else(hidden)?;
+            .map_err(|_| hidden())?;
+        let (originals, guard) = match delivery {
+            Some((rows, guard)) => (rows, Some(guard)),
+            None if session.agent_session().is_some() => (Vec::new(), None),
+            None => return Err(hidden()),
+        };
         let mut outcome = SignerKeyQueryResponseBody {
             endpoint_auth_bundles: Vec::new(),
             request_id: body.request_id.clone(),
@@ -136,7 +140,7 @@ async fn self_query(
         outcome
             .validate_for_request(&body)
             .map_err(self_result_error)?;
-        return guarded_json_ok(outcome, Some(guard));
+        return guarded_json_ok(outcome, guard);
     }
     guarded_json_ok(
         resolve_self_signer_keys(state, &session, &body).await?,

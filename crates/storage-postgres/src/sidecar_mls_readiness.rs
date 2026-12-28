@@ -536,9 +536,16 @@ pub(crate) async fn consumed_endpoint_in_connection(
         authorization_ref,
         signature_key,
         current_epoch,
-        true,
+        DeliveryRequirement::Consumed,
     )
     .await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DeliveryRequirement<'a> {
+    Consumed,
+    ControllerSend,
+    Pending(&'a arkret_wire::ReadableFloor),
 }
 
 pub(crate) async fn endpoint_delivery_in_connection(
@@ -550,7 +557,7 @@ pub(crate) async fn endpoint_delivery_in_connection(
     authorization_ref: &EventId,
     signature_key: &arkret_wire::Base64UrlString,
     current_epoch: u64,
-    require_consume: bool,
+    requirement: DeliveryRequirement<'_>,
 ) -> coland_storage::PersistenceResult<bool> {
     use arkret_models_crypto::http_bodies::KeyPackageConsumeReceipt;
     use coland_storage::PersistenceError;
@@ -613,7 +620,63 @@ pub(crate) async fn endpoint_delivery_in_connection(
             verification_method,
         } => ("", verification_method.as_str()),
     };
-    if !require_consume && matches!(endpoint, EndpointId::AgentRuntime { .. }) {
+    if let DeliveryRequirement::Pending(floor) = requirement {
+        // Pin the queued bytes and the local winning allocation through handoff.
+        // The signed leaf origin above identifies this exact Add, not a prior
+        // allocation for another runtime of the same Agent.
+        let row = diesel::sql_query("SELECT jsonb_build_object('delivery',d.delivery_json,
+                'outcome',p.outcome,'event',w.commit_event_ref,'digest',w.delivery_digest) AS payload
+            FROM mls_welcome_deliveries d
+            JOIN mls_welcome_provenance w ON w.welcome_id=d.welcome_id AND w.claim_id=d.keypackage_claim_ref
+            JOIN keypackage_claim_welcome_bindings b ON b.claim_id=w.claim_id AND b.welcome_id=w.welcome_id
+                AND b.commit_event_ref=w.commit_event_ref AND b.welcome_digest=w.delivery_digest
+            JOIN peer_keypackage_claims p ON p.source_id=b.source_id AND p.claim_request_token=b.claim_request_token
+            JOIN mls_key_packages k ON k.id=p.keypackage_id
+            JOIN canonical_events e ON e.pk=d.commit_event_pk AND e.state='committed'
+                AND e.kind='ak.mls.commit' AND e.envelope->>'event_id'=w.commit_event_ref
+            JOIN stream_commits c ON c.event_pk=e.pk AND c.commit_id=$7 AND c.stream_position=$8
+            WHERE w.scope_key=$1 AND w.claim_id=$2 AND w.recipient_station_id=$3
+              AND d.recipient=$4 AND d.recipient_endpoint_kind='agent_runtime' AND d.recipient_verification_method=$5
+              AND d.recipient_authorization_event_ref=$6 AND d.state='queued'
+              AND d.delivery_json=convert_from(w.delivery_canonical_json,'UTF8')::jsonb
+              AND p.state='claimed' AND p.key_package_use='single_use' AND p.consume_receipt IS NULL
+              AND NOT k.last_resort AND k.owner_actor_id=$9 AND k.actor_id=$4 AND k.endpoint_verification_method=$5
+              AND k.agent_key_authorize_event_id=$10 AND k.keypackage_ref=$11 AND k.claimed_by_mls_group_id=$12
+              AND k.disposal_receipt IS NULL AND k.consumed_at IS NULL
+            FOR SHARE OF d,b,p,k")
+            .bind::<Text,_>(&scope_key).bind::<Text,_>(origin.claim_id.as_str()).bind::<Text,_>(account.station_id.as_str())
+            .bind::<Text,_>(account.principal_id.as_str()).bind::<Text,_>(method).bind::<Text,_>(authorization_ref.as_str())
+            .bind::<Text,_>(floor.floor_commit_id.as_str())
+            .bind::<diesel::sql_types::BigInt,_>(i64::try_from(floor.oldest_position).map_err(PersistenceError::database)?)
+            .bind::<Jsonb,_>(serde_json::json!(ActorId::account(owner_account.clone())))
+            .bind::<Binary,_>(token.to_vec()).bind::<Text,_>(origin.keypackage_ref.as_str()).bind::<Text,_>(group.as_str())
+            .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+        let Some(row) = row else { return Ok(false) };
+        let delivery: MlsWelcomeDelivery = serde_json::from_value(row.payload["delivery"].clone())
+            .map_err(PersistenceError::database)?;
+        let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
+            serde_json::from_value(row.payload["outcome"].clone())
+                .map_err(PersistenceError::database)?;
+        return Ok(delivery.validate_shape().is_ok()
+            && delivery.effective_scope == *scope
+            && delivery.recipient_actor_id == *actor
+            && delivery.recipient_endpoint == *endpoint
+            && delivery.keypackage_claim_ref == origin.claim_id
+            && row.payload["event"] == delivery.commit_event_ref.as_str()
+            && row.payload["digest"]
+                == delivery
+                    .durable_receipt_digest()
+                    .map_err(PersistenceError::database)?
+                    .as_str()
+            && outcome.validate_shape().is_ok()
+            && outcome
+                .claims
+                .iter()
+                .any(|claim| claim.claim_attestation == origin));
+    }
+    if matches!(requirement, DeliveryRequirement::ControllerSend)
+        && matches!(endpoint, EndpointId::AgentRuntime { .. })
+    {
         let queued=diesel::sql_query("SELECT EXISTS(
             SELECT 1 FROM mls_welcome_deliveries d
             JOIN mls_welcome_provenance w ON w.welcome_id=d.welcome_id AND w.claim_id=d.keypackage_claim_ref

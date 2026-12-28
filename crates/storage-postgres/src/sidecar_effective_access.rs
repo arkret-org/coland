@@ -9,6 +9,7 @@ use super::{
     QueryableByName, RunQueryDsl, Text, sql_query,
 };
 use crate::sidecar_authority_cut::SidecarParticipantAuthorityCut;
+use crate::sidecar_mls_readiness::DeliveryRequirement;
 
 #[derive(QueryableByName)]
 struct GroupRow {
@@ -127,14 +128,34 @@ pub(crate) async fn effective_endpoints_in_connection(
         Option<&arkret_wire::EventId>,
     )>,
 ) -> PersistenceResult<Vec<SidecarEffectiveEndpoint>> {
-    endpoints_in_connection(conn, cut, endpoint, true).await
+    endpoints_in_connection(conn, cut, endpoint, DeliveryRequirement::Consumed).await
 }
 
 pub(crate) async fn controller_send_endpoints(
     conn: &mut AsyncPgConnection,
     cut: &SidecarParticipantAuthorityCut,
 ) -> PersistenceResult<Vec<SidecarEffectiveEndpoint>> {
-    endpoints_in_connection(conn, cut, None, false).await
+    endpoints_in_connection(conn, cut, None, DeliveryRequirement::ControllerSend).await
+}
+
+pub(crate) async fn pending_endpoint(
+    conn: &mut AsyncPgConnection,
+    cut: &SidecarParticipantAuthorityCut,
+    endpoint: &coland_storage::AgentEndpointGuard,
+    floor: &arkret_wire::ReadableFloor,
+) -> PersistenceResult<bool> {
+    let endpoints = endpoints_in_connection(
+        conn,
+        cut,
+        Some((
+            &endpoint.agent_id,
+            &endpoint.verification_method,
+            Some(&endpoint.authorization_ref.event_id),
+        )),
+        DeliveryRequirement::Pending(floor),
+    )
+    .await?;
+    Ok(!endpoints.is_empty())
 }
 
 async fn endpoints_in_connection(
@@ -145,7 +166,7 @@ async fn endpoints_in_connection(
         &arkret_wire::DidUrl,
         Option<&arkret_wire::EventId>,
     )>,
-    require_consume: bool,
+    requirement: DeliveryRequirement<'_>,
 ) -> PersistenceResult<Vec<SidecarEffectiveEndpoint>> {
     let scope = ScopeRef::Realm {
         realm_id: cut.realm_id.clone(),
@@ -279,7 +300,7 @@ async fn endpoints_in_connection(
                     &arkret_wire::Base64UrlString::new(key_bytes.to_owned())
                         .map_err(PersistenceError::database)?,
                     current.epoch,
-                    require_consume,
+                    requirement,
                 )
                 .await?;
                 if ready {

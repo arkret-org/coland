@@ -52,7 +52,16 @@ async fn get_committed_event(
             .committed_event(&event_id)
             .await
             .map_err(|e| AppError::internal(e.to_string()))?
-        && raw.event.is_sidecar_genesis()
+        && (raw.event.is_sidecar_genesis()
+            || (raw.event.kind == arkret_wire::EventKind::MlsCommit
+                && state
+                    .authority_commits()
+                    .sidecar_private_realm_id(&raw.event.scope_ref)
+                    .await
+                    .map_err(|_| AppError::not_found("committed event not found"))?
+                    .is_some()))
+        && req.query::<bool>("include_payload") == Some(true)
+        && req.query::<bool>("include_authority_signatures") == Some(true)
         && let Some((reader, home)) = super::super::pcr_history::private_reader(
             state,
             &session,
@@ -67,7 +76,7 @@ async fn get_committed_event(
             arkret_wire::ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1,
         )?;
         let hidden = || AppError::not_found("committed event not found");
-        let (mut originals, guard) = state
+        if let Some((mut originals, guard)) = state
             .authority_commits()
             .private_sidecar_originals(
                 &reader,
@@ -78,11 +87,17 @@ async fn get_committed_event(
             )
             .await
             .map_err(|_| hidden())?
-            .ok_or_else(hidden)?;
-        return coland_http::result::guarded_json_ok(
-            CommittedEventView::Full(originals.pop().ok_or_else(hidden)?.0),
-            Some(guard),
-        );
+        {
+            return coland_http::result::guarded_json_ok(
+                CommittedEventView::Full(originals.pop().ok_or_else(hidden)?.0),
+                Some(guard),
+            );
+        }
+        if raw.event.is_sidecar_genesis() {
+            return Err(hidden());
+        }
+        // An effective endpoint can also read subsequent commits via its
+        // ordinary content floor and the final endpoint-bound delivery guard.
     }
     // An ordinary Realm's Realm stream is read from this Station's typed
     // current, governing or held as an anchored replica (`federation.md`

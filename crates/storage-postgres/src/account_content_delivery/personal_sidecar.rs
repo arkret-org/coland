@@ -245,18 +245,7 @@ pub(super) async fn acquire(
             return Err(denied());
         }
         if !ready.contains(&sidecar_id) {
-            let Some(event) = row.reducer_input() else {
-                return Err(denied());
-            };
-            if !crate::sidecar_access::handshake_event_in_connection(
-                guard.connection(),
-                event,
-                &actor,
-            )
-            .await?
-            {
-                return Err(denied());
-            }
+            return Err(denied());
         }
     }
     for welcome in &input.future_materials {

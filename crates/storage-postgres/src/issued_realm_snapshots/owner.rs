@@ -122,6 +122,39 @@ async fn agent_cut(
         arkret_canonical::Timestamp,
     )>,
 > {
+    let Some((cut, at)) = desired_cut(conn, reader, stream).await? else {
+        return Ok(None);
+    };
+    let Some(endpoint) = reader
+        .agent_credentials()
+        .and_then(|i| i.agent_endpoint.as_ref())
+    else {
+        return Ok(None);
+    };
+    let effective = crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
+        conn,
+        &cut,
+        Some((
+            &endpoint.agent_id,
+            &endpoint.verification_method,
+            Some(&endpoint.authorization_ref.event_id),
+        )),
+    )
+    .await?
+    .contains(&endpoint.agent_id);
+    Ok(effective.then_some((cut, at)))
+}
+
+async fn desired_cut(
+    conn: &mut AsyncPgConnection,
+    reader: &OwnerSidecarHistoryReader,
+    stream: &StreamRef,
+) -> PersistenceResult<
+    Option<(
+        crate::sidecar_authority_cut::SidecarParticipantAuthorityCut,
+        arkret_canonical::Timestamp,
+    )>,
+> {
     let Some(endpoint) = reader
         .agent_credentials()
         .and_then(|i| i.agent_endpoint.as_ref())
@@ -152,22 +185,94 @@ async fn agent_cut(
     else {
         return Ok(None);
     };
-    let effective = cut
-        .desired_agents
-        .iter()
-        .any(|a| a.agent_account_id.principal_id == endpoint.agent_id)
-        && crate::sidecar_effective_access::effective_agents_for_endpoint_in_connection(
-            conn,
-            &cut,
-            Some((
-                &endpoint.agent_id,
-                &endpoint.verification_method,
-                Some(&endpoint.authorization_ref.event_id),
-            )),
-        )
-        .await?
-        .contains(&endpoint.agent_id);
-    Ok(effective.then_some((cut, at)))
+    Ok((cut.controller_account_id == *reader.controller()
+        && cut.desired_agents.iter().any(|a| {
+            &a.agent_account_id == reader.account()
+                && a.agent_account_id.principal_id == endpoint.agent_id
+        }))
+    .then_some((cut, at)))
+}
+
+/// Before consume there is no snapshot to cite. Both originals instead require
+/// the same live, endpoint-specific winning Add and its unconsumed Welcome.
+async fn pending_original(
+    conn: &mut AsyncPgConnection,
+    reader: &OwnerSidecarHistoryReader,
+    event_id: &arkret_wire::EventId,
+    expiry: &mut arkret_canonical::Timestamp,
+) -> PersistenceResult<Option<coland_storage::PrivateSidecarOriginal>> {
+    use arkret_event_draft::EventPayloadExt as _;
+    let Some(endpoint) = reader
+        .agent_credentials()
+        .and_then(|i| i.agent_endpoint.as_ref())
+    else {
+        return Ok(None);
+    };
+    let Some(full) =
+        crate::committed_disclosure::accepted_full_event_in_connection(conn, event_id).await?
+    else {
+        return Ok(None);
+    };
+    let event = &full.event;
+    let commit = &full.commit;
+    let StreamRef::Realm { realm_id } = &commit.stream_ref else {
+        return Ok(None);
+    };
+    let genesis = event.is_sidecar_genesis();
+    if (!genesis && event.kind != arkret_wire::EventKind::MlsCommit)
+        || event.event_id != *event_id
+        || commit.event_ref != *event_id
+        || commit.governance_generation != 0
+        || event.actor_id.as_account_id() != Some(reader.controller())
+        || event.executed_by.is_some()
+        || event.applet_id.is_some()
+    {
+        return Ok(None);
+    }
+    let Some((cut, at)) = desired_cut(conn, reader, &commit.stream_ref).await? else {
+        return Ok(None);
+    };
+    let actor = arkret_wire::ActorId::account(reader.account().clone());
+    let Some(floor) = crate::sidecar_membership_provenance::agent_floor_in_connection(
+        conn,
+        &cut.source_realm_id,
+        realm_id,
+        &actor,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if genesis {
+        let policy = event
+            .as_realm_create()
+            .map_err(|_| undisclosable("invalid private genesis"))?
+            .object;
+        if realm_id.event_id() != *event_id
+            || commit.stream_position != 0
+            || commit.previous_commit_ref.is_some()
+            || event.scope_ref != arkret_wire::ScopeRef::RealmGenesis
+            || policy.validate().is_err()
+            || policy.source_realm_id.as_ref() != Some(&cut.source_realm_id)
+            || policy.governance_station_id != reader.controller().station_id
+        {
+            return Ok(None);
+        }
+    } else if commit.commit_id != floor.floor_commit_id
+        || commit.stream_position != floor.oldest_position
+        || event.scope_ref != commit.stream_ref.scope_ref()
+    {
+        return Ok(None);
+    }
+    if !crate::sidecar_effective_access::pending_endpoint(conn, &cut, endpoint, &floor).await? {
+        return Ok(None);
+    }
+    verify_create_commit(reader, &full)?;
+    let Some(key) = creation_signer(conn, &full).await? else {
+        return Ok(None);
+    };
+    *expiry = agent_delivery_deadline(conn, &cut, at, reader, *expiry).await?;
+    Ok(Some((full, key)))
 }
 
 pub(super) fn verify_signed(
@@ -480,10 +585,40 @@ pub(crate) async fn originals(
     let mut expiry = qualify_delivery(&mut held, reader, realm, issuer).await?;
     let account = account_key(reader.account())?;
     let mut originals = Vec::new();
+    if reader.agent_credentials().is_some() {
+        for event in events.iter().filter(|_| selectors.is_empty()) {
+            if let Some(row) = crate::boxed_future(|| {
+                pending_original(held.connection(), reader, event, &mut expiry)
+            })
+            .await?
+            {
+                originals.push(row);
+            }
+        }
+        for selector in selectors {
+            let Some(target) = selector.committed_event_ref() else {
+                continue;
+            };
+            if let Some((full, key)) = crate::boxed_future(|| {
+                pending_original(held.connection(), reader, &target.event_id, &mut expiry)
+            })
+            .await?
+                && key.selector() == selector
+            {
+                originals.push((full, key));
+            }
+        }
+    }
     for event in events
         .iter()
         .filter(|_| reader.agent_credentials().is_some())
     {
+        if originals
+            .iter()
+            .any(|(full, _)| &full.event.event_id == event)
+        {
+            continue;
+        }
         let private_realm = RealmId::from_event_id(event);
         let stream = StreamRef::Realm {
             realm_id: private_realm.clone(),
@@ -531,6 +666,9 @@ pub(crate) async fn originals(
         let Some(target) = selector.committed_event_ref() else {
             continue;
         };
+        if originals.iter().any(|(_, key)| key.selector() == selector) {
+            continue;
+        }
         let live = crate::account_stream_scan::committed_event_for_member_in_connection(
             held.connection(),
             &target.event_id,

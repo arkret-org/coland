@@ -186,26 +186,29 @@ pub(super) async fn claim_owned_welcome_package(
     )
     .await;
     let group_id = scope.canonical_mls_group_id().unwrap();
-    assert!(matches!(
-        packages
-            .try_claim_peer(coland_storage::PeerKeyPackageClaimAttempt {
-                welcome_queue_capacity: 10_000,
-                admission: Some(claim_admission.clone()),
-                applet_device_scope_guard: None,
-                keypackage_id: &package.keypackage_id,
-                mls_group_id: group_id.as_str(),
-                device_authorize_event_id: None,
-                agent_key_authorize_event_id: Some(key_event.event_id.as_str()),
-                device_revocation_gate: None,
-                claimed_at_unix_ms: now.as_millisecond(),
-                claim_expires_at_unix_ms: claim_admission.request.expires_at.as_millisecond(),
-                ledger: &ledger,
-            })
-            .await
-            .unwrap(),
-        coland_storage::PeerKeyPackageClaimAttemptResult::Claimed(..)
-    ));
-    (claim_outcome, ledger)
+    // Allocation stamps the winning claim time and signs it again. The Add
+    // and its local reader must use the same ledger response returned by H.
+    let coland_storage::PeerKeyPackageClaimAttemptResult::Claimed(_, winner) = packages
+        .try_claim_peer(coland_storage::PeerKeyPackageClaimAttempt {
+            welcome_queue_capacity: 10_000,
+            admission: Some(claim_admission.clone()),
+            applet_device_scope_guard: None,
+            keypackage_id: &package.keypackage_id,
+            mls_group_id: group_id.as_str(),
+            device_authorize_event_id: None,
+            agent_key_authorize_event_id: Some(key_event.event_id.as_str()),
+            device_revocation_gate: None,
+            claimed_at_unix_ms: now.as_millisecond(),
+            claim_expires_at_unix_ms: claim_admission.request.expires_at.as_millisecond(),
+            ledger: &ledger,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected a winning Agent claim")
+    };
+    let outcome = serde_json::from_value(winner.outcome.clone().unwrap()).unwrap();
+    (outcome, *winner)
 }
 
 // The existing accepted Sidecar's actual private controller group replaces

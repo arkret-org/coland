@@ -106,6 +106,7 @@ pub(super) async fn owned_welcome_held_delivery_scenario(
     case: OwnedWelcomeCase,
 ) {
     let HeldWelcomeDelivery {
+        station_history,
         sidecar_head,
         mls_genesis,
         pool,
@@ -178,6 +179,23 @@ pub(super) async fn owned_welcome_held_delivery_scenario(
         ..Default::default()
     };
     assert!(input.committed_events.is_empty());
+    let home = principal.unit.transactions[0]
+        .event
+        .require_realm_id()
+        .unwrap();
+    let mut credentials = input.clone();
+    credentials.future_materials.clear();
+    let reader = coland_storage::OwnerSidecarHistoryReader {
+        holder: coland_storage::SidecarHistoryHolder::Agent {
+            account: agent.clone(),
+            controller: controller.clone(),
+            credentials: Box::new(credentials),
+        },
+        station_history,
+    };
+    let handshake = |allowed| {
+        fixture_future(|| check_pending_originals(&store, &reader, &home, sidecar_head, allowed))
+    };
     let before = owned_welcome_footprint(
         pool,
         realm,
@@ -200,6 +218,7 @@ pub(super) async fn owned_welcome_held_delivery_scenario(
         before
     );
 
+    handshake(true).await;
     if matches!(case, OwnedWelcomeCase::HeldOwnerWithdrawal) {
         let leave = ordinary_realm::next_request_for_actor(
             realm_parent,
@@ -226,6 +245,7 @@ pub(super) async fn owned_welcome_held_delivery_scenario(
         assert!(guard.permits_handoff());
         guard.finish().await.unwrap();
         leaving.await.unwrap().unwrap();
+        handshake(false).await;
         let terminal = owned_welcome_footprint(
             pool,
             realm,
@@ -404,6 +424,7 @@ pub(super) async fn owned_welcome_held_delivery_scenario(
     diesel::sql_query("UPDATE mls_welcome_deliveries SET state='delivered',delivered_at=now() WHERE welcome_id=$1")
         .bind::<Text,_>(welcome.welcome_id.as_str()).execute(&mut *conn).await.unwrap();
     drop(conn);
+    handshake(false).await;
     let terminal = owned_welcome_footprint(
         pool,
         realm,
@@ -443,6 +464,7 @@ pub(super) async fn owned_welcome_held_delivery_scenario(
         .unwrap();
     assert!(restored.permits_handoff());
     restored.finish().await.unwrap();
+    handshake(true).await;
     assert_eq!(
         owned_welcome_footprint(
             pool,
@@ -531,4 +553,109 @@ pub(super) fn boxed_owned_welcome(
     case: OwnedWelcomeCase,
 ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
     fixture_future(move || consumed_sidecar_agent_scenario(Some(case), AgentScenario::Consume))
+}
+
+async fn check_pending_originals(
+    store: &PgAuthorityCommitStore,
+    reader: &coland_storage::OwnerSidecarHistoryReader,
+    home: &RealmId,
+    add: &coland_storage::AuthorityCommitTransaction,
+    allowed: bool,
+) {
+    use arkret_models_identity::{
+        HistoricalSignerKeyQuerySender, HistoricalTargetRef, SignerKeyQuerySelector,
+    };
+    use diesel_async::RunQueryDsl;
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = diesel::sql_types::Jsonb)]
+        commit_json: serde_json::Value,
+    }
+    let stream = &add.commit.stream_ref;
+    let station = &reader.account().station_id;
+    let rows = diesel::sql_query(
+        "SELECT commit_json FROM stream_commits WHERE stream_ref=$1 ORDER BY stream_position",
+    )
+    .bind::<diesel::sql_types::Jsonb, _>(serde_json::json!(stream))
+    .load::<Row>(&mut *store.pool.get().await.unwrap())
+    .await
+    .unwrap();
+    assert!(rows.len() >= 5);
+    let mut selectors = Vec::new();
+    let mut expected = Vec::new();
+    for row in rows {
+        let commit: arkret_wire::StreamCommit = serde_json::from_value(row.commit_json).unwrap();
+        let event = &commit.event_ref;
+        let target = allowed && (commit.stream_position == 0 || event == &add.event.event_id);
+        let result = store
+            .private_sidecar_originals(reader, home, std::slice::from_ref(event), &[], station)
+            .await;
+        if target {
+            let (originals, mut guard) = result
+                .unwrap_or_else(|error| {
+                    panic!("pending position {}: {error}", commit.stream_position)
+                })
+                .unwrap_or_else(|| {
+                    panic!("missing pending original at {}", commit.stream_position)
+                });
+            assert_eq!(originals.len(), 1);
+            assert_eq!(originals[0].0.commit, commit);
+            assert!(guard.prepare_handoff().await);
+            guard.finish().await.unwrap();
+            expected.push(event.clone());
+        } else {
+            assert!(
+                !matches!(result, Ok(Some(_))),
+                "unexpected disclosure at {}",
+                commit.stream_position
+            );
+        }
+        let original = store.committed_event(event).await.unwrap().unwrap();
+        let device = original.event.account_device_producer().unwrap().unwrap();
+        let selector = |position| SignerKeyQuerySelector::HistoricalEvent {
+            sender: HistoricalSignerKeyQuerySender::AccountDevice {
+                actor: original.event.actor_id.clone(),
+                device_id: device.device_id.clone(),
+                verification_method: original
+                    .event
+                    .producer_proof
+                    .as_ref()
+                    .unwrap()
+                    .verification_method
+                    .clone(),
+                committed_event_ref: HistoricalTargetRef {
+                    event_id: event.clone(),
+                    commit_id: commit.commit_id.clone(),
+                    stream_position: position,
+                },
+            },
+        };
+        selectors.push(selector(commit.stream_position + 1));
+        selectors.push(selector(commit.stream_position));
+    }
+    let result = store
+        .private_sidecar_originals(reader, home, &[], &selectors, station)
+        .await;
+    if allowed {
+        assert_eq!(expected.len(), 2);
+        let (originals, mut guard) = result.unwrap().expect("both exact signer slots");
+        assert_eq!(
+            originals
+                .iter()
+                .map(|(full, _)| full.event.event_id.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(guard.prepare_handoff().await);
+        guard.finish().await.unwrap();
+    } else {
+        assert!(!matches!(result, Ok(Some(_))));
+    }
+    assert!(
+        store
+            .owner_sidecar_history_material(reader, stream, station)
+            .await
+            .is_err(),
+        "the pending Add does not authorize a snapshot"
+    );
 }

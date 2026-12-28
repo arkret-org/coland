@@ -325,6 +325,9 @@ async fn owned_consumer_device_messages_scenario(input: &OwnedConsumerDeviceFlow
             .as_ref()
             .is_none_or(|cursor| !cursor.is_empty())
     );
+    if !input.policy_deny {
+        fixture_future(|| pending_http_originals(input, &http)).await;
+    }
     Box::pin(owned_consumer_device_messages_refusal(
         input, realm, &http, path, false,
     ))
@@ -440,4 +443,184 @@ pub(super) async fn case_owned_agent_device_messages_rechecks_owner_leave_before
 pub(super) async fn case_owned_agent_device_messages_rechecks_policy_deny_before_signed_welcome_bytes()
  {
     boxed_owned_welcome(OwnedWelcomeCase::DeviceMessagesPolicyDeny).await;
+}
+
+async fn pending_http_originals(input: &OwnedConsumerDeviceFlow, http: &OwnedConsumerHttpFixture) {
+    use arkret_models_identity::{
+        HistoricalSignerKeyQuerySender, HistoricalTargetRef, SignerKeyQuerySelector,
+        SignerKeyResolution,
+    };
+    use arkret_wire::{CommittedEventView, ServiceOperationId, StreamRef};
+    use diesel_async::RunQueryDsl;
+    use salvo::http::StatusCode;
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = diesel::sql_types::Jsonb)]
+        commit_json: serde_json::Value,
+    }
+    let stream = StreamRef::from_scope(&input.delivery.effective_scope, None).unwrap();
+    let store = PgAuthorityCommitStore {
+        pool: input.pool.clone(),
+    };
+    let commits = diesel::sql_query(
+        "SELECT commit_json FROM stream_commits WHERE stream_ref=$1 ORDER BY stream_position",
+    )
+    .bind::<diesel::sql_types::Jsonb, _>(serde_json::json!(stream))
+    .load::<Row>(&mut *input.pool.get().await.unwrap())
+    .await
+    .unwrap();
+    let mut queries = Vec::new();
+    let mut wanted = Vec::new();
+    for row in commits {
+        let commit: arkret_wire::StreamCommit = serde_json::from_value(row.commit_json).unwrap();
+        let original = store
+            .committed_event(&commit.event_ref)
+            .await
+            .unwrap()
+            .unwrap();
+        let allowed =
+            commit.stream_position == 0 || commit.event_ref == input.delivery.commit_event_ref;
+        let path = format!("/_arkret/self/committed-events/{}", commit.event_ref);
+        let op = ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1;
+        if allowed {
+            for suffix in [
+                "?include_payload=true",
+                "?include_authority_signatures=true",
+            ] {
+                let mut response = Box::pin(owned_consumer_http_get(
+                    http,
+                    &format!("{path}{suffix}"),
+                    op,
+                ))
+                .await;
+                owned_consumer_assert_http_status(
+                    &mut response,
+                    StatusCode::NOT_FOUND,
+                    "incomplete handshake request",
+                )
+                .await;
+            }
+        }
+        let mut response = Box::pin(owned_consumer_http_get(
+            http,
+            &format!("{path}?include_payload=true&include_authority_signatures=true"),
+            op,
+        ))
+        .await;
+        let stage = if commit.stream_position == 0 {
+            "pending create"
+        } else if allowed {
+            "pending Add"
+        } else {
+            "pending unrelated row"
+        };
+        owned_consumer_assert_http_status(
+            &mut response,
+            if allowed {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            },
+            stage,
+        )
+        .await;
+        if allowed {
+            let body = owned_consumer_take_response_json::<CommittedEventView>(&mut response)
+                .await
+                .unwrap();
+            assert_eq!(
+                body,
+                CommittedEventView::Full(arkret_wire::CommittedEventFullView {
+                    event: original.event.clone(),
+                    commit: original.commit.clone()
+                })
+            );
+        } else {
+            let problem = owned_consumer_take_response_json::<arkret_wire::Problem>(&mut response)
+                .await
+                .unwrap();
+            assert_eq!(problem.error_code(), Some(arkret_wire::ErrorCode::NotFound));
+        }
+        let device = original.event.account_device_producer().unwrap().unwrap();
+        queries.push(SignerKeyQuerySelector::HistoricalEvent {
+            sender: HistoricalSignerKeyQuerySender::AccountDevice {
+                actor: original.event.actor_id.clone(),
+                device_id: device.device_id,
+                verification_method: original.event.producer_proof.unwrap().verification_method,
+                committed_event_ref: HistoricalTargetRef {
+                    event_id: commit.event_ref,
+                    commit_id: commit.commit_id,
+                    stream_position: commit.stream_position,
+                },
+            },
+        });
+        wanted.push(allowed);
+    }
+    assert!(wanted.len() >= 5 && wanted.iter().filter(|v| **v).count() == 2);
+    let request = arkret_models_identity::SignerKeysQueryRequestBody {
+        request_id: format!("ak:request:{}", uuid::Uuid::now_v7())
+            .parse()
+            .unwrap(),
+        stream_ref: stream,
+        queries,
+        known_endpoint_bundle_refs: Vec::new(),
+        recipient_account_id: Some(input.agent.clone()),
+        recipient_actor_id: None,
+    };
+    for mixed in [true, false] {
+        let mut request = request.clone();
+        if !mixed {
+            request.queries = vec![request.queries[1].clone(), request.queries[2].clone()];
+            request.request_id = format!("ak:request:{}", uuid::Uuid::now_v7())
+                .parse()
+                .unwrap();
+        }
+        let path = "/_arkret/self/signer-keys/resolve";
+        let token = http.token.clone();
+        let key = http.key.clone();
+        let service = http.service.clone();
+        let base = http.base_url.clone();
+        let body = serde_json::to_value(&request).unwrap();
+        let mut response = fixture_step(fixture_future(|| async move {
+            let dpop = arkret_signatures::dpop::build_dpop_proof(
+                &arkret_signatures::dpop::DpopProofRequest::new("POST", format!("{base}{path}"))
+                    .access_token(token.clone()),
+                &key,
+            )
+            .unwrap();
+            salvo::test::TestClient::post(format!("http://server{path}"))
+                .add_header("Authorization", format!("DPoP {token}"), true)
+                .add_header("DPoP", dpop.header_value, true)
+                .json(&body)
+                .send(service.as_ref())
+                .await
+        }))
+        .await;
+        owned_consumer_assert_http_status(
+            &mut response,
+            StatusCode::OK,
+            "pending historical signer slots",
+        )
+        .await;
+        let result = owned_consumer_take_response_json::<
+            arkret_models_identity::signer_key_operations::SignerKeyQueryResponseWire,
+        >(&mut response)
+        .await
+        .unwrap();
+        let result = result.bind(&request).unwrap();
+        result.validate_for_request(&request).unwrap();
+        for (slot, key) in result.resolutions.iter().enumerate() {
+            if mixed && wanted[slot] {
+                assert!(
+                    matches!(key, SignerKeyResolution::HistoricalResolved { .. }),
+                    "missing authorized slot {slot}"
+                );
+            } else {
+                assert!(
+                    matches!(key, SignerKeyResolution::Unavailable { .. }),
+                    "unexpected resolution at {slot}"
+                );
+            }
+        }
+    }
 }

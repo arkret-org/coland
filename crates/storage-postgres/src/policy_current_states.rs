@@ -1064,20 +1064,15 @@ async fn check_policy_cas_in_connection(
     if source != realm_source {
         require_complete_policy_stream(conn, &event_realm_id, &realm_source, None).await?;
     }
-    if let Some(position) = commit.stream_position.checked_sub(1) {
-        let head = CurrentRevision {
-            commit_id: commit
-                .previous_commit_ref
-                .clone()
-                .ok_or_else(|| refused("Management Policy predecessor is unavailable"))?,
-            stream_position: position,
-        };
-        require_complete_policy_stream(conn, &event_realm_id, &source, Some(&head)).await?;
-    } else {
-        return Err(refused(
-            "Management Policy CAS needs an established governance prefix",
-        ));
-    }
+    let head = CurrentRevision {
+        stream_position: commit.stream_position.checked_sub(1).ok_or_else(|| {
+            refused("Management Policy CAS needs an established governance prefix")
+        })?,
+        commit_id: commit
+            .previous_commit_ref
+            .clone()
+            .ok_or_else(|| refused("Management Policy predecessor is unavailable"))?,
+    };
     let history = sql_query(format!(
         "{MANAGEMENT_HISTORY_SELECT} AND e.envelope->'payload'->>'policy_id'=$1"
     ))
@@ -1142,6 +1137,10 @@ async fn check_policy_cas_in_connection(
             coland_storage::ConflictCode::StateEntryLimitExceeded.to_string(),
         ));
     }
+    // Concurrent creates can prepare against the same stream head. Once the
+    // winner fills the family, the locked, validated inventory above decides
+    // the loser's refusal. Every admissible write still needs the exact head.
+    require_complete_policy_stream(conn, &event_realm_id, &source, Some(&head)).await?;
     if payload.expected_commit_id.as_ref() != Some(&revision) {
         return Err(PersistenceError::Conflict(
             "commit_revision_mismatch: Management Policy expected_commit_id differs from current"
@@ -2081,7 +2080,22 @@ mod scoped_current_tests {
         sql_query("BEGIN").execute(&mut conn).await.unwrap();
         let mut head = seed(&mut conn).await;
         let scope = arkret_wire::ScopeRef::Realm { realm_id: realm() };
+        let mut previous = head.clone();
         for i in 1..=6u8 {
+            if i == 6 {
+                // Before the last slot is taken, a stale prefix still fails.
+                let candidate = policy(None, "7");
+                let event = fixture(EventKind::PolicySet, scope.clone(), json!(candidate), 88);
+                let stale = basis(&event, 5, Some(&previous), 88);
+                let error = check_policy_cas_in_connection(&mut conn, &event, &stale, &candidate)
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    error.conflict_code(),
+                    Some(coland_storage::ConflictCode::FailedPrecondition)
+                );
+            }
+            previous = head.clone();
             head = accepted(
                 &mut conn,
                 &policy(None, &i.to_string()),
@@ -2094,6 +2108,15 @@ mod scoped_current_tests {
         }
         let seventh = policy(None, "7");
         let event = fixture(EventKind::PolicySet, scope.clone(), json!(seventh), 88);
+        // The losing writer had also prepared position six before the lock.
+        let concurrent = basis(&event, 6, Some(&previous), 88);
+        let error = check_policy_cas_in_connection(&mut conn, &event, &concurrent, &seventh)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.conflict_code(),
+            Some(coland_storage::ConflictCode::StateEntryLimitExceeded)
+        );
         let commit = basis(&event, 7, Some(&head), 88);
         let error = check_policy_cas_in_connection(&mut conn, &event, &commit, &seventh)
             .await

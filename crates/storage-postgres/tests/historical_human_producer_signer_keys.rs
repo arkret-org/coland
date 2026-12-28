@@ -1,4 +1,5 @@
 use coland_storage_postgres::test_fixtures::historical_human;
+mod clock_support;
 #[path = "support/hydration.rs"]
 mod hydration;
 
@@ -577,6 +578,67 @@ async fn production_uow_exact_accepted_retry_precedes_current_revocation_and_nev
     assert_eq!(footprint(&pool).await, before);
 }
 
+/// Hold the same Realm row as peer delivery. The concurrent forwarding
+/// response must wait without blocking the peer's erasure registration.
+async fn install_join_while_authority_is_locked(
+    member: &PgAuthorityCommitStore,
+    opening: &coland_storage::CommittedReplica,
+    account: &arkret_wire::AccountId,
+) {
+    use diesel::sql_types::Text;
+    use diesel_async::SimpleAsyncConnection as _;
+
+    #[derive(diesel::QueryableByName)]
+    struct Found {
+        #[diesel(sql_type = Text)]
+        value: String,
+    }
+
+    let authority = &opening.authority;
+    member
+        .record_remote_authority(authority, &opening.local_service_id)
+        .await
+        .unwrap();
+    let mut conn = member.pool.get().await.unwrap();
+    conn.batch_execute("BEGIN").await.unwrap();
+    let locked = diesel::sql_query(
+        "SELECT realm_id AS value FROM realm_authorities WHERE realm_id=$1 FOR UPDATE",
+    )
+    .bind::<Text, _>(authority.realm_id.as_str())
+    .get_result::<Found>(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(locked.value, authority.realm_id.as_str());
+    let probe = async {
+        clock_support::observe_wait(&member.pool, &mut conn).await;
+        let result = diesel::sql_query(
+            "SELECT pcr_realm_id AS value FROM erasure_history_origins
+             WHERE principal_id=$1 AND station_id=$2 FOR UPDATE NOWAIT",
+        )
+        .bind::<Text, _>(account.principal_id.as_str())
+        .bind::<Text, _>(account.station_id.as_str())
+        .get_result::<Found>(&mut *conn)
+        .await;
+        conn.batch_execute("ROLLBACK").await.unwrap();
+        result.expect("a join waiting on Realm authority must not lock the erasure origin");
+    };
+    let (installed, ()) = tokio::join!(member.install_committed_replica(opening), probe);
+    assert_eq!(
+        installed.unwrap(),
+        coland_storage::CommittedReplicaOutcome::Stored
+    );
+    diesel::sql_query(
+        "SELECT service_id AS value FROM erasure_peer_history
+         WHERE principal_id=$1 AND station_id=$2 AND service_id=$3",
+    )
+    .bind::<Text, _>(account.principal_id.as_str())
+    .bind::<Text, _>(account.station_id.as_str())
+    .bind::<Text, _>(authority.service_id.as_str())
+    .get_result::<Found>(&mut *conn)
+    .await
+    .expect("the opening join must retain its governing peer");
+}
+
 #[tokio::test]
 async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_floor_rewrite() {
     use coland_storage::{
@@ -671,18 +733,18 @@ async fn bootstrap_genesis_and_withheld_upgrade_retain_sources_without_head_or_f
         welcomes: Vec::new(),
         received_at: request.authority_commit.commit.committed_at,
     };
-    assert_eq!(
-        member
-            .install_committed_replica(&replica(
-                &join,
-                CommittedReplicaRole::OpeningJoin {
-                    member_account_id: member_account.clone()
-                }
-            ))
-            .await
-            .unwrap(),
-        CommittedReplicaOutcome::Stored
+    let opening = replica(
+        &join,
+        CommittedReplicaRole::OpeningJoin {
+            member_account_id: member_account.clone(),
+        },
     );
+    Box::pin(install_join_while_authority_is_locked(
+        &member,
+        &opening,
+        &member_account,
+    ))
+    .await;
     let genesis_original = coland_test_support::member_bootstrap::genesis_original(
         &source_store,
         &previous.event.require_realm_id().expect("Realm fixture"),

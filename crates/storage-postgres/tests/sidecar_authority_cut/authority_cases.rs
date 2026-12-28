@@ -5,6 +5,7 @@ fn sibling_request(
     target: &pcr_genesis::AcceptedDevice,
     group: &arkret_wire::MlsGroupValue,
     token: u8,
+    lifetime: jiff::SignedDuration,
     sender: &pcr_genesis::AcceptedDevice,
 ) -> arkret_models_crypto::KeyPackagesClaimRequestBody {
     use arkret_models_crypto::KeyOperationSignature;
@@ -36,7 +37,7 @@ fn sibling_request(
         mls_group_id: scope.canonical_mls_group_id().unwrap(),
         claim_purpose: arkret_models_crypto::PeerKeyPackageClaimPurpose::RealmMembership,
         required_capabilities: vec![arkret_wire::NonEmptyString::new("ak.content.v1").unwrap()],
-        expires_at: now + jiff::SignedDuration::from_mins(4),
+        expires_at: now + lifetime,
         target_device_ids: vec![
             arkret_wire::DeviceId::new(target.authorization.device_id.clone()).unwrap(),
         ],
@@ -92,9 +93,18 @@ fn sibling_request(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
     Complete,
+    RenewAfterExpiry,
     RevokeBeforeAdd,
     RevokeBeforeConsume,
     RevokeSender,
+}
+
+#[tokio::test]
+async fn expired_uncommitted_claim_reopens_a_single_slot_for_competing_confirmations() {
+    fixture_step(fixture_future(|| {
+        owner_scenario(Scenario::RenewAfterExpiry)
+    }))
+    .await;
 }
 
 #[tokio::test]
@@ -118,6 +128,109 @@ async fn sender_revoked_after_add_invalidates_sibling_welcome() {
 struct OwnerGroup {
     head: coland_storage::AuthorityCommitTransaction,
     group: arkret_mls::ArkretMlsGroup,
+}
+
+struct PreparedSiblingClaim {
+    package: arkret_models_crypto::MlsKeyPackageRecord,
+    claim_id: arkret_wire::KeypackageClaimId,
+    outcome: arkret_models_crypto::KeyPackagesClaimResponseBody,
+    ledger: coland_storage::PeerKeyPackageClaimLedgerRecord,
+    admission: std::sync::Arc<coland_storage::MlsKeyPackageClaimAdmission>,
+}
+
+impl PreparedSiblingClaim {
+    fn attempt<'a>(
+        &'a self,
+        target: &'a pcr_genesis::AcceptedDevice,
+    ) -> coland_storage::PeerKeyPackageClaimAttempt<'a> {
+        let command = &self.admission.request;
+        coland_storage::PeerKeyPackageClaimAttempt {
+            welcome_queue_capacity: 10000,
+            admission: Some(self.admission.clone()),
+            applet_device_scope_guard: None,
+            keypackage_id: &self.package.keypackage_id,
+            mls_group_id: command.mls_group_id.as_str(),
+            device_authorize_event_id: Some(
+                target.authorization.authorization_ref.event_id.as_str(),
+            ),
+            agent_key_authorize_event_id: None,
+            device_revocation_gate: Some(target.authorization.clone()),
+            claimed_at_unix_ms: self.outcome.claim_receipt.claimed_at.as_millisecond(),
+            claim_expires_at_unix_ms: command.expires_at.as_millisecond(),
+            ledger: &self.ledger,
+        }
+    }
+}
+
+async fn prepare_sibling_claim(
+    packages: &coland_storage_postgres::PgMlsKeyPackageStore,
+    station: &historical_control_source::HistoricalControlStation,
+    identity: &arkret_mls::ArkretMlsIdentity,
+    controller: &AccountId,
+    target: &pcr_genesis::AcceptedDevice,
+    command: &arkret_models_crypto::KeyPackagesClaimRequestBody,
+) -> PreparedSiblingClaim {
+    use coland_storage::MlsKeyPackageStore;
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let authorization = &target.authorization.authorization_ref.event_id;
+    let package = identity.key_package_record().unwrap();
+    packages
+        .put(&coland_storage::MlsKeyPackageRow {
+            id: package.keypackage_id.clone(),
+            keypackage_ref: package.keypackage_ref.to_string(),
+            keypackage_digest: package.keypackage_ref.to_string(),
+            owner_actor_id: arkret_wire::ActorId::account(controller.clone()),
+            effective_scope: None,
+            actor_id: controller.principal_id.to_string(),
+            device_id: Some(target.authorization.device_id.clone()),
+            endpoint_verification_method: None,
+            key_package_bytes: arkret_canonical::base64url_decode(&package.keypackage).unwrap(),
+            capabilities: package.capabilities.clone(),
+            capabilities_digest: arkret_canonical::canonical_sha256(&package.capabilities).unwrap(),
+            last_resort: false,
+            last_resort_realm_id: None,
+            lifetime_not_before: now.as_second() - 1,
+            lifetime_not_after: now.as_second() + 3600,
+            claimed_by_mls_group_id: None,
+            device_authorize_event_id: Some(authorization.to_string()),
+            agent_key_authorize_event_id: None,
+            claimed_at: None,
+            claim_expires_at_unix_ms: None,
+            consumed_at: None,
+            created_at: now.as_second(),
+        })
+        .await
+        .unwrap();
+    let claim_id = arkret_wire::KeypackageClaimId::new(format!(
+        "ak:keypackage_claim:{}",
+        uuid::Uuid::now_v7()
+    ))
+    .unwrap();
+
+    let outcome = sidecar_readiness::claim_outcome(
+        &station.did,
+        &package,
+        &claim_id,
+        &command.claim_request_token,
+        controller,
+        controller,
+        &target.verification_method,
+        authorization,
+        &command.intended_scope,
+        now,
+        Some(command),
+    );
+    let (ledger, admission) =
+        welcome_queue::claim_inputs(packages, station, &package, command.clone(), &outcome, now)
+            .await;
+
+    PreparedSiblingClaim {
+        package,
+        claim_id,
+        outcome,
+        ledger,
+        admission,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -158,123 +271,127 @@ async fn exercise_slot(
     )
     .unwrap();
     let packages = coland_storage_postgres::PgMlsKeyPackageStore { pool: pool.clone() };
-    let mut won = None;
+
+    let renewed;
+    let original = if scenario == Scenario::RenewAfterExpiry {
+        // Let a real signed reservation lapse without a winning Add. Never
+        // change the ledger clock or reuse the original confirmation.
+        let short = sibling_request(
+            principal,
+            target,
+            group,
+            33,
+            jiff::SignedDuration::from_secs(8),
+            sender,
+        );
+        let stale = fixture_future(|| {
+            prepare_sibling_claim(&packages, station, &identity, controller, target, &short)
+        })
+        .await;
+        assert!(matches!(
+            packages
+                .try_claim_peer(stale.attempt(target))
+                .await
+                .unwrap(),
+            Outcome::Claimed(..)
+        ));
+        let store = PgAuthorityCommitStore { pool: pool.clone() };
+        assert_eq!(
+            store
+                .personal_keypackage_claim_allowed(original)
+                .await
+                .unwrap(),
+            Some(false)
+        );
+        loop {
+            let remaining = short.expires_at.as_millisecond()
+                - arkret_canonical::Timestamp::now().as_millisecond();
+            if remaining <= 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)).await;
+        }
+        assert!(
+            packages
+                .get_claim_welcome_binding(stale.claim_id.as_str())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        renewed = sibling_request(
+            principal,
+            target,
+            group,
+            34,
+            jiff::SignedDuration::from_mins(4),
+            sender,
+        );
+        assert_eq!(
+            store
+                .personal_keypackage_claim_allowed(&renewed)
+                .await
+                .unwrap(),
+            Some(true)
+        );
+        &renewed
+    } else {
+        original
+    };
     let other = sibling_request(
         principal,
         target,
         group,
         if group.epoch == 0 { 30 } else { 32 },
+        jiff::SignedDuration::from_mins(4),
         sender,
     );
-    for (i, command) in [original, &other].into_iter().enumerate() {
-        let package = identity.key_package_record().unwrap();
-        packages
-            .put(&coland_storage::MlsKeyPackageRow {
-                id: package.keypackage_id.clone(),
-                keypackage_ref: package.keypackage_ref.to_string(),
-                keypackage_digest: package.keypackage_ref.to_string(),
-                owner_actor_id: arkret_wire::ActorId::account(controller.clone()),
-                effective_scope: None,
-                actor_id: controller.principal_id.to_string(),
-                device_id: Some(target.authorization.device_id.clone()),
-                endpoint_verification_method: None,
-                key_package_bytes: arkret_canonical::base64url_decode(&package.keypackage).unwrap(),
-                capabilities: package.capabilities.clone(),
-                capabilities_digest: arkret_canonical::canonical_sha256(&package.capabilities)
-                    .unwrap(),
-                last_resort: false,
-                last_resort_realm_id: None,
-                lifetime_not_before: now.as_second() - 1,
-                lifetime_not_after: now.as_second() + 3600,
-                claimed_by_mls_group_id: None,
-                device_authorize_event_id: Some(authorization.to_string()),
-                agent_key_authorize_event_id: None,
-                claimed_at: None,
-                claim_expires_at_unix_ms: None,
-                consumed_at: None,
-                created_at: now.as_second(),
-            })
-            .await
-            .unwrap();
-        let claim_id = arkret_wire::KeypackageClaimId::new(format!(
-            "ak:keypackage_claim:{}",
-            uuid::Uuid::now_v7()
-        ))
+    let left = fixture_future(|| {
+        prepare_sibling_claim(&packages, station, &identity, controller, target, original)
+    })
+    .await;
+    let right = fixture_future(|| {
+        prepare_sibling_claim(&packages, station, &identity, controller, target, &other)
+    })
+    .await;
+    assert_ne!(left.package.keypackage_id, right.package.keypackage_id);
+    let (a, b) = tokio::join!(
+        packages.try_claim_peer(left.attempt(target)),
+        packages.try_claim_peer(right.attempt(target)),
+    );
+    let (won, accepted, lost, error) = match (a, b) {
+        (Ok(Outcome::Claimed(_, accepted)), Err(error)) => (left, accepted, right, error),
+        (Err(error), Ok(Outcome::Claimed(_, accepted))) => (right, accepted, left, error),
+        (a, b) => panic!(
+            "expected exactly one allocation, errors: {:?}, {:?}",
+            a.err(),
+            b.err()
+        ),
+    };
+    assert!(error.to_string().contains("capability_denied"), "{error}");
+    let Outcome::Existing(replay) = packages.try_claim_peer(won.attempt(target)).await.unwrap()
+    else {
+        panic!("lost reply was not replayed")
+    };
+    assert_eq!(replay.request_digest, accepted.request_digest);
+    assert_eq!(replay.outcome, accepted.outcome);
+    let row = packages
+        .get(&lost.package.keypackage_id)
+        .await
+        .unwrap()
         .unwrap();
-
-        let outcome = sidecar_readiness::claim_outcome(
-            &station.did,
-            &package,
-            &claim_id,
-            &command.claim_request_token,
-            controller,
-            controller,
-            &target.verification_method,
-            authorization,
-            &command.intended_scope,
-            now,
-            Some(command),
-        );
-        let (ledger, admission) = welcome_queue::claim_inputs(
-            &packages,
-            station,
-            &package,
-            command.clone(),
-            &outcome,
-            now,
-        )
-        .await;
-        let attempt = || coland_storage::PeerKeyPackageClaimAttempt {
-            welcome_queue_capacity: 10000,
-            admission: Some(admission.clone()),
-            applet_device_scope_guard: None,
-            keypackage_id: &package.keypackage_id,
-            mls_group_id: command.mls_group_id.as_str(),
-            device_authorize_event_id: Some(authorization.as_str()),
-            agent_key_authorize_event_id: None,
-            device_revocation_gate: Some(target.authorization.clone()),
-            claimed_at_unix_ms: now.as_millisecond(),
-            claim_expires_at_unix_ms: command.expires_at.as_millisecond(),
-            ledger: &ledger,
-        };
-        let result = packages.try_claim_peer(attempt()).await;
-        if i == 0 {
-            let Outcome::Claimed(_, accepted) = result.unwrap() else {
-                panic!("fresh sibling claim was not allocated")
-            };
-            let Outcome::Existing(replay) = packages.try_claim_peer(attempt()).await.unwrap()
-            else {
-                panic!("lost reply was not replayed")
-            };
-            assert_eq!(replay.request_digest, accepted.request_digest);
-            assert_eq!(replay.outcome, accepted.outcome);
-            won = Some((package, claim_id, outcome, ledger));
-        } else {
-            let error = result
-                .err()
-                .expect("a second token must not consume the same slot");
-            assert!(error.to_string().contains("capability_denied"), "{error}");
-            let row = packages.get(&package.keypackage_id).await.unwrap().unwrap();
-            assert!(row.claimed_by_mls_group_id.is_none());
-            assert!(row.claimed_at.is_none());
-        }
-    }
+    assert!(row.claimed_by_mls_group_id.is_none());
+    assert!(row.claimed_at.is_none());
+    assert!(
+        packages
+            .get_peer_claim(&lost.ledger.source_id, &lost.ledger.claim_request_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
     fixture_future(|| {
         exercise_winner(
-            pool,
-            station,
-            principal,
-            target,
-            group,
-            original,
-            unit,
-            sender,
-            source,
-            scenario,
-            founder,
-            identity,
-            won.unwrap(),
-            now,
+            pool, station, principal, target, group, unit, sender, source, scenario, founder,
+            identity, won,
         )
     })
     .await
@@ -287,23 +404,24 @@ async fn exercise_winner(
     principal: &pcr_genesis::PcrGenesisFixture,
     target: &pcr_genesis::AcceptedDevice,
     group: &arkret_wire::MlsGroupValue,
-    original: &arkret_models_crypto::KeyPackagesClaimRequestBody,
     unit: OwnerGroup,
     sender: &pcr_genesis::AcceptedDevice,
     source: &RealmId,
     scenario: Scenario,
     founder: &pcr_genesis::AcceptedDevice,
     identity: arkret_mls::ArkretMlsIdentity,
-    winner: (
-        arkret_models_crypto::MlsKeyPackageRecord,
-        arkret_wire::KeypackageClaimId,
-        arkret_models_crypto::KeyPackagesClaimResponseBody,
-        coland_storage::PeerKeyPackageClaimLedgerRecord,
-    ),
-    now: arkret_canonical::Timestamp,
+    winner: PreparedSiblingClaim,
 ) -> Option<OwnerGroup> {
     use coland_storage::MlsKeyPackageStore;
-    let (mut package, claim_id, claim_outcome, ledger) = winner;
+    let PreparedSiblingClaim {
+        mut package,
+        claim_id,
+        outcome: claim_outcome,
+        ledger,
+        admission,
+    } = winner;
+    let original = &admission.request;
+    let now = claim_outcome.claim_receipt.claimed_at;
     let controller = &principal.history.account;
     let authorization = &target.authorization.authorization_ref.event_id;
     let packages = coland_storage_postgres::PgMlsKeyPackageStore { pool: pool.clone() };
@@ -893,6 +1011,7 @@ async fn owner_scenario(scenario: Scenario) {
         &target,
         group.as_ref().unwrap(),
         29,
+        jiff::SignedDuration::from_mins(4),
         &founder_device,
     );
     assert_eq!(
@@ -999,7 +1118,14 @@ async fn owner_scenario(scenario: Scenario) {
             .unwrap();
         assert!(ready);
         let current = current.unwrap();
-        let next = sibling_request(&principal, &third, &current, 31, &target);
+        let next = sibling_request(
+            &principal,
+            &third,
+            &current,
+            31,
+            jiff::SignedDuration::from_mins(4),
+            &target,
+        );
         let result = fixture_future(|| {
             exercise_slot(
                 &pool,
@@ -1017,6 +1143,10 @@ async fn owner_scenario(scenario: Scenario) {
         })
         .await;
         assert!(result.is_none());
+        return;
+    }
+    if scenario == Scenario::RenewAfterExpiry {
+        assert!(installed.is_some());
         return;
     }
     if scenario != Scenario::Complete {

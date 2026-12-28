@@ -1185,7 +1185,22 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
         }
         return;
     }
+    // Personal Sidecars are governed by their home Station. Only a project
+    // stream needs hosted-project routing. Private reads still require the
+    // current endpoint, admission floor and delivery guard below.
+    let is_sidecar = match app_state
+        .authority_commits()
+        .sidecar_private_realm_id(&request.stream_ref.scope_ref())
+        .await
+    {
+        Ok(value) => value.is_some(),
+        Err(error) => {
+            render_service_error(res, error);
+            return;
+        }
+    };
     if session.agent_session().is_some()
+        && !is_sidecar
         && let arkret_wire::StreamRef::Realm { realm_id } = &request.stream_ref
     {
         match app_state
@@ -1233,17 +1248,6 @@ async fn scan_stream(req: &mut Request, depot: &Depot, res: &mut Response) {
         after_position = match request.direction { arkret_wire::StreamScanDirection::After(position) => position, _ => None },
         stream_kind = match request.stream_ref { arkret_wire::StreamRef::Realm {..} => "realm", _ => "unknown" },
         "authorized stream scan direction");
-    let is_sidecar = match app_state
-        .authority_commits()
-        .sidecar_private_realm_id(&request.stream_ref.scope_ref())
-        .await
-    {
-        Ok(value) => value.is_some(),
-        Err(error) => {
-            render_service_error(res, error);
-            return;
-        }
-    };
     if session.agent_session().is_some()
         && is_sidecar
         && let Ok(coland_storage::AccountStreamScan::Page(page)) = &result

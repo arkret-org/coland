@@ -486,6 +486,8 @@ async fn pending_http_originals(input: &OwnedConsumerDeviceFlow, http: &OwnedCon
             for suffix in [
                 "?include_payload=true",
                 "?include_authority_signatures=true",
+                "?include_payload=true&include_payload=false&include_authority_signatures=true",
+                "?include_payload=true&include_authority_signatures=true&include_authority_signatures=true",
             ] {
                 let mut response = Box::pin(owned_consumer_http_get(
                     http,

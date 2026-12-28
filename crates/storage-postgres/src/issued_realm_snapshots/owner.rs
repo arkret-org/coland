@@ -267,11 +267,52 @@ async fn pending_original(
     if !crate::sidecar_effective_access::pending_endpoint(conn, &cut, endpoint, &floor).await? {
         return Ok(None);
     }
+    let Some(ownership) = crate::boxed_future(|| {
+        crate::agent_interaction_current_states::owned_provenance_in_connection(
+            conn,
+            reader.account(),
+            reader.controller(),
+            at,
+            true,
+        )
+    })
+    .await?
+    else {
+        return Ok(None);
+    };
+    // Pin the lifetime of the accepted AgentOperator grant even while
+    // transport delivery is delayed. A later grant cannot extend this cut.
+    let mut accountable_until = None;
+    for pin in ownership["accountability"]
+        .as_array()
+        .ok_or_else(|| undisclosable("missing accountability pins"))?
+    {
+        let grant: arkret_models_kernel::governance::accountability::AccountabilityProjection =
+            serde_json::from_value(pin["value"].clone()).map_err(PersistenceError::database)?;
+        if grant.verifies_at(at)
+            && grant
+                .accountability_scope
+                .scopes()
+                .contains(&arkret_wire::AccountabilityScopeKind::AgentOperator)
+        {
+            accountable_until = accountable_until.max(Some(grant.expires_at.unwrap_or(*expiry)));
+        }
+    }
+    let Some(until) = accountable_until else {
+        return Ok(None);
+    };
+    full.validate_shape()
+        .map_err(PersistenceError::wire_validation)?;
+    event
+        .verify_event_id_matches_content_with_digest_suite(
+            event.event_id.digest_suite_code().digest_suite(),
+        )
+        .map_err(PersistenceError::wire_validation)?;
     verify_create_commit(reader, &full)?;
     let Some(key) = creation_signer(conn, &full).await? else {
         return Ok(None);
     };
-    *expiry = agent_delivery_deadline(conn, &cut, at, reader, *expiry).await?;
+    *expiry = agent_delivery_deadline(conn, &cut, at, reader, (*expiry).min(until)).await?;
     Ok(Some((full, key)))
 }
 

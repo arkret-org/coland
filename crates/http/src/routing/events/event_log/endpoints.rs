@@ -60,8 +60,7 @@ async fn get_committed_event(
                     .await
                     .map_err(|_| AppError::not_found("committed event not found"))?
                     .is_some()))
-        && req.query::<bool>("include_payload") == Some(true)
-        && req.query::<bool>("include_authority_signatures") == Some(true)
+        && explicit_full_request(req)
         && let Some((reader, home)) = super::super::pcr_history::private_reader(
             state,
             &session,
@@ -376,6 +375,20 @@ async fn caller_can_read_delivery_target_service(
         return true;
     }
     false
+}
+
+fn explicit_full_request(req: &Request) -> bool {
+    ["include_payload", "include_authority_signatures"]
+        .iter()
+        .all(|name| {
+            let mut flags =
+                url::form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes())
+                    .filter(|(key, _)| key.as_ref() == *name);
+            flags
+                .next()
+                .is_some_and(|(_, value)| value.as_ref() == "true")
+                && flags.next().is_none()
+        })
 }
 
 #[cfg(test)]

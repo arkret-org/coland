@@ -621,6 +621,12 @@ pub(crate) async fn endpoint_delivery_in_connection(
         } => ("", verification_method.as_str()),
     };
     if let DeliveryRequirement::Pending(floor) = requirement {
+        if !matches!(endpoint, EndpointId::AgentRuntime { .. })
+            || origin.source_station_id != owner_account.station_id
+            || origin.requester_actor_id.as_account_id() != Some(owner_account)
+        {
+            return Ok(false);
+        }
         // Pin the queued bytes and the local winning allocation through handoff.
         // The signed leaf origin above identifies this exact Add, not a prior
         // allocation for another runtime of the same Agent.
@@ -639,6 +645,9 @@ pub(crate) async fn endpoint_delivery_in_connection(
               AND d.recipient=$4 AND d.recipient_endpoint_kind='agent_runtime' AND d.recipient_verification_method=$5
               AND d.recipient_authorization_event_ref=$6 AND d.state='queued'
               AND d.delivery_json=convert_from(w.delivery_canonical_json,'UTF8')::jsonb
+              AND d.delivery_json->>'welcome_id'=w.welcome_id
+              AND b.source_id=$3 AND b.consume_receipt IS NULL
+              AND b.claim_request_token=$13 AND p.request_digest=$14
               AND p.state='claimed' AND p.key_package_use='single_use' AND p.consume_receipt IS NULL
               AND NOT k.last_resort AND k.owner_actor_id=$9 AND k.actor_id=$4 AND k.endpoint_verification_method=$5
               AND k.agent_key_authorize_event_id=$10 AND k.keypackage_ref=$11 AND k.claimed_by_mls_group_id=$12
@@ -650,6 +659,7 @@ pub(crate) async fn endpoint_delivery_in_connection(
             .bind::<diesel::sql_types::BigInt,_>(i64::try_from(floor.oldest_position).map_err(PersistenceError::database)?)
             .bind::<Jsonb,_>(serde_json::json!(ActorId::account(owner_account.clone())))
             .bind::<Binary,_>(token.to_vec()).bind::<Text,_>(origin.keypackage_ref.as_str()).bind::<Text,_>(group.as_str())
+            .bind::<Text,_>(origin.claim_request_token.as_str()).bind::<Text,_>(origin.request_digest.as_str())
             .get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
         let Some(row) = row else { return Ok(false) };
         let delivery: MlsWelcomeDelivery = serde_json::from_value(row.payload["delivery"].clone())

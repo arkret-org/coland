@@ -7,7 +7,7 @@ use rand_chacha::rand_core::SeedableRng as _;
 
 use super::*;
 
-async fn source_fixture() -> OriginFixture {
+pub(super) async fn source_fixture() -> OriginFixture {
     use arkret_models_identity::service_identity::CanonicalServiceUrl;
     let registration = CanonicalServiceUrl::new("https://mimi-foreign-source.example/").unwrap();
     let inception = arkret_signatures::webvh::prepare_service_inception(

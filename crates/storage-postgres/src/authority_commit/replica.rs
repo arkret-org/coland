@@ -1948,7 +1948,8 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
         conn,
         fact,
         endpoint,
-        original.commit.committed_at,
+        &original.event,
+        &original.commit,
     )
     .await?;
     if held_duplicate(conn, &original.commit, Some(&original.event))

@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{PgPool, pg_conn};
 
+mod remote_erasure;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1698,6 +1700,9 @@ pub(crate) async fn retain_remote_subject(
         arkret_identity::WebvhEndpointVerifier::new(entry, account, at, &pins).map_err(invalid)?;
     verify_endpoint_auth_bundle(entry, account, &subject, at, &verifier).map_err(invalid)?;
     pins.advance(entry).map_err(invalid)?;
+    if remote_erasure::sealed(conn, account, &subject).await? {
+        return Err(remote_erasure::erased().into());
+    }
     let affected = sql_query(RETAIN_REMOTE)
         .bind::<Text, _>(entry.endpoint_bundle_ref.as_str())
         .bind::<Text, _>(&account_key)
@@ -1783,7 +1788,8 @@ pub(crate) async fn verify_replica(
         conn,
         replica.producer_signer_fact.as_ref(),
         replica.endpoint_auth_bundle.as_ref(),
-        replica.commit.committed_at,
+        &replica.event,
+        &replica.commit,
     )
     .await
 }
@@ -1792,9 +1798,11 @@ pub(crate) async fn verify_replica_endpoint(
     conn: &mut AsyncPgConnection,
     fact: Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     bundle: Option<&EndpointAuthBundleEntry>,
-    at: Timestamp,
+    event: &Event,
+    commit: &arkret_wire::StreamCommit,
 ) -> Result<(), crate::PgTransactionError> {
     use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
+    let at = commit.committed_at;
     let Some((fact, id)) = fact.and_then(|f| Some((f, f.user_bundle_ref()?))) else {
         if bundle.is_some() {
             return Err(invalid("unrelated replica endpoint evidence").into());
@@ -1908,6 +1916,10 @@ pub(crate) async fn verify_replica_endpoint(
         _ => return Err(invalid("unexpected user bundle on non-user signer fact").into()),
     }
     pins.observe_authenticated_history(entry).map_err(invalid)?;
+    if remote_erasure::sealed(conn, account, &subject).await? {
+        return remote_erasure::verify_retained(conn, event, commit, fact, entry, authorization)
+            .await;
+    }
     let written = sql_query(RETAIN_REPLICA)
         .bind::<Text, _>(id.as_str())
         .bind::<Text, _>(&key)

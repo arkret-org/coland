@@ -22,6 +22,7 @@ use futures_util::FutureExt as _;
 
 use super::*;
 
+mod remote_endpoint;
 mod uploads;
 
 #[derive(QueryableByName)]

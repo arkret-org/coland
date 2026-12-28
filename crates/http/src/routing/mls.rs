@@ -2230,6 +2230,9 @@ async fn verify_peer_claim_source_attestation(
                 AppError::json_invalid("invalid peer KeyPackage claim request body")
             }
         })?;
+    if body.sidecar_device_allocation.is_some() {
+        return Err(peer_claim_failed());
+    }
     let transport = peer_claim_transport_binding(state, req, local_mimi)?;
     if body.service_binding.source_id != transport.source_id
         || body.service_binding.destination_id != transport.destination_id
@@ -3099,8 +3102,13 @@ pub(crate) async fn claim_keypackage_session(
             "requester account must match the calling session and source Station",
         ));
     }
-    body.validate_shape()
-        .map_err(|error| peer_claim_schema_violation(error.to_string()))?;
+    body.validate_shape().map_err(|error| {
+        if body.sidecar_device_allocation.is_some() {
+            peer_claim_failed()
+        } else {
+            peer_claim_schema_violation(error.to_string())
+        }
+    })?;
     let peer_body = body.clone();
     let local_service_id = state.service_id();
     if body.service_binding.source_id.as_str() != local_service_id {

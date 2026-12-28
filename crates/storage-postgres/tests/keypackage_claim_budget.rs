@@ -39,6 +39,7 @@ fn request(
         realm_id: realm.clone(),
     };
     let mut body = KeyPackagesClaimRequestBody {
+        sidecar_device_allocation: None,
         leaf_allocation: None,
         target_membership_commit_id: None,
         claim_request_token: arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(

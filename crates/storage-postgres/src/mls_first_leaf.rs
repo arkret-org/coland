@@ -41,6 +41,12 @@ async fn reconcile_locked(
     let scope = ScopeRef::Realm {
         realm_id: realm.clone(),
     };
+    if crate::sidecar_authority_cut::private_id(conn, &scope)
+        .await?
+        .is_some()
+    {
+        return Ok(None);
+    }
     lock_realm_authorization_cut(conn, realm).await?;
     let key = crate::mls_group_current_states::scope_key(&scope)?;
     let Some(group) =

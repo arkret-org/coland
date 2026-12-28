@@ -47,8 +47,14 @@ pub(super) fn claim_outcome(
             scope,
             &arkret_wire::ActorId::account(controller.clone()),
             &arkret_wire::ActorId::account(agent.clone()),
-            arkret_wire::EndpointId::AgentRuntime {
-                verification_method: method.clone(),
+            match request.target_device_ids.as_slice() {
+                [device_id] => arkret_wire::EndpointId::Device {
+                    device_id: device_id.clone(),
+                },
+                [] => arkret_wire::EndpointId::AgentRuntime {
+                    verification_method: method.clone(),
+                },
+                _ => panic!("a Sidecar claim names one endpoint"),
             },
             authorization,
             request_id,

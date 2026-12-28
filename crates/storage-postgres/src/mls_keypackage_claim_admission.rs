@@ -5,6 +5,7 @@ use arkret_wire::{ActorId, ScopeRef};
 use super::*;
 
 mod ordinary_endpoints;
+pub(crate) mod sidecar;
 
 /// The room join is the allocation authority, not the parent Realm join.
 /// Both source policy and the allocating transaction query the live roster.
@@ -82,7 +83,7 @@ pub(crate) async fn personal_claim(
     let Some(ref sidecar_id) =
         crate::sidecar_authority_cut::private_id(conn, &request.intended_scope).await?
     else {
-        return Ok(None);
+        return Ok(request.sidecar_device_allocation.is_some().then_some(false));
     };
     let realm = &crate::sidecar_authority_cut::source_project(conn, sidecar_id).await?;
     if request
@@ -136,7 +137,16 @@ pub(crate) async fn personal_claim(
     }
     Ok(Some({
         match (&request.target_account_id, &request.target_agent_account_id) {
-            (Some(account), None) => account == owner,
+            (Some(account), None) if account == owner => {
+                match Box::pin(sidecar::require_current(conn, request, &cut, &group)).await {
+                    Ok(()) => sidecar::slot_is_free(conn, request).await?,
+                    Err(PersistenceError::Conflict(reason)) => {
+                        tracing::debug!(%reason, "Sidecar device allocation refused");
+                        false
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             (None, Some(agent)) => {
                 if !cut.desired_agents.iter().any(|a| {
                     &a.agent_account_id == agent

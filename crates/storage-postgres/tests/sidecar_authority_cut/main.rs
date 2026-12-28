@@ -214,9 +214,15 @@ async fn accepted_controller(
     pool: &coland_storage_postgres::PgPool,
     station_did: arkret_wire::Did,
 ) -> pcr_genesis::PcrGenesisFixture {
+    register_controller(pool, pcr_genesis::PcrGenesisFixture::new(station_did)).await
+}
+
+async fn register_controller(
+    pool: &coland_storage_postgres::PgPool,
+    principal: pcr_genesis::PcrGenesisFixture,
+) -> pcr_genesis::PcrGenesisFixture {
     use coland_storage::IdentityStoreRegistry;
     use diesel_async::RunQueryDsl;
-    let principal = pcr_genesis::PcrGenesisFixture::new(station_did);
     let mut conn = pool.get().await.unwrap();
     diesel::sql_query("INSERT INTO device_inventory_station(singleton,station_id) VALUES(TRUE,$1) ON CONFLICT(singleton) DO NOTHING")
         .bind::<diesel::sql_types::Text, _>(principal.history.account.station_id.as_str())

@@ -422,6 +422,7 @@ async fn prepare(pool: &PgPool, fixture: &RootFixture, scope: &ScopeRef) -> Prep
     let at = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let method = history.device_verification_method.clone();
     let mut request = KeyPackagesClaimRequestBody {
+        sidecar_device_allocation: None,
         leaf_allocation: None,
         target_membership_commit_id: None,
         claim_request_token: random(),

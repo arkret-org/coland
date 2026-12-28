@@ -107,6 +107,19 @@ async fn require_allocation_basis(
     // The generic membership check does not authorize an ordinary Human
     // allocation. Only an independently established Realm profile can use
     // its own contract instead of the winning join grant or leaf grant.
+    if request.sidecar_device_allocation.is_some() {
+        if admission.post_join.is_some()
+            || admission.mimi_room_uri.is_some()
+            || crate::sidecar_authority_cut::private_id(conn, &request.intended_scope)
+                .await?
+                .is_none()
+        {
+            return Err(super::denied("not a local Sidecar device claim"));
+        }
+        // require_current revalidates the complete private cut after locking
+        // both PCR endpoints. No ordinary membership grant is applicable.
+        return Ok(());
+    }
     if request.claim_purpose == PeerKeyPackageClaimPurpose::RealmMembership
         && matches!(request.intended_scope, arkret_wire::ScopeRef::Realm { .. })
         && matches!(

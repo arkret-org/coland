@@ -121,6 +121,12 @@ impl HistoricalControlStation {
         };
 
         let key_ref = DidCoreIdentityKeyRef::new("fixture:coland:service-signing-key").unwrap();
+        // A test may open several HTTP sessions against one Station. Reuse
+        // its installation timestamps so the second put is an exact replay.
+        // Storage still compares the full identity, keys and signed head.
+        let now =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+        let prior = persistence.service_identity().get().await.unwrap();
         let identity = LocalDidCoreIdentity {
             did: self.did.clone(),
             service_id: self.core.clone(),
@@ -135,17 +141,15 @@ impl HistoricalControlStation {
             control_key_ref: DidCoreIdentityKeyRef::new("fixture:coland:webvh-control-key")
                 .unwrap(),
             version_id: self.inception.version_id.clone(),
-            last_verified_at: arkret_canonical::Timestamp::now(),
+            last_verified_at: prior.as_ref().map_or(now, |s| s.identity.last_verified_at),
         };
-        let now =
-            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let log_head_digest =
             arkret_canonical::canonical_sha256(&self.inception.log_entry).unwrap();
         let stored = StoredDidCoreIdentity {
             identity: identity.clone(),
             did_document: serde_json::from_value(self.inception.log_entry["state"].clone())
                 .unwrap(),
-            stored_at: now,
+            stored_at: prior.map_or(now, |s| s.stored_at),
         };
         stored.validate().unwrap();
         arkret_identity::verify_did_webvh_v1_chain(

@@ -45,6 +45,27 @@ pub(crate) async fn tree_authorized_in_connection(
     public_state: &[u8],
     candidate: Option<&coland_storage::AuthorityCommitTransaction>,
 ) -> coland_storage::PersistenceResult<bool> {
+    check_tree(conn, cut, current, public_state, candidate, None).await
+}
+
+pub(crate) async fn tree_allows_device_add(
+    conn: &mut crate::AsyncPgConnection,
+    cut: &crate::sidecar_authority_cut::SidecarParticipantAuthorityCut,
+    current: &arkret_wire::MlsGroupValue,
+    public_state: &[u8],
+    target: &arkret_wire::DeviceId,
+) -> coland_storage::PersistenceResult<bool> {
+    check_tree(conn, cut, current, public_state, None, Some(target)).await
+}
+
+async fn check_tree(
+    conn: &mut crate::AsyncPgConnection,
+    cut: &crate::sidecar_authority_cut::SidecarParticipantAuthorityCut,
+    current: &arkret_wire::MlsGroupValue,
+    public_state: &[u8],
+    candidate: Option<&coland_storage::AuthorityCommitTransaction>,
+    absent: Option<&arkret_wire::DeviceId>,
+) -> coland_storage::PersistenceResult<bool> {
     use coland_storage::PersistenceError;
     let scope = ScopeRef::Realm {
         realm_id: cut.realm_id.clone(),
@@ -80,7 +101,9 @@ pub(crate) async fn tree_authorized_in_connection(
         else {
             return Ok(false);
         };
-        if !endpoint_current_in_connection(conn, account, &endpoint, &authorization).await? {
+        if matches!(&endpoint,EndpointId::Device{device_id} if absent==Some(device_id))
+            || !endpoint_current_in_connection(conn, account, &endpoint, &authorization).await?
+        {
             return Ok(false);
         }
         if !matches!(

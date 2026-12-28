@@ -284,6 +284,13 @@ pub(crate) async fn install_sidecar_commit(
     if payload.recovery_binding().is_none() {
         capacity::reserve(event, installation, Some(&old), 0)?;
     }
+    Box::pin(crate::mls_keypackage_claim_admission::sidecar::require_add(
+        conn,
+        &cut,
+        &old,
+        &position.welcomes,
+    ))
+    .await?;
     let prior = old.value.clone();
     if event.actor_id.as_account_id() != Some(&sidecar.controller_account_id)
         || installation.recovery_source.is_some() != payload.recovery_binding().is_some()

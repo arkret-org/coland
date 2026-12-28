@@ -55,6 +55,17 @@ async fn reconcile(
         return Err(peer_claim_failed());
     }
     let issuer = state.service_core_id();
+    if state
+        .authority_commits()
+        .sidecar_private_realm_id(&arkret_wire::ScopeRef::Realm {
+            realm_id: request.realm_id.clone(),
+        })
+        .await
+        .map_err(|_| unavailable())?
+        .is_some()
+    {
+        return Err(peer_claim_failed());
+    }
     let governor = state
         .authority_commits()
         .current_authority(&request.realm_id)

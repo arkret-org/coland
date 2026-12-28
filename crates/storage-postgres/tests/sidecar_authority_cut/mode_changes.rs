@@ -247,16 +247,15 @@ pub(super) async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         .unwrap()
         .unwrap();
     assert_eq!(joined.desired_agents, public_cut.desired_agents);
-    assert_eq!(joined.desired_agents, public_cut.desired_agents);
     let mut stale = make_mode(&public.authority_commit, "private", None);
     source_candidate(&pool, &mut stale).await;
     let before_missing_revision = agent_mode_footprint(&pool, realm_id).await;
-    assert!(
-        fixture_commit_step(&pool, stale)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("failed_precondition")
+    let refusal = fixture_commit_step(&pool, stale).await.unwrap_err();
+    // HTTP projects this storage reason as 409 failed_precondition.
+    assert_eq!(
+        refusal.conflict_code(),
+        Some(coland_storage::ConflictCode::CommitRevisionMismatch),
+        "{refusal}"
     );
     assert_eq!(
         agent_mode_footprint(&pool, realm_id).await,
@@ -457,10 +456,9 @@ pub(super) async fn agent_mode_controller_cas_scenario() -> AgentModeScenario {
         .unwrap();
     let before_stale = agent_mode_footprint(&pool, realm_id).await;
     let error = fixture_commit_step(&pool, stale).await.unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("Agent mode expected_commit_id differs from current"),
+    assert_eq!(
+        error.conflict_code(),
+        Some(coland_storage::ConflictCode::CommitRevisionMismatch),
         "{error}"
     );
     assert_eq!(agent_mode_footprint(&pool, realm_id).await, before_stale);

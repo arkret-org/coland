@@ -18,6 +18,56 @@ pub(super) fn welcome_public_blobs(info: &[u8], tree: &[u8]) -> Vec<coland_stora
         .collect()
 }
 
+pub(super) async fn claim_inputs(
+    packages: &coland_storage_postgres::PgMlsKeyPackageStore,
+    station: &historical_control_source::HistoricalControlStation,
+    package: &arkret_models_crypto::MlsKeyPackageRecord,
+    claim_command: arkret_models_crypto::KeyPackagesClaimRequestBody,
+    claim_outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,
+    now: arkret_canonical::Timestamp,
+) -> (
+    coland_storage::PeerKeyPackageClaimLedgerRecord,
+    std::sync::Arc<coland_storage::MlsKeyPackageClaimAdmission>,
+) {
+    use coland_storage::MlsKeyPackageStore;
+    let request_id = &claim_command.claim_request_token;
+    let controller = claim_command.requester_account_id.as_ref().unwrap();
+    let command_digest = arkret_canonical::canonical_sha256(&claim_command).unwrap();
+    assert_eq!(
+        packages
+            .record_peer_claim_attempt(&claim_command)
+            .await
+            .unwrap(),
+        coland_storage::PeerKeyPackageClaimRateDecision::Allowed
+    );
+    let ledger = coland_storage::PeerKeyPackageClaimLedgerRecord {
+        source_id: controller.station_id.to_string(),
+        claim_request_token: request_id.to_string(),
+        request_digest: command_digest,
+        key_package_use: "single_use".into(),
+        keypackage_id: Some(package.keypackage_id.clone()),
+        outcome: Some(serde_json::to_value(claim_outcome).unwrap()),
+        terminal_receipt: None,
+        consume_receipt: None,
+        claim_expires_at_unix_ms: Some(claim_command.expires_at.as_millisecond()),
+        expires_at: now.as_second() + 86400,
+        state: "claimed".into(),
+        updated_at: now.as_second(),
+    };
+    let claim_admission = std::sync::Arc::new(coland_storage::MlsKeyPackageClaimAdmission {
+        sign_claim: std::sync::Arc::new(|bytes| {
+            ed25519_dalek::Signer::sign(&ed25519_dalek::SigningKey::from_bytes(&[83; 32]), bytes)
+                .to_bytes()
+        }),
+        post_join: None,
+        request: claim_command,
+        requester: None,
+        mimi_room_uri: None,
+        claim_issuer_resolution: Some(station.history.clone()),
+    });
+    (ledger, claim_admission)
+}
+
 /// Both the initial Add and the later replacement must claim a real package
 /// with the controller's complete signed request and the Station's receipt.
 pub(super) async fn claim_owned_welcome_package(
@@ -50,6 +100,7 @@ pub(super) async fn claim_owned_welcome_package(
         .event_id
         .clone();
     let mut claim_command = arkret_models_crypto::KeyPackagesClaimRequestBody {
+        sidecar_device_allocation: None,
         leaf_allocation: None,
         target_membership_commit_id: None,
         claim_request_token: request_id.clone(),
@@ -112,7 +163,6 @@ pub(super) async fn claim_owned_welcome_package(
     )
     .unwrap();
     claim_command.validate_shape().unwrap();
-    let command_digest = arkret_canonical::canonical_sha256(&claim_command).unwrap();
     let claim_outcome = sidecar_readiness::claim_outcome(
         &station.did,
         package,
@@ -126,38 +176,15 @@ pub(super) async fn claim_owned_welcome_package(
         now,
         Some(&claim_command),
     );
-    assert_eq!(
-        packages
-            .record_peer_claim_attempt(&claim_command)
-            .await
-            .unwrap(),
-        coland_storage::PeerKeyPackageClaimRateDecision::Allowed
-    );
-    let ledger = coland_storage::PeerKeyPackageClaimLedgerRecord {
-        source_id: controller.station_id.to_string(),
-        claim_request_token: request_id.to_string(),
-        request_digest: command_digest,
-        key_package_use: "single_use".into(),
-        keypackage_id: Some(package.keypackage_id.clone()),
-        outcome: Some(serde_json::to_value(&claim_outcome).unwrap()),
-        terminal_receipt: None,
-        consume_receipt: None,
-        claim_expires_at_unix_ms: Some(claim_command.expires_at.as_millisecond()),
-        expires_at: now.as_second() + 86400,
-        state: "claimed".into(),
-        updated_at: now.as_second(),
-    };
-    let claim_admission = std::sync::Arc::new(coland_storage::MlsKeyPackageClaimAdmission {
-        sign_claim: std::sync::Arc::new(|bytes| {
-            ed25519_dalek::Signer::sign(&ed25519_dalek::SigningKey::from_bytes(&[83; 32]), bytes)
-                .to_bytes()
-        }),
-        post_join: None,
-        request: claim_command,
-        requester: None,
-        mimi_room_uri: None,
-        claim_issuer_resolution: Some(station.history.clone()),
-    });
+    let (ledger, claim_admission) = claim_inputs(
+        packages,
+        station,
+        package,
+        claim_command,
+        &claim_outcome,
+        now,
+    )
+    .await;
     let group_id = scope.canonical_mls_group_id().unwrap();
     assert!(matches!(
         packages

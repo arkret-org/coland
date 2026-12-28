@@ -2675,6 +2675,14 @@ pub(crate) async fn welcome_eligible(
     conn: &mut AsyncPgConnection,
     welcome: &arkret_wire::MlsWelcomeDelivery,
 ) -> PersistenceResult<bool> {
+    check_welcome(conn, welcome, false).await
+}
+
+async fn check_welcome(
+    conn: &mut AsyncPgConnection,
+    welcome: &arkret_wire::MlsWelcomeDelivery,
+    hold: bool,
+) -> PersistenceResult<bool> {
     let actor = &welcome.recipient_actor_id;
     let Some(account) = actor.as_account_id() else {
         return Ok(false);
@@ -2699,6 +2707,18 @@ pub(crate) async fn welcome_eligible(
         .await?
         .is_some()
     {
+        if matches!(
+            welcome.recipient_endpoint,
+            arkret_wire::EndpointId::Device { .. }
+        ) {
+            Box::pin(
+                crate::mls_keypackage_claim_admission::sidecar::require_owner_welcome(
+                    conn, welcome, hold, None,
+                ),
+            )
+            .await?;
+            return Ok(true);
+        }
         return crate::sidecar_access::handshake_event_in_connection(conn, &full.event, actor)
             .await;
     }
@@ -2764,13 +2784,15 @@ pub(crate) async fn lock_queued_welcomes(
     input: &coland_storage::AccountContentDeliveryInput,
 ) -> PersistenceResult<()> {
     for welcome in &input.future_materials {
+        if welcome.recipient_actor_id.as_account_id() != Some(account)
+            || !Box::pin(check_welcome(conn, welcome, true)).await?
+        {
+            return Err(unavailable("Welcome is not currently deliverable"));
+        }
         let queued = sql_query("SELECT true AS present FROM mls_welcome_deliveries WHERE welcome_id=$1 AND state='queued' AND delivery_json=$2 FOR SHARE")
         .bind::<Text,_>(welcome.welcome_id.as_str()).bind::<diesel::sql_types::Jsonb,_>(serde_json::json!(welcome))
         .get_result::<crate::query_rows::ExistsRow>(conn).await.optional().map_err(PersistenceError::database)?;
-        if queued.is_none()
-            || welcome.recipient_actor_id.as_account_id() != Some(account)
-            || !Box::pin(welcome_eligible(conn, welcome)).await?
-        {
+        if queued.is_none() {
             return Err(unavailable("Welcome is not currently deliverable"));
         }
     }

@@ -5,20 +5,14 @@ fn sibling_request(
     target: &pcr_genesis::AcceptedDevice,
     group: &arkret_wire::MlsGroupValue,
     token: u8,
+    sender: &pcr_genesis::AcceptedDevice,
 ) -> arkret_models_crypto::KeyPackagesClaimRequestBody {
     use arkret_models_crypto::KeyOperationSignature;
     let scope = &group.effective_scope;
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
     let controller = &principal.history.account;
-    let requester_method = principal.history.device_verification_method.clone();
-    let requester_authorize = principal
-        .history
-        .events
-        .iter()
-        .find(|event| event.kind == EventKind::DeviceAuthorize)
-        .unwrap()
-        .event_id
-        .clone();
+    let requester_method = sender.verification_method.clone();
+    let requester_authorize = sender.authorization.authorization_ref.event_id.clone();
     let mut claim_command = arkret_models_crypto::KeyPackagesClaimRequestBody {
         sidecar_device_allocation: Some(Box::new(arkret_models_crypto::SidecarDeviceAllocation {
             device_generation: 1,
@@ -61,7 +55,10 @@ fn sibling_request(
         requester_authorization:
             arkret_models_crypto::PeerKeyPackageRequesterAuthorization::Device {
                 verification_method: requester_method.clone(),
-                requester_device_id: principal.history.founding_device_id.clone(),
+                requester_device_id: arkret_wire::DeviceId::new(
+                    sender.authorization.device_id.clone(),
+                )
+                .unwrap(),
                 device_authorize_event_id: requester_authorize,
                 signed_at: now,
                 signature: KeyOperationSignature {
@@ -83,7 +80,7 @@ fn sibling_request(
         unreachable!()
     };
     *signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
-        &principal.history.founding_device_signing_seed,
+        &sender.signing_seed,
         requester_method.as_str(),
         &claim_bytes,
     )
@@ -92,6 +89,38 @@ fn sibling_request(
     claim_command
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Complete,
+    RevokeBeforeAdd,
+    RevokeBeforeConsume,
+    RevokeSender,
+}
+
+#[tokio::test]
+async fn sibling_revoked_after_claim_cannot_enter_the_tree() {
+    fixture_step(fixture_future(|| owner_scenario(Scenario::RevokeBeforeAdd))).await;
+}
+
+#[tokio::test]
+async fn sibling_revoked_after_add_cannot_receive_or_consume() {
+    fixture_step(fixture_future(|| {
+        owner_scenario(Scenario::RevokeBeforeConsume)
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn sender_revoked_after_add_invalidates_sibling_welcome() {
+    fixture_step(fixture_future(|| owner_scenario(Scenario::RevokeSender))).await;
+}
+
+struct OwnerGroup {
+    head: coland_storage::AuthorityCommitTransaction,
+    group: arkret_mls::ArkretMlsGroup,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn exercise_slot(
     pool: &coland_storage_postgres::PgPool,
     station: &historical_control_source::HistoricalControlStation,
@@ -99,7 +128,12 @@ async fn exercise_slot(
     target: &pcr_genesis::AcceptedDevice,
     group: &arkret_wire::MlsGroupValue,
     original: &arkret_models_crypto::KeyPackagesClaimRequestBody,
-) {
+    unit: OwnerGroup,
+    sender: &pcr_genesis::AcceptedDevice,
+    source: &RealmId,
+    scenario: Scenario,
+    founder: &pcr_genesis::AcceptedDevice,
+) -> Option<OwnerGroup> {
     use coland_storage::{MlsKeyPackageStore, PeerKeyPackageClaimAttemptResult as Outcome};
     let controller = &principal.history.account;
     let authorization = &target.authorization.authorization_ref.event_id;
@@ -124,7 +158,14 @@ async fn exercise_slot(
     )
     .unwrap();
     let packages = coland_storage_postgres::PgMlsKeyPackageStore { pool: pool.clone() };
-    let other = sibling_request(principal, target, group, 30);
+    let mut won = None;
+    let other = sibling_request(
+        principal,
+        target,
+        group,
+        if group.epoch == 0 { 30 } else { 32 },
+        sender,
+    );
     for (i, command) in [original, &other].into_iter().enumerate() {
         let package = identity.key_package_record().unwrap();
         packages
@@ -207,6 +248,7 @@ async fn exercise_slot(
             };
             assert_eq!(replay.request_digest, accepted.request_digest);
             assert_eq!(replay.outcome, accepted.outcome);
+            won = Some((package, claim_id, outcome, ledger));
         } else {
             let error = result
                 .err()
@@ -217,9 +259,519 @@ async fn exercise_slot(
             assert!(row.claimed_at.is_none());
         }
     }
+    fixture_future(|| {
+        exercise_winner(
+            pool,
+            station,
+            principal,
+            target,
+            group,
+            original,
+            unit,
+            sender,
+            source,
+            scenario,
+            founder,
+            identity,
+            won.unwrap(),
+            now,
+        )
+    })
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn exercise_winner(
+    pool: &coland_storage_postgres::PgPool,
+    station: &historical_control_source::HistoricalControlStation,
+    principal: &pcr_genesis::PcrGenesisFixture,
+    target: &pcr_genesis::AcceptedDevice,
+    group: &arkret_wire::MlsGroupValue,
+    original: &arkret_models_crypto::KeyPackagesClaimRequestBody,
+    unit: OwnerGroup,
+    sender: &pcr_genesis::AcceptedDevice,
+    source: &RealmId,
+    scenario: Scenario,
+    founder: &pcr_genesis::AcceptedDevice,
+    identity: arkret_mls::ArkretMlsIdentity,
+    winner: (
+        arkret_models_crypto::MlsKeyPackageRecord,
+        arkret_wire::KeypackageClaimId,
+        arkret_models_crypto::KeyPackagesClaimResponseBody,
+        coland_storage::PeerKeyPackageClaimLedgerRecord,
+    ),
+    now: arkret_canonical::Timestamp,
+) -> Option<OwnerGroup> {
+    use coland_storage::MlsKeyPackageStore;
+    let (mut package, claim_id, claim_outcome, ledger) = winner;
+    let controller = &principal.history.account;
+    let authorization = &target.authorization.authorization_ref.event_id;
+    let packages = coland_storage_postgres::PgMlsKeyPackageStore { pool: pool.clone() };
+    use arkret_models_crypto::{
+        KeyOperationSignature, KeyPackageConsumeReceipt, MlsGovernanceBindingPayload,
+        RecipientMlsDurableReceipt,
+    };
+    use arkret_wire::ActorId;
+    use coland_storage::MlsGroupCurrentStore;
+    let store = PgAuthorityCommitStore { pool: pool.clone() };
+    let scope = original.intended_scope.clone();
+    let sidecar = scope.realm_id().unwrap().clone();
+
+    let base = group.clone();
+    let head = unit.head;
+    let mut group = unit.group;
+    let previous = if base.epoch == 0 {
+        Vec::new()
+    } else {
+        group.verified_leaf_bindings().unwrap()
+    };
+    let group_id = scope.canonical_mls_group_id().unwrap();
+    let endpoint = claim_outcome.claims[0].endpoint.clone();
+    let leaf_key = claim_outcome.claims[0]
+        .claim_attestation
+        .leaf_signature_key_base64url
+        .clone();
+    let current = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() }
+        .current(&scope)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tracker = arkret_mls::MlsPublicGroupTracker::restore(
+        &current.public_state,
+        group.group_id().as_str(),
+        base.epoch,
+    )
+    .unwrap();
+    package.state = arkret_models_crypto::MlsKeyPackageState::Claimed;
+    package.claim_id = Some(claim_id.to_string());
+    let binding = MlsGovernanceBindingPayload::realm(
+        sidecar.clone(),
+        Some(base.current_mls_commit_event_ref.clone()),
+        base.epoch,
+        base.epoch + 1,
+        0,
+    )
+    .unwrap();
+    let add = group
+        .add_member_with_governance_binding(&package, &binding)
+        .unwrap();
+    let (add_info, add_tree) = group
+        .pending_public_group_state_bytes(&add.commit, &binding)
+        .unwrap();
+    let transition = tracker
+        .process_public_handshake(&arkret_canonical::base64url_decode(&add.commit.commit).unwrap())
+        .unwrap();
+    let arkret_mls::MlsPublicHandshakeTransition::Commit {
+        consumed_proposals, ..
+    } = transition
+    else {
+        panic!("real Add required")
+    };
+    let event = device_authorization_history::sign_event(
+        ordinary_realm::event_for_actor(
+            EventKind::MlsCommit,
+            scope.clone(),
+            ActorId::account(controller.clone()),
+            serde_json::to_value(
+                coland_test_support::mls_content::commit_payload(
+                    &group,
+                    base.current_mls_commit_event_ref.clone(),
+                    base.current_key_access_revision,
+                    &add.commit,
+                    binding,
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+            now,
+        ),
+        sender.verification_method.clone(),
+        sender.signing_seed,
+    );
+    let mut request = ordinary_realm::request_for_event(&head, event, now);
+    request.authority_commit.commit.stream_ref = head.commit.stream_ref.clone();
+    request.authority_commit.commit.stream_position = head.commit.stream_position + 1;
+    request.authority_commit.commit.previous_commit_ref = Some(head.commit.commit_id.clone());
+    assert_eq!(tracker.ratchet_tree_bytes().unwrap(), add_tree);
+    let leaf = |l: arkret_mls::MlsPublicEndpointLeaf| coland_storage::MlsProposalLeafProvenance {
+        leaf_index: l.leaf_index,
+        actor_id: l.actor_id,
+        signature_key: l.signature_key,
+    };
+    request.authority_commit.mls_state = Some(coland_storage::MlsStateInstallation {
+        recovery_source: None,
+        effective_scope: scope.clone(),
+        base: Some(coland_storage::MlsInstalledBase {
+            current_mls_commit_event_ref: base.current_mls_commit_event_ref.clone(),
+            epoch: base.epoch,
+        }),
+        epoch: base.epoch + 1,
+        public_state: tracker.export_state().unwrap(),
+        member_principals: tracker
+            .leaves()
+            .unwrap()
+            .into_iter()
+            .map(|l| l.actor_id)
+            .collect(),
+        consumed_proposals: consumed_proposals
+            .into_iter()
+            .map(|p| coland_storage::MlsConsumedProposalInstallation {
+                ordinal: p.ordinal,
+                proposal_ref: p.proposal_ref,
+                proposal_type: p.proposal_type,
+                proposal_wire: p.proposal_wire,
+                sender_leaf: leaf(p.sender_leaf),
+                target_before: p.target_before.map(leaf),
+                target_after: p.target_after.map(leaf),
+            })
+            .collect(),
+        public_blobs: welcome_public_blobs(&add_info, &add_tree),
+    });
+    let placeholder = arkret_wire::DetachedObjectSignature {
+        verification_method: sender.verification_method.clone(),
+        created_at: now,
+        signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
+    };
+    let mut delivery = arkret_wire::MlsWelcomeDelivery {
+        welcome_id: arkret_wire::MlsWelcomeDeliveryId::new(format!(
+            "ak:mls_welcome_delivery:{}",
+            uuid::Uuid::now_v7()
+        ))
+        .unwrap(),
+
+        effective_scope: scope.clone(),
+        commit_event_ref: request.authority_commit.event.event_id.clone(),
+        recipient_actor_id: ActorId::account(controller.clone()),
+        recipient_endpoint: endpoint.clone(),
+        keypackage_claim_ref: claim_id.clone(),
+        ciphertext_base64url: add.welcome.ciphertext_base64url,
+        producer_proof: placeholder,
+    };
+    let mut unsigned = serde_json::to_value(&delivery).unwrap();
+    unsigned.as_object_mut().unwrap().remove("producer_proof");
+    delivery.producer_proof = arkret_signatures::detached_object::sign_detached_object(
+        &unsigned,
+        arkret_wire::DetachedSignatureContext::MlsWelcomeDelivery,
+        sender.verification_method.clone(),
+        now,
+        &ed25519_dalek::SigningKey::from_bytes(&sender.signing_seed),
+    )
+    .unwrap();
+    request.authority_commit.welcomes = vec![coland_storage::VerifiedMlsWelcome {
+        delivery: delivery.clone(),
+        claim: Some(coland_storage::MlsWelcomeClaimLedgerKey {
+            source_id: ledger.source_id.clone(),
+            claim_request_token: ledger.claim_request_token.clone(),
+            request_digest: ledger.request_digest.clone(),
+        }),
+        applet_device_scope_guard: None,
+
+        claim_bundle: None,
+        claim_source: Some(sidecar_readiness::claim_source(
+            claim_outcome,
+            &delivery,
+            tracker
+                .leaves()
+                .unwrap()
+                .into_iter()
+                .find(|l| l.signature_key == leaf_key)
+                .unwrap()
+                .signature_key,
+            station.history.clone(),
+        )),
+    }];
+    request.authority_commit.recipient_queue_capacity = 8;
+    // Seal this actual sender. The generic profile helper always resigns
+    // with the founding device, which would erase the second admission.
+    request.authority_commit.commit.governance_generation = 0;
+    request.authority_commit.commit.authority_ref =
+        arkret_wire::StreamCommitAuthorityRef::GenesisOrChangeEvent(sidecar.event_id());
+    source_candidate(pool, &mut request).await;
+    if scenario == Scenario::RevokeBeforeAdd {
+        fixture_future(|| {
+            mls_device_revoke_fixture::accept_revoke(
+                pool,
+                principal,
+                &target.authorization,
+                founder,
+            )
+        })
+        .await;
+        assert!(
+            Box::pin(try_submit_sidecar_mls(pool, &request))
+                .await
+                .is_err()
+        );
+        let unchanged = coland_storage_postgres::PgMlsGroupCurrentStore { pool: pool.clone() }
+            .current(&scope)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(unchanged.value, base);
+        assert!(
+            packages
+                .get_claim_welcome_binding(claim_id.as_str())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .committed_event(&delivery.commit_event_ref)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        return None;
+    }
+    Box::pin(submit_sidecar_mls(pool, &request)).await;
+    let accepted = arkret_wire::CommittedEventFullView {
+        event: request.authority_commit.event.clone(),
+        commit: request.authority_commit.commit.clone(),
+    };
+
+    let status =
+        || store.sidecar_access_cut(source, &sidecar, controller, &original.target_device_ids[0]);
+    assert!(
+        !status().await.unwrap().unwrap().3,
+        "Welcome alone never makes the device ready"
+    );
+    let input = coland_storage::AccountContentDeliveryInput {
+        future_materials: vec![delivery.clone()],
+        credential_expires_at: Some(now + jiff::SignedDuration::from_mins(5)),
+        ..Default::default()
+    };
+    let guard = fixture_delivery_step(pool, controller, &controller.station_id, &input)
+        .await
+        .unwrap()
+        .expect("held owner delivery");
+    assert!(guard.permits_handoff());
+    guard.finish().await.unwrap();
+    let mut wrong = input.clone();
+    wrong.future_materials[0].recipient_endpoint = arkret_wire::EndpointId::Device {
+        device_id: principal.history.founding_device_id.clone(),
+    };
+    assert!(
+        fixture_delivery_step(pool, controller, &controller.station_id, &wrong)
+            .await
+            .is_err()
+    );
+    group.install_accepted_commit(&accepted, &base).unwrap();
+    let mut recipient_group = arkret_mls::ArkretMlsGroup::join_from_verified_welcome_delivery(
+        identity, &delivery, &accepted,
+    )
+    .unwrap();
+    let device_authorization = principal
+        .history
+        .events
+        .iter()
+        .find(|e| e.kind == EventKind::DeviceAuthorize)
+        .unwrap();
+    let bindings = tracker
+        .leaves()
+        .unwrap()
+        .into_iter()
+        .map(|l| {
+            if let Some(binding) = previous
+                .iter()
+                .find(|old| old.signature_key == l.signature_key)
+            {
+                assert_eq!(binding.leaf_index, l.leaf_index);
+                return binding.clone();
+            }
+            let is_controller = l.signature_key != leaf_key;
+            assert!(!is_controller || base.epoch == 0);
+            arkret_mls::MlsVerifiedLeafBinding {
+                leaf_index: l.leaf_index,
+                actor_id: l.actor_id,
+                signature_key: l.signature_key,
+                endpoint: if is_controller {
+                    arkret_models_crypto::MlsEndpointIdentity::human_device(
+                        controller.principal_id.clone(),
+                        principal.history.founding_device_id.clone(),
+                    )
+                } else {
+                    arkret_models_crypto::MlsEndpointIdentity::human_device(
+                        controller.principal_id.clone(),
+                        original.target_device_ids[0].clone(),
+                    )
+                },
+                device_authorize_event_id: Some(if is_controller {
+                    device_authorization.event_id.clone()
+                } else {
+                    authorization.clone()
+                }),
+            }
+        })
+        .collect::<Vec<_>>();
+    // Both actual private groups inherit the exact accepted Add/claim
+    // endpoint bindings; the public tree alone is not an authority map.
+    group
+        .install_verified_leaf_bindings(bindings.clone())
+        .unwrap();
+    recipient_group
+        .install_verified_leaf_bindings(bindings)
+        .unwrap();
+    assert_eq!(
+        recipient_group.export_state_record().unwrap().epoch,
+        base.epoch + 1
+    );
+
+    let resolution = station.history.clone();
+    let station_did = &station.did;
+    let consumed_at = now + jiff::SignedDuration::from_secs(1);
+    let durable = recipient_group
+        .identity()
+        .sign_recipient_mls_durable_receipt(RecipientMlsDurableReceipt {
+            claim_id: claim_id.clone(),
+            domain: arkret_wire::NonEmptyString::new(
+                arkret_wire::DomainSeparationId::MLS_RECIPIENT_DURABLE_RECEIPT_V1,
+            )
+            .unwrap(),
+            claim_request_token: original.claim_request_token.clone(),
+            keypackage_ref: arkret_wire::NonEmptyString::new(package.keypackage_ref.to_string())
+                .unwrap(),
+            recipient_actor_id: arkret_wire::ActorId::account(controller.clone()),
+            recipient_endpoint: endpoint.clone(),
+            authorization_event_id: authorization.clone(),
+            recipient_id: controller.station_id.clone(),
+            effective_scope: scope.clone(),
+            mls_epoch: base.epoch + 1,
+            welcome_ref: delivery.welcome_id.clone(),
+            welcome_digest: delivery.durable_receipt_digest().unwrap(),
+            durable_at: now,
+            signature: KeyOperationSignature {
+                kid: arkret_wire::NonEmptyString::new(target.verification_method.to_string())
+                    .unwrap(),
+                signature_algorithm: None,
+                signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
+            },
+        })
+        .unwrap();
+    let consume = durable.clone();
+    let mut receipt = KeyPackageConsumeReceipt {
+        domain: arkret_wire::NonEmptyString::new(
+            arkret_wire::DomainSeparationId::KEYPACKAGE_CONSUME_RECEIPT_V1,
+        )
+        .unwrap(),
+        request_digest: arkret_wire::Hash::new(
+            arkret_models_crypto::keypackages_consume_request_digest(&consume).unwrap(),
+        )
+        .unwrap(),
+        recipient_durable_receipt: durable,
+        consumed_at,
+        signature: KeyOperationSignature {
+            kid: arkret_wire::NonEmptyString::new(format!("{station_did}#authority")).unwrap(),
+            signature_algorithm: None,
+            signature: arkret_wire::Base64UrlString::new("AA").unwrap(),
+        },
+    };
+    receipt.signature = arkret_signatures::keypackages::sign_keypackage_signing_input(
+        &[83; 32],
+        &format!("{station_did}#authority"),
+        &receipt.canonical_signing_bytes().unwrap(),
+    )
+    .unwrap();
+    if matches!(
+        scenario,
+        Scenario::RevokeBeforeConsume | Scenario::RevokeSender
+    ) {
+        let (revoked, authorizer) = if scenario == Scenario::RevokeSender {
+            (&sender.authorization, founder)
+        } else {
+            (&target.authorization, founder)
+        };
+        fixture_future(|| {
+            mls_device_revoke_fixture::accept_revoke(pool, principal, revoked, authorizer)
+        })
+        .await;
+        assert!(
+            fixture_delivery_step(pool, controller, &controller.station_id, &input)
+                .await
+                .is_err()
+        );
+        assert!(
+            packages
+                .consume_claim(
+                    &package.keypackage_id,
+                    group_id.as_str(),
+                    consumed_at.as_millisecond(),
+                    Some(coland_storage::MlsKeyPackageConsumeEvidence {
+                        request: &consume,
+                        receipt: &receipt,
+                        issuer_resolution: &resolution
+                    })
+                )
+                .await
+                .is_err()
+        );
+        let unconsumed = packages
+            .get_claim_welcome_binding(consume.claim_id.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            unconsumed.consume_receipt_digest.is_none()
+                && unconsumed.consume_issuer_resolution.is_none()
+        );
+        assert!(
+            packages
+                .get(&package.keypackage_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .consumed_at
+                .is_none()
+        );
+        return None;
+    }
+    packages
+        .consume_claim(
+            &package.keypackage_id,
+            group_id.as_str(),
+            consumed_at.as_millisecond(),
+            Some(coland_storage::MlsKeyPackageConsumeEvidence {
+                request: &consume,
+                receipt: &receipt,
+                issuer_resolution: &resolution,
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let retained = packages
+        .get_claim_welcome_binding(consume.claim_id.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        retained.consume_receipt_digest.unwrap().as_str(),
+        arkret_canonical::canonical_sha256(&receipt).unwrap()
+    );
+    let frozen = retained.consume_issuer_resolution.unwrap();
+    assert_eq!(frozen, resolution);
+    arkret_identity::keypackage_claim_receipt::verify_peer_keypackage_consume_receipt_signature(
+        &receipt,
+        &controller.station_id,
+        &frozen,
+    )
+    .unwrap();
+
+    assert!(
+        status().await.unwrap().unwrap().3,
+        "only the accepted signed consume enables live access"
+    );
+    Some(OwnerGroup {
+        head: request.authority_commit,
+        group: recipient_group,
+    })
 }
 
 pub(super) async fn case_sidecar_cut_requires_exact_controller_and_survives_source_project_leave() {
+    fixture_future(|| owner_scenario(Scenario::Complete)).await;
+}
+
+async fn owner_scenario(scenario: Scenario) {
     let database = TestDatabase::lease().await;
     let pool = database.pool();
     let historical_station = historical_control_source::HistoricalControlStation::new(
@@ -283,7 +835,7 @@ pub(super) async fn case_sidecar_cut_requires_exact_controller_and_survives_sour
         &controller,
     ))
     .await;
-    Box::pin(ordinary_realm::ensure_private(
+    let unit = Box::pin(ordinary_realm::ensure_private_unit(
         &pool,
         &create,
         &source_strand,
@@ -325,11 +877,24 @@ pub(super) async fn case_sidecar_cut_requires_exact_controller_and_survives_sour
     // A newly authorized sibling has no leaf and cannot use current group
     // traffic until its own explicit allocation, Add, and signed consume.
     let persistence = PgPersistenceStore::new(pool.clone());
+    let founder_device = pcr_genesis::AcceptedDevice {
+        authorization: fixture_future(|| principal.admit_founding_device(&persistence))
+            .await
+            .unwrap(),
+        verification_method: principal.history.device_verification_method.clone(),
+        signing_seed: principal.history.founding_device_signing_seed,
+    };
     let mut principal = principal;
     let target = fixture_future(|| principal.admit_accepted_device(&persistence, [113; 32]))
         .await
         .unwrap();
-    let original = sibling_request(&principal, &target, group.as_ref().unwrap(), 29);
+    let original = sibling_request(
+        &principal,
+        &target,
+        group.as_ref().unwrap(),
+        29,
+        &founder_device,
+    );
     assert_eq!(
         store
             .personal_keypackage_claim_allowed(&original)
@@ -393,7 +958,7 @@ pub(super) async fn case_sidecar_cut_requires_exact_controller_and_survives_sour
             .unwrap(),
         Some(true)
     );
-    fixture_future(|| {
+    let installed = fixture_future(|| {
         exercise_slot(
             &pool,
             &historical_station,
@@ -401,9 +966,64 @@ pub(super) async fn case_sidecar_cut_requires_exact_controller_and_survives_sour
             &target,
             group.as_ref().unwrap(),
             &original,
+            OwnerGroup {
+                head: unit.genesis.authority_commit,
+                group: unit.group,
+            },
+            &founder_device,
+            realm_id,
+            if scenario == Scenario::RevokeSender {
+                Scenario::Complete
+            } else {
+                scenario
+            },
+            &founder_device,
         )
     })
     .await;
+    if scenario == Scenario::RevokeSender {
+        // A dependent device cannot revoke its issuer. Let B complete
+        // consumption, then add C from B and revoke B independently from A.
+        let third = fixture_future(|| principal.admit_accepted_device(&persistence, [115; 32]))
+            .await
+            .unwrap();
+        let (_, _, current, ready) = store
+            .sidecar_access_cut(
+                realm_id,
+                &sidecar,
+                &controller,
+                &original.target_device_ids[0],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(ready);
+        let current = current.unwrap();
+        let next = sibling_request(&principal, &third, &current, 31, &target);
+        let result = fixture_future(|| {
+            exercise_slot(
+                &pool,
+                &historical_station,
+                &principal,
+                &third,
+                &current,
+                &next,
+                installed.unwrap(),
+                &target,
+                realm_id,
+                scenario,
+                &founder_device,
+            )
+        })
+        .await;
+        assert!(result.is_none());
+        return;
+    }
+    if scenario != Scenario::Complete {
+        assert!(installed.is_none());
+        return;
+    }
+    assert!(installed.is_some());
     let project_snapshot = store
         .realm_state_snapshot_material_for_account(realm_id, &controller)
         .await

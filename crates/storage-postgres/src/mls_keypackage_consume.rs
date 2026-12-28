@@ -120,6 +120,32 @@ pub(super) async fn ordinary_winner(
     command: &arkret_models_crypto::RecipientMlsDurableReceipt,
 ) -> PersistenceResult<bool> {
     let receipt = command;
+    if matches!(
+        receipt.recipient_endpoint,
+        arkret_wire::EndpointId::Device { .. }
+    ) && crate::sidecar_authority_cut::private_id(conn, &receipt.effective_scope)
+        .await?
+        .is_some()
+    {
+        let row=sql_query("SELECT convert_from(w.delivery_canonical_json,'UTF8')::jsonb AS payload
+            FROM mls_welcome_provenance w JOIN keypackage_claim_welcome_bindings b USING(welcome_id,claim_id,commit_event_ref)
+            JOIN peer_keypackage_claims p USING(source_id,claim_request_token)
+            WHERE w.welcome_id=$1 AND w.claim_id=$2 AND p.keypackage_id=$3")
+            .bind::<Text,_>(receipt.welcome_ref.as_str()).bind::<Text,_>(receipt.claim_id.as_str()).bind::<Text,_>(package_id)
+            .get_result::<JsonPayloadRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?
+            .ok_or_else(||conflict("missing original owner Welcome"))?;
+        let welcome = serde_json::from_value(row.payload).map_err(PersistenceError::database)?;
+        Box::pin(
+            crate::mls_keypackage_claim_admission::sidecar::require_owner_welcome(
+                conn,
+                &welcome,
+                true,
+                Some(receipt),
+            ),
+        )
+        .await?;
+        return Ok(false);
+    }
     let row = sql_query(
         "SELECT jsonb_build_object('outcome',l.outcome,'commit',c.commit_json) AS payload
         FROM peer_keypackage_claims l

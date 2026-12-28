@@ -289,6 +289,8 @@ pub(crate) async fn install_sidecar_commit(
         &cut,
         &old,
         &position.welcomes,
+        &fact.device_id,
+        &fact.key.authorization_ref.event_id,
     ))
     .await?;
     let prior = old.value.clone();

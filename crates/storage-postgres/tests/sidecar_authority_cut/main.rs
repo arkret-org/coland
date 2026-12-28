@@ -3845,6 +3845,8 @@ async fn owned_agent_signed_current_source_is_terminal_and_issuer_can_revoke_aft
 }
 
 mod authority_cases;
+#[path = "../support/mls_device_revoke_fixture.rs"]
+mod mls_device_revoke_fixture;
 use authority_cases::{
     boxed_consumed_sidecar_agent,
     case_pending_sidecar_handshake_reads_keep_content_private_and_reject_stale_authority,

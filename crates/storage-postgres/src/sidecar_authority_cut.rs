@@ -894,16 +894,32 @@ pub(crate) async fn mls_authoring_is_current(
         }
         for (account, endpoint, authorization) in endpoints {
             let actor = ActorId::account(account.clone());
-            if !actors.contains(&actor)
-                || !crate::sidecar_access::desired_participant(&cut, &actor)
-                || !crate::sidecar_mls_readiness::endpoint_current_in_connection(
-                    conn,
-                    account,
-                    endpoint,
-                    authorization,
-                )
-                .await?
+            if !actors.contains(&actor) || !crate::sidecar_access::desired_participant(&cut, &actor)
             {
+                return Ok(false);
+            }
+            if !crate::sidecar_mls_readiness::endpoint_current_in_connection(
+                conn,
+                account,
+                endpoint,
+                authorization,
+            )
+            .await?
+            {
+                // An owner adding another device has already presented the
+                // exact claim. Losing that device's authority is a refusal,
+                // distinct from a stale group head or participant set.
+                if event.kind == arkret_wire::EventKind::MlsCommit
+                    && event.actor_id.as_account_id() == Some(&controller)
+                    && account == &controller
+                    && matches!(endpoint, arkret_wire::EndpointId::Device { .. })
+                {
+                    return Err(PersistenceError::Conflict(format!(
+                        "{}: Sidecar device authorization changed",
+                        coland_storage::ConflictCode::CapabilityDenied
+                    ))
+                    .into());
+                }
                 return Ok(false);
             }
         }

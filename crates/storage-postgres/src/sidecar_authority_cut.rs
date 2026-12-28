@@ -872,7 +872,7 @@ pub(crate) async fn mls_authoring_is_current(
             && event.kind == arkret_wire::EventKind::MlsCommit
             && event.actor_id.as_account_id() == Some(&controller)
         {
-            crate::sidecar_membership_provenance::owner_only_cut(
+            crate::sidecar_membership_provenance::owner_only_snapshot(
                 conn,
                 realm_id,
                 sidecar_id,
@@ -1135,7 +1135,7 @@ pub(crate) async fn list_views(
             let joined=project_cut.is_some();
             let cut=match project_cut {
                 Some(cut)=>cut,
-                None=>crate::sidecar_membership_provenance::owner_only_cut(conn,&sidecar.source_realm_id,&sidecar.id,controller).await?,
+                None=>crate::sidecar_membership_provenance::owner_only_snapshot(conn,&sidecar.source_realm_id,&sidecar.id,controller).await?,
             };
             let fresh=joined && match crate::project_head::require_current(conn,&sidecar.source_realm_id,&controller.station_id).await {
                 Ok(())=>true,Err(PersistenceError::Conflict(_))=>false,Err(error)=>return Err(error.into()),

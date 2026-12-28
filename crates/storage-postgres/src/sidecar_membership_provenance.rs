@@ -165,6 +165,36 @@ pub(crate) async fn owner_only_cut(
     sidecar: &RealmId,
     owner: &AccountId,
 ) -> PersistenceResult<SidecarParticipantAuthorityCut> {
+    crate::pcr_private_authority::require_active_human_account(conn, owner).await?;
+    owner_only_basis(conn, realm, sidecar, owner).await
+}
+
+/// Read-only preflight and listing share their caller's immutable snapshot.
+/// Admission must still take the lifecycle lock in owner_only_cut.
+pub(crate) async fn owner_only_snapshot(
+    conn: &mut AsyncPgConnection,
+    realm: &RealmId,
+    sidecar: &RealmId,
+    owner: &AccountId,
+) -> PersistenceResult<SidecarParticipantAuthorityCut> {
+    let active = sql_query("SELECT account_private_state_allowed($1,$2) AS present")
+        .bind::<Text, _>(owner.principal_id.as_str())
+        .bind::<Text, _>(owner.station_id.as_str())
+        .get_result::<crate::query_rows::ExistsRow>(conn)
+        .await
+        .map_err(crate::persistence_query_error)?;
+    if !active.present {
+        return Err(unavailable("private owner Account is inactive"));
+    }
+    owner_only_basis(conn, realm, sidecar, owner).await
+}
+
+async fn owner_only_basis(
+    conn: &mut AsyncPgConnection,
+    realm: &RealmId,
+    sidecar: &RealmId,
+    owner: &AccountId,
+) -> PersistenceResult<SidecarParticipantAuthorityCut> {
     if controller_in_connection(conn, realm, sidecar)
         .await?
         .as_ref()
@@ -173,7 +203,6 @@ pub(crate) async fn owner_only_cut(
     {
         return Err(invalid("private owner or Station differs"));
     }
-    crate::pcr_private_authority::require_active_human_account(conn, owner).await?;
     let row = sql_query(
         "SELECT c.sidecar_membership_basis AS payload FROM stream_commits c
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'

@@ -159,7 +159,7 @@ async fn governance_page(
     // remote caller, and the governing read rechecks that caller's membership.
     let (cursor, marker) = RosterCursor::resolve(
         state, source_peer.unwrap_or(&issuer), None, None,
-        serde_json::json!({"operation":"ak.peer.mls.roster_authority.read.resolve.v1", "source_station":source_peer, "selector":backend_request}),
+        serde_json::json!({"operation":arkret_wire::ServiceOperationId::PEER_MLS_ROSTER_AUTHORITY_READ_RESOLVE_V1, "source_station":source_peer, "selector":backend_request}),
         request.cursor.as_deref(),
     ).await?;
     backend_request.cursor = marker;
@@ -395,7 +395,7 @@ pub(super) async fn resolve_self_mls_roster_authority(
         }
         (None, session.human_device_id().cloned(), Some(session.token_hash.clone()), None)
     };
-    let selection = serde_json::json!({"operation":"ak.self.mls.roster_authority.read.resolve.v1", "authorization":authorization, "selector":member_request});
+    let selection = serde_json::json!({"operation":arkret_wire::ServiceOperationId::SELF_MLS_ROSTER_AUTHORITY_READ_RESOLVE_V1, "authorization":authorization, "selector":member_request});
     let (cursor, governor_cursor) = match member_request.caller_actor_id.as_account_id() {
         Some(account) => {
             RosterCursor::resolve(

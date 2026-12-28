@@ -4,7 +4,7 @@ use arkret_models_kernel::governance::invite_addressing::InviteLocatorListRespon
 use super::*;
 use crate::routing::collection_cursor;
 
-const OPERATION: &str = "ak.self.invite_locator.read.list.v1";
+const OPERATION: &str = arkret_wire::ServiceOperationId::SELF_INVITE_LOCATOR_READ_LIST_V1;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

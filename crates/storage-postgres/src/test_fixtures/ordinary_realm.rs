@@ -241,7 +241,7 @@ fn bootstrap_unit_with_join_rule_for_station(
         arkret_wire::EventKind::RealmCreate,
         arkret_wire::ScopeRef::RealmGenesis,
         serde_json::json!({"object":{
-            "schema":"ak.schema.realm_genesis.v1",
+            "schema":arkret_wire::SchemaId::REALM_GENESIS_V1,
             "purpose":"collaboration",
             "genesis_salt":genesis_salt,
             "trust_domain":"ak:trust_domain:ordinary.example",
@@ -249,7 +249,7 @@ fn bootstrap_unit_with_join_rule_for_station(
             "governance_station_id":station,
             "initial_join_rule":join_rule,
             "initial_history_access":history_access,
-            "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1",
+            "initial_encryption_backup_policy":arkret_wire::EncryptionBackupStrategy::EpochContentRoots.as_str(),
             "initial_discoverability":"invite_only"
         }}),
     );
@@ -262,13 +262,13 @@ fn bootstrap_unit_with_join_rule_for_station(
     let kinds = vec![
         (
             arkret_wire::EventKind::RealmProfile,
-            serde_json::json!({"expected_commit_id":null,"profile":{"schema":"ak.schema.realm_profile.v1","title":"Fixture Realm"}}),
+            serde_json::json!({"expected_commit_id":null,"profile":{"schema":arkret_wire::SchemaId::REALM_PROFILE_V1,"title":"Fixture Realm"}}),
         ),
         (
             arkret_wire::EventKind::RealmSettingsUpdate,
             serde_json::json!({"expected_commit_id":null,"settings":{
                 "join_rule":join_rule,"discoverability":{"discoverability":"invite_only"},"history_access":history_access,
-                "schema_refs":["ak.schema.realm.v1"],"default_strand_id":null,
+                "schema_refs":[arkret_wire::SchemaId::REALM_V1],"default_strand_id":null,
                 "preview_policy":{"preview_kind":"none","audiences":["invited"],"fields":["title"]},
                 "asset_privacy_policy":{"download_mode":"provider_proxy","direct_download_allowed":false,"client_digest_check_required":true},
                 "read_receipt_policy":{"disclosure":"disabled"},
@@ -614,7 +614,7 @@ pub fn request_for_event(
         device_revocation_gate: None,
         projections: if matches!(
             projection.event_kind.as_str(),
-            "ak.sidecar.create" | "ak.sidecar.context.attach"
+            arkret_wire::event_kind_str::SIDECAR_CONTEXT_ATTACH
         ) {
             Vec::new()
         } else {
@@ -885,7 +885,7 @@ async fn open_discussion_unit_inner(
         arkret_wire::EventKind::StrandCreate,
         creator.signing_principal_id().unwrap(),
         serde_json::json!({"object": {
-            "schema":"ak.schema.strand.v1",
+            "schema":arkret_wire::SchemaId::STRAND_V1,
             "realm_id":realm_id,
             "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Fixture discussion"},
@@ -975,13 +975,13 @@ pub async fn private_create(
         arkret_wire::ScopeRef::RealmGenesis,
         arkret_wire::ActorId::account(owner.clone()),
         serde_json::json!({"object":{
-          "schema":"ak.schema.realm_genesis.v1","purpose":"sidecar",
+          "schema":arkret_wire::SchemaId::REALM_GENESIS_V1,"purpose":"sidecar",
           "genesis_salt":arkret_canonical::base64url_encode(arkret_canonical::sha256_bytes(uuid::Uuid::now_v7().as_bytes())),
           "trust_domain":"ak:trust_domain:ordinary.example","security_class":"high_assurance",
           "governance_station_id":owner.station_id,"initial_join_rule":"closed",
           "initial_history_access":"since_join","initial_discoverability":"invite_only",
           "source_realm_id": project.event.require_realm_id().unwrap(),
-          "initial_encryption_backup_policy":"ak.encryption_backup.epoch_content_roots.v1"
+          "initial_encryption_backup_policy":arkret_wire::EncryptionBackupStrategy::EpochContentRoots.as_str()
         }}),
         at,
     );
@@ -1050,7 +1050,7 @@ pub async fn sidecar_project_strand(
         arkret_wire::EventKind::StrandCreate,
         actor.clone(),
         serde_json::json!({"object":{
-            "schema":"ak.schema.strand.v1","realm_id":project.event.require_realm_id().unwrap(),
+            "schema":arkret_wire::SchemaId::STRAND_V1,"realm_id":project.event.require_realm_id().unwrap(),
             "tracks":{"discussion":{"primary":true,"profile":"discussion"}},
             "metadata":{"title":"Sidecar context"},"state":"active","created_by":actor,
             "created_at":arkret_canonical::format_timestamp_canonical(at)

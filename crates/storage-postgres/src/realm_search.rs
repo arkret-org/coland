@@ -122,7 +122,7 @@ fn compute_search_cursor_context_digest(
     normalized.cursor = None;
     normalized.limit = None;
     let binding = json!([
-        "ak.search.cursor_context.v1",
+        "coland.search.cursor_context.v1",
         station_service_id,
         realm,
         actor,

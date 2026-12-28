@@ -129,8 +129,12 @@ pub(super) async fn require_source(
         .await?
         .ok_or_else(denied)?;
     let action = match opening.capture_kind {
-        RecordingCaptureKind::Recording if grant.recording_allowed => "ak.call.record",
-        RecordingCaptureKind::Transcript if grant.transcription_allowed => "ak.call.transcribe",
+        RecordingCaptureKind::Recording if grant.recording_allowed => {
+            arkret_wire::CapabilityActionId::CALL_RECORD
+        }
+        RecordingCaptureKind::Transcript if grant.transcription_allowed => {
+            arkret_wire::CapabilityActionId::CALL_TRANSCRIBE
+        }
         _ => return Err(denied()),
     };
     if let Some(item) = item

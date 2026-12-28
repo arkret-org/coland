@@ -71,7 +71,7 @@ pub(crate) async fn list_realm_organizations(
         req,
         &session,
         account,
-        "ak.self.realm_organization.read.list.v1",
+        arkret_wire::ServiceOperationId::SELF_REALM_ORGANIZATION_READ_LIST_V1,
         &(&realm_id, &actor, holder),
         500,
         500,

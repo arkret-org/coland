@@ -1152,7 +1152,7 @@ fn validate_calendar_profile(
     if let Some(refs) = strand.schema_refs.as_ref() {
         if refs.is_empty()
             || refs.iter().collect::<std::collections::BTreeSet<_>>().len() != refs.len()
-            || refs.iter().any(|id| id == "ak.schema.strand.v1")
+            || refs.iter().any(|id| id == arkret_wire::SchemaId::STRAND_V1)
         {
             return Err(PersistenceError::SchemaViolation(
                 "Strand schema_refs contains an unregistered or duplicate profile".to_owned(),

@@ -102,12 +102,7 @@ pub trait WebsocketAuthPort: Send + Sync {
         connection_nonce: &str,
         nonce: &str,
     ) -> ServiceResult<Option<WebsocketChallengeState>>;
-    async fn replay_ledger_contains(
-        &self,
-        cnf_jkt: &str,
-        jti: &str,
-        proof_context: &str,
-    ) -> ServiceResult<bool>;
+    async fn replay_ledger_contains(&self, cnf_jkt: &str, jti: &str) -> ServiceResult<bool>;
     async fn consume_challenge(
         &self,
         connection_nonce: &str,
@@ -431,12 +426,7 @@ mod tests {
             unreachable!("the cursor tests never read a WebSocket challenge")
         }
 
-        async fn replay_ledger_contains(
-            &self,
-            _cnf_jkt: &str,
-            _jti: &str,
-            _proof_context: &str,
-        ) -> ServiceResult<bool> {
+        async fn replay_ledger_contains(&self, _cnf_jkt: &str, _jti: &str) -> ServiceResult<bool> {
             unreachable!("the cursor tests never read the replay ledger")
         }
 

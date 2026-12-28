@@ -121,7 +121,8 @@ pub(crate) async fn current_policy(
 
 mod root_coverage;
 
-const APPROVAL_CONTEXT: &str = "ak.recovery_policy_approval.signature.v1";
+const APPROVAL_CONTEXT: &str =
+    arkret_wire::DomainSeparationId::RECOVERY_POLICY_APPROVAL_SIGNATURE_V1;
 
 #[derive(QueryableByName)]
 struct UsedApproval {

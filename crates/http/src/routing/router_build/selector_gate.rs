@@ -1,11 +1,12 @@
 //! Exercise service-http-binding §8 at the live router boundary. These tests
 //! do not call the authentication handlers directly.
-use super::*;
 use arkret_wire::{BindingKind, ServiceOperationId as Op};
 use coland_storage_postgres::PgPool;
 use diesel::sql_types::Jsonb;
 use salvo::test::{ResponseExt as _, TestClient};
 use serde_json::Value;
+
+use super::*;
 
 /// Compare complete visible rows, including row versions, without printing
 /// credential contents on failure. Single-statement reads use one PG cut.
@@ -166,7 +167,12 @@ async fn check_route(
         }
         eligible_count += 1;
         signed_subject |= selector != SESSION;
-        if selector != SESSION || (high_security && operation.as_str().starts_with("ak.self.")) {
+        if selector != SESSION
+            || (high_security
+                && operation.as_str().starts_with(
+                    arkret_wire::runtime_contracts::HIGH_SECURITY_SESSION_OPERATION_PREFIX,
+                ))
+        {
             for headers in [&[selector][..], &[selector, SIG], &[selector, INPUT]] {
                 reject(service, method, path, headers, MissingSignature).await;
             }
@@ -217,7 +223,8 @@ async fn check_route(
 
 #[tokio::test]
 async fn every_mounted_http_binding_rejects_ineligible_selectors_without_writes() {
-    use coland_storage_postgres::{Db, test_database::TestDatabase};
+    use coland_storage_postgres::Db;
+    use coland_storage_postgres::test_database::TestDatabase;
     let routes =
         collect_registered_routes(&mount_application_routes(Router::new(), false, true)).unwrap();
     for high_security in [false, true] {

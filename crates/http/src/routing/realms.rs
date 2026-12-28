@@ -102,7 +102,7 @@ pub(crate) async fn list_realm_links(
         req,
         &session,
         account,
-        "ak.self.realm_link.read.list.v1",
+        arkret_wire::ServiceOperationId::SELF_REALM_LINK_READ_LIST_V1,
         &(&realm, &subject, holder, query.direction, &allow),
         500,
         500,

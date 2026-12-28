@@ -6,7 +6,8 @@ use arkret_models_applet::{
 
 use super::*;
 
-const OP: &str = "ak.self.applet.command.install";
+const OP: arkret_wire::ServiceOperationId =
+    arkret_wire::ServiceOperationId::SelfAppletCommandInstallV1;
 
 pub(crate) async fn preflight(
     conn: &mut AsyncPgConnection,
@@ -31,7 +32,7 @@ pub(super) async fn lock_slot(
     let basis = &request.authoring_request_basis;
     // A reused key must conflict even if it selects another Applet or Realm.
     for lock in [
-        arkret_canonical::canonical_json_string(&(&basis.install_actor_id, OP, key))
+        arkret_canonical::canonical_json_string(&(&basis.install_actor_id, OP.endpoint_id(), key))
             .map_err(rejected)?,
         format!("applet:{}:{}", basis.applet_id, basis.target_station_id),
     ] {
@@ -130,7 +131,7 @@ pub(super) async fn decide(
         WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3 AND expires_at>$4 FOR UPDATE",
     )
     .bind::<Text, _>(&actor_key)
-    .bind::<Text, _>(OP)
+    .bind::<Text, _>(OP.endpoint_id())
     .bind::<Text, _>(key)
     .bind::<Timestamptz, _>(now)
     .get_result::<JsonRow>(&mut *conn)
@@ -151,7 +152,7 @@ pub(super) async fn decide(
         AND k.idempotency_key=COALESCE($4,u.idempotency_key)
         WHERE u.actor_key=$1 AND u.operation=$2 AND u.canonical_request_hash=$3
           AND k.expires_at>$5 AND k.response_status=200 AND k.response_body=u.response_body FOR SHARE OF u,k")
-        .bind::<Text,_>(&actor_key).bind::<Text,_>(OP).bind::<Text,_>(&digest)
+        .bind::<Text,_>(&actor_key).bind::<Text,_>(OP.endpoint_id()).bind::<Text,_>(&digest)
         .bind::<diesel::sql_types::Nullable<Text>,_>(same.as_ref().map(|_|key))
         .bind::<Timestamptz,_>(now)
         .get_result::<Original>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
@@ -210,7 +211,7 @@ pub(super) async fn decide(
                     conn,
                     &coland_storage::IdempotencyRecord {
                         authenticated_actor: actor.clone(),
-                        operation: OP.into(),
+                        operation: OP.endpoint_id().into(),
                         idempotency_key: key.into(),
                         request_hash: digest,
                         response_status: 200,
@@ -256,7 +257,7 @@ pub(super) async fn bind_slot(
 ) -> PersistenceResult<()> {
     sql_query("DELETE FROM idempotency_keys WHERE actor_key=$1 AND operation=$2 AND idempotency_key=$3 AND expires_at<=$4")
         .bind::<Text,_>(crate::idempotency::actor_key(&slot.authenticated_actor)?)
-        .bind::<Text,_>(OP).bind::<Text,_>(&slot.idempotency_key).bind::<Timestamptz,_>(slot.created_at)
+        .bind::<Text,_>(OP.endpoint_id()).bind::<Text,_>(&slot.idempotency_key).bind::<Timestamptz,_>(slot.created_at)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
     crate::idempotency::record_idempotency_in_connection(conn, slot).await?;
     if !crate::idempotency::preparation_record(conn, slot)

@@ -86,27 +86,44 @@ impl Participants {
         self.actor(&event["executed_by"])?;
         let payload = &event["payload"];
         match event["kind"].as_str().unwrap_or_default() {
-            "ak.member.state" => {
+            arkret_wire::event_kind_str::MEMBER_STATE => {
                 self.actor(&payload["member_actor_id"])?;
                 self.account(&payload["agent_controller_binding"]["controller_account_id"])?;
             }
-            "ak.member.identity.update" => self.actor(&payload["member_actor_id"])?,
-            "ak.invite.create" | "ak.invite.cancel" | "ak.invite.revoke" => {
+            arkret_wire::event_kind_str::MEMBER_IDENTITY_UPDATE => {
+                self.actor(&payload["member_actor_id"])?
+            }
+            arkret_wire::event_kind_str::INVITE_CREATE
+            | arkret_wire::event_kind_str::INVITE_CANCEL
+            | arkret_wire::event_kind_str::INVITE_REVOKE => {
                 self.account(&payload["invitee_account_id"])?
             }
-            "ak.agent.action_request" => self.account(&payload["controller_account_id"])?,
-            "ak.agent.interaction.set" | "ak.sidecar.permission.set" => {
+            arkret_wire::event_kind_str::AGENT_ACTION_REQUEST => {
+                self.account(&payload["controller_account_id"])?
+            }
+            arkret_wire::event_kind_str::AGENT_INTERACTION_SET
+            | arkret_wire::event_kind_str::SIDECAR_PERMISSION_SET => {
                 self.account(&payload["agent_account_id"])?
             }
-            "ak.device.push_route" => self.account(&payload["account_id"])?,
-            "ak.realm.owner.transfer" => self.actor(&payload["patch"]["controller_actor_id"])?,
-            "ak.reaction.remove" => self.actor(&payload["reaction_actor_id"])?,
-            "ak.consent.replace" => self.actor(&payload["peer"]["actor_id"])?,
-            "ak.contact.requested"
-            | "ak.contact.accepted"
-            | "ak.contact.rejected"
-            | "ak.contact.tombstone"
-            | "ak.contact.scope.update" => self.contact_party(&payload["peer"])?,
+            arkret_wire::event_kind_str::DEVICE_PUSH_ROUTE => {
+                self.account(&payload["account_id"])?
+            }
+            arkret_wire::event_kind_str::REALM_OWNER_TRANSFER => {
+                self.actor(&payload["patch"]["controller_actor_id"])?
+            }
+            arkret_wire::event_kind_str::REACTION_REMOVE => {
+                self.actor(&payload["reaction_actor_id"])?
+            }
+            arkret_wire::event_kind_str::CONSENT_REPLACE => {
+                self.actor(&payload["peer"]["actor_id"])?
+            }
+            arkret_wire::event_kind_str::CONTACT_REQUESTED
+            | arkret_wire::event_kind_str::CONTACT_ACCEPTED
+            | arkret_wire::event_kind_str::CONTACT_REJECTED
+            | arkret_wire::event_kind_str::CONTACT_TOMBSTONE
+            | arkret_wire::event_kind_str::CONTACT_SCOPE_UPDATE => {
+                self.contact_party(&payload["peer"])?
+            }
             _ => {}
         }
         Ok(())

@@ -540,7 +540,7 @@ mod tests {
             grant_id: GrantId::from_event_id(&event(n)),
         };
         let now = arkret_canonical::Timestamp::now();
-        let plain = ["ak.realm.read".to_owned()];
+        let plain = ["ak.event.read".to_owned()];
         let mut projection = InstallGrantProjection::default();
         projection
             .observe(&realm, std::slice::from_ref(&root), now, &plain, vec![1])
@@ -615,7 +615,7 @@ mod tests {
             grant_id: GrantId::from_event_id(&id),
         }];
         let now = arkret_canonical::Timestamp::now();
-        let actions = ["ak.realm.read".to_owned()];
+        let actions = ["ak.event.read".to_owned()];
         let mut projection = InstallGrantProjection::default();
         let payload = |n| {
             arkret_wire::canonical::canonical_json_bytes(

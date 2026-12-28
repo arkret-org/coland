@@ -127,8 +127,11 @@ pub(super) async fn commit_device_revoke_in_connection(
     }
     let now = arkret_canonical::Timestamp::now();
     if resource.revoke_event_id != event.event_id
-        || resource.expires_at <= now
-        || resource.issued_at > now + jiff::SignedDuration::from_secs(30)
+        || !arkret_wire::ProtocolTimeToleranceScenario::DeviceRevoke.accepts_window(
+            resource.issued_at,
+            resource.expires_at,
+            now,
+        )
         || resource.station_id != actor.station_id
         || authorizer == &payload.device_id
         || !proof

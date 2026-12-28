@@ -1455,7 +1455,7 @@ mod claim_privacy_tests {
             json!({
                 "version": "1.0",
                 "content_type": content_type,
-                "encryption_profile": "ak.epoch.content_aead.v1",
+                "encryption_profile": "ak.encryption.epoch_content_aead.v1",
                 "encryption_context": {
                     "epoch": "0",
                     "group_state_event_id": id(2),

@@ -360,7 +360,7 @@ async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_origina
     let actor = ActorId::account(account.clone()).to_string();
     let data = AccountDataRecord {
         actor: actor.clone(),
-        account_data_key: "ak.private-erasure-test".into(),
+        account_data_key: "ak.read_receipt.preference".into(),
         payload: serde_json::json!({"private":"must roll back"}),
         revision: 1,
         tombstone: false,

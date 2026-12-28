@@ -1261,16 +1261,15 @@ mod tests {
     fn query_filter_uses_the_registered_operator_owner() {
         let body = json!({});
         let registered = json!({"filter":[{"field":"kind","operator":"eq","value":"task"}]});
-        validate_query_shape("ak.vector.query.filter", &body, &registered).unwrap();
+        validate_query_shape("coland.query.filter", &body, &registered).unwrap();
         let boolean = json!({"filter":[{"and":[{"field":"kind","operator":"eq","value":"task"}]}]});
-        validate_query_shape("ak.vector.query.filter", &body, &boolean).unwrap();
+        validate_query_shape("coland.query.filter", &body, &boolean).unwrap();
         for invalid in [
             json!({"filter":[{"field":"kind","op":"eq","value":"task"}]}),
             json!({"filter":[{"field":"kind","value":"task"}]}),
             json!({"filter":[{"field":"kind","operator":"eq","op":"eq","value":"task"}]}),
         ] {
-            let error =
-                validate_query_shape("ak.vector.query.filter", &body, &invalid).unwrap_err();
+            let error = validate_query_shape("coland.query.filter", &body, &invalid).unwrap_err();
             assert_eq!(error.wire_code(), "schema_violation");
         }
     }

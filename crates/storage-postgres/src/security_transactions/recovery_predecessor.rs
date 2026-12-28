@@ -41,8 +41,8 @@ pub(super) async fn verify(
         .as_account_id()
         .ok_or_else(|| invalid("missing subject"))?;
     let kind = match &predecessor.endpoint {
-        EndpointId::Device { .. } => "ak.device.authorize",
-        EndpointId::AgentRuntime { .. } => "ak.agent.key.authorize",
+        EndpointId::Device { .. } => arkret_wire::event_kind_str::DEVICE_AUTHORIZE,
+        EndpointId::AgentRuntime { .. } => arkret_wire::event_kind_str::AGENT_KEY_AUTHORIZE,
     };
     let rows = sql_query("SELECT e.envelope->'event_id' AS payload FROM stream_commits c
         JOIN canonical_events e ON e.pk=c.event_pk WHERE c.realm_id=$1 AND e.kind=$2

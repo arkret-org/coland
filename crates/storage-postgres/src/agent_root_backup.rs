@@ -734,7 +734,9 @@ async fn store_verified(
     };
     let replay = IdempotencyRecord {
         authenticated_actor: caller,
-        operation: "ak.self.keys.backup.resource.replace".into(),
+        operation: arkret_wire::ServiceOperationId::SelfKeysBackupResourceReplaceV1
+            .endpoint_id()
+            .into(),
         idempotency_key: token.to_owned(),
         request_hash: arkret_canonical::canonical_sha256(backup)
             .map_err(PersistenceError::database)?,

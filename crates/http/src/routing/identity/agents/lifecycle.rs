@@ -1,6 +1,7 @@
 use super::*;
 
-const PROVISION_OPERATION: &str = "ak.self.agent.command.provision";
+const PROVISION_OPERATION: arkret_wire::ServiceOperationId =
+    arkret_wire::ServiceOperationId::SelfAgentCommandProvisionV1;
 fn agent_provision_request_hash(body: &AgentProvisionRequestBody) -> Result<String, AppError> {
     arkret_canonical::canonical_sha256(&serde_json::to_value(body).map_err(|error| {
         AppError::param_invalid(format!("Agent provision request invalid: {error}"))
@@ -19,7 +20,7 @@ async fn original_provision(
         .jobs()
         .scoped_idempotency_record(
             &arkret_wire::ActorId::account(controller.clone()),
-            PROVISION_OPERATION,
+            PROVISION_OPERATION.endpoint_id(),
             key,
         )
         .await
@@ -205,7 +206,7 @@ pub(super) async fn provision_agent(
     principal.controller_account_pk = Some(controller_account.account_pk);
     principal.provision_event_refs = Some(json!({
         "provision_event_id": provision_event_id,
-        "operation": PROVISION_OPERATION,
+        "operation": PROVISION_OPERATION.endpoint_id(),
         "idempotency_key": idempotency_key,
 
         "commit_request_hash": request_hash,
@@ -257,7 +258,7 @@ pub(super) async fn provision_agent(
 
     let first_outcome = coland_services::jobs::IdempotencyState {
         authenticated_actor: arkret_wire::ActorId::account(controller_authority.clone()),
-        operation: PROVISION_OPERATION.to_owned(),
+        operation: PROVISION_OPERATION.endpoint_id().to_owned(),
         idempotency_key: idempotency_key.as_str().to_owned(),
         request_hash: request_hash.clone(),
         response_status: i32::from(StatusCode::OK.as_u16()),
@@ -357,8 +358,10 @@ pub(super) async fn list_agents(
     let device = session.human_device_id().ok_or_else(|| {
         AppError::capability_denied("Agent listing requires its controller Device")
     })?;
-    let filter = arkret_server::cursor_filter_digest(&"ak.self.agent.read.list.v1")
-        .map_err(collection_cursor::cursor_error)?;
+    let filter = arkret_server::cursor_filter_digest(
+        &arkret_wire::ServiceOperationId::SELF_AGENT_READ_LIST_V1,
+    )
+    .map_err(collection_cursor::cursor_error)?;
     let context =
         arkret_server::CursorBindingContext::for_account(&account, device.clone(), filter)
             .map_err(collection_cursor::cursor_error)?;

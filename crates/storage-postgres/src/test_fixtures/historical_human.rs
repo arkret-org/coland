@@ -120,7 +120,7 @@ impl HumanFixture {
             previous,
             EventKind::RealmProfile,
             ActorId::account(self.pcr.history.account.clone()),
-            serde_json::json!({"expected_commit_id":expected_profile_commit,"profile":{"schema":"ak.schema.realm_profile.v1","title":"Historical producer fixture"}}),
+            serde_json::json!({"expected_commit_id":expected_profile_commit,"profile":{"schema":arkret_wire::SchemaId::REALM_PROFILE_V1,"title":"Historical producer fixture"}}),
             at,
         );
         let event = device_authorization_history::sign_event(

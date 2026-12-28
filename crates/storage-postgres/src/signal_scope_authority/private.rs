@@ -98,13 +98,18 @@ async fn product(
         let mut key_scope = Vec::new();
         for action in &scope.actions {
             let registered = match action.as_str() {
-                "ak.message.stream.send" => SidecarSignalAction::MessageStreamSend,
-                "ak.sidecar.write" => SidecarSignalAction::SidecarWrite,
-                "ak.typing.broadcast" => SidecarSignalAction::TypingBroadcast,
+                arkret_wire::CapabilityActionId::MESSAGE_STREAM_SEND => {
+                    SidecarSignalAction::MessageStreamSend
+                }
+                arkret_wire::CapabilityActionId::SIDECAR_WRITE => SidecarSignalAction::SidecarWrite,
+                arkret_wire::CapabilityActionId::TYPING_BROADCAST => {
+                    SidecarSignalAction::TypingBroadcast
+                }
                 _ => continue,
             };
             let facts = OperationFacts {
-                object_kind: (action == "ak.sidecar.write").then(|| "message".to_owned()),
+                object_kind: (action == arkret_wire::CapabilityActionId::SIDECAR_WRITE)
+                    .then(|| "message".to_owned()),
                 ..Default::default()
             };
             let covered = [query.sent_at, query.at].into_iter().all(|at| {

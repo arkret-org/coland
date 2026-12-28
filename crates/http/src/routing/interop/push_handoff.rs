@@ -881,7 +881,7 @@ fn registration_id_for_intent(
     body: &PushRegisterDeviceRequestBody,
 ) -> Result<PushRegistrationId, AppError> {
     let bytes = arkret_canonical::canonical_json_bytes(&(
-        "ak.edge.push.device_registration.command.register.v1",
+        arkret_wire::ServiceOperationId::EDGE_PUSH_DEVICE_REGISTRATION_COMMAND_REGISTER_V1,
         account,
         body.event
             .payload

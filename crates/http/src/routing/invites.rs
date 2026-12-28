@@ -167,9 +167,12 @@ async fn issue_invite_locator(
     body.validate_minimal()
         .map_err(|error| AppError::param_invalid(error.to_string()))?;
     let key = super::consent_private::request_key(req)?;
-    let key_digest =
-        canonical::canonical_sha256(&(&owner, "ak.self.invite_locator.command.issue.v1", &key))
-            .map_err(|_| AppError::param_invalid("invalid locator key"))?;
+    let key_digest = canonical::canonical_sha256(&(
+        &owner,
+        arkret_wire::ServiceOperationId::SELF_INVITE_LOCATOR_COMMAND_ISSUE_V1,
+        &key,
+    ))
+    .map_err(|_| AppError::param_invalid("invalid locator key"))?;
     let request_hash = canonical::canonical_sha256(&body)
         .map_err(|_| AppError::param_invalid("invalid issue request"))?;
     let (mut record, token) = new_invite_locator(
@@ -716,7 +719,7 @@ async fn self_invites_dispatch(
     )
     .await?;
     let locator_deadline = locator.map(|value| value.expires_at);
-    let op = "ak.self.invites.command.dispatch.v1";
+    let op = arkret_wire::ServiceOperationId::SELF_INVITES_COMMAND_DISPATCH_V1;
     let request_hash = canonical::canonical_sha256(&dispatch)
         .map_err(|e| AppError::param_invalid(e.to_string()))?;
     let store = state.request_receipts();

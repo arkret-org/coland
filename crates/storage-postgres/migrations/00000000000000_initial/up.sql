@@ -3846,10 +3846,9 @@ CREATE INDEX websocket_auth_challenges_retain_until_idx ON public.websocket_auth
 CREATE TABLE public.websocket_auth_replay_ledger (
     cnf_jkt text NOT NULL,
     jti text NOT NULL,
-    proof_context text NOT NULL,
     consumed_at timestamp with time zone NOT NULL,
     retain_until timestamp with time zone NOT NULL,
-    CONSTRAINT websocket_auth_replay_ledger_pkey PRIMARY KEY (cnf_jkt, jti, proof_context)
+    CONSTRAINT websocket_auth_replay_ledger_pkey PRIMARY KEY (cnf_jkt, jti)
 );
 
 CREATE INDEX websocket_auth_replay_ledger_retain_until_idx ON public.websocket_auth_replay_ledger (retain_until);

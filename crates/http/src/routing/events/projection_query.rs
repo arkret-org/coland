@@ -215,7 +215,7 @@ async fn list_space_container_projections(
     let include_terminal = include_terminal.into_inner().unwrap_or(false);
     let page = crate::routing::navigation_page::NavigationPage::resolve(
         state, &session, &session_actor,
-        &serde_json::json!({"operation":"ak.self.space.read.list.v1","realm_id":realm_id,"include_terminal":include_terminal}),
+        &serde_json::json!({"operation":arkret_wire::ServiceOperationId::SELF_SPACE_READ_LIST_V1,"realm_id":realm_id,"include_terminal":include_terminal}),
         cursor.into_inner().as_deref(), limit.into_inner(),
     ).await?;
     let lists = state
@@ -272,7 +272,7 @@ async fn list_strand_projections(
     let include_terminal = include_terminal.into_inner().unwrap_or(false);
     let page = crate::routing::navigation_page::NavigationPage::resolve(
         state, &session, &session_actor,
-        &serde_json::json!({"operation":"ak.self.strand.read.list.v1","realm_id":realm_id,"include_terminal":include_terminal}),
+        &serde_json::json!({"operation":arkret_wire::ServiceOperationId::SELF_STRAND_READ_LIST_V1,"realm_id":realm_id,"include_terminal":include_terminal}),
         cursor.into_inner().as_deref(), limit.into_inner(),
     ).await?;
     let lists = state

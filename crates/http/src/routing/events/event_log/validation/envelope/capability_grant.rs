@@ -32,6 +32,7 @@ pub(super) fn validate_capability_grant_body(
     Ok(())
 }
 
+#[cfg(test)]
 mod tests {
     use serde_json::json;
 
@@ -53,7 +54,7 @@ mod tests {
                     "realm_id": "ak:realm:AcnJ4V0xcEtprkV1EojkpKLTdP6Jene1sZpnjB6IqB8I",
                     "issuer_actor_id": actor,
                     "subject": actor,
-                    "actions": ["ak.realm.configure"],
+                    "actions": ["ak.realm.admin"],
                     "resources": [{
                         "kind": "realm",
                         "realm_id": "ak:realm:AcnJ4V0xcEtprkV1EojkpKLTdP6Jene1sZpnjB6IqB8I"

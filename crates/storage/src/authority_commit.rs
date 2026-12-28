@@ -2510,7 +2510,7 @@ pub fn disclosed_member_roster(
                     && e.commit().stream_position == revision.stream_position
             })?;
             let event = row.reducer_input()?;
-            if event.kind.as_str() != "ak.member.identity.update"
+            if event.kind.as_str() != arkret_wire::event_kind_str::MEMBER_IDENTITY_UPDATE
                 || &event.actor_id != actor
                 || event.realm_id().as_ref() != Some(&current.realm_id)
                 || event.event_id != row.commit().event_ref

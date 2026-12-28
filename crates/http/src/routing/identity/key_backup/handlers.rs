@@ -284,7 +284,7 @@ pub(super) async fn put_key_backup(
         .jobs()
         .scoped_idempotency_record(
             &authenticated_actor,
-            "ak.self.keys.backup.resource.replace",
+            arkret_wire::ServiceOperationId::SelfKeysBackupResourceReplaceV1.endpoint_id(),
             &idempotency_key,
         )
         .await
@@ -360,7 +360,9 @@ pub(super) async fn put_key_backup(
         let created_at = write.queued_at;
         let record = coland_storage::IdempotencyRecord {
             authenticated_actor,
-            operation: "ak.self.keys.backup.resource.replace".to_owned(),
+            operation: arkret_wire::ServiceOperationId::SelfKeysBackupResourceReplaceV1
+                .endpoint_id()
+                .to_owned(),
             idempotency_key: idempotency_key.clone(),
             request_hash: request_hash.clone(),
             response_status: StatusCode::OK.as_u16() as i32,
@@ -518,7 +520,9 @@ async fn persist_key_backup_idempotency(
             principal_id.clone(),
             state.service_core_id(),
         )),
-        operation: "ak.self.keys.backup.resource.replace".to_owned(),
+        operation: arkret_wire::ServiceOperationId::SelfKeysBackupResourceReplaceV1
+            .endpoint_id()
+            .to_owned(),
         idempotency_key: idempotency_key.to_owned(),
         request_hash: request_hash.to_owned(),
         response_status: StatusCode::OK.as_u16() as i32,
@@ -822,7 +826,9 @@ pub(super) async fn delete_key_backup(
     let now = arkret_canonical::Timestamp::now();
     let replay = coland_storage::IdempotencyRecord {
         authenticated_actor: authenticated_actor.clone(),
-        operation: "ak.self.keys.backup.command.erase".to_owned(),
+        operation: arkret_wire::ServiceOperationId::SelfKeysBackupCommandEraseV1
+            .endpoint_id()
+            .to_owned(),
         idempotency_key: idempotency_key.clone(),
         request_hash: request_hash.clone(),
         response_status: i32::from(StatusCode::NO_CONTENT.as_u16()),
@@ -906,7 +912,11 @@ async fn accepted_delete_replay(
 ) -> Result<bool, AppError> {
     let record = state
         .jobs()
-        .scoped_idempotency_record(actor, "ak.self.keys.backup.command.erase", key)
+        .scoped_idempotency_record(
+            actor,
+            arkret_wire::ServiceOperationId::SelfKeysBackupCommandEraseV1.endpoint_id(),
+            key,
+        )
         .await
         .map_err(|error| {
             AppError::internal(format!("delete idempotency lookup failed: {error}"))

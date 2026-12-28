@@ -122,7 +122,9 @@ async fn self_query(
                 .map(|q| {
                     originals
                         .iter()
-                        .find(|(_, key)| key.selector() == q)
+                        .find(|(full, key)| {
+                            full.commit.stream_ref == body.stream_ref && key.selector() == q
+                        })
                         .map(|(_, key)| key.clone())
                         .unwrap_or_else(|| SignerKeyResolution::Unavailable {
                             selector: q.clone(),

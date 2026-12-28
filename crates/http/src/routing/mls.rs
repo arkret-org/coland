@@ -2557,9 +2557,7 @@ async fn peer_claim_policy_authorized(
         .authority_commits()
         .personal_keypackage_claim_allowed(body)
         .await
-        .map_err(|cause| {
-            AppError::internal(format!("private KeyPackage claim authority: {cause}"))
-        })?
+        .map_err(mls_keypackage_native::claim_error)?
     {
         return Ok(allowed);
     }
@@ -3168,9 +3166,7 @@ pub(crate) async fn claim_keypackage_session(
         .authority_commits()
         .personal_keypackage_claim_allowed(&body)
         .await
-        .map_err(|cause| {
-            AppError::internal(format!("private KeyPackage claim authority: {cause}"))
-        })?;
+        .map_err(mls_keypackage_native::claim_error)?;
     if personal == Some(false) {
         return Err(peer_claim_failed());
     }
@@ -5649,6 +5645,28 @@ mod trust_binding_tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn private_claim_contention_is_retryable_without_revealing_the_endpoint() {
+        let busy = coland_services::ServiceError::Conflict(
+            "temporarily_unavailable: claim Agent current is busy".into(),
+        );
+        let error = mls_keypackage_native::claim_error(busy);
+        assert_eq!(error.http_status().as_u16(), 503);
+        assert_eq!(error.wire_code(), "temporarily_unavailable");
+        assert!(!error.message.contains("Agent"));
+        assert_eq!(self_claim_error(error).message, claim_pending().message);
+
+        let denied = coland_services::ServiceError::Conflict(
+            "capability_denied: claim Account is inactive".into(),
+        );
+        assert_eq!(
+            mls_keypackage_native::claim_error(denied)
+                .http_status()
+                .as_u16(),
+            400
+        );
+    }
 
     #[test]
     fn self_claim_wait_never_discloses_target_state_or_masks_terminal_errors() {

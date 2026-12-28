@@ -162,7 +162,15 @@ impl crate::key_backup::PgKeyBackupStore {
                 _ => serde_json::from_value(backup["actor_id"]["account_id"].clone()).map_err(PersistenceError::database)?,
             };
             crate::pcr_private_authority::require_active_account_owner(conn,&owner).await?;
-            let historical = matches!(basis, coland_storage::KeyBackupUnlockBasis::CurrentHumanPcrHistory { .. });
+            // A direct Agent deposit uses the same current-owner gate as a
+            // selected history root, but has no content_history selector and
+            // remains subject to the ordinary download limits.
+            let owner_gate = matches!(basis, coland_storage::KeyBackupUnlockBasis::CurrentHumanPcrHistory { .. });
+            let historical = matches!(basis, coland_storage::KeyBackupUnlockBasis::CurrentHumanPcrHistory { proof, .. } if proof.content_history.is_some());
+            let deposit = backup.pointer("/signature_proof/agent_authorization_event_id").is_some();
+            if deposit && !owner_gate {
+                return Err(rejected("private deposit requires its current owner").into());
+            }
             let mut history_expires = None;
             let current_device = match basis {
                 coland_storage::KeyBackupUnlockBasis::CurrentDevice { basis, device_id } => {
@@ -213,8 +221,8 @@ impl crate::key_backup::PgKeyBackupStore {
             }
             let entry=sql_query("SELECT object_digest,charge,request_digest,holder FROM key_backup_unlock_entries WHERE authority_id=$1 AND backup_id=$2 FOR UPDATE")
                 .bind::<Text,_>(&id).bind::<Text,_>(&backup_id).get_result::<EntryRow>(&mut *conn).await.optional().map_err(PersistenceError::database)?.ok_or_else(||rejected("backup outside frozen unlock manifest"))?;
-            // The history branch already verified and locked its original in qualify().
-            if !historical {
+            // The owner gate verified and locked its original in qualify_request().
+            if !owner_gate {
                 let id = arkret_wire::BackupId::new(&backup_id).map_err(PersistenceError::database)?;
                 let original = crate::content_root_packages::read_retained_envelope(conn, &id).await?;
                 if serde_json::to_value(original).map_err(PersistenceError::database)? != backup {

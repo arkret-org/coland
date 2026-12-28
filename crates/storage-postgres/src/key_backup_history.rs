@@ -306,8 +306,24 @@ pub(crate) async fn qualify(
     if backup.actor_id != actor {
         return Err(denied("backup must belong to the current Account"));
     }
-    // Only secret storage participates in the active series.
-    if backup.backup_kind == arkret_models_crypto::BackupKind::SecretStorage {
+    // The signed Agent deposit has an independent per-Sidecar sequence even
+    // though its wire kind is SecretStorage. Apply its ordinary private read
+    // gate in addition to the exact original and root checks above.
+    if backup.is_sidecar_deposit() {
+        let [item] = backup.contents.as_slice() else {
+            return Err(denied("single private deposit required"));
+        };
+        if is_sidecar.is_none() || item.capture_segment.is_some() {
+            return Err(denied("private chat root required"));
+        }
+        Box::pin(require_private_item_access(
+            conn,
+            &reader.account_id,
+            &reader.device_id,
+            item,
+        ))
+        .await?;
+    } else if backup.backup_kind == arkret_models_crypto::BackupKind::SecretStorage {
         let active = crate::key_backup_current_states::confirmed_key_backup_pointer_for_active_device_in_connection(
             conn, &reader.account_id, &reader.device_id, arkret_canonical::Timestamp::now(),
         )

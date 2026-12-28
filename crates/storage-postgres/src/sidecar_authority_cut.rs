@@ -32,6 +32,15 @@ pub(crate) struct FactRow {
     pub(crate) value: Value,
 }
 
+// Keep selector columns outside the closed authorization witness.
+#[derive(QueryableByName)]
+struct AgentKeyRow {
+    #[diesel(sql_type = Text)]
+    agent_key_id: String,
+    #[diesel(embed)]
+    fact: FactRow,
+}
+
 #[derive(QueryableByName)]
 struct AgentRow {
     #[diesel(sql_type = Text)]
@@ -390,15 +399,19 @@ async fn in_connection_for_state(
             ));
         }
         let keys = sql_query("SELECT e.envelope->>'event_id' AS event_id,c.commit_id,c.stream_position,c.stream_ref, \
-            k.value || jsonb_build_object('key_id',k.agent_key_id) AS value \
+            k.agent_key_id,k.value \
             FROM agent_key_current_states k JOIN stream_commits c \
               ON c.realm_id=k.realm_id AND c.commit_id=k.current_commit_id AND c.stream_position=k.current_stream_position \
             JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
             WHERE k.realm_id=$1 AND k.agent_id=$2 ORDER BY k.agent_key_id")
             .bind::<Text,_>(pcr.as_str()).bind::<Text,_>(agent_id.as_str())
-            .load::<FactRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+            .load::<AgentKeyRow>(&mut *conn).await.map_err(PersistenceError::database)?;
         let mut authorized = false;
-        for key in keys {
+        for AgentKeyRow {
+            agent_key_id,
+            fact: key,
+        } in keys
+        {
             remember(&key, &mut streams)?;
             let entries = arkret_models_identity::agent_key_witnesses(&key.value)
                 .ok_or_else(|| invalid("Agent authorization current lacks its closed dot set"))?;
@@ -413,10 +426,7 @@ async fn in_connection_for_state(
                 }
                 let payload: arkret_models_collaboration::events_payloads::agent::AgentKeyAuthorizePayload =
                     serde_json::from_value(entry["value"].clone()).map_err(PersistenceError::database)?;
-                if payload.agent_id != agent_id
-                    || Some(payload.key_id.as_str())
-                        != key.value.get("key_id").and_then(Value::as_str)
-                {
+                if payload.agent_id != agent_id || payload.key_id.as_str() != agent_key_id {
                     return Err(invalid(
                         "Agent authorization payload differs from its current selector",
                     ));

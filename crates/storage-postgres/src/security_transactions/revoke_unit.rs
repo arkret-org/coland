@@ -244,9 +244,25 @@ pub(super) async fn commit_device_revoke_in_connection(
         )
     })?;
 
+    // Preserve the authorizer's verified pre-revocation cut. A later
+    // self-PCR read cannot reconstruct this fact from live Device state.
+    let historical = crate::producer_signer_keys::prepare_confirmed_human_outcome_in_connection(
+        conn,
+        event,
+        commit,
+        &status,
+        &resource.account_id,
+        authorizer,
+    )
+    .await?;
     queue_event_in_connection(conn, event, write.queued_at).await?;
     match commit_verified_pcr_revoke_in_connection(conn, &write.commit).await? {
-        AuthorityCommitWriteOutcome::Committed => {}
+        AuthorityCommitWriteOutcome::Committed => {
+            crate::producer_signer_keys::retain_self_outcome_in_connection(
+                conn, event, commit, historical,
+            )
+            .await?;
+        }
         AuthorityCommitWriteOutcome::Duplicate => {
             return Err(rejected(
                 ConflictCode::DuplicateConflict,

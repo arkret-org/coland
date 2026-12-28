@@ -1478,7 +1478,7 @@ async fn claim_keypackage_at_destination_with_room(
             &arkret_wire::DidCoreId::new(target_principal_id.to_owned())
                 .map_err(|_| peer_claim_schema_violation("claim target identity is invalid"))?,
             &target_device_ids,
-            body.intended_scope.realm_id().map(|id| id.as_str()),
+            Some(body),
         )
         .await
         {
@@ -5259,10 +5259,34 @@ async fn current_keypackage_claim_trust_selector(
     state: &AppState,
     principal: &arkret_wire::DidCoreId,
     target_device_ids: &BTreeSet<String>,
-    intended_realm_id: Option<&str>,
+    claim: Option<&KeyPackagesClaimRequestBody>,
 ) -> Result<KeyPackageTrustSelector, AppError> {
     if let Some(binding) = current_agent_keypackage_trust_binding(state, principal).await? {
-        if let Some(realm_id) = intended_realm_id {
+        if let Some(claim) = claim
+            && let Some(realm) = claim.intended_scope.realm_id()
+        {
+            // Sidecar admission uses the owner's confirmed roster and the
+            // exact authorized endpoint. An Agent awaiting Add cannot yet
+            // have a joined MemberState in that private Realm. Allocation
+            // rechecks this same claim under the storage transaction locks.
+            if let Some(allowed) = state
+                .authority_commits()
+                .personal_keypackage_claim_allowed(claim)
+                .await
+                .map_err(|cause| AppError::internal(format!("private claim authority: {cause}")))?
+            {
+                if !allowed
+                    || claim.claim_purpose != PeerKeyPackageClaimPurpose::RealmMembership
+                    || claim.target_agent_account_id.as_ref().is_none_or(|agent| {
+                        &agent.principal_id != principal
+                            || agent.station_id.as_str() != state.service_id()
+                    })
+                {
+                    return Err(peer_claim_failed());
+                }
+                return Ok(KeyPackageTrustSelector::Principal(binding));
+            }
+            let realm_id = realm.as_str();
             let agent = state
                 .agent_principals()
                 .agent(principal.as_str())
@@ -5356,7 +5380,7 @@ pub(crate) async fn has_claimable_realm_membership_keypackage(
     // membership inside the trust selector would make the first join
     // impossible. The accepted Agent-key authorization is still checked
     // here, and the KeyPackage's Realm binding is checked below; actual claim
-    // paths continue to pass `Some(intended_realm_id)` and recheck effective
+    // paths continue to pass the full claim and recheck effective
     // membership at commit time.
     let Ok(trust_selector) =
         current_keypackage_claim_trust_selector(state, &principal, &target_device_ids, None).await

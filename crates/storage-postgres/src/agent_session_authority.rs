@@ -226,7 +226,7 @@ pub(crate) async fn bound_native_key_scope(
     authorization: &arkret_wire::EventId,
     method: &arkret_wire::DidUrl,
     at: arkret_canonical::Timestamp,
-) -> PersistenceResult<(AgentKeyAuthorizePayload, AgentKeyScope)> {
+) -> PersistenceResult<AgentKeyAuthorizePayload> {
     let source = sql_query("SELECT e.envelope,c.commit_json,a.requested_scope,EXISTS(SELECT 1 FROM agent_key_current_states k WHERE k.realm_id=a.principal_control_realm_id AND k.value->>'tag_id'=$3||':1' AND k.value->'value'=e.envelope->'payload') AS active FROM agent_principals a JOIN agent_status_current_states s ON s.realm_id=a.principal_control_realm_id AND s.agent_id=a.id JOIN canonical_events e ON e.envelope->>'event_id'=$3 AND e.state='committed' JOIN stream_commits c ON c.event_pk=e.pk AND c.realm_id=a.principal_control_realm_id WHERE a.id=$1 AND a.controller_principal_id=$2 AND a.requested_scope IS NOT NULL AND s.value='\"active\"'::jsonb")
         .bind::<Text,_>(agent.principal_id.as_str())
         .bind::<Text,_>(controller.principal_id.as_str())
@@ -300,7 +300,8 @@ pub(crate) async fn bound_native_key_scope(
     if agent.station_id != controller.station_id {
         return Err(unavailable("controller Station differs"));
     }
-    Ok((key, provision))
+    // Birth proves identity. Only the current signed key limits later sessions.
+    Ok(key)
 }
 
 /// A private action is resolved solely at H and never enters a project
@@ -310,7 +311,6 @@ async fn private_write_eligible(
     request: &AgentSessionAuthorityRequest,
     realm: &RealmId,
     key: &AgentKeyAuthorizePayload,
-    provision: &AgentKeyScope,
     at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<bool> {
     if request.resource_scope.realm_ids.as_slice() != [realm.clone()]
@@ -359,17 +359,20 @@ async fn private_write_eligible(
         facts: &facts,
         at,
     };
-    Ok([&key.agent_key_scope, provision].iter().all(|scope| {
-        crate::agent_management_admission::require_key_scope_content_ceiling(scope, &operation)
-            .is_ok()
-    }))
+    Ok(
+        crate::agent_management_admission::require_key_scope_content_ceiling(
+            &key.agent_key_scope,
+            &operation,
+        )
+        .is_ok(),
+    )
 }
 
 async fn native_key_scope(
     conn: &mut AsyncPgConnection,
     request: &AgentSessionAuthorityRequest,
     at: arkret_canonical::Timestamp,
-) -> PersistenceResult<(AgentKeyAuthorizePayload, AgentKeyScope)> {
+) -> PersistenceResult<AgentKeyAuthorizePayload> {
     if request.requested_scope.is_empty()
         || request
             .requested_scope
@@ -438,7 +441,7 @@ pub(crate) async fn require_forwarded_message_source(
     .ok_or_else(|| {
         PersistenceError::Conflict("capability_denied: Agent ownership is no longer current".into())
     })?;
-    let (key, _birth_scope) = bound_native_key_scope(
+    let key = bound_native_key_scope(
         conn,
         &session.account_id,
         &controller,
@@ -512,7 +515,7 @@ pub(crate) async fn home_content_queries(
     if authority.service_id == request.agent_account_id.station_id.as_str() {
         return Ok(None);
     }
-    let (key, provision) = native_key_scope(conn, request, at).await?;
+    let key = native_key_scope(conn, request, at).await?;
     // Use the two accepted originals held by H to name the query. Only G's
     // live decision establishes their currency for issuance.
     let pair = crate::agent_interaction_current_states::governed_join_pair(
@@ -551,7 +554,7 @@ pub(crate) async fn home_content_queries(
     let mut intents = Vec::new();
     for name in &request.requested_scope {
         if name == CapabilityActionId::SIDECAR_WRITE {
-            if private_write_eligible(conn, request, &target.realm, &key, &provision, at).await? {
+            if private_write_eligible(conn, request, &target.realm, &key, at).await? {
                 service_operations.push(name.clone());
             }
             continue;
@@ -632,7 +635,7 @@ async fn read_at_cut(
     request: &AgentSessionAuthorityRequest,
     at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<AgentSessionAuthorityView> {
-    let (key, provision) = native_key_scope(conn, request, at).await?;
+    let key = native_key_scope(conn, request, at).await?;
     let target = content_target(conn, request).await?;
     let realm = &target.realm;
     let governed = sql_query("SELECT EXISTS(SELECT 1 FROM realm_authorities WHERE realm_id=$1 AND service_id=$2) AS present")
@@ -777,8 +780,7 @@ async fn read_at_cut(
     let mut approvable_scope = BTreeSet::new();
     'action: for action in &request.requested_scope {
         if action == CapabilityActionId::SIDECAR_WRITE {
-            if !direct && private_write_eligible(conn, request, realm, &key, &provision, at).await?
-            {
+            if !direct && private_write_eligible(conn, request, realm, &key, at).await? {
                 granted_scope.push(action.clone());
             }
             continue;

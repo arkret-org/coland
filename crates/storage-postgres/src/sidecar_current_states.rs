@@ -964,7 +964,7 @@ pub(crate) async fn control(
                 {
                     return Err(denied("private reply requires current authority").into());
                 }
-                let (key, provision) = crate::agent_session_authority::bound_native_key_scope(
+                let key = crate::agent_session_authority::bound_native_key_scope(
                     conn,
                     actor,
                     owner,
@@ -986,11 +986,10 @@ pub(crate) async fn control(
                     facts: &facts,
                     at: c.committed_at,
                 };
-                for scope in [&key.agent_key_scope, &provision] {
-                    crate::agent_management_admission::require_key_scope_content_ceiling(
-                        scope, &operation,
-                    )?;
-                }
+                crate::agent_management_admission::require_key_scope_content_ceiling(
+                    &key.agent_key_scope,
+                    &operation,
+                )?;
             } else if position.fact.is_none() {
                 return Err(denied("direct private endpoint required").into());
             }

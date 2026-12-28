@@ -311,6 +311,8 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                 | "capability_denied"
                 | "revision_unavailable"
                 | arkret_wire::ReasonCode::APPROVAL_QUORUM_UNSATISFIABLE
+                | arkret_wire::ReasonCode::DEPENDENCY_MISSING
+                | arkret_wire::ReasonCode::STATE_ENTRY_LIMIT_EXCEEDED
                 | arkret_wire::ReasonCode::EPOCH_MISMATCH
                 | arkret_wire::ReasonCode::RANK_REBALANCE_STALE_SNAPSHOT
                 | arkret_wire::ReasonCode::COMMIT_REVISION_MISMATCH
@@ -2524,6 +2526,18 @@ mod tests {
                 StatusCode::CONFLICT,
                 "failed_precondition",
                 Some("scope_ref_mismatch"),
+            ),
+            (
+                ConflictCode::DependencyMissing,
+                StatusCode::CONFLICT,
+                "stream_resync_required",
+                Some(arkret_wire::ReasonCode::DEPENDENCY_MISSING),
+            ),
+            (
+                ConflictCode::StateEntryLimitExceeded,
+                StatusCode::CONFLICT,
+                "failed_precondition",
+                Some(arkret_wire::ReasonCode::STATE_ENTRY_LIMIT_EXCEEDED),
             ),
             (
                 ConflictCode::RedactionPreserveNotStrictSubset,

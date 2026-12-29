@@ -4,7 +4,7 @@
 use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact;
 use arkret_wire::StreamCommit;
 use coland_storage::ConflictCode;
-use diesel::sql_types::Bool;
+use diesel::sql_types::{Bool, Integer, Nullable};
 
 use super::*;
 
@@ -24,15 +24,17 @@ pub(super) fn erased() -> PersistenceError {
 async fn account_sealed(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
+    locks: Option<&crate::issued_realm_snapshots::SnapshotEndpointLocks>,
 ) -> Result<bool, crate::PgTransactionError> {
     // Replica and forwarding transactions can already hold Realm and
     // endpoint locks. Never wait here for an eraser holding the inverse set.
     let locked = sql_query(
-        "SELECT current_setting('transaction_isolation') IN ('read committed','read uncommitted')
+        "SELECT (COALESCE(pg_backend_pid()=$3, false) OR current_setting('transaction_isolation') IN ('read committed','read uncommitted'))
             AND pg_try_advisory_xact_lock_shared(account_private_tuple_key($1,$2)) AS value",
     )
     .bind::<Text, _>(account.principal_id.as_str())
     .bind::<Text, _>(account.station_id.as_str())
+    .bind::<Nullable<Integer>, _>(locks.and_then(|held| held.backend_for(account)))
     .get_result::<Flag>(&mut *conn)
     .await?;
     if !locked.value {
@@ -42,8 +44,8 @@ async fn account_sealed(
         ))
         .into());
     }
-    // This second statement must see a terminal projection committed right
-    // before the advisory lock was acquired, even on first remote contact.
+    // READ COMMITTED takes a fresh snapshot here. A fixed snapshot must
+    // already have been protected by the same full tuple before BEGIN.
     let row = sql_query(
         "SELECT EXISTS(SELECT 1 FROM accounts a
             JOIN account_lifecycle l ON l.account_pk=a.pk
@@ -60,15 +62,16 @@ pub(super) async fn sealed(
     conn: &mut AsyncPgConnection,
     account: &AccountId,
     subject: &EndpointSubject,
+    locks: Option<&crate::issued_realm_snapshots::SnapshotEndpointLocks>,
 ) -> Result<bool, crate::PgTransactionError> {
-    if account_sealed(conn, account).await? {
+    if account_sealed(conn, account, locks).await? {
         return Ok(true);
     }
     // An Agent certificate is issued under the controller's Account, but
     // both full Accounts are implicated in retaining its original.
     if let EndpointSubject::OwnedAgentRuntime { agent_id, .. } = subject {
         let agent = AccountId::new(agent_id.clone(), account.station_id.clone());
-        return account_sealed(conn, &agent).await;
+        return account_sealed(conn, &agent, locks).await;
     }
     Ok(false)
 }

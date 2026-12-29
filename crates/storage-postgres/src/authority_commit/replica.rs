@@ -1905,6 +1905,7 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
     original: &arkret_wire::CommittedEventFullView,
     fact: Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
     endpoint: Option<&arkret_wire::EndpointAuthBundleEntry>,
+    locks: Option<&crate::issued_realm_snapshots::SnapshotEndpointLocks>,
 ) -> Result<(), PgTransactionError> {
     arkret_models_kernel::governance::realm_join_intake::validate_bootstrap_genesis_original(
         original, fact,
@@ -1944,12 +1945,13 @@ pub(crate) async fn retain_bootstrap_genesis_in_connection(
     }
     // Independently check the same key and chain at Genesis admission and
     // retain the verified bytes with the original, snapshot and stream anchor.
-    crate::endpoint_authority::verify_replica_endpoint(
+    crate::endpoint_authority::verify_replica_endpoint_at_cut(
         conn,
         fact,
         endpoint,
         &original.event,
         &original.commit,
+        locks,
     )
     .await?;
     if held_duplicate(conn, &original.commit, Some(&original.event))
@@ -2167,6 +2169,7 @@ pub(super) async fn install_replica_anchor_in_connection(
         &install.genesis_original.0,
         install.genesis_original.1.as_ref(),
         install.genesis_original.2.as_ref(),
+        None,
     )
     .await?;
     let retained_snapshot = crate::issued_realm_snapshots::issue_head_in_connection(

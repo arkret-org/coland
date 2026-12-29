@@ -51,14 +51,35 @@ pub(crate) fn snapshot_transaction_error(error: PgTransactionError) -> Persisten
 pub(crate) struct SnapshotIssuanceConnection {
     connection: Option<diesel_async::pooled_connection::deadpool::Object<AsyncPgConnection>>,
     realm_lock: String,
+    endpoint_locks: SnapshotEndpointLocks,
     runtime: tokio::runtime::Handle,
     tls: crate::pg_tls::PgMakeTlsConnect,
+}
+
+#[derive(QueryableByName)]
+struct EndpointLockRow {
+    #[diesel(sql_type = super::Bool)]
+    acquired: bool,
+    #[diesel(sql_type = diesel::sql_types::Integer)]
+    backend: i32,
 }
 
 #[derive(QueryableByName)]
 struct SessionUnlockRow {
     #[diesel(sql_type = super::Bool)]
     released: bool,
+}
+
+/// Borrowed only alongside the issuing connection. A late transaction
+/// lock cannot refresh the snapshot of a REPEATABLE READ transaction.
+pub(crate) struct SnapshotEndpointLocks(Vec<(arkret_wire::AccountId, i32)>);
+
+impl SnapshotEndpointLocks {
+    pub(crate) fn backend_for(&self, account: &arkret_wire::AccountId) -> Option<i32> {
+        self.0
+            .iter()
+            .find_map(|(held, backend)| (held == account).then_some(*backend))
+    }
 }
 
 impl SnapshotIssuanceConnection {
@@ -70,6 +91,7 @@ impl SnapshotIssuanceConnection {
         let mut guard = Self {
             connection: Some(pg_conn(pool).await?),
             realm_lock: format!("coland-snapshot-issuance:{}", realm.as_str()),
+            endpoint_locks: SnapshotEndpointLocks(Vec::new()),
             runtime: tokio::runtime::Handle::current(),
             tls,
         };
@@ -87,7 +109,72 @@ impl SnapshotIssuanceConnection {
         Ok(guard)
     }
 
+    /// Take the full controller and runtime tuple locks before BEGIN. Never
+    /// wait in the reverse order of the eraser. On partial acquisition or
+    /// cancellation Drop detaches the entire session from the pool.
+    pub(crate) async fn lock_endpoint_before_snapshot(
+        &mut self,
+        entry: &arkret_wire::EndpointAuthBundleEntry,
+    ) -> PersistenceResult<()> {
+        let account = &entry.bundle.account_id;
+        let mut accounts = vec![account.clone()];
+        if let arkret_wire::EndpointSubject::OwnedAgentRuntime { agent_id, .. } =
+            crate::endpoint_authority::remote_subject(entry)?
+        {
+            accounts.push(arkret_wire::AccountId::new(
+                agent_id,
+                account.station_id.clone(),
+            ));
+        }
+        for account in accounts {
+            if self.endpoint_locks.backend_for(&account).is_some() {
+                continue;
+            }
+            let acquired = sql_query(
+                "SELECT pg_try_advisory_lock_shared(account_private_tuple_key($1,$2)) AS acquired,
+                        pg_backend_pid() AS backend",
+            )
+            .bind::<Text, _>(account.principal_id.as_str())
+            .bind::<Text, _>(account.station_id.as_str())
+            .get_result::<EndpointLockRow>(&mut **self)
+            .await
+            .map_err(PersistenceError::database)?;
+            if !acquired.acquired {
+                return Err(PersistenceError::Conflict(format!(
+                    "{}: endpoint erasure cut is not available",
+                    coland_storage::ConflictCode::RevisionUnavailable.as_str()
+                )));
+            }
+            self.endpoint_locks.0.push((account, acquired.backend));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn endpoint_cut(&mut self) -> (&mut AsyncPgConnection, &SnapshotEndpointLocks) {
+        (
+            self.connection
+                .as_mut()
+                .expect("issuance connection is held"),
+            &self.endpoint_locks,
+        )
+    }
+
     pub(crate) async fn finish<T>(mut self, result: PersistenceResult<T>) -> PersistenceResult<T> {
+        while let Some((account, _)) = self.endpoint_locks.0.pop() {
+            let row = sql_query(
+                "SELECT pg_advisory_unlock_shared(account_private_tuple_key($1,$2)) AS released",
+            )
+            .bind::<Text, _>(account.principal_id.as_str())
+            .bind::<Text, _>(account.station_id.as_str())
+            .get_result::<SessionUnlockRow>(&mut *self)
+            .await
+            .map_err(PersistenceError::database)?;
+            if !row.released {
+                return Err(PersistenceError::Internal(
+                    "snapshot endpoint lock was lost".into(),
+                ));
+            }
+        }
         let key = self.realm_lock.clone();
         let realm = sql_query("SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS released")
             .bind::<Text, _>(key)
@@ -945,7 +1032,11 @@ pub(crate) async fn install_verified_account_snapshot(
     genesis_original: Option<&coland_storage::BootstrapGenesisOriginal>,
 ) -> PersistenceResult<arkret_wire::RealmStateSnapshot> {
     let mut conn = SnapshotIssuanceConnection::acquire(pool, &snapshot.realm_id).await?;
-    let result = conn
+    if let Some((_, _, Some(entry))) = genesis_original {
+        conn.lock_endpoint_before_snapshot(entry).await?;
+    }
+    let (session, endpoint_locks) = conn.endpoint_cut();
+    let result = session
         .transaction::<_, PgTransactionError, _>(async move |conn| {
             sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 .execute(&mut *conn)
@@ -1042,6 +1133,7 @@ pub(crate) async fn install_verified_account_snapshot(
                     genesis,
                     fact.as_ref(),
                     endpoint.as_ref(),
+                    Some(endpoint_locks),
                 )
                 .await?;
             }

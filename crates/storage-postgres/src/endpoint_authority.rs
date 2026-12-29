@@ -1556,7 +1556,9 @@ const RETAIN_REMOTE: &str = "
     WHERE endpoint_remote_bundles.original=EXCLUDED.original
     AND endpoint_remote_bundles.authorization_ref=EXCLUDED.authorization_ref";
 
-fn remote_subject(entry: &EndpointAuthBundleEntry) -> PersistenceResult<EndpointSubject> {
+pub(crate) fn remote_subject(
+    entry: &EndpointAuthBundleEntry,
+) -> PersistenceResult<EndpointSubject> {
     let anchor = &entry
         .bundle
         .generation_entries
@@ -1700,7 +1702,7 @@ pub(crate) async fn retain_remote_subject(
         arkret_identity::WebvhEndpointVerifier::new(entry, account, at, &pins).map_err(invalid)?;
     verify_endpoint_auth_bundle(entry, account, &subject, at, &verifier).map_err(invalid)?;
     pins.advance(entry).map_err(invalid)?;
-    if remote_erasure::sealed(conn, account, &subject).await? {
+    if remote_erasure::sealed(conn, account, &subject, None).await? {
         return Err(remote_erasure::erased().into());
     }
     let affected = sql_query(RETAIN_REMOTE)
@@ -1801,6 +1803,17 @@ pub(crate) async fn verify_replica_endpoint(
     event: &Event,
     commit: &arkret_wire::StreamCommit,
 ) -> Result<(), crate::PgTransactionError> {
+    verify_replica_endpoint_at_cut(conn, fact, bundle, event, commit, None).await
+}
+
+pub(crate) async fn verify_replica_endpoint_at_cut(
+    conn: &mut AsyncPgConnection,
+    fact: Option<&arkret_models_kernel::authority_commit::HistoricalProducerSignerFact>,
+    bundle: Option<&EndpointAuthBundleEntry>,
+    event: &Event,
+    commit: &arkret_wire::StreamCommit,
+    locks: Option<&crate::issued_realm_snapshots::SnapshotEndpointLocks>,
+) -> Result<(), crate::PgTransactionError> {
     use arkret_models_kernel::authority_commit::HistoricalProducerSignerFact as Fact;
     let at = commit.committed_at;
     let Some((fact, id)) = fact.and_then(|f| Some((f, f.user_bundle_ref()?))) else {
@@ -1821,23 +1834,7 @@ pub(crate) async fn verify_replica_endpoint(
     }
     entry.validate_content_address().map_err(invalid)?;
     let account = &entry.bundle.account_id;
-    let anchor = &entry
-        .bundle
-        .generation_entries
-        .last()
-        .ok_or_else(|| invalid("missing historical generation"))?
-        .certificate;
-    let subject = entry
-        .bundle
-        .capability_certificates
-        .last()
-        .map(|c| c.endpoint_subject.clone())
-        .unwrap_or_else(|| EndpointSubject::HumanDevice {
-            device_id: anchor.anchor_device_id.clone(),
-            signing_key: anchor.anchor_signing_key.clone(),
-            hpke_key: anchor.anchor_hpke_key.clone(),
-            algorithms: anchor.anchor_algorithms.clone(),
-        });
+    let subject = remote_subject(entry)?;
     let authorization =
         match (fact, &subject) {
             (
@@ -1916,7 +1913,7 @@ pub(crate) async fn verify_replica_endpoint(
         _ => return Err(invalid("unexpected user bundle on non-user signer fact").into()),
     }
     pins.observe_authenticated_history(entry).map_err(invalid)?;
-    if remote_erasure::sealed(conn, account, &subject).await? {
+    if remote_erasure::sealed(conn, account, &subject, locks).await? {
         return remote_erasure::verify_retained(conn, event, commit, fact, entry, authorization)
             .await;
     }

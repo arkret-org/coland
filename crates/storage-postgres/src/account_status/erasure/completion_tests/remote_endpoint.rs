@@ -137,6 +137,43 @@ async fn verify_replica(
     .map_err(PgTransactionError::into_persistence)
 }
 
+async fn verify_snapshot_replica(
+    pool: &PgPool,
+    realm: &arkret_wire::RealmId,
+    tx: &coland_storage::AuthorityCommitTransaction,
+    entry: &arkret_wire::EndpointAuthBundleEntry,
+    use_other_session: bool,
+) -> PersistenceResult<()> {
+    let mut guard =
+        crate::issued_realm_snapshots::SnapshotIssuanceConnection::acquire(pool, realm).await?;
+    guard.lock_endpoint_before_snapshot(entry).await?;
+    let mut other = if use_other_session {
+        Some(pg_conn(pool).await?)
+    } else {
+        None
+    };
+    let (connection, locks) = guard.endpoint_cut();
+    let conn = other.as_deref_mut().unwrap_or(connection);
+    let result = conn
+        .transaction::<_, PgTransactionError, _>(async |conn| {
+            sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                .execute(&mut *conn)
+                .await?;
+            endpoint::verify_replica_endpoint_at_cut(
+                conn,
+                tx.producer_signer_fact.as_ref(),
+                Some(entry),
+                &tx.event,
+                &tx.commit,
+                Some(locks),
+            )
+            .await
+        })
+        .await
+        .map_err(PgTransactionError::into_persistence);
+    guard.finish(result).await
+}
+
 #[tokio::test]
 async fn remote_endpoint_erasure_rejects_first_materialization_but_not_exact_held_audit() {
     let receiver = Box::pin(OriginFixture::new()).await;
@@ -190,9 +227,26 @@ async fn remote_endpoint_erasure_rejects_first_materialization_but_not_exact_hel
         ),
     )
     .await;
+    let conflict = verify_snapshot_replica(&receiver.pool, &pcr, original, &entry, false)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        conflict.conflict_code(),
+        Some(ConflictCode::RevisionUnavailable)
+    );
     barrier.commit().await.unwrap();
     assert_eq!(
         contention.unwrap().unwrap_err().conflict_code(),
+        Some(ConflictCode::RevisionUnavailable)
+    );
+    assert_eq!(remote_count(&receiver.pool, &entry).await, 0);
+    // A lock on the correct account in a different session must not
+    // authorize a fixed snapshot, even before any lifecycle transition.
+    let mismatch = verify_snapshot_replica(&receiver.pool, &pcr, original, &entry, true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        mismatch.conflict_code(),
         Some(ConflictCode::RevisionUnavailable)
     );
     assert_eq!(remote_count(&receiver.pool, &entry).await, 0);
@@ -214,6 +268,12 @@ async fn remote_endpoint_erasure_rejects_first_materialization_but_not_exact_hel
     assert_eq!(denied.conflict_code(), Some(ConflictCode::AccountErased));
     assert_eq!(remote_count(&receiver.pool, &entry).await, 0);
 
+    let denied = verify_snapshot_replica(&receiver.pool, &pcr, original, &entry, false)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.conflict_code(), Some(ConflictCode::AccountErased));
+    assert_eq!(remote_count(&receiver.pool, &entry).await, 0);
+
     // The admitting Station has the complete original, including its frozen
     // producer fact. Reverification must not manufacture a second archive.
     let home = PgAccountStatusReplicaStore {
@@ -223,6 +283,9 @@ async fn remote_endpoint_erasure_rejects_first_materialization_but_not_exact_hel
     append(&home, &source, &pending, &source.station).await;
     assert_eq!(remote_count(&source.pool, &entry).await, 0);
     verify_replica(&source.pool, original, &entry)
+        .await
+        .unwrap();
+    verify_snapshot_replica(&source.pool, &pcr, original, &entry, false)
         .await
         .unwrap();
     let next = human.next(original, history.founding_device_signing_seed);

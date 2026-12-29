@@ -1321,12 +1321,6 @@ impl ProjectSnapshotDelivery {
         &mut self,
     ) -> Result<Box<dyn coland_storage::HostedAgentHistoryRead>, crate::error::AppError> {
         let denied = || crate::error::AppError::capability_denied("project history is unavailable");
-        let unavailable = || {
-            crate::app_error!(
-                TemporarilyUnavailable,
-                "the archived project generation is unavailable",
-            )
-        };
         let grant = self.session.session_grant.as_ref().ok_or_else(denied)?;
         crate::routing::identity::auth::revalidate_current_read_session(
             &self.state,
@@ -1352,7 +1346,9 @@ impl ProjectSnapshotDelivery {
             .active_realm_member_revision(&arkret_wire::ActorId::account(self.account.clone()))
             .is_none_or(|revision| revision.commit_id != query.membership_commit_id)
         {
-            return Err(unavailable());
+            return Err(crate::routing::realm_state_snapshot::snapshot_unavailable(
+                "the archived project generation is unavailable",
+            ));
         }
         crate::state::read_foreign_project_page(
             &self.state,

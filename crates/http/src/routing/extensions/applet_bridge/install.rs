@@ -321,7 +321,9 @@ pub(super) async fn register_package_install(
         expected_identity: expected_identity.clone(),
         expected_installation: expected_installation.clone(),
         preview_subject_key: String::new(),
-        operation: "ak.self.applet.command.install".to_owned(),
+        operation: arkret_wire::ServiceOperationId::SelfAppletCommandInstallV1
+            .endpoint_id()
+            .to_owned(),
         idempotency_key: idempotency_key.clone(),
         operation_approvals: None,
     };
@@ -408,7 +410,9 @@ pub(super) async fn register_package_install(
                 },
                 idempotency_record: coland_storage::IdempotencyRecord {
                     authenticated_actor: admin_actor.clone(),
-                    operation: "ak.self.applet.command.install".to_owned(),
+                    operation: arkret_wire::ServiceOperationId::SelfAppletCommandInstallV1
+                        .endpoint_id()
+                        .to_owned(),
                     idempotency_key: idempotency_key.clone(),
                     request_hash: body_digest.clone(),
                     response_status: i32::from(StatusCode::OK.as_u16()),

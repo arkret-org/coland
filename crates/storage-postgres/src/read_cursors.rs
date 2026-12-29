@@ -103,7 +103,7 @@ struct StoredReadCursor {
 impl From<&BoundReadCursor> for StoredReadCursor {
     fn from(c: &BoundReadCursor) -> Self {
         Self {
-            schema: "ak.schema.read_cursor.v1".into(),
+            schema: arkret_wire::SchemaId::READ_CURSOR_V1.into(),
             actor_id: c.actor_id.clone(),
             endpoint: c.endpoint.clone(),
             realm_id: c.realm_id.clone(),
@@ -114,7 +114,7 @@ impl From<&BoundReadCursor> for StoredReadCursor {
 }
 fn stored_cursor(row: serde_json::Value) -> PersistenceResult<BoundReadCursor> {
     let c: StoredReadCursor = decode(row, "read cursor winner")?;
-    if c.schema != "ak.schema.read_cursor.v1" {
+    if c.schema != arkret_wire::SchemaId::READ_CURSOR_V1 {
         return Err(PersistenceError::SchemaViolation(
             "invalid stored cursor schema".into(),
         ));
@@ -433,7 +433,7 @@ async fn advance_in_connection(
     .await
     .optional()?
     {
-        if row.kind != "ak.read_cursor.advance"
+        if row.kind != arkret_wire::event_kind_str::READ_CURSOR_ADVANCE
             || row.canonical_event_digest != advance.canonical_event_digest
         {
             return Ok(ReadCursorAdvanceOutcome::Refused(

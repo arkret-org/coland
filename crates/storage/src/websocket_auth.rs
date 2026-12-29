@@ -26,7 +26,7 @@ pub struct WebsocketAuthChallengeRecord {
     pub retain_until: arkret_canonical::Timestamp,
 }
 
-/// One replay-ledger key `(cnf.jkt, jti, context)`.
+/// One replay-ledger key `(cnf.jkt, jti)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WebsocketAuthReplayRecord {
     /// Local owner-only evidence. Never persisted or reconstructed from UTC.
@@ -34,7 +34,6 @@ pub struct WebsocketAuthReplayRecord {
     pub proof_iat: i64,
     pub cnf_jkt: String,
     pub jti: String,
-    pub proof_context: String,
     pub consumed_at: arkret_canonical::Timestamp,
     pub retain_until: arkret_canonical::Timestamp,
 }
@@ -73,12 +72,7 @@ pub trait WebsocketAuthStore: Send + Sync {
     ) -> PersistenceResult<Option<WebsocketAuthChallengeRecord>>;
 
     /// True when the ledger already holds this key.
-    async fn replay_ledger_contains(
-        &self,
-        cnf_jkt: &str,
-        jti: &str,
-        proof_context: &str,
-    ) -> PersistenceResult<bool>;
+    async fn replay_ledger_contains(&self, cnf_jkt: &str, jti: &str) -> PersistenceResult<bool>;
 
     /// Mark the challenge consumed and write the replay-ledger key in **one**
     /// atomic step (§3.1). Returns `false` when either half was already taken,

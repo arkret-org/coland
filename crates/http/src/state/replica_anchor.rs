@@ -1522,6 +1522,13 @@ async fn verify_snapshot(
     located: &mut LocatedRealmAuthority,
     snapshot: &arkret_wire::RealmStateSnapshot,
 ) -> Result<(), String> {
+    if !arkret_wire::ProtocolTimeToleranceScenario::RealmSnapshot
+        .accepts_at(snapshot.created_at, arkret_canonical::Timestamp::now())
+    {
+        return Err(
+            "bootstrap snapshot creation time exceeds the permitted clock window".to_owned(),
+        );
+    }
     if snapshot.governance_generation != located.authority.current_generation() {
         return Err("bootstrap snapshot context or generation is not current".to_owned());
     }

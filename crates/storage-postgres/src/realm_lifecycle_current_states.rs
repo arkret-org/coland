@@ -54,7 +54,8 @@ pub(crate) async fn require_replica_live_in_connection(
     if gates.terminal
         && !matches!(
             event.kind.as_str(),
-            "ak.audit.erasure_receipt" | "ak.audit.accessed"
+            arkret_wire::event_kind_str::AUDIT_ERASURE_RECEIPT
+                | arkret_wire::event_kind_str::AUDIT_ACCESSED
         )
     {
         return Err(PersistenceError::Conflict(

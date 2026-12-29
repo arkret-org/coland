@@ -5391,8 +5391,10 @@ pub(crate) async fn has_claimable_realm_membership_keypackage(
     else {
         return false;
     };
-    let required_capabilities =
-        BTreeSet::from(["ak.content.v1".to_owned(), "mimi.content.v1".to_owned()]);
+    let required_capabilities = arkret_models_crypto::ACTIVE_KEYPACKAGE_CAPABILITIES
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect::<BTreeSet<_>>();
     let now_secs = now().as_second();
     state
         .projections()

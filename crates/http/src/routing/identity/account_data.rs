@@ -549,7 +549,7 @@ async fn list_account_data(
         req,
         &session,
         owner,
-        "ak.self.account_data.read.list.v1",
+        arkret_wire::ServiceOperationId::SELF_ACCOUNT_DATA_READ_LIST_V1,
         &agent_context,
         100,
         200,

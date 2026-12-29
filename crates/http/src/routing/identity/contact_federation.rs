@@ -384,8 +384,11 @@ fn contact_round_digest(contact_round: &ContactRound) -> Result<Hash, AppError> 
         super::super::events::peer::schema_violation(format!("Contact round order: {error}"))
     })?;
     Hash::new(
-        canonical::domain_prefixed_canonical_sha256("ak.contact.round.v1", contact_round)
-            .map_err(|error| AppError::internal(format!("Contact round digest: {error}")))?,
+        canonical::domain_prefixed_canonical_sha256(
+            arkret_wire::DomainSeparationId::CONTACT_ROUND_V1,
+            contact_round,
+        )
+        .map_err(|error| AppError::internal(format!("Contact round digest: {error}")))?,
     )
     .map_err(|error| AppError::internal(format!("Contact round digest: {error}")))
 }

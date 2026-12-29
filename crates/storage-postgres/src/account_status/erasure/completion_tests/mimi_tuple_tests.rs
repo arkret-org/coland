@@ -100,7 +100,7 @@ async fn absent_foreign_requester_annotation_and_real_terminal_append_share_one_
     assert!(persistence.accounts().get(&local).await.unwrap().is_some());
     let surviving = AccountDataRecord {
         actor: ActorId::account(local.clone()).to_string(),
-        account_data_key: "ak.mimi-tuple-survivor".into(),
+        account_data_key: "ak.read_receipt.preference".into(),
         payload: serde_json::json!({"private":"other full Station Account"}),
         revision: 1,
         tombstone: false,

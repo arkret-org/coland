@@ -667,7 +667,8 @@ async fn finish_provision_in_connection(
         accepted_controller_account(conn, &principal.id, &principal.principal_control_realm_id)
             .await?;
     if primary.authenticated_actor != arkret_wire::ActorId::account(owner.clone())
-        || primary.operation != "ak.self.agent.command.provision"
+        || primary.operation
+            != arkret_wire::ServiceOperationId::SelfAgentCommandProvisionV1.endpoint_id()
     {
         return Err(PersistenceError::SchemaViolation(
             "Agent provision differs from its actual owner".into(),
@@ -748,7 +749,8 @@ pub(crate) async fn admit_owned_agent_in_connection(
         PersistenceError::SchemaViolation("Agent provision requires a controller account".into())
     })?;
     let hash = arkret_canonical::canonical_sha256(&request).map_err(PersistenceError::database)?;
-    if outcome.operation != "ak.self.agent.command.provision"
+    if outcome.operation
+        != arkret_wire::ServiceOperationId::SelfAgentCommandProvisionV1.endpoint_id()
         || outcome.response_status != 200
         || hash != outcome.request_hash
         || provision.commit.event.actor_id != outcome.authenticated_actor

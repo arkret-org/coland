@@ -166,20 +166,14 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
         .transpose()
     }
 
-    async fn replay_ledger_contains(
-        &self,
-        cnf_jkt: &str,
-        jti: &str,
-        proof_context: &str,
-    ) -> PersistenceResult<bool> {
+    async fn replay_ledger_contains(&self, cnf_jkt: &str, jti: &str) -> PersistenceResult<bool> {
         let mut conn = crate::pg_db(&self.pool);
         sql_query(
             "SELECT EXISTS(SELECT 1 FROM websocket_auth_replay_ledger \
-             WHERE cnf_jkt = $1 AND jti = $2 AND proof_context = $3) AS present",
+             WHERE cnf_jkt = $1 AND jti = $2) AS present",
         )
         .bind::<Text, _>(cnf_jkt)
         .bind::<Text, _>(jti)
-        .bind::<Text, _>(proof_context)
         .get_result::<ExistsRow>(&mut conn)
         .await
         .map(|row| row.present)
@@ -203,12 +197,11 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
             // the challenge row is touched, so a failed attempt can never
             // consume the challenge.
             let ledger = sql_query(
-                "INSERT INTO websocket_auth_replay_ledger (cnf_jkt, jti, proof_context, \
-                 consumed_at, retain_until) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+                "INSERT INTO websocket_auth_replay_ledger (cnf_jkt, jti, \
+                 consumed_at, retain_until) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
             )
             .bind::<Text, _>(&replay.cnf_jkt)
             .bind::<Text, _>(&replay.jti)
-            .bind::<Text, _>(&replay.proof_context)
             .bind::<Timestamptz, _>(replay.consumed_at)
             .bind::<Timestamptz, _>(replay.retain_until)
             .execute(&mut *conn)

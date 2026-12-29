@@ -704,7 +704,10 @@ fn normal_basis(receipt: &RequestAcceptanceReceipt) -> Result<(ContactRound, Has
     contact_round
         .validate_canonical_order()
         .map_err(|error| AppError::internal(format!("Contact round order: {error}")))?;
-    let contact_round_digest = contact_hash("ak.contact.round.v1", &contact_round)?;
+    let contact_round_digest = contact_hash(
+        arkret_wire::DomainSeparationId::CONTACT_ROUND_V1,
+        &contact_round,
+    )?;
     Ok((contact_round, contact_round_digest))
 }
 
@@ -3012,8 +3015,10 @@ async fn validate_command(
                     ));
                 }
             };
-            if contact_hash("ak.contact.introduction_evidence.v1", &intro)?
-                != p.introduction_evidence_digest
+            if contact_hash(
+                arkret_wire::DomainSeparationId::CONTACT_INTRODUCTION_EVIDENCE_V1,
+                &intro,
+            )? != p.introduction_evidence_digest
             {
                 return Err(AppError::schema_violation(
                     "Contact introduction digest mismatch",

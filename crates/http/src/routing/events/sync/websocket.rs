@@ -237,7 +237,6 @@ async fn authenticate(
                 proof_iat: verified.proof.claims.iat,
                 cnf_jkt: key.cnf_jkt,
                 jti: key.jti,
-                proof_context: key.context,
                 consumed_at: arkret_canonical::Timestamp::now(),
                 retain_until: arkret_canonical::Timestamp::now()
                     + jiff::SignedDuration::from_secs(

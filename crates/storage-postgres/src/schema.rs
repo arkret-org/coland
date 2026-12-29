@@ -699,10 +699,9 @@ diesel::table! {
 }
 
 diesel::table! {
-    websocket_auth_replay_ledger (cnf_jkt, jti, proof_context) {
+    websocket_auth_replay_ledger (cnf_jkt, jti) {
         cnf_jkt -> Text,
         jti -> Text,
-        proof_context -> Text,
         consumed_at -> Timestamptz,
         retain_until -> Timestamptz,
     }

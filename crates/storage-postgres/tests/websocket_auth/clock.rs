@@ -53,7 +53,7 @@ async fn challenge_crossing_shorter_deadline_while_row_locked_rolls_back_both_wr
     );
     assert!(
         !owner
-            .replay_ledger_contains(&r.cnf_jkt, &r.jti, &r.proof_context)
+            .replay_ledger_contains(&r.cnf_jkt, &r.jti)
             .await
             .unwrap()
     );
@@ -145,7 +145,7 @@ async fn new_owner_cannot_reuse_a_proof_from_a_stopped_process() {
     };
     assert!(
         owner
-            .replay_ledger_contains(&used.cnf_jkt, &used.jti, &used.proof_context)
+            .replay_ledger_contains(&used.cnf_jkt, &used.jti)
             .await
             .unwrap()
     );

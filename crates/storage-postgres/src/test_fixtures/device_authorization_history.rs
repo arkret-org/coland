@@ -37,7 +37,7 @@ fn founding_recovery_policy(
     let material =
         arkret_crypto::identity_root::derive_identity_recovery_key_material(&[149; 32], 0).unwrap();
     let mut policy:arkret_models_crypto::RecoveryPolicy=serde_json::from_value(serde_json::json!({
-        "schema":"ak.schema.recovery_policy.v1",
+        "schema":arkret_wire::SchemaId::RECOVERY_POLICY_V1,
         "policy_id": format!("ak:policy:01904100-0000-7000-8000-{}", &id[..12]),
         "account_id": account,"policy_revision":1,"supersedes_id":null,
         "trust_domain":"ak:trust_domain:example.net",
@@ -49,7 +49,7 @@ fn founding_recovery_policy(
                 "signature_algorithm":"Ed25519","not_before":start,"expires_at":expires_at,
                 "backup_hpke":{"key_agreement_ref":format!("{did}#backup-hpke-0"),
                     "key_agreement_algorithm":"X25519","public_key_multibase":material.backup_hpke_public_key_multikey,
-                    "hpke_suites":["ak.hpke_x25519_aead_chacha20poly1305.v1"],"use":"backup_hpke",
+                    "hpke_suites":[arkret_wire::HpkeSuiteId::X25519_AEAD_CHACHA20POLY1305_V1],"use":"backup_hpke",
                     "not_before":start,"expires_at":expires_at}
             }]}]
     })).unwrap();
@@ -126,7 +126,7 @@ pub(super) fn possession_with_authority(
         arkret_canonical::ed25519_pubkey_to_did_key_multibase(&key.verifying_key().to_bytes());
     let mut hpke = vec![0xec, 0x01];
     hpke.extend(spec.hpke_seed);
-    let algorithms = vec!["ak.hpke_x25519_aead_chacha20poly1305.v1".to_owned()];
+    let algorithms = vec![arkret_wire::HpkeSuiteId::X25519_AEAD_CHACHA20POLY1305_V1.to_owned()];
     let account_generation_certificate = matches!(
         spec.binding,
         DeviceAuthorizationBindingKind::RegistrationAnchor
@@ -209,7 +209,9 @@ pub(super) fn possession_with_authority(
         device_id: spec.device_id,
         device_public_key_did: arkret_wire::DidKey::new(format!("did:key:{public}")).unwrap(),
         hpke_key: NonEmptyString::new(arkret_canonical::encode_multibase_base58btc(hpke)).unwrap(),
-        algorithms: vec![NonEmptyString::new("ak.hpke_x25519_aead_chacha20poly1305.v1").unwrap()],
+        algorithms: vec![
+            NonEmptyString::new(arkret_wire::HpkeSuiteId::X25519_AEAD_CHACHA20POLY1305_V1).unwrap(),
+        ],
         device_key_algorithm: NonEmptyString::new("Ed25519").unwrap(),
         authorized_by: spec.authorized_by,
         scopes: None,

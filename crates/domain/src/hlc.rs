@@ -96,10 +96,16 @@ fn utc_ms() -> u64 {
 
 impl DurableClock {
     fn check(&self, now: u64, physical: u64) -> Result<()> {
+        let hlc_warning = arkret_identifiers::hlc::physical_drift_warning(physical, now);
         match self.guard.check(now, physical) {
-            Ok(_) => (),
+            Ok(_) => {
+                if hlc_warning {
+                    tracing::warn!(physical, now, "HLC ahead of local UTC");
+                }
+            }
             Err(error) => {
-                tracing::error!(%error,now,physical,"HLC writes suspended");
+                // A single event covers coincident warning and suspension thresholds.
+                tracing::error!(%error, physical, now, hlc_warning, "HLC writes suspended");
                 return Err(error);
             }
         }

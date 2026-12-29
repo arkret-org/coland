@@ -484,7 +484,7 @@ pub(crate) async fn require_forwarded_message_source(
     }
     let operation = coland_storage::AuthorizationOperation {
         actor: &event.actor_id,
-        actions: &["ak.message.create"],
+        actions: &[arkret_wire::CapabilityActionId::MESSAGE_CREATE],
         target: &target,
         at,
         facts: &facts,

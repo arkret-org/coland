@@ -106,7 +106,7 @@ pub(crate) fn required_for_policy(
                 subject: &actor,
                 policy_ref: &reference,
                 key_agreement_ref: agreement,
-                hpke_suite: Some("ak.hpke_x25519_aead_chacha20poly1305.v1"),
+                hpke_suite: Some(arkret_wire::HpkeSuiteId::X25519_AEAD_CHACHA20POLY1305_V1),
             };
             if recipient.validate(policy, at).is_ok() {
                 required.insert(agreement.to_owned());

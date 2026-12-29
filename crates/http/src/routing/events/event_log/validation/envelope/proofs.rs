@@ -449,6 +449,7 @@ pub(crate) async fn validate_event_proofs(
     ))
 }
 
+#[cfg(test)]
 mod tests {
     use serde_json::json;
 

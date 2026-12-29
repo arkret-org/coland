@@ -209,7 +209,7 @@ pub(super) async fn get_read_cursors(
         req,
         &session,
         owner,
-        "ak.self.read_cursor.read.list.v1",
+        arkret_wire::ServiceOperationId::SELF_READ_CURSOR_READ_LIST_V1,
         &realm_id,
         100,
         200,

@@ -675,7 +675,7 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
                 return Err(PersistenceError::Conflict("capability_denied: publication actor changed".into()).into());
             }
             let digest = arkret_canonical::canonical_sha256(&(
-                "ak.self.keys.keypackages.command.upload.v1", &first.owner_actor_id,
+                arkret_wire::ServiceOperationId::SELF_KEYS_KEYPACKAGES_COMMAND_UPLOAD_V1, &first.owner_actor_id,
                 &first.device_authorize_event_id, &first.agent_key_authorize_event_id,
                 &first.effective_scope, body,
             )).map_err(PersistenceError::database)?;

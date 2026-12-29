@@ -33,7 +33,6 @@ fn replay(jti: &str) -> WebsocketAuthReplayRecord {
         proof_iat: at.as_second(),
         cnf_jkt: "holder-thumbprint".to_owned(),
         jti: jti.to_owned(),
-        proof_context: arkret_wire::websocket_binding::WEBSOCKET_AUTH_REPLAY_CONTEXT.to_owned(),
         consumed_at: at,
         retain_until: at + SignedDuration::from_secs(300),
     }
@@ -74,7 +73,7 @@ async fn shared_atomic_consume_allows_one_winner_and_rolls_back_the_other_half()
     );
     assert!(
         first
-            .replay_ledger_contains(&r.cnf_jkt, &r.jti, &r.proof_context)
+            .replay_ledger_contains(&r.cnf_jkt, &r.jti)
             .await
             .unwrap()
     );
@@ -104,7 +103,7 @@ async fn shared_atomic_consume_allows_one_winner_and_rolls_back_the_other_half()
     );
     assert!(
         !first
-            .replay_ledger_contains(&fresh.cnf_jkt, &fresh.jti, &fresh.proof_context)
+            .replay_ledger_contains(&fresh.cnf_jkt, &fresh.jti)
             .await
             .unwrap()
     );
@@ -163,7 +162,7 @@ async fn expired_or_unknown_challenge_consumes_no_replay_entry() {
     );
     assert!(
         !store
-            .replay_ledger_contains(&r.cnf_jkt, &r.jti, &r.proof_context)
+            .replay_ledger_contains(&r.cnf_jkt, &r.jti)
             .await
             .unwrap()
     );

@@ -230,7 +230,7 @@ pub(super) async fn list_sidecars(
         req,
         &session,
         &controller_account_id,
-        "ak.self.sidecar.read.list.v1",
+        arkret_wire::ServiceOperationId::SELF_SIDECAR_READ_LIST_V1,
         &source_realm_id.as_ref().map(RealmId::as_str),
         50,
         100,

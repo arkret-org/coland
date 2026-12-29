@@ -139,7 +139,11 @@ pub(super) async fn issue_key_backup_delete_challenge(
             );
             if state
                 .jobs()
-                .scoped_idempotency_record(&actor, "ak.self.keys.backup.command.erase", &key)
+                .scoped_idempotency_record(
+                    &actor,
+                    arkret_wire::ServiceOperationId::SelfKeysBackupCommandEraseV1.endpoint_id(),
+                    &key,
+                )
                 .await
                 .map_err(|e| AppError::internal(format!("delete outcome lookup failed: {e}")))?
                 .is_some()

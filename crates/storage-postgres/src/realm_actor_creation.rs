@@ -585,8 +585,17 @@ async fn admit_service_update(
                 new_registration_event_id,
                 next_control_generation,
                 active_endpoint_keys,
+                new_service_acceptance_signature,
                 ..
             } => {
+                if !arkret_wire::ProtocolTimeToleranceScenario::ActorNewService.accepts_at(
+                    new_service_acceptance_signature.created_at,
+                    commit.committed_at,
+                ) {
+                    return Err(invalid(
+                        "successor Service accepted after the permitted clock window",
+                    ));
+                }
                 let doc = successor.ok_or_else(|| invalid("missing successor Service document"))?;
                 let reg = crate::managed_message_actor::registration_for_scope(
                     conn,

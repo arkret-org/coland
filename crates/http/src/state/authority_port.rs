@@ -906,7 +906,7 @@ impl AppState {
             let (target, facts) = coland_storage::agent_message_content_target(event)?;
             let operation = coland_storage::AuthorizationOperation {
                 actor: event.actual_signer(),
-                actions: &["ak.message.create"],
+                actions: &[arkret_wire::CapabilityActionId::MESSAGE_CREATE],
                 target: &target,
                 at: arkret_canonical::Timestamp::now(),
                 facts: &facts,

@@ -639,16 +639,11 @@ impl crate::sync::WebsocketAuthPort for PersistenceWebsocketAuth {
             .await?)
     }
 
-    async fn replay_ledger_contains(
-        &self,
-        cnf_jkt: &str,
-        jti: &str,
-        proof_context: &str,
-    ) -> crate::ServiceResult<bool> {
+    async fn replay_ledger_contains(&self, cnf_jkt: &str, jti: &str) -> crate::ServiceResult<bool> {
         Ok(self
             .0
             .websocket_auth()
-            .replay_ledger_contains(cnf_jkt, jti, proof_context)
+            .replay_ledger_contains(cnf_jkt, jti)
             .await?)
     }
 

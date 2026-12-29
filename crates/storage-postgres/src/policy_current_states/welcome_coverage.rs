@@ -304,7 +304,7 @@ fn positions_covered(
             return false;
         }
         if row.valid && (linked || witness.is_some()) {
-            let policy = row.kind.as_deref() == Some("ak.policy.set");
+            let policy = row.kind.as_deref() == Some(arkret_wire::event_kind_str::POLICY_SET);
             if witness.is_some_and(|w| (w.excludes_policy && policy) || (w.policy && !policy)) {
                 return false;
             }

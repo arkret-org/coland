@@ -379,7 +379,7 @@ pub(crate) async fn resolve(
         || !registration
             .claimed_profiles
             .iter()
-            .any(|profile| profile == "ak.profile.applet_bridge.v1")
+            .any(|profile| profile == arkret_wire::ProfileId::APPLET_BRIDGE_V1)
         || !registration
             .requested_scopes
             .iter()

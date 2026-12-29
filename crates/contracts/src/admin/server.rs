@@ -83,6 +83,41 @@ impl AdminServerStatus {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo_oapi::ToSchema))]
+pub struct HealthReport {
+    pub ok: bool,
+    pub service: String,
+    pub storage: String,
+    pub checks: serde_json::Value,
+    /// True when coland is running with `COLAND_DEVELOPMENT_MODE=true`.
+    /// Surfaced here so operators / dashboards (e.g. codmin) can flag the
+    /// deployment with a "DEVELOPMENT MODE — do not use in production"
+    /// banner without having to scrape `/_arkret/describe`.
+    pub development_mode: bool,
+    /// Formal proof verification is always enabled, including in a harness.
+    /// This diagnostic never advertises relaxed unsigned or weak-proof trust.
+    pub proof_verifier_mode: String,
+    /// Effective admin-API authentication posture:
+    ///   - `"development"` — synthetic local admin sessions are enabled in an explicit harness
+    ///     build
+    ///   - `"principal_id_allowlist"` — production gate via `COLAND_ADMIN_PRINCIPAL_IDS`
+    ///   - `"closed"` — production mode with no admin principals; admin endpoints are locked.
+    pub admin_auth_mode: String,
+    /// T8.3 — non-sensitive production hardening checklist snapshot.
+    /// Surfaced on `/health` so codmin's `/hardening` dashboard can
+    /// aggregate it across all services without scraping the more
+    /// expensive describe payload.
+    pub hardening: arkret_models_discovery::ops::HardeningStatus,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(salvo_oapi::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ColandRecoveryPoliciesOutcome {
+    pub policies: Vec<arkret_models_crypto::RecoveryPolicySummary>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

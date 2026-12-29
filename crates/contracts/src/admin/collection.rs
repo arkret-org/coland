@@ -141,6 +141,34 @@ pub struct AdminSpaceView {
     pub parent_space_id: Option<String>,
 }
 
+/// One node in the hierarchy tree derived from the admin Spaces snapshot.
+/// `parent` is at most one step up; `children` is the full set of
+/// immediate children found in the loaded snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "openapi", derive(salvo_oapi::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SpaceHierarchy {
+    /// The Space this hierarchy is centered on.
+    pub space_id: String,
+    /// Display name for the centered Space.
+    pub name: String,
+    /// Single parent (Spaces have at most one immediate parent).
+    pub parent: Option<SpaceHierarchyNode>,
+    /// Direct children (no transitive descendants).
+    pub children: Vec<SpaceHierarchyNode>,
+}
+
+/// A single neighbouring node — kept compact since the full Space row
+/// lives behind the detail page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "openapi", derive(salvo_oapi::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SpaceHierarchyNode {
+    pub space_id: String,
+    pub name: String,
+    pub member_count: usize,
+}
+
 /// One federated operation row. `GET /_coland/admin/federation` streams
 /// operations, not peer-health rows.
 #[derive(Clone, Debug, Serialize, Deserialize)]

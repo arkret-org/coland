@@ -585,9 +585,9 @@ pub async fn read_access(
         let Some(cut) = in_connection(conn, realm, sidecar, controller).await? else {
             return Ok(None);
         };
-        Ok(Some(
-            access_for_cut(conn, realm, sidecar, Some(device), cut, true).await?,
-        ))
+        let (cut, effective, group, status) =
+            access_for_cut(conn, realm, sidecar, device, cut, true).await?;
+        Ok(Some((cut, effective, group, status.device && status.tree)))
     })
     .await
     .map_err(PgTransactionError::into_persistence)
@@ -721,6 +721,27 @@ pub(crate) async fn handshake_floor_in_connection(
         .await
 }
 
+/// Agent backup writers take the holder PCR before the producer advisory
+/// lock. A private reply must use that order too, even though its full
+/// participant cut is checked later. Ordinary Realms match no row.
+pub(crate) async fn lock_reply_controller(
+    conn: &mut AsyncPgConnection,
+    realm: &RealmId,
+) -> PersistenceResult<()> {
+    sql_query(
+        "SELECT a.realm_id FROM sidecar_current_states s
+         JOIN pcr_genesis_units g ON g.principal_id=s.controller_account_id->>'principal_id'
+             AND g.station_id=s.controller_account_id->>'station_id'
+         JOIN realm_authorities a ON a.realm_id=g.realm_id
+         WHERE s.sidecar_id=$1 FOR SHARE OF a",
+    )
+    .bind::<Text, _>(realm.as_str())
+    .execute(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    Ok(())
+}
+
 /// H holds the controller ownership stream before discovering relevant Agent
 /// PCRs. Only joined Agents are locked; unrelated provisioning does not become
 /// a Sidecar dependency. Authority mutations hold these same source rows, so
@@ -771,22 +792,39 @@ pub(crate) async fn locked_project(
             "Sidecar controller ownership authority is not held here",
         ));
     };
-    let _parents = sql_query("SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR SHARE")
+    // Human membership writers lock the project and PCR in RealmId order.
+    // Private delivery can enter with the PCR already held. Never wait in
+    // reverse order: fail the whole cut and let the reader retry it.
+    let holder = RealmId::new(pcr.realm_id.clone()).map_err(PersistenceError::database)?;
+    let project_lock = if realm < &holder {
+        "SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR SHARE NOWAIT"
+    } else {
+        "SELECT realm_id FROM realm_authorities WHERE realm_id=$1 FOR SHARE"
+    };
+    sql_query(project_lock)
         .bind::<Text, _>(realm.as_str())
         .load::<RealmRow>(&mut *conn)
         .await
-        .map_err(PersistenceError::database)?;
+        .map_err(|error| {
+            PersistenceError::Conflict(format!(
+                "temporarily_unavailable: Sidecar project authority lock unavailable: {error}"
+            ))
+        })?;
+    // A concurrent allocation can already hold the target Agent PCR while
+    // acquiring the controller cut. Never retain a partial set of readers.
     sql_query("SELECT a.realm_id FROM realm_authorities a JOIN agent_provisioning_current_states p
         ON a.realm_id=p.value->>'principal_control_realm_id'
         JOIN member_state_current_states m ON m.realm_id=$2 AND m.membership='join'
             JOIN stream_commits c ON c.realm_id=m.realm_id AND c.commit_id=m.current_commit_id
         JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' AND e.kind='ak.member.state'
             AND e.envelope->'payload'->'member_actor_id'->'account_id'=jsonb_build_object('principal_id',p.agent_id,'station_id',$3::text)
-        WHERE p.realm_id=$1 ORDER BY a.realm_id FOR SHARE OF a")
+        WHERE p.realm_id=$1 ORDER BY a.realm_id FOR SHARE OF a NOWAIT")
         .bind::<Text, _>(&pcr.realm_id)
         .bind::<Text, _>(realm.as_str())
         .bind::<Text, _>(controller.station_id.as_str())
-        .load::<RealmRow>(&mut *conn).await.map_err(PersistenceError::database)?;
+        .load::<RealmRow>(&mut *conn).await.map_err(|error| PersistenceError::Conflict(format!(
+            "temporarily_unavailable: Sidecar Agent authority lock unavailable: {error}"
+        )))?;
     crate::project_head::require_current(conn, realm, &controller.station_id).await?;
     let at = arkret_canonical::Timestamp::now();
     let cut = in_connection_for_state(conn, realm, sidecar, controller, true, at).await?;
@@ -933,14 +971,14 @@ async fn access_for_cut(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,
     sidecar: &RealmId,
-    device: Option<&arkret_wire::DeviceId>,
+    device: &arkret_wire::DeviceId,
     cut: SidecarParticipantAuthorityCut,
     active: bool,
 ) -> PersistenceResult<(
     SidecarParticipantAuthorityCut,
     Vec<DidCoreId>,
     Option<arkret_wire::MlsGroupValue>,
-    bool,
+    crate::sidecar_mls_readiness::ControllerReadiness,
 )> {
     if &cut.source_realm_id != realm || &cut.realm_id != sidecar {
         return Err(PersistenceError::Conflict(
@@ -966,16 +1004,13 @@ async fn access_for_cut(
             JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE g.scope_key=$1")
             .bind::<Text,_>(key).get_result::<GroupValue>(&mut *conn).await.optional().map_err(PersistenceError::database)?
             .map(|row| serde_json::from_value(row.value).map_err(PersistenceError::database)).transpose()?;
-    let device_ready = match (&group, device) {
-        (Some(group), Some(device)) => {
-            crate::sidecar_mls_readiness::controller_device_ready_in_connection(
-                conn, &cut, group, device,
-            )
-            .await?
+    let readiness = match &group {
+        Some(group) => {
+            crate::sidecar_mls_readiness::controller_readiness(conn, &cut, group, device).await?
         }
-        _ => false,
+        None => Default::default(),
     };
-    Ok((cut, effective, group, device_ready))
+    Ok((cut, effective, group, readiness))
 }
 
 async fn binding_is_current(
@@ -1157,9 +1192,10 @@ pub(crate) async fn list_views(
                 Ok(())=>true,Err(PersistenceError::Conflict(_))=>false,Err(error)=>return Err(error.into()),
             };
             let active=sidecar.state==SidecarState::Active;
-            let (cut, _, group, ready) = access_for_cut(conn,&sidecar.source_realm_id,&sidecar.id,Some(device),cut,fresh && active).await?;
+            let (cut, _, group, status) = access_for_cut(conn,&sidecar.source_realm_id,&sidecar.id,device,cut,fresh && active).await?;
+            let ready = status.device;
             let group=group.ok_or_else(||invalid("missing private MLS genesis"))?;
-            let current=binding_is_current(conn,&cut,&group).await?;
+            let current=status.tree && binding_is_current(conn,&cut,&group).await?;
             let effective_endpoints=if fresh && active && current {
                 crate::sidecar_effective_access::controller_send_endpoints(conn,&cut).await?
             } else {Vec::new()};

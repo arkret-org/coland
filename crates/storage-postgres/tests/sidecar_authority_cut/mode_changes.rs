@@ -1051,6 +1051,37 @@ pub(super) async fn sidecar_post_tree_rejects_superseded_and_paused_endpoints(
         .unwrap();
     assert!(paused_cut.desired_agents.is_empty());
     assert_ne!(paused_cut.desired_agents, renewed_cut.desired_agents);
+    let repair_view = store
+        .sidecar_views_for_controller(
+            controller,
+            Some(source_project),
+            &principal.history.founding_device_id,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|view| &view.sidecar.id == sidecar)
+        .unwrap();
+    assert!(repair_view.mls_context.current_controller_device_ready);
+    assert_eq!(
+        repair_view.access_readiness,
+        arkret_models_collaboration::sidecar::SidecarAccessReadiness::EpochUpdateRequired
+    );
+    assert!(repair_view.effective_endpoints.is_empty());
+    assert!(
+        !store
+            .sidecar_access_cut(
+                source_project,
+                sidecar,
+                controller,
+                &principal.history.founding_device_id
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .3,
+        "owner repair eligibility must not release new secrets"
+    );
     let mut malicious = arkret_mls::ArkretMlsGroup::restore_from_state_record(&frozen).unwrap();
     let envelope = malicious
         .self_update_commit_with_governance_binding(&binding(&paused_cut, &before.value))

@@ -1483,6 +1483,12 @@ async fn claim_keypackage_at_destination_with_room(
         .await
         {
             Ok(selector) => selector,
+            // A busy authority cut is not a terminal policy decision. Retain
+            // the exact token and digest, with no allocation or target detail.
+            Err(error) if error.code == arkret_wire::ErrorCode::TemporarilyUnavailable => {
+                store_pending_reservation().await?;
+                return Err(claim_pending());
+            }
             Err(_) => {
                 record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
                 return Err(peer_claim_failed());
@@ -5277,7 +5283,7 @@ async fn current_keypackage_claim_trust_selector(
                 .authority_commits()
                 .personal_keypackage_claim_allowed(claim)
                 .await
-                .map_err(|cause| AppError::internal(format!("private claim authority: {cause}")))?
+                .map_err(mls_keypackage_native::claim_error)?
             {
                 if !allowed
                     || claim.claim_purpose != PeerKeyPackageClaimPurpose::RealmMembership

@@ -2709,6 +2709,11 @@ pub(crate) async fn check_self_producer_guard_in_connection(
                     "self Event Agent guard differs from producer".to_owned(),
                 ));
             }
+            if event.kind == arkret_wire::EventKind::MessageCreate
+                && let Some(realm) = event.scope_ref.as_realm_scope()
+            {
+                crate::sidecar_authority_cut::lock_reply_controller(conn, realm).await?;
+            }
             // encryption-and-audit.md §2.5.2: an Agent runtime whose authorize
             // is revoked, replaced or expired at this cut is refused with the
             // universal `capability_denied`.

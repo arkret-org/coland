@@ -396,6 +396,55 @@ pub(crate) async fn controller_device_ready_in_connection(
     current: &arkret_wire::MlsGroupValue,
     device: &arkret_wire::DeviceId,
 ) -> coland_storage::PersistenceResult<bool> {
+    let status = controller_readiness(conn, cut, current, device).await?;
+    Ok(status.device && status.tree)
+}
+
+/// An authorized owner leaf can repair an unsafe tree. New secrets still
+/// require both the exact owner device and every retained leaf to be current.
+#[derive(Default)]
+pub(crate) struct ControllerReadiness {
+    pub device: bool,
+    pub tree: bool,
+}
+
+pub(crate) async fn controller_readiness(
+    conn: &mut crate::AsyncPgConnection,
+    cut: &crate::sidecar_authority_cut::SidecarParticipantAuthorityCut,
+    current: &arkret_wire::MlsGroupValue,
+    device: &arkret_wire::DeviceId,
+) -> coland_storage::PersistenceResult<ControllerReadiness> {
+    use coland_storage::PersistenceError;
+    let scope = ScopeRef::Realm {
+        realm_id: cut.realm_id.clone(),
+    };
+    if current.effective_scope != scope {
+        return Ok(ControllerReadiness::default());
+    }
+    let scope_key = crate::mls_group_current_states::scope_key(&scope)?;
+    let group = diesel::sql_query("SELECT g.public_state,e.envelope,genesis.envelope AS genesis FROM mls_group_current_states g \
+        JOIN stream_commits c ON c.commit_id=g.current_commit_id AND c.stream_ref=g.value->'effective_scope' AND c.stream_position=g.current_stream_position \
+        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
+        JOIN canonical_events genesis ON genesis.envelope->>'event_id'=g.value->>'genesis_event_id' AND genesis.state='committed' \
+        WHERE g.scope_key=$1 AND (g.value->>'epoch')::bigint=$2")
+        .bind::<Text,_>(&scope_key).bind::<diesel::sql_types::BigInt,_>(i64::try_from(current.epoch).map_err(PersistenceError::database)?)
+        .get_result::<AcceptedGroup>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
+    let Some(group) = group else {
+        return Ok(ControllerReadiness::default());
+    };
+    let tree = tree_authorized_in_connection(conn, cut, current, &group.public_state, None).await?;
+    let device = controller_leaf_ready(conn, cut, current, device, group, scope).await?;
+    Ok(ControllerReadiness { device, tree })
+}
+
+async fn controller_leaf_ready(
+    conn: &mut crate::AsyncPgConnection,
+    cut: &crate::sidecar_authority_cut::SidecarParticipantAuthorityCut,
+    current: &arkret_wire::MlsGroupValue,
+    device: &arkret_wire::DeviceId,
+    group: AcceptedGroup,
+    scope: ScopeRef,
+) -> coland_storage::PersistenceResult<bool> {
     use coland_storage::PersistenceError;
     let Some(status) =
         crate::pcr_device_status_reader::confirmed_pcr_device_status_cut_in_connection(
@@ -428,26 +477,6 @@ pub(crate) async fn controller_device_ready_in_connection(
     let key = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(key))
         .map_err(PersistenceError::database)?;
     let actor = ActorId::account(cut.controller_account_id.clone());
-    let scope = ScopeRef::Realm {
-        realm_id: cut.realm_id.clone(),
-    };
-    if current.effective_scope != scope {
-        return Ok(false);
-    }
-    let scope_key = crate::mls_group_current_states::scope_key(&scope)?;
-    let group = diesel::sql_query("SELECT g.public_state,e.envelope,genesis.envelope AS genesis FROM mls_group_current_states g \
-        JOIN stream_commits c ON c.commit_id=g.current_commit_id AND c.stream_ref=g.value->'effective_scope' AND c.stream_position=g.current_stream_position \
-        JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' \
-        JOIN canonical_events genesis ON genesis.envelope->>'event_id'=g.value->>'genesis_event_id' AND genesis.state='committed' \
-        WHERE g.scope_key=$1 AND (g.value->>'epoch')::bigint=$2")
-        .bind::<Text,_>(&scope_key).bind::<diesel::sql_types::BigInt,_>(i64::try_from(current.epoch).map_err(PersistenceError::database)?)
-        .get_result::<AcceptedGroup>(&mut *conn).await.optional().map_err(PersistenceError::database)?;
-    let Some(group) = group else {
-        return Ok(false);
-    };
-    if !tree_authorized_in_connection(conn, cut, current, &group.public_state, None).await? {
-        return Ok(false);
-    }
     let event: arkret_wire::Event =
         serde_json::from_value(group.envelope).map_err(PersistenceError::database)?;
     let binding = match event.kind {
@@ -481,9 +510,19 @@ pub(crate) async fn controller_device_ready_in_connection(
     )
     .and_then(|tracker| tracker.leaves())
     .map_err(PersistenceError::database)?;
-    if !leaves
+    let Some(leaf) = leaves
         .iter()
-        .any(|leaf| leaf.actor_id == actor && leaf.signature_key == key)
+        .find(|leaf| leaf.actor_id == actor && leaf.signature_key == key)
+    else {
+        return Ok(false);
+    };
+    if leaf_origin_in_connection(conn, current, leaf, None).await?
+        != Some((
+            EndpointId::Device {
+                device_id: device.clone(),
+            },
+            authorization.event_id.clone(),
+        ))
     {
         return Ok(false);
     }

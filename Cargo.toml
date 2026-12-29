@@ -41,7 +41,7 @@ opt-level = 1
 
 # The development Station verifies producer proofs and signs every StreamCommit.
 # Optimize the arithmetic used by the SDK's Ed25519 implementation.
-[profile.dev.package."curve25519-dalek:5.0.0"]
+[profile.dev.package."curve25519-dalek"]
 opt-level = 3
 
 # Workspace lint baseline. Every member opts in with `[lints] workspace = true`.

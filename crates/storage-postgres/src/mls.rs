@@ -683,15 +683,17 @@ impl MlsKeyPackageStore for PgMlsKeyPackageStore {
             }) {
                 return Err(PersistenceError::SchemaViolation("KeyPackage upload does not match its authorization or body".into()).into());
             }
-            let publisher = if let (Some(method), Some(event)) = (body.endpoint.agent_verification_method(), &body.agent_key_authorize_event_id) {
-                // The publication fence takes the holder PCR with NOWAIT. Queue
-                // for it before taking the Agent PCR or producer lock, so live
-                // controller reads cannot starve the first upload. The checks
-                // below still bind the holder to the accepted authorization.
+            // Account Device and Agent uploads can wait for the holder PCR
+            // before taking receipt or producer locks. The recovery fence
+            // uses NOWAIT in paths that may already hold a business Realm.
+            // Keep its checks for both new publications and exact retries.
+            if native.is_none() {
                 let holder = first.owner_actor_id.as_account_id().ok_or_else(|| {
-                    PersistenceError::Conflict("Agent publication requires an Account holder".into())
+                    PersistenceError::Conflict("KeyPackage publication requires an Account holder".into())
                 })?;
                 crate::pcr_private_authority::lock_holder(conn, holder, Some(&holder.station_id)).await?;
+            }
+            let publisher = if let (Some(method), Some(event)) = (body.endpoint.agent_verification_method(), &body.agent_key_authorize_event_id) {
                 let authority = crate::mls_keypackage_claim_endpoints::agent(
                     conn, body.actor_id.require_signing_principal_id()?, method, event,
                 ).await?;

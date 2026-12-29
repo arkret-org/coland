@@ -869,8 +869,9 @@ pub(crate) async fn recording_lease(
         // also covers connection, a full segment and native shutdown.
         let opened = accepted.commit.committed_at;
         let delivery_end = opened + jiff::SignedDuration::from_millis(max_lifetime);
-        let mut until = (opened + jiff::SignedDuration::from_secs(45))
-            .min(Timestamp::now() + jiff::SignedDuration::from_secs(45));
+        let lease_secs = coland_storage::RECORDING_SUBSCRIBER_LEASE_SECS;
+        let lease = jiff::SignedDuration::from_secs(lease_secs);
+        let mut until = (opened + lease).min(Timestamp::now() + lease);
         if let Some(bound) = policy.retention_expires_at {
             until = until.min(bound);
         }
@@ -884,7 +885,7 @@ pub(crate) async fn recording_lease(
             if let Some(ms) = constraint.max_duration_ms {
                 until = until.min(
                     accepted.commit.committed_at
-                        + jiff::SignedDuration::from_millis(ms.min(45_000) as i64),
+                        + jiff::SignedDuration::from_millis(ms.min(lease_secs as u64 * 1000) as i64),
                 );
             }
         }

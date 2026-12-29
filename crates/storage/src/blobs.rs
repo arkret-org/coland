@@ -3,6 +3,10 @@ use arkret_wire::{DidCoreId, StreamCommitId};
 
 use super::{BlobRecord, PersistenceResult, async_trait};
 
+/// Maximum lifetime of a private RTC subscriber ticket, including setup and cleanup.
+/// The protocol Start and DEK delivery windows are checked independently.
+pub const RECORDING_SUBSCRIBER_LEASE_SECS: i64 = 45;
+
 /// Local inputs selected by the authenticated edge, never a public JSON DTO.
 pub struct CaptureIntent<'a> {
     pub artifact: &'a CaptureBlobArtifact,

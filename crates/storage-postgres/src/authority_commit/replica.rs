@@ -18,6 +18,7 @@
 //! continuity-only chain node without Event bytes.
 
 pub(crate) mod own_terminal;
+mod snapshot_erasure;
 
 use arkret_models_crypto::MlsCommitPayload;
 use coland_storage::{
@@ -2172,6 +2173,9 @@ pub(super) async fn install_replica_anchor_in_connection(
         None,
     )
     .await?;
+    // Retaining a byte-identical Genesis for audit does not authorize a new
+    // Snapshot copy or a refresh that deletes and reconstructs projections.
+    snapshot_erasure::require_open(conn, &install.current_state_entries).await?;
     let retained_snapshot = crate::issued_realm_snapshots::issue_head_in_connection(
         conn,
         member_account_id,

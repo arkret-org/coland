@@ -20,6 +20,7 @@ use coland_test_support::signed_claim;
 use historical_human::ordinary_realm;
 mod realm_fanout_authority_cases;
 mod realm_terminal_replica_cases;
+mod snapshot_erasure;
 mod space_parent_replica_cases;
 
 use arkret_models_collaboration::authority_commit::PeerAuthoritySubmitRequestBody;

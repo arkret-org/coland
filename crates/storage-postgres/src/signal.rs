@@ -108,6 +108,41 @@ struct LiveInvitation {
     request: Value,
 }
 
+/// Relay and invitation copies can precede a local Account, even for
+/// authorized foreign senders. Lock the exact tuples before testing absence
+/// and pin any existing lifecycle until commit. A Realm actor has no Account.
+/// This gate neither grants admission nor requires local Human PCR material.
+async fn lock_signal_accounts(
+    conn: &mut diesel_async::AsyncPgConnection,
+    sender: &arkret_wire::ActorId,
+    holder: Option<&arkret_wire::AccountId>,
+) -> PersistenceResult<bool> {
+    let owners = [sender.as_account_id(), holder]
+        .into_iter()
+        .flatten()
+        .collect::<std::collections::BTreeSet<_>>();
+    for account in owners {
+        crate::pcr_private_authority::lock_optional_account_private_tuple(conn, account).await?;
+        // The lifecycle gate also rejects a fixed snapshot. Its predicate
+        // is on the full Account row and does not require a Human profile.
+        if crate::pcr_private_authority::is_active_human_account(conn, account).await? {
+            continue;
+        }
+        let projected = sql_query(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE principal_id=$1 AND station_id=$2) AS present",
+        )
+        .bind::<Text, _>(account.principal_id.as_str())
+        .bind::<Text, _>(account.station_id.as_str())
+        .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        if projected.present {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[async_trait]
 impl SignalRelayStore for PgSignalRelayStore {
     async fn retain_invitation(
@@ -128,6 +163,16 @@ impl SignalRelayStore for PgSignalRelayStore {
             .expires_at
             .min(request.envelope.expires_at);
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+            if request.invitation.inviter_actor_id != request.envelope.sender_actor_id {
+                return Err(PersistenceError::SchemaViolation("Signal inviter and sender differ".into()).into());
+            }
+            if !lock_signal_accounts(
+                conn,
+                &request.envelope.sender_actor_id,
+                Some(&request.invitation.holder_account_id),
+            ).await? {
+                return Ok(false);
+            }
             // Serialize the bounded insertion only. Normal delivery reads do not take this lock.
             sql_query("LOCK TABLE signal_invitation IN SHARE ROW EXCLUSIVE MODE")
                 .execute(&mut *conn).await?;
@@ -189,8 +234,14 @@ impl SignalRelayStore for PgSignalRelayStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+        if !lock_signal_accounts(conn, &record.envelope.sender_actor_id, None).await? {
+            return Ok(false);
+        }
         if let Some(cursor) = cursor {
             crate::applets::checkpoint(conn, cursor, &coland_storage::AppletReplayDecision::Accepted, false).await?;
+        }
+        if record.sender_actor_id != record.envelope.sender_actor_id.to_string() {
+            return Err(PersistenceError::SchemaViolation("Signal sender differs from its envelope".into()).into());
         }
         // The existing per-Realm allocator serializes duplicate checks and
         // insertion across Station processes. Allocation and retention share

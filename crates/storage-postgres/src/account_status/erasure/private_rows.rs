@@ -245,8 +245,18 @@ pub(super) async fn purge(
             .map_err(PersistenceError::database)?;
     }
 
-    sql_query("DELETE FROM signal_invitation WHERE holder=$1")
-        .bind::<Text, _>(account.to_string())
+    // An invitation retains the same envelope under another holder. Purge
+    // both live copies by full Actor without recycling per-Realm positions.
+    sql_query(
+        "DELETE FROM signal_invitation WHERE holder=$1 OR request#>'{envelope,sender_actor_id}'=$2",
+    )
+    .bind::<Text, _>(account.to_string())
+    .bind::<Jsonb, _>(&actor_json)
+    .execute(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    sql_query("DELETE FROM signal_relay WHERE envelope->'sender_actor_id'=$1")
+        .bind::<Jsonb, _>(&actor_json)
         .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;

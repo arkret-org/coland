@@ -23,6 +23,7 @@ use futures_util::FutureExt as _;
 use super::*;
 
 mod remote_endpoint;
+mod signal_sender;
 mod uploads;
 
 #[derive(QueryableByName)]
@@ -498,6 +499,205 @@ async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_origina
         .await
         .is_ok()
     );
+}
+
+// The relay stores an opaque short-lived Signal and its signed invitation.
+// This fixture verifies the signatures, not call membership or media setup.
+fn signed_invitation(
+    holder: &AccountId,
+) -> arkret_models_collaboration::call_invitation::CallInvitationSendRequestBody {
+    use arkret_models_collaboration::call_invitation::{
+        CallInvitationEnvelope, CallInvitationMedia, CallInvitationProof,
+        CallInvitationSendRequestBody, call_invitation_envelope_digest,
+    };
+    use arkret_signatures::call_invitation::{sign_call_invitation, verify_call_invitation};
+    use arkret_wire::{
+        EndpointId, SignalClass, SignalEncryptedPayload, SignalEnvelope, SignalKeyRef, SignalProof,
+    };
+    let key = ed25519_dalek::SigningKey::from_bytes(&[73; 32]);
+    let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
+    let device = arkret_wire::DeviceId::new(format!("ak:device:{}", uuid::Uuid::now_v7())).unwrap();
+    let actor = AccountId::new(
+        DidCoreId::new("ak:did_core:web:caller.example").unwrap(),
+        holder.station_id.clone(),
+    );
+    let mut envelope = SignalEnvelope {
+        scope_ref: arkret_wire::ScopeRef::Realm {
+            realm_id: "ak:realm:AY789mrKRCQEVlbVgiTgLdjVO5oCMJiUCrF-D-JlRNxI"
+                .parse()
+                .unwrap(),
+        },
+        sender_actor_id: ActorId::account(actor),
+        sender_endpoint: EndpointId::Device {
+            device_id: device.clone(),
+        },
+        authority_commit_id: arkret_wire::StreamCommitId::from_digest([42; 32]),
+        signal_class: SignalClass::Setup,
+        sent_at: now,
+        expires_at: now + SignalClass::Setup.max_ttl(),
+        encrypted_payload: SignalEncryptedPayload {
+            scheme: arkret_wire::SIGNAL_AEAD_SCHEME.to_owned(),
+            key_ref: SignalKeyRef {
+                group_state_ref: "ak:event:AdIAmf-J5rIPxEomGXwJblJdhNg-TllVN8uRTI85EUIM".into(),
+            },
+            purpose: arkret_wire::SIGNAL_AEAD_PURPOSE.to_owned(),
+            aead_profile: "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519".into(),
+            epoch: 7,
+            nonce: arkret_canonical::base64url_encode([7; 12]),
+            ciphertext: arkret_canonical::base64url_encode([28; 32]),
+        },
+        proof: SignalProof {
+            verification_method: arkret_wire::DidUrl::new(format!(
+                "did:web:caller.example#{device}"
+            ))
+            .unwrap(),
+            domain: None,
+            audience: None,
+            signature: None,
+        },
+    };
+    let input = envelope.proof_binding_bytes().unwrap();
+    let signature = key.sign(&input);
+    key.verifying_key()
+        .verify_strict(&input, &signature)
+        .unwrap();
+    envelope.proof.signature = Some(arkret_canonical::base64url_encode(signature.to_bytes()));
+    envelope.validate_structural().unwrap();
+    let mut invitation = CallInvitationEnvelope {
+        holder_admission_generation: None,
+        inviter_admission_generation: None,
+        inviter_actor_id: envelope.sender_actor_id.clone(),
+        holder_account_id: holder.clone(),
+        scope_ref: envelope.scope_ref.clone(),
+        call_id: "ak:call:ARzVic5s2NUShp82C8GPo-shbkm7isUWyvILLThc3aNL"
+            .parse()
+            .unwrap(),
+        media: CallInvitationMedia {
+            audio: true,
+            video: false,
+            screen: false,
+        },
+        envelope_digest: call_invitation_envelope_digest(&envelope).unwrap(),
+        expires_at: envelope.expires_at,
+        proof: CallInvitationProof {
+            verification_method: envelope.proof.verification_method.clone(),
+            signature: String::new(),
+        },
+    };
+    sign_call_invitation(&mut invitation, &key).unwrap();
+    verify_call_invitation(
+        &invitation,
+        &envelope,
+        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: key.verifying_key().to_bytes().to_vec(),
+        },
+        now,
+    )
+    .unwrap();
+    CallInvitationSendRequestBody {
+        invitation,
+        envelope,
+    }
+}
+
+#[tokio::test]
+async fn terminal_holder_rejects_late_call_invitation_before_and_after_physical_erasure() {
+    use coland_storage::{InvitationLookup, SignalRelayStore as _};
+
+    let fixture = Box::pin(OriginFixture::new()).await;
+    let persistence = crate::PgPersistenceStore::new(fixture.pool.clone());
+    let account = fixture.controller.history.account.clone();
+    persistence
+        .accounts()
+        .put(&AccountRecord {
+            pk: AccountPk(0),
+            principal_id: account.principal_id.clone(),
+            station_id: account.station_id.clone(),
+            localpart: String::new(),
+            display_name: None,
+            biography: None,
+            avatar_blob_ref: None,
+            created_at: arkret_canonical::Timestamp::now(),
+        })
+        .await
+        .unwrap();
+    let store = crate::PgSignalRelayStore {
+        pool: fixture.pool.clone(),
+    };
+    let prior = signed_invitation(&account);
+    let late = signed_invitation(&account);
+    let other = AccountId::new(
+        account.principal_id.clone(),
+        DidCoreId::new("ak:did_core:web:other-station.example").unwrap(),
+    );
+    let unrelated = signed_invitation(&other);
+    assert!(store.retain_invitation(&prior).await.unwrap());
+    assert!(store.retain_invitation(&unrelated).await.unwrap());
+    assert!(
+        store
+            .invitation(
+                &account,
+                InvitationLookup::Signal(&prior.invitation.envelope_digest)
+            )
+            .await
+            .unwrap()
+            .as_ref()
+            == Some(&prior)
+    );
+
+    // Both envelopes predate the accepted status chain. The first write won;
+    // the second represents a handler paused between admission and persistence.
+    assert_ne!(
+        prior.invitation.envelope_digest,
+        late.invitation.envelope_digest
+    );
+    let pending = intent(&fixture, &account, &fixture.station).await;
+    assert!(
+        late.envelope
+            .is_fresh_at(arkret_canonical::Timestamp::now())
+    );
+    assert!(!store.retain_invitation(&late).await.unwrap());
+    let sign = |at| completion(&pending, &fixture, at);
+    complete(&fixture.pool, &pending, &sign).await.unwrap();
+    let reopened = crate::PgSignalRelayStore {
+        pool: fixture.pool.clone(),
+    };
+    for original in [&prior, &late] {
+        assert!(
+            original
+                .envelope
+                .is_fresh_at(arkret_canonical::Timestamp::now())
+        );
+        assert!(!reopened.retain_invitation(original).await.unwrap());
+        assert!(
+            reopened
+                .invitation(
+                    &account,
+                    InvitationLookup::Signal(&original.invitation.envelope_digest)
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let count = sql_query("SELECT COUNT(*) AS value FROM signal_invitation WHERE holder=$1")
+        .bind::<Text, _>(account.to_string())
+        .get_result::<Count>(&mut *fixture.pool.get().await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(count.value, 0);
+    assert!(
+        reopened
+            .invitation(
+                &other,
+                InvitationLookup::Signal(&unrelated.invitation.envelope_digest)
+            )
+            .await
+            .unwrap()
+            .as_ref()
+            == Some(&unrelated)
+    );
+    assert!(reopened.retain_invitation(&unrelated).await.unwrap());
 }
 
 #[tokio::test]

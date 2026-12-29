@@ -451,6 +451,54 @@ pub(super) async fn case_owned_agent_device_messages_rechecks_policy_deny_before
     boxed_owned_welcome(OwnedWelcomeCase::DeviceMessagesPolicyDeny).await;
 }
 
+// A second committed private group at this Station, with the same controller
+// and signing device. This Agent's pending Welcome exists only in the first.
+async fn unrelated_private_creation(input: &OwnedConsumerDeviceFlow) -> arkret_wire::StreamCommit {
+    let pool = &input.pool;
+    let controller = &input.principal.history.account;
+    let station = &input.station.did;
+    let project =
+        ordinary_realm::bootstrap_unit_for_account("other-private-project", controller, station);
+    let project = fixture_future(|| ordinary_realm::source_bootstrap(pool, project)).await;
+    fixture_bootstrap_step(pool, &project, project.transactions[0].commit.committed_at)
+        .await
+        .unwrap();
+    let source = Box::pin(ordinary_realm::sidecar_project_strand(
+        pool,
+        project.transactions.last().unwrap(),
+        controller,
+    ))
+    .await;
+    let strand = arkret_wire::StrandId::from_event_id(&source.authority_commit.event.event_id);
+    let mut create = Box::pin(ordinary_realm::sourced_private_create(
+        pool,
+        &source.authority_commit,
+        controller,
+    ))
+    .await;
+    assert_ne!(ordinary_realm::source_realm(&create), input.realm);
+    create.authority_commit.commit.signature.verification_method =
+        arkret_wire::DidUrl::new(format!("{station}#authority")).unwrap();
+    ordinary_realm::seal_final_commit(&mut create.authority_commit.commit);
+    create.self_producer_guard = Some(ordinary_realm::private_position(&create).guard);
+    Box::pin(ordinary_realm::ensure_private(pool, &create, &strand)).await;
+    let committed = PgAuthorityCommitStore { pool: pool.clone() }
+        .committed_event(&create.authority_commit.event.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(committed.event.is_sidecar_genesis());
+    assert!(committed.event.actor_id.as_account_id() == Some(controller));
+    let signer = committed.event.account_device_producer().unwrap().unwrap();
+    assert!(signer.device_id == input.principal.history.founding_device_id);
+    assert_eq!(committed.commit.stream_position, 0);
+    assert_ne!(
+        committed.commit.stream_ref.scope_ref(),
+        input.delivery.effective_scope
+    );
+    committed.commit
+}
+
 async fn pending_http_originals(input: &OwnedConsumerDeviceFlow, http: &OwnedConsumerHttpFixture) {
     use arkret_models_identity::{
         HistoricalSignerKeyQuerySender, HistoricalTargetRef, SignerKeyQuerySelector,
@@ -468,13 +516,19 @@ async fn pending_http_originals(input: &OwnedConsumerDeviceFlow, http: &OwnedCon
     let store = PgAuthorityCommitStore {
         pool: input.pool.clone(),
     };
-    let commits = diesel::sql_query(
+    let other = fixture_future(|| unrelated_private_creation(input)).await;
+    let before = owned_consumer_private_queue_cut_footprint(&input.pool, 1, "queued").await;
+    let mut commits = diesel::sql_query(
         "SELECT commit_json FROM stream_commits WHERE stream_ref=$1 ORDER BY stream_position",
     )
     .bind::<diesel::sql_types::Jsonb, _>(serde_json::json!(stream))
     .load::<Row>(&mut *input.pool.get().await.unwrap())
     .await
     .unwrap();
+    // Keep the foreign genesis beside the two legitimate handshake slots.
+    commits.push(Row {
+        commit_json: serde_json::to_value(&other).unwrap(),
+    });
     let mut queries = Vec::new();
     let mut wanted = Vec::new();
     for row in commits {
@@ -484,8 +538,8 @@ async fn pending_http_originals(input: &OwnedConsumerDeviceFlow, http: &OwnedCon
             .await
             .unwrap()
             .unwrap();
-        let allowed =
-            commit.stream_position == 0 || commit.event_ref == input.delivery.commit_event_ref;
+        let allowed = commit.stream_ref == stream
+            && (commit.stream_position == 0 || commit.event_ref == input.delivery.commit_event_ref);
         let path = format!("/_arkret/self/committed-events/{}", commit.event_ref);
         let op = ServiceOperationId::SELF_COMMITTED_EVENT_RESOURCE_GET_V1;
         if allowed {
@@ -515,7 +569,9 @@ async fn pending_http_originals(input: &OwnedConsumerDeviceFlow, http: &OwnedCon
             op,
         ))
         .await;
-        let stage = if commit.stream_position == 0 {
+        let stage = if commit.stream_ref != stream {
+            "another private group's creation"
+        } else if commit.stream_position == 0 {
             "pending create"
         } else if allowed {
             "pending Add"
@@ -575,14 +631,17 @@ async fn pending_http_originals(input: &OwnedConsumerDeviceFlow, http: &OwnedCon
         recipient_account_id: Some(input.agent.clone()),
         recipient_actor_id: None,
     };
-    for mixed in [true, false] {
-        let mut request = request.clone();
-        if !mixed {
-            request.queries = vec![request.queries[1].clone(), request.queries[2].clone()];
-            request.request_id = format!("ak:request:{}", uuid::Uuid::now_v7())
-                .parse()
-                .unwrap();
-        }
+    let mut denied = request.clone();
+    denied.queries = vec![request.queries[1].clone(), request.queries[2].clone()];
+    // Changing only the enclosing private stream invalidates even the exact
+    // Add and creation references. Check the legitimate batch after the denials.
+    let mut swapped = request.clone();
+    swapped.stream_ref = other.stream_ref;
+    for (mut request, mixed) in [(denied, false), (swapped, false), (request, true)] {
+        request.request_id = format!("ak:request:{}", uuid::Uuid::now_v7())
+            .parse()
+            .unwrap();
+        request.validate().unwrap();
         let path = "/_arkret/self/signer-keys/resolve";
         let token = http.token.clone();
         let key = http.key.clone();
@@ -631,4 +690,9 @@ async fn pending_http_originals(input: &OwnedConsumerDeviceFlow, http: &OwnedCon
             }
         }
     }
+    assert_eq!(
+        before,
+        owned_consumer_private_queue_cut_footprint(&input.pool, 1, "queued").await,
+        "handshake reads must not change the queue, ACK tokens or cursors"
+    );
 }

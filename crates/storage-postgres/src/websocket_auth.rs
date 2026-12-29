@@ -258,17 +258,17 @@ impl WebsocketAuthStore for PgWebsocketAuthStore {
     async fn prune_expired(&self, now: arkret_canonical::Timestamp) -> PersistenceResult<usize> {
         let mut conn = crate::pg_db(&self.pool);
         let challenges =
-            sql_query("DELETE FROM websocket_auth_challenges WHERE retain_until <= $1")
+            sql_query("DELETE FROM websocket_auth_challenges WHERE ctid IN (SELECT ctid FROM websocket_auth_challenges WHERE retain_until <= $1 ORDER BY retain_until LIMIT 2048 FOR UPDATE SKIP LOCKED)")
                 .bind::<Timestamptz, _>(now)
                 .execute(&mut conn)
                 .await
                 .map_err(PersistenceError::database)?;
-        let ledger = sql_query("DELETE FROM websocket_auth_replay_ledger WHERE retain_until <= $1")
+        let ledger = sql_query("DELETE FROM websocket_auth_replay_ledger WHERE ctid IN (SELECT ctid FROM websocket_auth_replay_ledger WHERE retain_until <= $1 ORDER BY retain_until LIMIT 2048 FOR UPDATE SKIP LOCKED)")
             .bind::<Timestamptz, _>(now)
             .execute(&mut conn)
             .await
             .map_err(PersistenceError::database)?;
-        let leases = sql_query("DELETE FROM websocket_connection_leases WHERE expires_at <= $1")
+        let leases = sql_query("DELETE FROM websocket_connection_leases WHERE ctid IN (SELECT ctid FROM websocket_connection_leases WHERE expires_at <= $1 ORDER BY expires_at LIMIT 2048 FOR UPDATE SKIP LOCKED)")
             .bind::<Timestamptz, _>(now)
             .execute(&mut conn)
             .await

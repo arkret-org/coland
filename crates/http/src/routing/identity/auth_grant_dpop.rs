@@ -149,6 +149,7 @@ struct CachedIntrospection {
 }
 
 struct IntrospectionCacheSlot {
+    fill: Arc<tokio::sync::Mutex<()>>,
     identity: Arc<()>,
     last_used_at: Instant,
     cached: Option<CachedIntrospection>,
@@ -166,8 +167,66 @@ struct IntrospectionReadLease {
 /// restart drops the cache and the next request re-introspects. Keyed by a
 /// service-DID-bound hash of the presented grant so cross-audience grants never
 /// collide.
-static INTROSPECTION_CACHE: LazyLock<Mutex<HashMap<String, IntrospectionCacheSlot>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+const CACHE_SHARDS: usize = 32;
+// Reserve three quarters evenly. A cold insertion can borrow from the
+// remainder without locking any other shard or waiting for a permit.
+const RESERVED: usize = INTROSPECTION_CACHE_MAX_ENTRIES * 3 / 4 / CACHE_SHARDS;
+static SPARE: LazyLock<Arc<tokio::sync::Semaphore>> = LazyLock::new(|| {
+    Arc::new(tokio::sync::Semaphore::new(
+        INTROSPECTION_CACHE_MAX_ENTRIES - CACHE_SHARDS * RESERVED,
+    ))
+});
+
+#[derive(Default)]
+struct Shard {
+    entries: HashMap<String, IntrospectionCacheSlot>,
+    borrowed: Vec<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl Shard {
+    fn release_unused(&mut self) {
+        self.borrowed
+            .truncate(self.entries.len().saturating_sub(RESERVED));
+    }
+
+    fn remove(&mut self, key: &str) {
+        self.entries.remove(key);
+        self.release_unused();
+    }
+
+    fn begin(
+        &mut self,
+        key: &str,
+        now: Instant,
+        spare: &Arc<tokio::sync::Semaphore>,
+    ) -> IntrospectionReadLease {
+        if !self.entries.contains_key(key) && self.entries.len() >= RESERVED {
+            prune_introspection_cache_locked(&mut self.entries, now);
+            self.release_unused();
+            if self.entries.len() >= RESERVED
+                && let Ok(permit) = Arc::clone(spare).try_acquire_owned()
+            {
+                self.borrowed.push(permit);
+            }
+        }
+        begin_introspection_read_locked(&mut self.entries, key, now, RESERVED + self.borrowed.len())
+    }
+}
+
+type CacheShard = Mutex<Shard>;
+static INTROSPECTION_CACHE: LazyLock<[CacheShard; CACHE_SHARDS]> =
+    LazyLock::new(|| std::array::from_fn(|_| Mutex::new(Shard::default())));
+
+fn cache_shard(key: &str) -> &'static CacheShard {
+    // The key ends in the base64url encoding of a SHA-256 digest.
+    let hash = key
+        .as_bytes()
+        .iter()
+        .rev()
+        .take(4)
+        .fold(0usize, |n, b| n * 31 + usize::from(*b));
+    &INTROSPECTION_CACHE[hash % CACHE_SHARDS]
+}
 
 #[derive(Clone)]
 struct CachedIntrospectionHttpClient {
@@ -251,15 +310,17 @@ fn introspection_cache_key_for(state: &AppState, grant_secret: &str) -> String {
     introspection_cache_key(
         grant_secret,
         state.service_id(),
-        &introspection_authority_context(state),
+        state
+            .introspection_context
+            .get_or_init(|| introspection_authority_context(state)),
     )
 }
 
 fn cache_lookup(key: &str) -> Option<(SessionGrantValidationMetadata, IntrospectionReadLease)> {
-    let mut cache = INTROSPECTION_CACHE.lock();
+    let mut cache = cache_shard(key).lock();
     // Sample after locking, so pruning cannot see a slot created by a later
     // clock sample while this reader was waiting for the lock.
-    cache_lookup_locked(&mut cache, key, Instant::now())
+    cache_lookup_locked(&mut cache.entries, key, Instant::now())
 }
 
 fn cache_lookup_locked(
@@ -267,7 +328,6 @@ fn cache_lookup_locked(
     key: &str,
     now: Instant,
 ) -> Option<(SessionGrantValidationMetadata, IntrospectionReadLease)> {
-    prune_introspection_cache_locked(cache, now);
     let entry = cache.get_mut(key)?;
     let cached = entry.cached.as_ref()?;
     if cached.grant.expires_at <= crate::wire::now()
@@ -300,8 +360,15 @@ fn begin_introspection_read_locked(
     capacity: usize,
 ) -> IntrospectionReadLease {
     assert!(capacity > 0, "the introspection cache capacity is nonzero");
-    prune_introspection_cache_locked(cache, now);
+    if cache.get(key).is_some_and(|slot| {
+        now.saturating_duration_since(slot.last_used_at) >= INTROSPECTION_CACHE_TTL
+    }) {
+        cache.remove(key);
+    }
     if !cache.contains_key(key) {
+        if cache.len() >= capacity {
+            prune_introspection_cache_locked(cache, now);
+        }
         while cache.len() >= capacity {
             let Some(oldest_key) = cache
                 .iter()
@@ -311,10 +378,12 @@ fn begin_introspection_read_locked(
                 break;
             };
             cache.remove(&oldest_key);
+            crate::metrics::record_grant_cache("evicted");
         }
         cache.insert(
             key.to_owned(),
             IntrospectionCacheSlot {
+                fill: Arc::default(),
                 identity: Arc::new(()),
                 last_used_at: now,
                 cached: None,
@@ -339,7 +408,6 @@ fn introspection_read_is_current_locked(
     lease: &IntrospectionReadLease,
     now: Instant,
 ) -> bool {
-    prune_introspection_cache_locked(cache, now);
     now.checked_duration_since(lease.started_at)
         .is_some_and(|age| age < INTROSPECTION_CACHE_TTL)
         && cache
@@ -443,7 +511,7 @@ fn invalidate_introspection_http_client(raw_url: &str, development_mode: bool) {
 pub(crate) fn invalidate_cached_grant(state: &AppState, grant_secret: &str) {
     let key = introspection_cache_key_for(state, grant_secret);
     {
-        let mut cache = INTROSPECTION_CACHE.lock();
+        let mut cache = cache_shard(&key).lock();
         cache.remove(&key);
     }
 }
@@ -483,7 +551,7 @@ fn require_current_read(
 ) -> Result<(), AuthError> {
     let key = introspection_cache_key_for(state, secret);
     if !introspection_read_is_current_locked(
-        &mut INTROSPECTION_CACHE.lock(),
+        &mut cache_shard(&key).lock().entries,
         &key,
         lease,
         Instant::now(),
@@ -561,11 +629,40 @@ async fn introspect_with_lease(
 ) -> Result<(SessionGrantValidationMetadata, IntrospectionReadLease), AuthError> {
     canonical_session_grant(grant_secret)?;
     let key = introspection_cache_key_for(state, grant_secret);
-    if !force_fresh && let Some((grant, lease)) = cache_lookup(&key) {
+    // Only cacheable reads may share a fill. Sensitive reads must always
+    // make their own observation, including during another in-flight read.
+    let mut cached = (!force_fresh).then(|| cache_lookup(&key)).flatten();
+    let fill_guard = if !force_fresh && cached.is_none() {
+        let lock = {
+            let mut shard = cache_shard(&key).lock();
+            if shard
+                .entries
+                .get(&key)
+                .is_none_or(|slot| slot.last_used_at.elapsed() >= INTROSPECTION_CACHE_TTL)
+            {
+                shard.begin(&key, Instant::now(), &SPARE);
+            }
+            shard.entries[&key].fill.clone()
+        };
+        let guard = lock.lock_owned().await;
+        cached = cache_lookup(&key);
+        Some(guard)
+    } else {
+        None
+    };
+    crate::metrics::record_grant_cache(
+        match (force_fresh, cached.is_some(), fill_guard.is_some()) {
+            (true, ..) => "bypass",
+            (_, false, _) => "miss",
+            (_, true, true) => "coalesced",
+            (_, true, false) => "hit",
+        },
+    );
+    if let Some((grant, lease)) = cached {
         // Cached grants can still expire between introspection and use.
         require_introspection_metadata_context(state, &grant).await?;
         if !introspection_read_is_current_locked(
-            &mut INTROSPECTION_CACHE.lock(),
+            &mut cache_shard(&key).lock().entries,
             &key,
             &lease,
             Instant::now(),
@@ -574,17 +671,12 @@ async fn introspect_with_lease(
         }
         return Ok((grant, lease));
     }
-    let mut lease = begin_introspection_read_locked(
-        &mut INTROSPECTION_CACHE.lock(),
-        &key,
-        Instant::now(),
-        INTROSPECTION_CACHE_MAX_ENTRIES,
-    );
+    let mut lease = cache_shard(&key).lock().begin(&key, Instant::now(), &SPARE);
     let (grant, evaluated_at) = match introspect_session_grant_remote(state, grant_secret).await? {
         IssuerObservation::Active(grant, at) => (grant, at),
         IssuerObservation::Inactive(rejected) => {
             // Retire all earlier reads before any further proof checks can yield.
-            INTROSPECTION_CACHE.lock().remove(&key);
+            cache_shard(&key).lock().remove(&key);
             return Err(inactive_rejection(state, grant_secret, presentation, rejected).await);
         }
     };
@@ -602,7 +694,7 @@ async fn introspect_with_lease(
         );
     }
     if !publish_introspection_locked(
-        &mut INTROSPECTION_CACHE.lock(),
+        &mut cache_shard(&key).lock().entries,
         &key,
         &lease,
         grant.clone(),
@@ -730,7 +822,10 @@ async fn introspect_session_grant_remote(
         // request's DPoP proof against the returned `cnf_jkt`.
         proof: None,
     });
-    let outcome = authenticated_introspection(state, &request).await?;
+    let started = Instant::now();
+    let outcome = authenticated_introspection(state, &request).await;
+    crate::metrics::record_introspection(started.elapsed(), outcome.is_ok());
+    let outcome = outcome?;
     let binding = SessionGrantValidationBinding::from_authenticated_response(
         &request,
         &expected_issuer,
@@ -1911,8 +2006,18 @@ pub(crate) mod tests {
         let state = AppState::new(config, None);
         let token = secret.into_string();
         let key = introspection_cache_key_for(&state, &token);
-        INTROSPECTION_CACHE.lock().remove(&key);
+        cache_shard(&key).lock().remove(&key);
         invalidate_introspection_http_client(&url, true);
+
+        let reads = (0..16).map(|_| introspect_session_grant_cached(&state, &token, false));
+        futures_util::future::try_join_all(reads)
+            .await
+            .expect("concurrent cache fill");
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "one remote call per cold grant"
+        );
 
         let mut request = Request::default();
         take_request_authoritative_grant(&state, &mut request, &token, false)
@@ -1958,7 +2063,7 @@ pub(crate) mod tests {
             "retired request cannot silently switch proofs"
         );
 
-        INTROSPECTION_CACHE.lock().remove(&key);
+        cache_shard(&key).lock().remove(&key);
         invalidate_introspection_http_client(&url, true);
         mock.abort();
     }
@@ -2045,8 +2150,9 @@ pub(crate) mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert!(
-            !INTROSPECTION_CACHE
+            !cache_shard(&introspection_cache_key_for(&state, secret.as_str()))
                 .lock()
+                .entries
                 .contains_key(&introspection_cache_key_for(&state, secret.as_str()))
         );
         assert_eq!(
@@ -2326,6 +2432,28 @@ pub(crate) mod tests {
             invalidate_introspection_http_client(&url, true);
             mock.abort();
         }
+    }
+
+    #[test]
+    fn skewed_shards_share_only_spare_capacity_and_return_it_on_invalidation() {
+        let spare = Arc::new(tokio::sync::Semaphore::new(2));
+        let mut hot = Shard::default();
+        let mut other = Shard::default();
+        let now = Instant::now();
+        for n in 0..RESERVED + 1 {
+            hot.begin(&n.to_string(), now, &spare);
+            other.begin(&n.to_string(), now, &spare);
+        }
+        assert_eq!(hot.entries.len() + other.entries.len(), RESERVED * 2 + 2);
+        hot.begin("exhausted", now, &spare);
+        assert_eq!(hot.entries.len(), RESERVED + 1);
+        hot.remove("exhausted");
+        assert_eq!(spare.available_permits(), 1);
+        other.begin("extra", now, &spare);
+        assert_eq!(other.entries.len(), RESERVED + 2);
+        assert_eq!(spare.available_permits(), 0);
+        drop((hot, other));
+        assert_eq!(spare.available_permits(), 2);
     }
 
     #[test]

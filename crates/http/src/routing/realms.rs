@@ -89,7 +89,7 @@ pub(crate) async fn list_realm_links(
                 .await
                 .map_err(|error| match error {
                     coland_storage::PersistenceError::NotFound(_) if frozen.is_some() => {
-                        crate::app_error!(StreamResyncRequired, "frozen link source unavailable")
+                        crate::routing::collection_cursor::integrity_invalid()
                     }
                     other => AppError::internal(other.to_string()),
                 })?

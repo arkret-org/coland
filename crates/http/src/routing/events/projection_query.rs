@@ -677,7 +677,6 @@ async fn list_relation_projections(
         .filter_map(|record| record.relation.id.as_ref().map(ToString::to_string))
         .collect::<BTreeSet<_>>();
 
-    let proj = state.projections().snapshot();
     let mut candidates = durable_current
         .into_iter()
         .map(relation_current_edge_view)
@@ -691,7 +690,7 @@ async fn list_relation_projections(
             relation_kind.as_deref(),
         )
     });
-    candidates.extend(
+    state.projections().read(|proj| candidates.extend(
         proj.relations
             .values()
             .filter(|relation| !durable_current_ids.contains(&relation.relation_id))
@@ -716,7 +715,7 @@ async fn list_relation_projections(
             })
             .cloned()
             .map(relation_edge_view),
-    );
+    ));
 
     let mut items = Vec::new();
     let mut structural_realms = BTreeMap::new();

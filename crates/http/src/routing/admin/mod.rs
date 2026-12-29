@@ -15,7 +15,7 @@ use audit::append_audit_log;
 use coland_http::error::AppError;
 use coland_http::util;
 use coland_services::identity::SessionIdentityState as SessionRecord;
-pub(super) use introspect::{introspect_admin_scopes, require_admin_scope};
+pub(super) use introspect::require_admin_scope;
 
 use super::{
     AuthArgs, discussion_track_for_projection_event, now, policy_document_to_response,
@@ -188,6 +188,7 @@ pub fn router() -> Router {
             arkret_models_identity::admin_grant::admin_scopes::ADMIN_READ,
         ))
         .push(settings::router())
+        .push(Router::with_path("admin/spaces/{space_id}").get(collection::admin_get_space))
         .push(Router::with_path("admin/{resource}").get(collection::admin_collection))
 }
 

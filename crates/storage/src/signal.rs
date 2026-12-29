@@ -28,7 +28,14 @@ pub trait SignalRelayStore: Send + Sync {
 
     /// Atomically suppress exact replay before allocating relay progress.
     /// Only the winning insertion returns true and may wake or relay.
-    async fn append(&self, record: SignalRelayRecord) -> PersistenceResult<bool>;
+    async fn append(&self, record: SignalRelayRecord) -> PersistenceResult<bool> {
+        self.append_with_progress(record, None).await
+    }
+    async fn append_with_progress(
+        &self,
+        record: SignalRelayRecord,
+        cursor: Option<&crate::AppletReplayCursor>,
+    ) -> PersistenceResult<bool>;
     /// Every non-expired Signal of the Realm, ascending by `position`.
     /// Scope eligibility is decided by the caller, which holds the accepted
     /// membership projection.

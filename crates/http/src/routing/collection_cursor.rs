@@ -83,7 +83,7 @@ async fn resolve_once<T: DeserializeOwned>(
     check(&cursor, &stored).await?;
     let position = record.positions;
     let position = serde_json::from_value(position)
-        .map_err(|_| crate::app_error!(StreamResyncRequired, "invalid collection position"))?;
+        .map_err(|_| crate::routing::collection_cursor::integrity_invalid())?;
     Ok((position, cursor.expires_at.as_millisecond()))
 }
 
@@ -173,6 +173,14 @@ async fn check_revocation(
     Ok(())
 }
 
+pub(super) fn integrity_invalid() -> AppError {
+    crate::app_error!(
+        StreamResyncRequired,
+        "cursor does not bind the current query or snapshot"
+    )
+    .with_reason_code(arkret_wire::ReasonCode::CURSOR_INTEGRITY_INVALID)
+}
+
 pub(super) fn cursor_error(error: CursorAuthorityError) -> AppError {
     match error {
         CursorAuthorityError::ParamInvalid(message) => crate::app_error!(InvalidRequest, message)
@@ -181,16 +189,26 @@ pub(super) fn cursor_error(error: CursorAuthorityError) -> AppError {
             crate::app_error!(StreamResyncRequired, "cursor has expired")
                 .with_reason_code(arkret_wire::ReasonCode::CURSOR_EXPIRED)
         }
-        CursorAuthorityError::IntegrityInvalid => {
-            crate::app_error!(StreamResyncRequired, "cursor does not bind this query")
-                .with_reason_code(arkret_wire::ReasonCode::CURSOR_INTEGRITY_INVALID)
-        }
+        CursorAuthorityError::IntegrityInvalid => integrity_invalid(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_snapshot_and_expired_cursor_have_distinct_statuses() {
+        let invalid = integrity_invalid();
+        assert_eq!(invalid.http_status(), salvo::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            invalid.reason_code.as_deref(),
+            Some("cursor_integrity_invalid")
+        );
+        let expired = cursor_error(CursorAuthorityError::Expired);
+        assert_eq!(expired.http_status(), salvo::http::StatusCode::CONFLICT);
+        assert_eq!(expired.reason_code.as_deref(), Some("cursor_expired"));
+    }
 
     #[tokio::test]
     async fn frozen_self_list_reads_handle_once_and_checks_revocation_after_binding() {

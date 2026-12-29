@@ -85,6 +85,7 @@ pub(super) async fn require_authority_material_signature(
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct VerifiedAppletService {
     pub service_id: arkret_wire::DidCoreId,
     pub verification_method: arkret_wire::DidUrl,
@@ -97,21 +98,28 @@ pub(crate) async fn verify_self_control_service(
     state: &AppState,
     req: &mut Request,
 ) -> Result<VerifiedAppletService, AppError> {
-    verify_self_service(state, req, false).await
+    if matches!(
+        *req.method(),
+        salvo::http::Method::GET | salvo::http::Method::HEAD
+    ) {
+        verify_service_get(state, req).await
+    } else {
+        verify_self_service(state, req, false).await
+    }
 }
 
-pub(super) async fn verify_ghost_lookup(
+pub(super) async fn verify_service_get(
     state: &AppState,
     req: &mut Request,
 ) -> Result<VerifiedAppletService, AppError> {
     if !inbound_transaction_signature_present(req) {
         return Err(applet_signature_error_required(
-            "Ghost lookup requires a Service signature",
+            "Service GET requires a Service signature",
         ));
     }
     if req.headers().contains_key("content-digest") {
         return Err(applet_signature_error_invalid(
-            "Ghost GET must omit Content-Digest",
+            "Service GET must omit Content-Digest",
         ));
     }
     verify_self_service(state, req, true).await
@@ -537,6 +545,7 @@ async fn verify_inbound_applet_service_signature(
     // Authenticate RFC 9421/body first, then prove all item sources before a
     // replay slot/effect. Native maintenance retains its own target/manager gate.
     let guard = coland_storage::AppletEventProducerGuard {
+        replay: None,
         capture_host: None,
         service_did_document: authenticated_document.clone(),
     };

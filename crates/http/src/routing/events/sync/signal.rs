@@ -127,7 +127,7 @@ pub(super) async fn submit_signal(
         let item_result = async {
             let scope_authority =
                 admit_session_signal(state, &session, envelope, &sender_actor, received_at).await?;
-            publish_admitted_signal(state, envelope, &scope_authority).await
+            publish_admitted_signal(state, envelope, &scope_authority, None).await
         }
         .await;
         match item_result {
@@ -226,6 +226,7 @@ async fn managed_signal_key(
 
 pub(crate) async fn submit_applet_signal(
     state: &AppState,
+    cursor: &coland_storage::AppletReplayCursor,
     envelope: &SignalEnvelope,
     applet: &arkret_wire::AppletId,
     source: &arkret_wire::DidCoreId,
@@ -263,7 +264,7 @@ pub(crate) async fn submit_applet_signal(
     let authority =
         verify_signal_scope_authority(state, envelope, &envelope.sender_actor_id).await?;
     // Step 8: Local live relay append and single-attempt remote fanout.
-    publish_admitted_signal(state, envelope, &authority).await?;
+    publish_admitted_signal(state, envelope, &authority, Some(cursor)).await?;
     Ok(())
 }
 
@@ -271,6 +272,7 @@ async fn publish_admitted_signal(
     state: &AppState,
     envelope: &SignalEnvelope,
     scope_authority: &coland_storage::SignalScopeAuthority,
+    cursor: Option<&coland_storage::AppletReplayCursor>,
 ) -> Result<SignalSubmitResponseBody, AppError> {
     let sender_actor = &envelope.sender_actor_id;
     let envelope_digest = envelope
@@ -304,14 +306,18 @@ async fn publish_admitted_signal(
         envelope: envelope.clone(),
         position: 0,
     };
-    let appended = state
-        .deliveries()
-        .append_signal(record)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "failed to append signal to the live relay");
-            signal_rail_unavailable("append the signal to the live relay")
-        })?;
+    let appended = match cursor {
+        Some(cursor) => state
+            .persistence()
+            .append_applet_signal(record, cursor)
+            .await
+            .map_err(coland_services::ServiceError::from),
+        None => state.deliveries().append_signal(record).await,
+    }
+    .map_err(|error| {
+        tracing::error!(%error, "failed to append signal to the live relay");
+        signal_rail_unavailable("append the signal to the live relay")
+    })?;
     if appended {
         let _ = state.publish_event_notification(EventNotification::signal(
             relay_key.to_owned(),
@@ -527,11 +533,11 @@ async fn resolve_local_signal_device_key(
     // Account shape alone does not distinguish an Agent. Accepted local
     // provisioning must never be downgraded into an ordinary device lookup.
     if envelope.scope_ref.realm_id().is_some_and(|realm| {
-        state
-            .projections()
-            .snapshot()
-            .agent_membership_binding(realm.as_str(), &actor.to_string())
-            .is_some()
+        state.projections().read(|projection| {
+            projection
+                .agent_membership_binding(realm.as_str(), &actor.to_string())
+                .is_some()
+        })
     }) || crate::routing::identity::agent_pcr::agent_record_for_actor(state, actor)
         .await
         .map_err(|_| signal_rail_unavailable("resolve the Signal sender provisioning"))?

@@ -24,7 +24,7 @@ pub(crate) fn trace_submission_refusal(
     let code = error.and_then(ServiceError::conflict_code);
     let wire_code = code
         .and_then(|code| {
-            arkret_wire::error_codes::problem_projection(code.as_str()).map(|(top, _, _)| top)
+            arkret_wire::error_codes::problem_projection(code.as_str()).map(|(top, ..)| top)
         })
         .map(|code| code.as_str())
         .unwrap_or("unregistered");
@@ -476,6 +476,24 @@ pub(crate) fn render_service_error(res: &mut Response, error: ServiceError) {
                     None,
                 );
             }
+            Some(
+                reason @ (coland_storage::ConflictCode::AgentRequestAlreadyApproved
+                | coland_storage::ConflictCode::AgentRequestTerminalClosed),
+            ) => {
+                let code = if reason == coland_storage::ConflictCode::AgentRequestAlreadyApproved {
+                    ErrorCode::DUPLICATE_CONFLICT
+                } else {
+                    ErrorCode::FAILED_PRECONDITION
+                };
+                return crate::error::render_error_with_reason_code(
+                    res,
+                    StatusCode::CONFLICT,
+                    code,
+                    detail,
+                    reason.as_str(),
+                    None,
+                );
+            }
             Some(coland_storage::ConflictCode::ApprovalNonceReused) => {
                 return crate::error::render_error_with_reason_code(
                     res,
@@ -914,20 +932,16 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
             "creation operation differs from route",
         );
     }
-    let service =
-        match crate::routing::extensions::applet_bridge::verify_self_control_service(state, req)
-            .await
-        {
-            Ok(service) => service,
-            Err(error) => {
-                return crate::routing::render_error(
-                    res,
-                    error.http_status(),
-                    error.wire_code(),
-                    &error.message,
-                );
-            }
-        };
+    let Some(service) =
+        req.extensions_mut()
+            .remove::<crate::routing::extensions::applet_bridge::VerifiedAppletService>()
+    else {
+        return crate::error::render_error_code(
+            ErrorCode::Unauthenticated,
+            res,
+            "verified Service required",
+        );
+    };
     let Some((request, _)) = parse_self_submission(req, res).await else {
         return;
     };
@@ -983,6 +997,7 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                         )
                     })?;
             let producer = coland_storage::AppletEventProducerGuard {
+                replay: None,
                 capture_host: None,
                 service_did_document: current.service_did_document,
             };
@@ -1707,8 +1722,7 @@ fn render_stream_scan(
                 "scan_storage",
                 diagnostic_stream_class(request),
                 error.conflict_code().and_then(|code| {
-                    arkret_wire::error_codes::problem_projection(code.as_str())
-                        .map(|(top, _, _)| top)
+                    arkret_wire::error_codes::problem_projection(code.as_str()).map(|(top, ..)| top)
                 }),
             );
             if matches!(&error, ServiceError::NotFound(_))
@@ -1768,8 +1782,7 @@ fn render_peer_stream_scan(
                 "scan_storage",
                 diagnostic_stream_class(request),
                 error.conflict_code().and_then(|code| {
-                    arkret_wire::error_codes::problem_projection(code.as_str())
-                        .map(|(top, _, _)| top)
+                    arkret_wire::error_codes::problem_projection(code.as_str()).map(|(top, ..)| top)
                 }),
             );
             render_service_error(res, error);
@@ -2252,6 +2265,30 @@ mod tests {
         assert_eq!(res.status_code, Some(StatusCode::UNAUTHORIZED));
         let body: serde_json::Value = res.take_json().await.expect("problem body");
         assert_eq!(body["type"], "https://arkret.org/problems/unauthenticated");
+    }
+
+    #[tokio::test]
+    async fn agent_request_conflicts_render_registered_reasons_without_middleware() {
+        for (reason, code) in [
+            (
+                coland_storage::ConflictCode::AgentRequestAlreadyApproved,
+                "duplicate_conflict",
+            ),
+            (
+                coland_storage::ConflictCode::AgentRequestTerminalClosed,
+                "failed_precondition",
+            ),
+        ] {
+            let mut res = Response::new();
+            render_service_error(
+                &mut res,
+                ServiceError::Conflict(format!("{reason}: changed diagnostics")),
+            );
+            assert_eq!(res.status_code, Some(StatusCode::CONFLICT));
+            let body: serde_json::Value = res.take_json().await.unwrap();
+            assert_eq!(body["type"], format!("https://arkret.org/problems/{code}"));
+            assert_eq!(body["reason_code"], reason.as_str());
+        }
     }
 
     #[tokio::test]

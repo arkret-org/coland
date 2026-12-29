@@ -17,7 +17,7 @@
 use arkret_identifiers::{Did, DidCoreId, RealmId, project_did_to_core_id};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
-use coland_services::governance::PolicyDocumentRecord;
+use coland_services::governance::{PolicyDocumentQuery, PolicyDocumentRecord};
 use salvo::extract::{JsonBody, PathParam, QueryParam};
 use salvo::prelude::*;
 
@@ -53,6 +53,8 @@ async fn list_policy_documents(
     scope: QueryParam<String, false>,
     subject_ref: QueryParam<String, false>,
     include_inactive: QueryParam<bool, false>,
+    cursor: QueryParam<String, false>,
+    limit: QueryParam<usize, false>,
     depot: &mut Depot,
     req: &mut Request,
 ) -> JsonResult<AdminPolicyDocumentPage> {
@@ -61,26 +63,51 @@ async fn list_policy_documents(
     let scope = scope.into_inner();
     let subject_ref = subject_ref.into_inner();
     let include_inactive = include_inactive.into_inner().unwrap_or(false);
+    let cursor = cursor.into_inner();
+    let limit = limit
+        .into_inner()
+        .unwrap_or(state.config().admin_default_page_limit)
+        .clamp(1, state.config().admin_max_page_limit);
     let policies = state
         .governance()
-        .policy_documents_for_owner(&session.actor)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|policy| include_inactive || policy.active)
-        .filter(|policy| scope.as_deref().is_none_or(|scope| policy.scope == scope))
-        .filter(|policy| {
-            subject_ref
-                .as_deref()
-                .is_none_or(|subject_ref| policy.subject_ref == subject_ref)
+        .policy_documents_for_owner(PolicyDocumentQuery {
+            owner: &session.actor,
+            scope: scope.as_deref(),
+            subject_ref: subject_ref.as_deref(),
+            include_inactive,
+            after: policy_cursor(cursor.as_deref())?,
+            limit: limit.saturating_add(1),
         })
-        .map(|policy| policy_document_to_response(&policy))
-        .collect::<Result<Vec<_>, _>>()?;
-    json_ok(AdminPolicyDocumentPage {
-        policies,
-        next_cursor: None,
-    })
+        .await
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    json_ok(policy_page(policies, limit)?)
 }
+}
+
+fn policy_cursor(cursor: Option<&str>) -> Result<Option<uuid::Uuid>, AppError> {
+    cursor
+        .map(|value| {
+            ids::parse_typed_uuid(value, "policy")
+                .filter(|id| ids::format_typed_uuid("policy", id) == value)
+                .ok_or_else(|| AppError::param_invalid("invalid policy cursor"))
+        })
+        .transpose()
+}
+
+fn policy_page(
+    policies: Vec<PolicyDocumentRecord>,
+    limit: usize,
+) -> Result<AdminPolicyDocumentPage, AppError> {
+    let next_cursor = (policies.len() > limit).then(|| policies[limit - 1].policy_id.clone());
+    let policies = policies
+        .iter()
+        .take(limit)
+        .map(policy_document_to_response)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(AdminPolicyDocumentPage {
+        policies,
+        next_cursor,
+    })
 }
 
 crate::extension_operations::extension_endpoint! { ["org.arkret.coland.policy_document.resource.get", tags("access")];
@@ -274,4 +301,43 @@ pub fn is_valid_generated_or_custom_id(value: &str, kind: &str) -> bool {
         && value[prefix.len()..]
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_cursor_rejects_foreign_and_malformed_ids() {
+        let id = "ak:policy:01930f7e-6a34-7b9d-b271-d8fc0c32d835";
+        assert!(policy_cursor(Some(id)).unwrap().is_some());
+        assert!(policy_cursor(None).unwrap().is_none());
+        for value in [
+            "",
+            "ak:policy:bad",
+            "ak:realm:01930f7e-6a34-7b9d-b271-d8fc0c32d835",
+        ] {
+            assert!(policy_cursor(Some(value)).is_err());
+        }
+    }
+
+    #[test]
+    fn policy_cursor_excludes_the_lookahead_row() {
+        let row = |id: &str, active: bool| PolicyDocumentRecord {
+            owner: "admin".into(),
+            policy_id: id.into(),
+            scope: "*".into(),
+            subject_ref: "*".into(),
+            policy_kind: "access".into(),
+            active,
+            updated_at: arkret_canonical::Timestamp::UNIX_EPOCH,
+            payload: serde_json::json!({"actions":["read"],"effect":"allow","resource":{},"obligations":[]}),
+        };
+        let first = policy_page(vec![row("a", true), row("c", true)], 1).expect("first page");
+        assert_eq!(first.policies[0].policy_id, "a");
+        assert_eq!(first.next_cursor.as_deref(), Some("a"));
+        let next = policy_page(vec![row("c", true)], 1).expect("next page");
+        assert_eq!(next.policies[0].policy_id, "c");
+        assert!(next.next_cursor.is_none());
+    }
 }

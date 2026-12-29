@@ -583,14 +583,12 @@ impl crate::events::AppletPort for PersistenceEventReader {
     }
     async fn complete_applet_transaction(
         &self,
-        applet_id: &str,
-        source_id: &str,
-        idempotency_key: &str,
+        cursor: &coland_storage::AppletReplayCursor,
         outcome: Value,
     ) -> crate::ServiceResult<()> {
         self.0
             .applets()
-            .complete_transaction_replay(applet_id, source_id, idempotency_key, outcome)
+            .complete_transaction_replay(cursor, outcome)
             .await?;
         Ok(())
     }
@@ -1056,36 +1054,13 @@ impl crate::events::MlsKeyPackageMaintenancePort for PersistenceMlsKeyPackageMai
     async fn retire_owner_account_keypackages(
         &self,
         owner_account_id: arkret_wire::AccountId,
-        retired_at: i64,
+        _retired_at: i64,
     ) -> crate::ServiceResult<usize> {
-        let rows = self.0.mls_key_packages().snapshot_all().await?;
-        let mut retired = 0;
-        for row in rows.into_iter().filter(|row| {
-            row.owner_actor_id == arkret_wire::ActorId::account(owner_account_id.clone())
-                && row.claimed_by_mls_group_id.is_none()
-                && row.consumed_at.is_none()
-        }) {
-            if self
-                .0
-                .mls_key_packages()
-                .try_claim(coland_storage::MlsKeyPackageClaim {
-                    applet_device_scope_guard: None,
-                    id: &row.id,
-                    target: coland_storage::MlsKeyPackageClaimTarget::Retire,
-                    intended_realm_id: None,
-                    device_authorize_event_id: None,
-                    agent_key_authorize_event_id: None,
-                    device_revocation_gate: None,
-                    claimed_at: retired_at,
-                    claim_expires_at_unix_ms: None,
-                })
-                .await?
-                .is_some()
-            {
-                retired += 1;
-            }
-        }
-        Ok(retired)
+        Ok(self
+            .0
+            .mls_key_packages()
+            .retire_unused_for_account(owner_account_id)
+            .await?)
     }
 }
 

@@ -856,6 +856,10 @@ impl MlsKeyPackageConsumeEvidence<'_> {
 /// guarantees at-most-one Welcome per published KeyPackage.
 #[async_trait]
 pub trait MlsKeyPackageStore: Send + Sync {
+    async fn retire_unused_for_account(
+        &self,
+        account: arkret_wire::AccountId,
+    ) -> PersistenceResult<usize>;
     async fn consume_for_applet_device(
         &self,
         command: AppletDeviceKeyPackageConsume<'_>,

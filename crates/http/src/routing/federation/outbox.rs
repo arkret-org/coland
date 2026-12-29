@@ -352,14 +352,8 @@ pub(crate) async fn relay_signal_once(
             response.status()
         ));
     }
-    if !response
-        .bytes()
-        .await
-        .map_err(|error| error.to_string())?
-        .is_empty()
-    {
-        return Err("Signal peer relay returned an entity body".into());
-    }
+    let mut response = response;
+    bounded_peer_body(&mut response, 0).await?;
     Ok(())
 }
 
@@ -452,11 +446,12 @@ pub(crate) async fn submit_authority_forward_with_key(
             }
         };
         let status = response.status().as_u16();
-        match response.bytes().await {
+        let mut response = response;
+        match bounded_peer_body(&mut response, PEER_DELIVERY_RESPONSE_LIMIT).await {
             Ok(bytes) => {
                 return Ok(PeerSubmitResponse {
                     status,
-                    body: bytes.to_vec(),
+                    body: bytes,
                 });
             }
             Err(error) => last_error = error.to_string(),
@@ -694,13 +689,7 @@ pub(in crate::routing) async fn signed_peer_exchange_to_target(
         .await
         .map_err(|error| error.to_string())?;
     let status = response.status().as_u16();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-        if bytes.len() + chunk.len() > max_response_bytes {
-            return Err("peer answer exceeds the operation limit".to_owned());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = bounded_peer_body(&mut response, max_response_bytes).await?;
     Ok((
         PeerSubmitResponse {
             status,
@@ -709,6 +698,33 @@ pub(in crate::routing) async fn signed_peer_exchange_to_target(
         request_signature,
         std::mem::take(response.headers_mut()),
     ))
+}
+
+pub(super) fn registered_peer_post(path: &str) -> bool {
+    path.starts_with("/_arkret/peer/")
+        && ServiceOperationId::from_http_request("POST", path).is_some()
+}
+
+const PEER_DELIVERY_RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
+
+async fn bounded_peer_body(
+    response: &mut reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|size| size > limit as u64)
+    {
+        return Err("peer answer exceeds the operation limit".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if chunk.len() > limit - bytes.len() {
+            return Err("peer answer exceeds the operation limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn insert_header_if_valid(
@@ -767,20 +783,6 @@ fn peer_event_application_failure(
             AccountStatusPublicationStatus::DependencyMissing => {
                 Some(error_code::DEPENDENCY_MISSING)
             }
-        };
-    }
-    if endpoint == "/_coland/peer/federation/operations" {
-        return match serde_json::from_str::<serde_json::Value>(response_body)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("rejected")
-                    .and_then(serde_json::Value::as_array)
-                    .cloned()
-            }) {
-            Some(rejected) if rejected.is_empty() => None,
-            Some(_) => Some("partial_peer_operation_outcome"),
-            None => Some("invalid_peer_operation_outcome"),
         };
     }
     if endpoint == "/_arkret/peer/invites" {
@@ -1230,7 +1232,9 @@ impl FederationDispatcher {
                     self.release_unattempted_row(&row).await;
                     return Ok(false);
                 }
+                let started = std::time::Instant::now();
                 self.deliver_one(row).await;
+                crate::metrics::record_delivery(started.elapsed());
                 Ok(true)
             },
         )
@@ -1320,6 +1324,21 @@ impl FederationDispatcher {
             if self.state.is_draining() {
                 break;
             }
+            let defer = || async {
+                crate::metrics::record_federation_retry_state("policy_resolution_deferred");
+                if let Err(error) = self
+                    .state
+                    .federation()
+                    .resolve_policy_suppressed(
+                        &row.delivery.id,
+                        row.policy_version.as_deref(),
+                        FederationOutboxPolicyResolution::Defer,
+                    )
+                    .await
+                {
+                    tracing::warn!(%error, "failed to defer policy revalidation");
+                }
+            };
             let peer_target = super::resolved_peer_target(
                 &self.state,
                 row.delivery.peer_id.as_str(),
@@ -1329,16 +1348,7 @@ impl FederationDispatcher {
             .await
             .ok();
             let Some(peer_target) = peer_target else {
-                let _ = self
-                    .state
-                    .federation()
-                    .resolve_policy_suppressed(
-                        &row.delivery.id,
-                        FederationOutboxPolicyResolution::Repin {
-                            policy_version: policy_version.clone(),
-                        },
-                    )
-                    .await;
+                defer().await;
                 continue;
             };
             let url = format!("{}{}", peer_target.base_url, row.delivery.endpoint);
@@ -1350,13 +1360,22 @@ impl FederationDispatcher {
                 Some(&peer_target.trust_domain),
             )
             .is_some();
-            let egress_ok = !trust_domain_denied
-                && crate::security::validate_http_url_for_egress(
-                    &url,
-                    "federation outbox",
-                    self.state.config().development_mode,
-                )
-                .is_ok();
+            let egress_ok = if trust_domain_denied {
+                false
+            } else {
+                let development = self.state.config().development_mode;
+                match tokio::task::spawn_blocking(move || {
+                    crate::security::recheck_egress_policy(&url, development)
+                })
+                .await
+                {
+                    Ok(Some(allowed)) => allowed,
+                    _ => {
+                        defer().await;
+                        continue;
+                    }
+                }
+            };
             let resolution = if egress_ok {
                 FederationOutboxPolicyResolution::Release {
                     next_attempt_at: now_unix_secs(),
@@ -1370,7 +1389,11 @@ impl FederationDispatcher {
             match self
                 .state
                 .federation()
-                .resolve_policy_suppressed(&row.delivery.id, resolution)
+                .resolve_policy_suppressed(
+                    &row.delivery.id,
+                    row.policy_version.as_deref(),
+                    resolution,
+                )
                 .await
             {
                 Ok(true) if released => {
@@ -1548,6 +1571,19 @@ impl FederationDispatcher {
             );
             return;
         };
+        if !registered_peer_post(&row.delivery.endpoint) {
+            let command = self.dead_letter(
+                &row,
+                &lease_token,
+                row.attempts.saturating_add(1),
+                None,
+                "unregistered_peer_operation",
+                "no registered peer POST binding".into(),
+                now_unix_secs(),
+            );
+            self.commit(command).await;
+            return;
+        }
         if is_event_feedback(&row) {
             match Box::pin(self.rebase_feedback(&row, &lease_token)).await {
                 Ok(true) => return,
@@ -1852,17 +1888,11 @@ impl FederationDispatcher {
             reqwest::header::CONTENT_TYPE,
             reqwest::header::HeaderValue::from_static("application/json"),
         );
-        // The private operations rail uses its own federation signature
-        // transcript, which does not cover Idempotency-Key. Outbox persistence
-        // still deduplicates the delivery by this key; only the HTTP header is
-        // omitted for that wire profile. Peer Event replication and atomic
-        // units likewise use only the local delivery key. Ordinary forwarded
-        // MLS instead supplies its UUIDv7 through submit_authority_forward_with_key.
-        if row.delivery.endpoint != "/_coland/peer/federation/operations"
-            && row.delivery.endpoint
-                != ServiceOperationId::PeerEventsCommandSubmitV1
-                    .descriptor()
-                    .http_path
+        // Peer events use a local delivery key, not a wire Idempotency-Key.
+        if row.delivery.endpoint
+            != ServiceOperationId::PeerEventsCommandSubmitV1
+                .descriptor()
+                .http_path
             && let Ok(value) = reqwest::header::HeaderValue::from_str(&row.delivery.idempotency_key)
         {
             headers.insert("idempotency-key", value);
@@ -1921,7 +1951,29 @@ impl FederationDispatcher {
             Ok(resp) => {
                 let status = resp.status().as_u16() as i32;
                 let response_headers = resp.headers().clone();
-                let body_text = resp.text().await.unwrap_or_default();
+                let mut resp = resp;
+                let body_text = match bounded_peer_body(&mut resp, PEER_DELIVERY_RESPONSE_LIMIT)
+                    .await
+                    .and_then(|bytes| {
+                        String::from_utf8(bytes)
+                            .map_err(|_| "invalid peer response encoding".to_owned())
+                    }) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        let command = self.transport_retry(
+                            &row,
+                            &lease_token,
+                            attempts,
+                            Some(status),
+                            error_code::TRANSPORT_ERROR,
+                            excerpt(&error),
+                            None,
+                            now,
+                        );
+                        self.commit(command).await;
+                        return;
+                    }
+                };
                 if is_event_feedback(&row)
                     && superseded_feedback(status, &body_text)
                     && matches!(
@@ -3137,6 +3189,27 @@ mod tests {
         let resubmission = dependency_resubmission("ak:outbox:event:sha256:aa", 1, body);
         assert_eq!(resubmission.payload_json, body);
         assert_ne!(resubmission.idempotency_key, "ak:outbox:event:sha256:aa");
+    }
+
+    #[test]
+    fn queued_transport_requires_registered_peer_post() {
+        for path in [
+            "/_arkret/peer/events",
+            "/_arkret/peer/contacts",
+            "/_arkret/peer/account-status",
+            "/_arkret/peer/invites",
+            "/_arkret/peer/keys/keypackages/claim",
+            ERASURE_RECEIPT_ENDPOINT,
+        ] {
+            assert!(registered_peer_post(path), "{path}");
+        }
+        for path in [
+            "/_coland/peer/federation/operations",
+            "/_arkret/peer/unknown",
+            "/_arkret/self/events",
+        ] {
+            assert!(!registered_peer_post(path), "{path}");
+        }
     }
 
     #[test]

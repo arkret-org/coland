@@ -380,6 +380,34 @@ async fn guard_erasure_tenure(
 
 #[async_trait]
 impl IdempotencyStore for PgIdempotencyStore {
+    async fn prune_replay_ledgers(
+        &self,
+        now: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<usize> {
+        let mut conn = crate::pg_db(&self.pool);
+        let mut removed = 0;
+        for query in [
+            "DELETE FROM federation_signature_nonces WHERE ctid IN (SELECT ctid FROM federation_signature_nonces WHERE expires_at <= $1 ORDER BY expires_at LIMIT 2048 FOR UPDATE SKIP LOCKED)",
+            "DELETE FROM applet_transactions WHERE ctid IN
+              (SELECT ctid FROM applet_transactions WHERE completed_at IS NOT NULL AND outcome IS NOT NULL
+               AND received_at <= $1::timestamptz - interval '24 hours'
+               AND completed_at <= $1::timestamptz - interval '24 hours'
+               ORDER BY received_at LIMIT 2048 FOR UPDATE SKIP LOCKED)",
+            "DELETE FROM call_voluntary_join_nonces WHERE ctid IN (SELECT ctid FROM call_voluntary_join_nonces WHERE expires_at <= $1 ORDER BY expires_at LIMIT 2048 FOR UPDATE SKIP LOCKED)",
+            "DELETE FROM key_backup_unlock_attempt_windows WHERE ctid IN
+              (SELECT ctid FROM key_backup_unlock_attempt_windows
+               WHERE window_start < date_trunc('minute',$1::timestamptz) - interval '1 day'
+               ORDER BY window_start LIMIT 2048 FOR UPDATE SKIP LOCKED)",
+        ] {
+            removed += sql_query(query)
+                .bind::<Timestamptz, _>(now)
+                .execute(&mut conn)
+                .await
+                .map_err(PersistenceError::database)?;
+        }
+        Ok(removed)
+    }
+
     async fn record_preparation(
         &self,
         primary: &IdempotencyRecord,
@@ -638,7 +666,7 @@ impl IdempotencyStore for PgIdempotencyStore {
         for statement in [
             "UPDATE invite_locator_issues i SET token_ciphertext=NULL FROM invite_locators l WHERE l.locator_id=i.locator_id AND l.expires_at<=$1 AND i.token_ciphertext IS NOT NULL",
             "DELETE FROM invite_locator_issues WHERE forget_after<=$1",
-            "DELETE FROM invite_locator_issuances WHERE expires_at<=$1",
+            "DELETE FROM invite_locator_issuances WHERE ctid IN (SELECT ctid FROM invite_locator_issuances WHERE expires_at <= $1 ORDER BY expires_at LIMIT 256 FOR UPDATE SKIP LOCKED)",
             "DELETE FROM invite_delivery_decisions WHERE expires_at<=$1",
             "UPDATE federation_outbox SET payload_json='{}' WHERE endpoint='/_arkret/peer/invites' AND (payload_json::jsonb->>'invite_retry_until_ms')::bigint<=EXTRACT(EPOCH FROM $1::timestamptz)*1000",
         ] {

@@ -41,7 +41,6 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use salvo::extract::{JsonBody, PathParam, QueryParam};
 use salvo::http::StatusCode;
 use salvo::prelude::*;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{AuthArgs, append_audit_log};
@@ -61,9 +60,8 @@ use security_transaction_endpoints::*;
 #[cfg(test)]
 mod signatures;
 mod validation;
+use coland_contracts::admin::ColandRecoveryPoliciesOutcome;
 use validation::*;
-mod wire;
-use wire::*;
 
 /// Recovery operations and transaction coordination on the owning Station.
 pub(super) fn self_protocol_router() -> Router {
@@ -84,7 +82,6 @@ pub(super) fn self_protocol_router() -> Router {
         )
 }
 
-pub(super) fn router() -> Router {
-    Router::with_path("identity")
-        .push(Router::with_path("recovery-policies").get(recovery_policies_get))
+pub(in crate::routing) fn local_self_router() -> Router {
+    Router::with_path("recovery-policies").get(recovery_policies_get)
 }

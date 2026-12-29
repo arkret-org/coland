@@ -42,6 +42,35 @@ pub(crate) async fn create_native_holder_account_in_connection(
 }
 #[async_trait]
 impl AccountStore for PgAccountStore {
+    async fn station_counts(&self) -> PersistenceResult<coland_storage::StationCounts> {
+        #[derive(QueryableByName)]
+        struct Counts {
+            #[diesel(sql_type = BigInt)]
+            accounts: i64,
+            #[diesel(sql_type = BigInt)]
+            active: i64,
+            #[diesel(sql_type = BigInt)]
+            devices: i64,
+            #[diesel(sql_type = BigInt)]
+            blobs: i64,
+            #[diesel(sql_type = BigInt)]
+            blob_bytes: i64,
+        }
+        let mut conn = crate::pg_db(&self.pool);
+        let row = sql_query("SELECT a.*, b.*, (SELECT count(*) FROM devices WHERE revoked_at IS NULL) AS devices
+            FROM (SELECT count(*) AS accounts, count(*) FILTER (WHERE COALESCE(l.state, 'active')='active') AS active
+                  FROM accounts a LEFT JOIN account_lifecycle l ON l.account_pk = a.pk) a
+            CROSS JOIN (SELECT count(*) AS blobs, COALESCE(sum(GREATEST(size_bytes,0)),0)::bigint AS blob_bytes FROM blobs) b")
+            .get_result::<Counts>(&mut conn).await.map_err(PersistenceError::database)?;
+        Ok(coland_storage::StationCounts {
+            accounts: row.accounts as u64,
+            active: row.active as u64,
+            devices: row.devices as u64,
+            blobs: row.blobs as u64,
+            blob_bytes: row.blob_bytes as u64,
+        })
+    }
+
     async fn require_private_owner(
         &self,
         account_id: &arkret_wire::AccountId,

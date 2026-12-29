@@ -1204,6 +1204,7 @@ async fn finish_self_event_unit(
 pub(crate) async fn submit_applet_event(
     state: &AppState,
     event: Event,
+    cursor: &coland_storage::AppletReplayCursor,
     service_did_document: arkret_identity::W3cDidDocument,
 ) -> ServiceResult<AuthoritySubmitResponseBody> {
     if event.kind == arkret_wire::EventKind::RealmActorCreate {
@@ -1232,6 +1233,7 @@ pub(crate) async fn submit_applet_event(
             .admit_realm_actor_creation(
                 &event,
                 &coland_storage::AppletEventProducerGuard {
+                    replay: Some(cursor.clone()),
                     capture_host: None,
                     service_did_document,
                 },
@@ -1279,6 +1281,7 @@ pub(crate) async fn submit_applet_event(
         state,
         &submission,
         AdmittedProducer::Applet(coland_storage::AppletEventProducerGuard {
+            replay: Some(cursor.clone()),
             capture_host: None,
             service_did_document,
         }),
@@ -1351,6 +1354,7 @@ pub(crate) async fn submit_applet_ghost_creation(
         state,
         submission,
         AdmittedProducer::Applet(coland_storage::AppletEventProducerGuard {
+            replay: None,
             capture_host: None,
             service_did_document,
         }),

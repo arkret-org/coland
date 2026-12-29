@@ -111,15 +111,28 @@ impl PolicyDocumentStore for PgPolicyDocumentStore {
             .map_err(PersistenceError::database)
     }
 
-    async fn list_for_owner(&self, owner: &str) -> PersistenceResult<Vec<PolicyDocumentRecord>> {
+    async fn list_for_owner(
+        &self,
+        query: coland_storage::PolicyDocumentQuery<'_>,
+    ) -> PersistenceResult<Vec<PolicyDocumentRecord>> {
         let mut conn = pg_conn(&self.pool)
             .await
             .map_err(PersistenceError::database)?;
         sql_query(
             "SELECT id AS policy_id, owner_id AS owner, scope, subject_ref, policy_kind, document, active, updated_at \
-             FROM policy_documents WHERE owner_id = $1 ORDER BY updated_at ASC, id ASC",
+             FROM policy_documents WHERE owner_id = $1 \
+               AND ($2 IS NULL OR scope = $2) \
+               AND ($3 IS NULL OR subject_ref = $3) \
+               AND ($4 OR active) \
+               AND ($5 IS NULL OR id > $5) \
+             ORDER BY id ASC LIMIT $6",
         )
-        .bind::<Text, _>(owner)
+        .bind::<Text, _>(query.owner)
+        .bind::<Nullable<Text>, _>(query.scope)
+        .bind::<Nullable<Text>, _>(query.subject_ref)
+        .bind::<Bool, _>(query.include_inactive)
+        .bind::<Nullable<sql_types::Uuid>, _>(query.after)
+        .bind::<sql_types::BigInt, _>(i64::try_from(query.limit).unwrap_or(i64::MAX))
         .load::<PolicyDocumentRow>(&mut conn).await
         .map(|rows| rows.into_iter().map(PolicyDocumentRecord::from).collect())
         .map_err(PersistenceError::database)
@@ -136,5 +149,54 @@ impl PolicyDocumentStore for PgPolicyDocumentStore {
         .load::<PolicyDocumentRow>(&mut conn).await
         .map(|rows| rows.into_iter().map(PolicyDocumentRecord::from).collect())
         .map_err(PersistenceError::database)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn policy_page_filters_before_limit_and_resumes_after_deleted_id() {
+        let db = crate::test_database::TestDatabase::lease().await;
+        let store = PgPolicyDocumentStore { pool: db.pool() };
+        let id = |n| ids::format_typed_uuid("policy", &Uuid::from_u128(n));
+        for n in (1..=7).rev() {
+            store.put(PolicyDocumentRecord {
+                policy_id: id(n),
+                owner: if n == 2 { "other" } else { "admin" }.into(),
+                scope: if n == 3 { "elsewhere" } else { "*" }.into(),
+                subject_ref: if n == 4 { "someone" } else { "*" }.into(),
+                policy_kind: "access".into(),
+                payload: serde_json::json!({"actions":["read"],"effect":"allow","resource":{},"obligations":[]}),
+                active: n != 5,
+                updated_at: arkret_canonical::Timestamp::UNIX_EPOCH,
+            }).await.unwrap();
+        }
+        let mut query = coland_storage::PolicyDocumentQuery {
+            owner: "admin",
+            scope: Some("*"),
+            subject_ref: Some("*"),
+            include_inactive: false,
+            after: None,
+            limit: 2,
+        };
+        let first = store.list_for_owner(query).await.unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].policy_id, id(1));
+        assert_eq!(first[1].policy_id, id(6));
+        assert!(store.delete(&id(6)).await.unwrap());
+        query.after = Some(Uuid::from_u128(6));
+        let last = store.list_for_owner(query).await.unwrap();
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].policy_id, id(7));
+        query.after = None;
+        query.include_inactive = true;
+        query.scope = None;
+        query.subject_ref = None;
+        query.limit = 10;
+        let all = store.list_for_owner(query).await.unwrap();
+        assert_eq!(all.len(), 5);
+        assert!(all.iter().all(|item| item.owner == "admin"));
     }
 }

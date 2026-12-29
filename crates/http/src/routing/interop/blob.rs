@@ -43,7 +43,6 @@ use crate::state::AppState;
 
 pub(super) fn router() -> Router {
     Router::new()
-        .hoop(native_blob_credentials)
         .push(Router::with_path("blobs/upload").post(blob_upload))
         .push(Router::with_path("blobs/presign").post(blob_presign))
         .push(
@@ -70,27 +69,6 @@ pub(crate) async fn normalize_blob_head_errors(req: &mut Request, res: &mut Resp
                 discard_blob_head_error(res);
             }
         });
-    }
-}
-
-#[handler]
-async fn native_blob_credentials(
-    req: &mut Request,
-    depot: &mut Depot,
-    res: &mut Response,
-    ctrl: &mut FlowCtrl,
-) {
-    if req.headers().contains_key("arkret-managed-device") {
-        if req.method() == Method::POST && req.uri().path().ends_with("/blob/upload") {
-            // The signature verifier reads and caches the exact multipart
-            // body before the upload parser runs.
-            req.set_secure_max_size(MAX_BLOB_UPLOAD_FORM_BYTES);
-        }
-        crate::routing::identity::session_pop::verify_session_pop
-            .handle(req, depot, res, ctrl)
-            .await;
-    } else {
-        ctrl.call_next(req, depot, res).await;
     }
 }
 
@@ -2094,7 +2072,7 @@ fn parse_range(req: &Request, total_len: usize) -> Option<Result<(usize, usize),
 }
 
 pub(crate) const MAX_BLOB_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
-const MAX_BLOB_UPLOAD_FORM_BYTES: usize = MAX_BLOB_UPLOAD_BYTES + 64 * 1024;
+pub(crate) const MAX_BLOB_UPLOAD_FORM_BYTES: usize = MAX_BLOB_UPLOAD_BYTES + 64 * 1024;
 pub(super) const MAX_BLOB_ACCOUNT_BYTES: usize = 50 * 1024 * 1024;
 pub(super) const MAX_BLOB_REALM_BYTES: usize = 100 * 1024 * 1024;
 

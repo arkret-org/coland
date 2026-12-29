@@ -21,9 +21,9 @@ use arkret_identifiers::{DidCoreId, RealmId};
 use arkret_wire::JoinRule;
 use coland_contracts::admin::{
     AdminFederationOperation, AdminMediaView, AdminRealmItem, AdminSpaceView, RealmClass,
-    SpaceHealth,
+    SpaceHealth, SpaceHierarchy, SpaceHierarchyNode,
 };
-use coland_domain::reducer::SpaceContainerLifecycleState;
+use coland_domain::reducer::{SpaceContainerLifecycleState, SpaceContainerProjection};
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::events::RealmMetadata as RealmMetaRecord;
@@ -45,10 +45,6 @@ use crate::state::{AppState, RealmDirectoryEntry};
 pub(super) struct AdminCollectionOutcome {
     resource: String,
     data: Vec<Value>,
-    items: Vec<Value>,
-    #[serde(flatten)]
-    #[cfg_attr(feature = "openapi", salvo(schema(value_type = serde_json::Value)))]
-    resource_items: BTreeMap<String, Value>,
     total: usize,
     next_cursor: Option<String>,
     production_gap: String,
@@ -61,25 +57,14 @@ pub(super) async fn admin_collection(
     resource: PathParam<String>,
     limit: QueryParam<usize, false>,
     cursor: QueryParam<String, false>,
+    search: QueryParam<String, false>,
     depot: &mut Depot,
-    req: &mut Request,
 ) -> JsonResult<AdminCollectionOutcome> {
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = admin.session()?;
     if !state.config().development_harness_enabled() && !state.is_admin_principal(&session.actor) {
         return Err(AppError::capability_denied(
             "admin collection API requires the caller principal ID to be listed in COLAND_ADMIN_PRINCIPAL_IDS",
-        ));
-    }
-    let grant = super::introspect_admin_scopes(state, req, &session)
-        .await
-        .map_err(|error| {
-            let _http = error.http_status();
-            AppError::capability_denied(format!("admin scope check failed: {error}"))
-        })?;
-    if !grant.has_admin_scope(arkret_models_identity::admin_grant::admin_scopes::ADMIN_READ) {
-        return Err(AppError::capability_denied(
-            "admin collection API requires admin.read scope",
         ));
     }
     let resource = resource.into_inner();
@@ -91,47 +76,42 @@ pub(super) async fn admin_collection(
         .clamp(1, max_limit);
     let cursor = cursor.into_inner();
 
-    let (field, mut items) = match resource.as_str() {
-        "realms" => ("realms", admin_realm_items(state).await),
-        "spaces" => ("spaces", admin_space_container_items(state)),
-        "federation" => ("federation", admin_federation_items(state).await),
-        "applets" => ("applets", admin_applet_items(state)),
-        "invite-tokens" => (
-            "invite_tokens",
-            admin_invite_items(state)
-                .await
-                .into_iter()
-                .map(|item| json!(item))
-                .collect(),
-        ),
-        "policy" => ("policy", admin_policy_items(state).await),
-        "media" => ("media", admin_media_items(state).await),
-        "handles" => (
-            "handles",
-            super::handles::admin_handle_items(state)
-                .await
-                .into_iter()
-                .map(|item| json!(item))
-                .collect(),
-        ),
-        _ => {
-            return Err(AppError::not_found("admin resource not found"));
-        }
+    let start = cursor
+        .as_deref()
+        .map(str::parse::<usize>)
+        .transpose()
+        .map_err(|_| AppError::param_invalid("invalid cursor"))?
+        .unwrap_or_default();
+    let (page, total) = if resource == "spaces" {
+        let needle = search.into_inner().unwrap_or_default().trim().to_lowercase();
+        let (rows, total) = state
+            .projections()
+            .read_spaces(|spaces| space_page(spaces, &needle, start, limit));
+        let page = rows.into_iter().map(|mut row| {
+            row.member_count = member_count(state, &row.realm_id);
+            json!(row)
+        }).collect::<Vec<_>>();
+        (page, total)
+    } else {
+        let mut items = match resource.as_str() {
+            "realms" => admin_realm_items(state).await,
+            "federation" => admin_federation_items(state).await,
+            "applets" => admin_applet_items(state),
+            "invite-tokens" => admin_invite_items(state).await.into_iter().map(|item| json!(item)).collect(),
+            "policy" => admin_policy_items(state).await,
+            "media" => admin_media_items(state).await,
+            "handles" => super::handles::admin_handle_items(state).await.into_iter().map(|item| json!(item)).collect(),
+            _ => {
+                return Err(AppError::not_found("admin resource not found"));
+            }
+        };
+        items.sort_by_key(|left| left.to_string());
+        let total = items.len();
+        let page = items.into_iter().skip(start).take(limit).collect();
+        (page, total)
     };
-    items.sort_by_key(|left| left.to_string());
-    let start = match cursor.as_deref() {
-        Some(raw) => raw
-            .parse::<usize>()
-            .map_err(|_| AppError::param_invalid("invalid cursor"))?,
-        None => 0,
-    };
-    let total = items.len();
-    let mut page = items.into_iter().skip(start).collect::<Vec<_>>();
-    let has_more = page.len() > limit;
-    if has_more {
-        page.truncate(limit);
-    }
-    let next_cursor = has_more.then(|| (start + limit).to_string());
+    let end = start + page.len();
+    let next_cursor = (end < total).then(|| end.to_string());
 
     append_audit_log(
         state,
@@ -146,13 +126,9 @@ pub(super) async fn admin_collection(
     )
     .await;
 
-    let mut resource_items = BTreeMap::new();
-    resource_items.insert(field.to_owned(), json!(page.clone()));
     json_ok(AdminCollectionOutcome {
         resource,
-        data: page.clone(),
-        items: page,
-        resource_items,
+        data: page,
         total,
         next_cursor,
         production_gap: "admin_authorization_and_durable_pagination".to_owned(),
@@ -337,35 +313,99 @@ async fn admin_realm_item_value(
     }
 }
 
-fn admin_space_container_items(state: &AppState) -> Vec<Value> {
-    let member_counts: BTreeMap<String, usize> = {
-        let realms = state.realm_directory().snapshot();
-        realms
-            .search(Default::default())
-            .into_iter()
-            .map(|realm| (realm.realm_id.as_str().to_owned(), realm.members.len()))
-            .collect()
+fn member_count(state: &AppState, realm_id: &str) -> usize {
+    RealmId::new(realm_id.to_owned()).map_or(0, |id| state.realm_directory().member_count(&id))
+}
+
+type Spaces = coland_domain::reducer::SpaceDirectory;
+
+fn space_page(
+    spaces: &Spaces,
+    needle: &str,
+    start: usize,
+    limit: usize,
+) -> (Vec<AdminSpaceView>, usize) {
+    let project = |row: &SpaceContainerProjection| AdminSpaceView {
+        id: row.container_space_id.clone(),
+        name: row.title.clone(),
+        realm_id: row.realm_id.clone(),
+        kind: row.kind.clone(),
+        health: space_health(row.state),
+        created_at: row.created_at,
+        parent_space_id: row.parent_ref.clone(),
+        member_count: 0,
     };
-    let projection = state.projections().snapshot();
-    projection
-        .space_containers
-        .values()
-        .map(|container| {
-            json!(AdminSpaceView {
-                id: container.container_space_id.clone(),
-                name: container.title.clone(),
-                realm_id: container.realm_id.clone(),
-                kind: container.kind.clone(),
-                member_count: member_counts
-                    .get(&container.realm_id)
-                    .copied()
-                    .unwrap_or_default(),
-                health: space_health(container.state),
-                created_at: container.created_at,
-                parent_space_id: container.parent_ref.clone(),
-            })
-        })
-        .collect()
+    if needle.is_empty() {
+        return (
+            spaces
+                .values()
+                .skip(start)
+                .take(limit)
+                .map(project)
+                .collect(),
+            spaces.len(),
+        );
+    }
+    let mut total = 0;
+    let mut rows = Vec::new();
+    for row in spaces.matching(needle) {
+        if total >= start && rows.len() < limit {
+            rows.push(project(row));
+        }
+        total += 1;
+    }
+    (rows, total)
+}
+
+fn hierarchy(spaces: &Spaces, id: &str) -> Option<SpaceHierarchy> {
+    let center = spaces.get(id)?;
+    let node = |row: &SpaceContainerProjection| SpaceHierarchyNode {
+        space_id: row.container_space_id.clone(),
+        name: row.title.clone(),
+        member_count: 0,
+    };
+    Some(SpaceHierarchy {
+        space_id: id.to_owned(),
+        name: center.title.clone(),
+        parent: center
+            .parent_ref
+            .as_ref()
+            .and_then(|parent| spaces.get(parent))
+            .filter(|p| p.realm_id == center.realm_id)
+            .map(node),
+        children: spaces.children(center).map(node).collect(),
+    })
+}
+
+crate::extension_operations::extension_endpoint! { ["org.arkret.coland.admin.space.get", tags("coland_admin")];
+#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.admin.space.get"))]
+pub(super) async fn admin_get_space(
+    admin: AdminAuth,
+    space_id: PathParam<String>,
+    depot: &mut Depot,
+) -> JsonResult<SpaceHierarchy> {
+    let state = depot.get_typed::<AppState>().expect("state injected");
+    let session = admin.session()?;
+    if !state.config().development_harness_enabled() && !state.is_admin_principal(&session.actor) {
+        return Err(AppError::capability_denied("admin principal required"));
+    }
+    let id = space_id.into_inner();
+    let (mut tree, realm_id) = state.projections().read_spaces(|spaces| {
+        Some((hierarchy(spaces, &id)?, spaces.get(&id)?.realm_id.clone()))
+    }).ok_or_else(|| AppError::not_found("space not found"))?;
+    let members = member_count(state, &realm_id);
+    for node in tree.parent.iter_mut().chain(&mut tree.children) {
+        node.member_count = members;
+    }
+    append_audit_log(
+        state,
+        Some(&session.actor),
+        "admin.space.get",
+        json!({"space_id": id, "device_id": session.require_human_device_id()}),
+        "accepted",
+    ).await;
+    json_ok(tree)
+}
 }
 
 /// Project the reducer lifecycle onto the admin contract's closed set. The
@@ -414,8 +454,8 @@ async fn admin_federation_items(state: &AppState) -> Vec<Value> {
 /// identified by canonical `applet_id`, with the latest registration metadata.
 /// Entries appear after an accepted `ak.applet.registration`.
 fn admin_applet_items(state: &AppState) -> Vec<Value> {
-    let proj = state.projections().snapshot();
-    proj.applets
+    let applets = state.projections().read(|proj| proj.applets.clone());
+    applets
         .values()
         .map(|applet| {
             json!({
@@ -510,4 +550,73 @@ pub(super) async fn admin_media_items(state: &AppState) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admin_collection_serializes_one_page_only() {
+        let outcome = AdminCollectionOutcome {
+            resource: "spaces".into(),
+            data: vec![json!({"id": "space"})],
+            total: 2,
+            next_cursor: Some("1".into()),
+            production_gap: "admin_authorization_and_durable_pagination".into(),
+        };
+        let value = json!(outcome);
+        assert_eq!(value["data"][0]["id"], "space");
+        assert!(value.get("items").is_none());
+        assert!(value.get("spaces").is_none());
+    }
+
+    #[test]
+    fn space_search_precedes_paging_and_hierarchy_stops_at_direct_neighbors() {
+        let mut spaces = Spaces::default();
+        for (id, parent, title) in [
+            ("a", None, "Parent"),
+            ("b", Some("a"), "Team"),
+            ("c", Some("b"), "Team child"),
+            ("d", Some("c"), "Other"),
+        ] {
+            spaces.insert(
+                id.to_owned(),
+                SpaceContainerProjection {
+                    container_space_id: id.into(),
+                    title: title.into(),
+                    realm_id: "home".into(),
+                    kind: "list".into(),
+                    parent_ref: parent.map(str::to_owned),
+                    state: SpaceContainerLifecycleState::Active,
+                    fields: Default::default(),
+                    rank: None,
+                    state_changed_at: None,
+                    created_by: String::new(),
+                    created_at: None,
+                    updated_by: None,
+                    updated_at: None,
+                    orphaned: false,
+                },
+            );
+        }
+        let (rows, count) = space_page(&spaces, "team", 1, 1);
+        assert_eq!(count, 2);
+        assert_eq!(rows[0].id, "c");
+        let tree = hierarchy(&spaces, "b").expect("known center");
+        assert_eq!(tree.parent.expect("parent").space_id, "a");
+        assert_eq!(tree.children.len(), 1);
+        assert_eq!(tree.children[0].space_id, "c");
+        assert!(hierarchy(&spaces, "absent").is_none());
+        let old = spaces.clone();
+        let child = spaces.get_mut("c").unwrap();
+        child.title = "Moved".into();
+        child.parent_ref = Some("a".into());
+        assert_eq!(space_page(&spaces, "team", 0, 9).1, 1);
+        assert_eq!(space_page(&old, "team", 0, 9).1, 2);
+        assert!(hierarchy(&spaces, "b").unwrap().children.is_empty());
+        spaces.get_mut("c").unwrap().realm_id = "other".into();
+        assert_eq!(hierarchy(&spaces, "a").unwrap().children.len(), 1);
+        assert!(hierarchy(&spaces, "c").unwrap().parent.is_none());
+    }
 }

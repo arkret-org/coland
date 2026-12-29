@@ -17,21 +17,20 @@ fn test_config() -> AppConfig {
 #[tokio::test]
 async fn applet_protocol_describe_smoke() {
     let state = coland_test_support::app_state(test_config());
+    let destination = state.service_id().clone();
     let app = service(state);
 
-    // applet-integration.md 7 fixes the ping response fields; there is no
-    // free-form `ok` flag to assert.
-    let ping: arkret_models_applet::AppletPingResponseBody =
-        TestClient::get("http://server/_arkret/edge/applets/ping")
-            .send(&app)
-            .await
-            .take_json()
-            .await
-            .unwrap();
-    assert_eq!(
-        ping.protocol_version.as_str(),
-        arkret_wire::PROTOCOL_VERSION
-    );
+    let ping_url = "http://server/_arkret/edge/applets/ping";
+    let unsigned = TestClient::get(ping_url).send(&app).await;
+    assert_eq!(unsigned.status_code, Some(StatusCode::UNAUTHORIZED));
+    let forged = TestClient::get(ping_url)
+        .add_header("source-service-id", "ak:did_core:web:fake.example", true)
+        .add_header("destination-service-id", destination, true)
+        .add_header("signature", "sig1=:AAAA:", true)
+        .add_header("signature-input", "sig1=()", true)
+        .send(&app)
+        .await;
+    assert_eq!(forged.status_code, Some(StatusCode::UNAUTHORIZED));
 
     let describe: arkret_models_discovery::ServiceDescribe =
         TestClient::get("http://server/_arkret/edge/applets/describe")

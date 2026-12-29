@@ -29,7 +29,6 @@ impl Handler for OperationBindingMiddleware {
             ctrl.call_next(req, depot, res).await;
             return;
         }
-        let has_body = req.method() == Method::POST;
         let method = req.method().as_str();
         let path = req.uri().path();
         if !depot
@@ -95,28 +94,6 @@ impl Handler for OperationBindingMiddleware {
             }
         }
         ctrl.call_next(req, depot, res).await;
-        if res.status_code == Some(StatusCode::CONFLICT)
-            && let salvo::http::ResBody::Once(bytes) = &res.body
-            && let Ok(mut problem) =
-                serde_json::from_slice::<arkret_wire::problem_details::Problem>(bytes)
-            && !problem.extensions.contains_key("reason_code")
-        {
-            let reason_code = if problem
-                .detail
-                .starts_with("agent_request_already_approved:")
-            {
-                Some(arkret_wire::ReasonCode::AGENT_REQUEST_ALREADY_APPROVED)
-            } else if problem.detail.starts_with("agent_request_terminal_closed:") {
-                Some(arkret_wire::ReasonCode::AGENT_REQUEST_TERMINAL_CLOSED)
-            } else {
-                None
-            };
-            if let Some(code) = reason_code {
-                problem = problem
-                    .with_extension("reason_code", serde_json::Value::String(code.to_owned()));
-                crate::error::render_problem_envelope(res, StatusCode::CONFLICT, problem);
-            }
-        }
     }
 }
 
@@ -365,12 +342,8 @@ fn arkret_protocol_router(conformance_harness_enabled: bool, capture_upload: boo
     let mut router = Router::with_path("_arkret")
         .hoop(wait_for_sync_token)
         .push(Router::with_path("ws").get(events::sync::websocket::upgrade))
-        // `/_arkret/describe` (root meta). Integration describe is mounted
-        // under `/_coland/self/integration/describe`.
         .push(system::router())
-        // self/account*, self/keys*, gate/account/*, etc.
-        // (`identity::router()` declares its own trust segments.)
-        .push(identity::router())
+        .push(identity::gate_router())
         .push(identity::reconfirmation::gate_router())
         // `self` — the principal's own authenticated session surface.
         .push(
@@ -379,6 +352,9 @@ fn arkret_protocol_router(conformance_harness_enabled: bool, capture_upload: boo
                 // verify any presented session signature, and use the embedded
                 // operation registry to require PoP on high-security deployments.
                 .hoop(identity::session_pop::verify_session_pop)
+                .push(identity::self_router())
+                .push(interop::self_router())
+                .push(extensions::applet_bridge::self_router())
                 // self/events/account/snapshot/projection/keys/authz/policy etc.
                 .push(spaces::router())
                 // self/events/*.
@@ -480,7 +456,7 @@ fn coland_local_router() -> Router {
         .push(
             Router::with_path("self")
                 .hoop(identity::session_pop::verify_session_pop)
-                .push(identity::account::local_router())
+                .push(identity::recovery::local_self_router())
                 // Product-private relation edge list
                 // (`/_coland/self/relations`). See `events::local_router`.
                 .push(events::local_router())
@@ -841,6 +817,25 @@ mod tests {
             assert_eq!(
                 body["type"], "https://arkret.org/problems/unauthenticated",
                 "{operation}: {body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn private_account_creation_and_view_are_not_mounted() {
+        use salvo::test::TestClient;
+        let app = crate::service(AppState::new(
+            crate::config::AppConfig::test_default(),
+            None,
+        ));
+        for request in [
+            TestClient::post("http://server/_coland/self/account/register"),
+            TestClient::get("http://server/_coland/self/account/me"),
+            TestClient::get("http://server/_coland/root/identity/recovery-policies"),
+        ] {
+            assert_eq!(
+                request.send(&app).await.status_code,
+                Some(StatusCode::NOT_FOUND)
             );
         }
     }

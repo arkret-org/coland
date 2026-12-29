@@ -19,16 +19,10 @@ fn page_start(
         return Ok(0);
     };
     if position.snapshot_digest != digest {
-        return Err(crate::app_error!(
-            StreamResyncRequired,
-            "directory snapshot has expired"
-        ));
+        return Err(crate::routing::collection_cursor::integrity_invalid());
     }
     if position.offset == 0 || position.offset >= total {
-        return Err(crate::app_error!(
-            StreamResyncRequired,
-            "invalid directory position"
-        ));
+        return Err(crate::routing::collection_cursor::integrity_invalid());
     }
     Ok(position.offset)
 }

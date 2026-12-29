@@ -250,3 +250,64 @@ async fn connection_quotas_are_shared_atomic_and_expired_leases_are_reusable() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn websocket_auth_sweep_preserves_unexpired_challenges_and_replay_keys() {
+    use coland_storage::{FederationOperationsStore, IdempotencyStore};
+    use coland_storage_postgres::{PgFederationOperationsStore, PgIdempotencyStore};
+    let database = TestDatabase::lease().await;
+    let auth = PgWebsocketAuthStore {
+        pool: database.pool(),
+    };
+    let operations = PgFederationOperationsStore {
+        pool: database.pool(),
+    };
+    let jobs = PgIdempotencyStore {
+        pool: database.pool(),
+    };
+    let c = challenge("retention", "once");
+    auth.prepare_challenge(&c).await.unwrap();
+    assert_eq!(auth.prune_expired(c.expires_at).await.unwrap(), 0);
+    assert_eq!(auth.prune_expired(c.retain_until).await.unwrap(), 1);
+    let expiry = c.retain_until;
+    assert!(
+        operations
+            .record_signature_nonce("source", "key", "nonce", expiry)
+            .await
+            .unwrap()
+    );
+    jobs.prune_replay_ledgers(c.expires_at).await.unwrap();
+    assert!(
+        !operations
+            .record_signature_nonce("source", "key", "nonce", expiry)
+            .await
+            .unwrap()
+    );
+    assert_eq!(jobs.prune_replay_ledgers(expiry).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn replay_gc_drains_multiple_batches_without_touching_live_nonces() {
+    use coland_storage::IdempotencyStore;
+    use coland_storage_postgres::PgIdempotencyStore;
+    use diesel_async::RunQueryDsl;
+    let database = TestDatabase::lease().await;
+    let pool = database.pool();
+    let mut conn = pool.get().await.unwrap();
+    diesel::sql_query("INSERT INTO federation_signature_nonces (source_service_id,key_id,nonce,expires_at)
+        SELECT 'source', 'key', n::text, now() + CASE WHEN n = 2052 THEN interval '1 day' ELSE interval '-1 day' END
+        FROM generate_series(1,2052) AS n").execute(&mut *conn).await.unwrap();
+    drop(conn);
+    let store = PgIdempotencyStore { pool };
+    let now = arkret_canonical::Timestamp::now();
+    for expected in [2048, 3, 0] {
+        assert_eq!(store.prune_replay_ledgers(now).await.unwrap(), expected);
+    }
+    assert_eq!(
+        store
+            .prune_replay_ledgers(now + SignedDuration::from_secs(172800))
+            .await
+            .unwrap(),
+        1
+    );
+}

@@ -116,10 +116,8 @@ impl crate::federation::FederationOutboxPort for PersistenceFederationOutbox {
         Ok(self
             .0
             .federation_outbox()
-            .snapshot_all()
+            .find(peer_id, idempotency_key)
             .await?
-            .into_iter()
-            .find(|row| &row.peer_id == peer_id && row.idempotency_key == idempotency_key)
             .map(|row| application_delivery_record(&row)))
     }
 
@@ -218,12 +216,13 @@ impl crate::federation::FederationOutboxPort for PersistenceFederationOutbox {
     async fn resolve_policy_suppressed(
         &self,
         id: &str,
+        expected_policy: Option<&str>,
         resolution: &coland_storage::FederationOutboxPolicyResolution,
     ) -> crate::ServiceResult<bool> {
         Ok(self
             .0
             .federation_outbox()
-            .resolve_policy_suppressed(id, resolution)
+            .resolve_policy_suppressed(id, expected_policy, resolution)
             .await?)
     }
 
@@ -283,8 +282,14 @@ impl crate::federation::FederationOutboxPort for PersistenceFederationOutbox {
 
     async fn dead_letters(
         &self,
+        outbox_id: Option<&str>,
+        limit: usize,
     ) -> crate::ServiceResult<Vec<crate::federation::FederationDeadLetter>> {
-        Ok(self.0.federation_outbox().dead_letters_snapshot().await?)
+        Ok(self
+            .0
+            .federation_outbox()
+            .dead_letters(outbox_id, limit)
+            .await?)
     }
 
     async fn requeue_dead_letter(
@@ -393,9 +398,9 @@ impl crate::governance::GovernanceRecordsPort for PersistenceGovernanceRecords {
 
     async fn policy_documents_for_owner(
         &self,
-        owner: &str,
+        query: crate::governance::PolicyDocumentQuery<'_>,
     ) -> crate::ServiceResult<Vec<crate::governance::PolicyDocumentRecord>> {
-        Ok(self.0.policy_documents().list_for_owner(owner).await?)
+        Ok(self.0.policy_documents().list_for_owner(query).await?)
     }
 
     async fn policy_documents(

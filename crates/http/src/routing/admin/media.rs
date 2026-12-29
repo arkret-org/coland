@@ -9,7 +9,6 @@ use coland_contracts::admin::{
     AdminRealmMediaService,
 };
 use coland_http::error::AppError;
-use coland_services::delivery::BlobState as BlobRecord;
 use salvo::extract::PathParam;
 use salvo::prelude::*;
 use serde_json::{Value, json};
@@ -79,14 +78,13 @@ async fn admin_get_realm_media_service(
             "invalid realm_id `{realm_id}`: must be a typed ak:realm: id"
         )));
     }
-    let value = {
-        let proj = state.projections().snapshot();
+    let value = state.projections().read(|proj| {
         proj.realm_facet_value(
             &realm_id,
             coland_domain::reducer::facet::REALM_MEDIA_SERVICE,
         )
         .cloned()
-    };
+    });
 
     append_audit_log(
         state,
@@ -114,31 +112,13 @@ async fn get_media_statistics(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = admin.session()?;
     let session = require_admin_principal(state, session)?;
-    let blobs = media_snapshot(state).await;
-    let by_actor = media_by_actor_rows(state, &blobs).await;
-    let mut by_media_type: BTreeMap<String, AdminMediaBucket> = BTreeMap::new();
-    let mut by_realm: BTreeMap<String, AdminMediaBucket> = BTreeMap::new();
-    let mut total_size = 0_u64;
-    let mut encrypted_count = 0_u64;
-
-    for blob in &blobs {
-        let size = blob.size_bytes.max(0) as u64;
-        total_size = total_size.saturating_add(size);
-        if blob.encryption.is_some() {
-            encrypted_count += 1;
-        }
-        add_bucket(&mut by_media_type, &blob.media_type, size);
-        if let Some(realm_id) = blob.realm_id() {
-            add_bucket(&mut by_realm, realm_id, size);
-        }
-    }
-
+    let usage = state.persistence().media_usage(&state.service_core_id(), false).await.map_err(statistics_error)?;
     append_audit_log(
         state,
         Some(&session.actor),
         "admin.media.statistics",
         json!({
-            "count": blobs.len(),
+            "count": usage.total.count,
             "device_id": session.require_human_device_id(),
         }),
         "accepted",
@@ -146,13 +126,13 @@ async fn get_media_statistics(
     .await;
 
     json_ok(AdminMediaStatistics {
-        total_blobs: blobs.len() as u64,
-        total_size,
-        encrypted_count,
+        total_blobs: usage.total.count,
+        total_size: usage.total.bytes,
+        encrypted_count: usage.encrypted,
         quarantined_count: 0,
-        by_media_type,
-        by_realm,
-        by_actor,
+        by_media_type: buckets(usage.by_media_type),
+        by_realm: buckets(usage.by_realm),
+        by_actor: media_by_actor_rows(usage.by_actor),
     })
 }
 }
@@ -166,9 +146,8 @@ async fn get_media_by_actor(
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = admin.session()?;
     let session = require_admin_principal(state, session)?;
-    let blobs = media_snapshot(state).await;
-    let rows = media_by_actor_rows(state, &blobs).await;
-
+    let usage = state.persistence().media_usage(&state.service_core_id(), true).await.map_err(statistics_error)?;
+    let rows = media_by_actor_rows(usage.by_actor);
     append_audit_log(
         state,
         Some(&session.actor),
@@ -190,43 +169,34 @@ async fn get_media_by_actor(
 }
 }
 
-async fn media_snapshot(state: &AppState) -> Vec<BlobRecord> {
-    state.deliveries().blobs().await.unwrap_or_default()
+pub(super) fn statistics_error(error: coland_storage::PersistenceError) -> AppError {
+    tracing::error!(%error, "operator statistics query failed");
+    crate::app_error!(TemporarilyUnavailable, "statistics unavailable")
 }
 
-async fn media_by_actor_rows(state: &AppState, blobs: &[BlobRecord]) -> Vec<AdminMediaUsageView> {
-    let accounts: BTreeMap<String, _> = state
-        .identities()
-        .accounts()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|account| (account.principal_id.to_string(), account))
-        .collect();
-    let mut rows: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-    for blob in blobs {
-        let size = blob.size_bytes.max(0) as u64;
-        let entry = rows.entry(blob.uploaded_by.clone()).or_default();
-        entry.0 += 1;
-        entry.1 = entry.1.saturating_add(size);
-    }
+fn media_by_actor_rows(
+    rows: Vec<(String, Option<String>, coland_storage::MediaTotals)>,
+) -> Vec<AdminMediaUsageView> {
     rows.into_iter()
-        .map(|(actor_id, (blob_count, total_size))| {
-            let display_name = accounts
-                .get(&actor_id)
-                .and_then(|account| account.display_name.clone());
-            AdminMediaUsageView {
-                actor_id,
-                display_name,
-                blob_count,
-                total_size,
-            }
+        .map(|(actor_id, display_name, totals)| AdminMediaUsageView {
+            actor_id,
+            display_name,
+            blob_count: totals.count,
+            total_size: totals.bytes,
         })
         .collect()
 }
 
-fn add_bucket(buckets: &mut BTreeMap<String, AdminMediaBucket>, key: &str, size: u64) {
-    let entry = buckets.entry(key.to_owned()).or_default();
-    entry.count += 1;
-    entry.total_size = entry.total_size.saturating_add(size);
+fn buckets(rows: Vec<(String, coland_storage::MediaTotals)>) -> BTreeMap<String, AdminMediaBucket> {
+    rows.into_iter()
+        .map(|(key, totals)| {
+            (
+                key,
+                AdminMediaBucket {
+                    count: totals.count,
+                    total_size: totals.bytes,
+                },
+            )
+        })
+        .collect()
 }

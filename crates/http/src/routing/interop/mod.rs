@@ -9,7 +9,9 @@ mod push_handoff;
 pub(crate) mod recording_lease;
 pub(crate) mod webrtc;
 
-pub(crate) use blob::{MAX_BLOB_UPLOAD_BYTES, normalize_blob_head_errors};
+pub(crate) use blob::{
+    MAX_BLOB_UPLOAD_BYTES, MAX_BLOB_UPLOAD_FORM_BYTES, normalize_blob_head_errors,
+};
 pub(crate) use blob_resumable::erase_account_parts as erase_resumable_account_parts;
 pub use blob_resumable::spawn_resumable_upload_ttl_sweeper;
 pub use push_handoff::spawn_public_push_revoke_retry_worker;
@@ -61,16 +63,16 @@ pub fn protocol_router() -> Router {
                     ),
             ),
         )
-        // `self` — RTC and blob surfaces.
-        .push(
-            Router::with_path("self")
-                .push(webrtc::protocol_router())
-                .push(blob::router())
-                .push(blob_resumable::router()),
-        )
         // `open` — non-Arkret external vendor interop (MIMI).
         .push(Router::with_path("open").push(mimi::router()))
         .push(Router::with_path("peer").push(mimi::peer_router()))
+}
+
+pub fn self_router() -> Router {
+    Router::new()
+        .push(webrtc::protocol_router())
+        .push(blob::router())
+        .push(blob_resumable::router())
 }
 
 pub fn local_router() -> Router {

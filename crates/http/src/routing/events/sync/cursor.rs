@@ -424,6 +424,53 @@ pub(crate) fn encode_sync_cursor_value(cursor: Value) -> String {
 /// depends on issuance frequency; the indexed batch sweep bounds each pass.
 const SYNC_CURSOR_TTL_SWEEP_INTERVAL: Duration = Duration::from_secs(900);
 
+// Each table prunes up to 2048 rows. A group total at this threshold
+// warrants a follow-up, but does not prove there is a backlog.
+async fn prune_replay_backlog(state: &AppState) {
+    let now = arkret_canonical::Timestamp::now();
+    let start = tokio::time::Instant::now();
+    let mut pending = [true, true];
+    for _ in 0..8 {
+        for (index, group) in ["websocket", "ledger"].into_iter().enumerate() {
+            if state.is_draining() {
+                return;
+            }
+            if !pending[index] {
+                continue;
+            }
+            let result = if index == 0 {
+                state.sync().websocket_auth().prune_expired(now).await
+            } else {
+                state
+                    .persistence()
+                    .prune_replay_ledgers(now)
+                    .await
+                    .map_err(coland_services::ServiceError::from)
+            };
+            pending[index] = match result {
+                Ok(rows) => {
+                    ::metrics::counter!("coland_replay_gc_rows_total", "group" => group)
+                        .increment(rows as u64);
+                    if rows >= 2048 {
+                        ::metrics::counter!("coland_replay_gc_large_batches_total", "group" => group).increment(1);
+                    }
+                    rows >= 2048
+                }
+                Err(error) => {
+                    ::metrics::counter!("coland_replay_gc_failures_total", "group" => group)
+                        .increment(1);
+                    tracing::warn!(%error, group, "replay cleanup failed");
+                    false
+                }
+            };
+        }
+        if !pending.contains(&true) || start.elapsed() >= Duration::from_secs(1) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 /// Spawn the periodic TTL sweep for the durable sync-cursor handle table.
 ///
 /// Immutable unexpired retry instances survive newer progress. Only the
@@ -431,6 +478,8 @@ const SYNC_CURSOR_TTL_SWEEP_INTERVAL: Duration = Duration::from_secs(900);
 pub fn spawn_sync_cursor_ttl_sweeper(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(SYNC_CURSOR_TTL_SWEEP_INTERVAL);
+        let mut replay = tokio::time::interval(Duration::from_secs(5));
+        replay.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut drain = state.subscribe_connection_drain();
         // Skip the immediate first tick so we don't fire mid-boot.
         tokio::select! {
@@ -444,6 +493,11 @@ pub fn spawn_sync_cursor_ttl_sweeper(state: AppState) -> tokio::task::JoinHandle
         loop {
             tokio::select! {
                 _ = ticker.tick() => {}
+                _ = replay.tick() => {
+                    if state.is_draining() { break; }
+                    prune_replay_backlog(&state).await;
+                    continue;
+                }
                 changed = drain.changed() => {
                     if changed.is_err() || drain.borrow().is_some() {
                         break;

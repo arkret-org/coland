@@ -893,11 +893,16 @@ impl EventCommitUnitOfWork for PgEventCommitUnitOfWork {
         request: EventBatchCommitRequest,
     ) -> PersistenceResult<EventCommitOutcome> {
         let mut conn = pg_conn(&self.pool).await?;
-        conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            Box::pin(commit_batch_in_connection(conn, request)).await
-        })
-        .await
-        .map_err(PgTransactionError::into_persistence)
+        let started = std::time::Instant::now();
+        let result = conn
+            .transaction::<_, PgTransactionError, _>(async move |conn| {
+                Box::pin(commit_batch_in_connection(conn, request)).await
+            })
+            .await;
+        metrics::histogram!("coland_event_batch_transaction_seconds",
+            "result" => if result.is_ok() { "ok" } else { "error" })
+        .record(started.elapsed());
+        result.map_err(PgTransactionError::into_persistence)
     }
 }
 
@@ -1248,6 +1253,15 @@ async fn commit_one_inner(
             &request.authority_commit.commit,
             request.authority_commit.producer_signer_fact.as_ref(),
         )?;
+        if let Some(cursor) = &guard.replay {
+            crate::applets::checkpoint(
+                conn,
+                cursor,
+                &coland_storage::AppletReplayDecision::Accepted,
+                false,
+            )
+            .await?;
+        }
         prepared_service = Some(fact);
     } else if let Some(source) = managed_device_source(&request) {
         if event.ghost_gateway().is_some()

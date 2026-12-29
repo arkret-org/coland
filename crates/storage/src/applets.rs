@@ -145,11 +145,14 @@ pub trait AppletStore: Send + Sync {
         &self,
         record: AppletTransactionReplayRecord,
     ) -> PersistenceResult<AppletTransactionReplayBegin>;
+    async fn checkpoint_transaction_replay(
+        &self,
+        cursor: &AppletReplayCursor,
+        decision: &AppletReplayDecision,
+    ) -> PersistenceResult<()>;
     async fn complete_transaction_replay(
         &self,
-        applet_id: &str,
-        source_id: &str,
-        idempotency_key: &str,
+        cursor: &crate::AppletReplayCursor,
         outcome: Value,
     ) -> PersistenceResult<()>;
     async fn issue_authoring_preview(
@@ -223,8 +226,23 @@ pub struct AppletTransactionReplayRecord {
     pub completed_at: Option<arkret_canonical::Timestamp>,
 }
 #[derive(Clone, Debug)]
+pub struct AppletReplayCursor {
+    pub token: String,
+    pub offset: i32,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum AppletReplayDecision {
+    Accepted,
+    Rejected(arkret_models_applet::AppletEventRejection),
+}
+
+#[derive(Clone, Debug)]
 pub enum AppletTransactionReplayBegin {
-    Fresh,
+    Claimed {
+        token: String,
+        progress: Vec<AppletReplayDecision>,
+    },
     Existing(Box<AppletTransactionReplayRecord>),
 }
 #[doc(hidden)]

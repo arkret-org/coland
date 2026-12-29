@@ -24,9 +24,29 @@ pub enum CaptureAttempt {
     Replay,
 }
 
+#[derive(Debug, Default)]
+pub struct MediaUsage {
+    pub total: MediaTotals,
+    pub encrypted: u64,
+    pub by_actor: Vec<(String, Option<String>, MediaTotals)>,
+    pub by_realm: Vec<(String, MediaTotals)>,
+    pub by_media_type: Vec<(String, MediaTotals)>,
+}
+
+#[derive(Debug, Default)]
+pub struct MediaTotals {
+    pub count: u64,
+    pub bytes: u64,
+}
+
 /// Trait for blob storage operations.
 #[async_trait]
 pub trait BlobStore: Send + Sync {
+    async fn media_usage(
+        &self,
+        station: &DidCoreId,
+        actors_only: bool,
+    ) -> PersistenceResult<MediaUsage>;
     /// Mint only while the original Start, grant, assignment and MLS cut are locked.
     async fn recording_lease(
         &self,

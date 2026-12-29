@@ -182,8 +182,19 @@ impl RealmDirectoryService {
         }
     }
 
+    pub fn realm_count(&self) -> usize {
+        self.index.lock().entries.len()
+    }
+
     pub fn snapshot(&self) -> RealmDirectoryIndex {
         self.index.lock().clone()
+    }
+
+    pub fn member_count(&self, realm_id: &RealmId) -> usize {
+        self.index
+            .lock()
+            .get(realm_id)
+            .map_or(0, |entry| entry.members.len())
     }
 
     pub fn entry(&self, realm_id: &RealmId) -> Option<RealmDirectoryEntry> {
@@ -462,9 +473,7 @@ pub trait AppletPort: Send + Sync {
     ) -> ServiceResult<AppletTransactionReplayResult>;
     async fn complete_applet_transaction(
         &self,
-        applet_id: &str,
-        source_id: &str,
-        idempotency_key: &str,
+        cursor: &coland_storage::AppletReplayCursor,
         outcome: Value,
     ) -> ServiceResult<()>;
     async fn issue_applet_authoring_preview(
@@ -987,13 +996,11 @@ impl EventQueryService {
     }
     pub async fn complete_applet_transaction(
         &self,
-        applet_id: &str,
-        source_id: &str,
-        idempotency_key: &str,
+        cursor: &coland_storage::AppletReplayCursor,
         outcome: Value,
     ) -> ServiceResult<()> {
         self.applets
-            .complete_applet_transaction(applet_id, source_id, idempotency_key, outcome)
+            .complete_applet_transaction(cursor, outcome)
             .await
     }
 

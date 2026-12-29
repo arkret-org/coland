@@ -168,6 +168,8 @@ pub fn classify_federation_outbox_completion(
 /// Verdict of one `policy_suppressed` revalidation.
 #[derive(Clone, Debug)]
 pub enum FederationOutboxPolicyResolution {
+    /// No decision was possible. Keep suppression and move behind other due rows.
+    Defer,
     /// Revalidation passed under the new policy — return the row to `pending`.
     Release { next_attempt_at: i64 },
     /// Still denied. Pin the current policy version so the sweep stops
@@ -202,6 +204,11 @@ pub struct FederationOutboxRequeue {
 /// the authoritative delivery state.
 #[async_trait]
 pub trait FederationOutboxStore: Send + Sync {
+    async fn find(
+        &self,
+        peer: &DidCoreId,
+        key: &str,
+    ) -> PersistenceResult<Option<FederationOutboxRecord>>;
     /// Historical content destinations, including transport-uncertain sends.
     /// Membership loss and later terminal Events do not revoke receipt duties.
     async fn historical_content_holders(
@@ -292,6 +299,7 @@ pub trait FederationOutboxStore: Send + Sync {
     async fn resolve_policy_suppressed(
         &self,
         id: &str,
+        expected_policy: Option<&str>,
         resolution: &FederationOutboxPolicyResolution,
     ) -> PersistenceResult<bool>;
     /// Fetch a single row by primary key.
@@ -312,9 +320,17 @@ pub trait FederationOutboxStore: Send + Sync {
         &self,
         id: &str,
     ) -> PersistenceResult<Option<FederationOutboxDeadLetterRecord>>;
+    async fn dead_letters(
+        &self,
+        outbox_id: Option<&str>,
+        limit: usize,
+    ) -> PersistenceResult<Vec<FederationOutboxDeadLetterRecord>>;
+
     async fn dead_letters_snapshot(
         &self,
-    ) -> PersistenceResult<Vec<FederationOutboxDeadLetterRecord>>;
+    ) -> PersistenceResult<Vec<FederationOutboxDeadLetterRecord>> {
+        self.dead_letters(None, usize::MAX).await
+    }
     /// Insert the replay row and stamp the operator audit onto the dead letter
     /// in one transaction. Returns `Ok(false)` when the dead letter is missing
     /// or was already requeued.

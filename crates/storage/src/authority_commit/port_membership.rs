@@ -2,6 +2,12 @@ use super::*;
 
 #[async_trait]
 pub trait MembershipPort: Send + Sync {
+    async fn accepted_join_generation(
+        &self,
+        realm_id: &arkret_wire::RealmId,
+        actor: &arkret_wire::ActorId,
+    ) -> PersistenceResult<Option<arkret_wire::EventId>>;
+
     async fn signal_recipient_sidecars(
         &self,
         _actor: &arkret_wire::ActorId,

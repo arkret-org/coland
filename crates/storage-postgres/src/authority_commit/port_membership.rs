@@ -2,6 +2,40 @@ use super::*;
 
 #[async_trait]
 impl MembershipPort for PgAuthorityCommitStore {
+    async fn accepted_join_generation(
+        &self,
+        realm_id: &arkret_wire::RealmId,
+        actor: &arkret_wire::ActorId,
+    ) -> PersistenceResult<Option<arkret_wire::EventId>> {
+        #[derive(QueryableByName)]
+        struct Generation {
+            #[diesel(sql_type = Jsonb)]
+            event_id: Value,
+        }
+        // Use the same typed member/Commit cut as verify_controller_generation.
+        // Snapshot-only members without the original cannot prove an Event id.
+        let mut conn = pg_conn(&self.pool).await?;
+        let row = sql_query(
+            "SELECT e.envelope->'event_id' AS event_id
+             FROM member_state_current_states m
+             JOIN stream_commits c ON c.commit_id=m.current_commit_id
+             JOIN canonical_events e ON e.pk=c.event_pk
+             WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join'
+               AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id)
+               AND c.realm_id=m.realm_id AND c.stream_position=m.current_stream_position
+               AND c.stream_ref->>'kind'='realm' AND c.stream_ref->>'realm_id'=m.realm_id
+               AND e.realm_id=m.realm_id AND e.state='committed' AND e.envelope->'event_id'=c.commit_json->'event_id'",
+        )
+        .bind::<Text, _>(realm_id.as_str())
+        .bind::<Text, _>(actor.to_string())
+        .get_result::<Generation>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?;
+        row.map(|row| serde_json::from_value(row.event_id).map_err(PersistenceError::database))
+            .transpose()
+    }
+
     async fn local_current_member_joined(
         &self,
         realm_id: &arkret_wire::RealmId,

@@ -1408,6 +1408,7 @@ dependencies = [
  "futures-util",
  "horme",
  "jiff",
+ "metrics",
  "parking_lot 0.12.5",
  "rand 0.10.2",
  "serde",

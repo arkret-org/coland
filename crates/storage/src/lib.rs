@@ -237,7 +237,9 @@ pub enum ConflictCode {
     AccountDeactivated,
     /// A new Account act targets the terminal erasure checkpoint.
     AccountErased,
-    /// A Agent act-on-behalf approval nonce was already consumed.
+    AgentRequestAlreadyApproved,
+    AgentRequestTerminalClosed,
+    /// An Agent act-on-behalf approval nonce was already consumed.
     ApprovalNonceReused,
     /// A List WIP review is required but no verified approval reached this unit.
     ApprovalRequired,
@@ -464,9 +466,11 @@ pub enum ConflictCode {
 
 impl ConflictCode {
     /// Every registered code, in the order the variants are declared.
-    pub const ALL: [Self; 116] = [
+    pub const ALL: [Self; 118] = [
         Self::AccountDeactivated,
         Self::AccountErased,
+        Self::AgentRequestAlreadyApproved,
+        Self::AgentRequestTerminalClosed,
         Self::ApprovalNonceReused,
         Self::ApprovalRequired,
         Self::AppletRevoked,
@@ -602,6 +606,12 @@ impl ConflictCode {
             }
             Self::AgentRequestedScopeCommitmentInvalid => {
                 arkret_wire::ReasonCode::AGENT_REQUESTED_SCOPE_COMMITMENT_INVALID
+            }
+            Self::AgentRequestAlreadyApproved => {
+                arkret_wire::ReasonCode::AGENT_REQUEST_ALREADY_APPROVED
+            }
+            Self::AgentRequestTerminalClosed => {
+                arkret_wire::ReasonCode::AGENT_REQUEST_TERMINAL_CLOSED
             }
             Self::ApprovalNonceReused => arkret_wire::ReasonCode::APPROVAL_NONCE_REUSED,
             Self::ApprovalRequired => arkret_wire::ReasonCode::APPROVAL_REQUIRED,

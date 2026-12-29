@@ -346,19 +346,19 @@ async fn caller_can_read_delivery_target_service(
 ) -> bool {
     for witness in &binding.authority_witnesses {
         let member_key = witness.member_id.to_string();
-        let witness_is_current = state
-            .projections()
-            .snapshot()
-            .member(&binding.realm_id, &member_key)
-            .is_some_and(|member| {
-                member.state == "join"
-                    && witness
-                        .member_id
-                        .as_account_id()
-                        .is_some_and(|account| account.station_id.as_str() == recipient_id)
-                    && member.membership_event_ref.as_deref()
-                        == Some(witness.membership_event_ref.as_str())
-            });
+        let witness_is_current = state.projections().read(|projection| {
+            projection
+                .member(&binding.realm_id, &member_key)
+                .is_some_and(|member| {
+                    member.state == "join"
+                        && witness
+                            .member_id
+                            .as_account_id()
+                            .is_some_and(|account| account.station_id.as_str() == recipient_id)
+                        && member.membership_event_ref.as_deref()
+                            == Some(witness.membership_event_ref.as_str())
+                })
+        });
         if !witness_is_current {
             continue;
         }

@@ -25,37 +25,10 @@ use arkret_wire::{
     MAX_AUTHORIZED_BY_REFS, MAX_EVENT_ENVELOPE_BYTES, MAX_EVENT_SUBMIT_BATCH, MAX_SEMANTIC_REFS,
     ProfileId,
 };
+pub use coland_contracts::admin::HealthReport;
 use coland_services::protocol_artifacts as artifacts;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-pub struct HealthReport {
-    pub ok: bool,
-    pub service: &'static str,
-    pub storage: &'static str,
-    pub checks: Value,
-    /// True when coland is running with `COLAND_DEVELOPMENT_MODE=true`.
-    /// Surfaced here so operators / dashboards (e.g. codmin) can flag the
-    /// deployment with a "DEVELOPMENT MODE — do not use in production"
-    /// banner without having to scrape `/_arkret/describe`.
-    pub development_mode: bool,
-    /// Formal proof verification is always enabled, including in a harness.
-    /// This diagnostic never advertises relaxed unsigned or weak-proof trust.
-    pub proof_verifier_mode: &'static str,
-    /// Effective admin-API authentication posture:
-    ///   - `"development"` — synthetic local admin sessions are enabled in an explicit harness
-    ///     build
-    ///   - `"principal_id_allowlist"` — production gate via `COLAND_ADMIN_PRINCIPAL_IDS`
-    ///   - `"closed"` — production mode with no admin principals; admin endpoints are locked.
-    pub admin_auth_mode: &'static str,
-    /// T8.3 — non-sensitive production hardening checklist snapshot.
-    /// Surfaced on `/health` so codmin's `/hardening` dashboard can
-    /// aggregate it across all services without scraping the more
-    /// expensive describe payload.
-    pub hardening: HardeningStatus,
-}
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
@@ -90,49 +63,6 @@ impl UnsupportedProfileDescriptor {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-pub struct AuthBridgeDescription {
-    pub contract: String,
-    pub version: String,
-    pub api_base_path: String,
-    pub auth: AuthBridgeAuthDescriptor,
-    pub push: AuthBridgePushDescriptor,
-    pub examples: AuthBridgeExamples,
-    #[serde(default)]
-    pub todos: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-pub struct AuthBridgeAuthDescriptor {
-    #[cfg(any(test, feature = "conformance-harness"))]
-    pub dev_login_path: String,
-    pub session_grant_issuance_path: String,
-    pub session_grant_presentation: String,
-    pub principal_id_body_field: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-pub struct AuthBridgePushDescriptor {
-    pub register_device_path: String,
-    pub unregister_device_path: String,
-    pub principal_id_body_field: String,
-    pub register_device_mode: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-pub struct AuthBridgeExamples {
-    pub session_grant_issue_request: Value,
-    pub register_device_request: Value,
-    pub unregister_device_request: Value,
-}
-
-// Shared `/_floria/integration/describe` manifest shape: re-exported from
-// the SDK contracts crate (the authoritative definition shared by floria,
-// coland, and coauth) instead of a local copy.
 // Client-sync family DTOs come straight from the SDK (`ServiceDescribe`
 // answers `/_arkret/describe`, `AccountSubscribeParameters` carries the subscribe/sync
 // request); both are shared SDK wire types, so coland keeps
@@ -144,9 +74,6 @@ pub struct AuthBridgeExamples {
 // produce a real Snapshot detached proof.
 
 pub use arkret_models_collaboration::sync_frames::account_subscribe::AccountSubscribeParameters;
-pub use arkret_models_discovery::integration::{
-    IntegrationDependencyDescriptor, IntegrationManifest, IntegrationSurfaceDescriptor,
-};
 pub use arkret_push::{PushRegisterDeviceRequestBody, PushUnregisterDeviceRequestBody};
 // The policy document surface is one definition shared with the operator
 // console (`coland-contracts::admin::policy`); see that module for why.
@@ -174,17 +101,6 @@ pub struct DevLoginResponseBody {
     pub device_id: String,
     #[serde(serialize_with = "arkret_canonical::serde_helpers::serialize_canonical_timestamp")]
     pub expires_at: Timestamp,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-pub struct LocalAccountView {
-    pub principal_id: arkret_wire::DidCoreId,
-    pub handle: String,
-    pub display_name: Option<String>,
-    pub state: String,
-    #[serde(serialize_with = "arkret_canonical::serde_helpers::serialize_canonical_timestamp")]
-    pub created_at: Timestamp,
 }
 
 // Agent operations. Every request/response

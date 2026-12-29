@@ -499,7 +499,7 @@ pub(super) fn history_unlock_error(error: coland_services::ServiceError) -> AppE
         Some(coland_storage::ConflictCode::DuplicateConflict) => {
             crate::app_error!(DuplicateConflict, "unlock challenge cannot be reissued")
         }
-        _ if error.to_string().contains("rate_limited") => {
+        Some(coland_storage::ConflictCode::RateLimited) => {
             crate::app_error!(RateLimited, "backup unlock rate limit")
         }
         _ => AppError::not_found("key backup history source unavailable"),

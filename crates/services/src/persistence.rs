@@ -308,6 +308,57 @@ impl PersistenceHandle {
         )
     }
 
+    #[tracing::instrument(skip_all)]
+    pub async fn station_counts(&self) -> PersistenceResult<coland_storage::StationCounts> {
+        self.persistence.accounts().station_counts().await
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub async fn media_usage(
+        &self,
+        station: &arkret_wire::DidCoreId,
+        actors_only: bool,
+    ) -> PersistenceResult<coland_storage::MediaUsage> {
+        self.persistence
+            .blobs()
+            .media_usage(station, actors_only)
+            .await
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub async fn checkpoint_applet_item(
+        &self,
+        cursor: &coland_storage::AppletReplayCursor,
+        decision: &coland_storage::AppletReplayDecision,
+    ) -> PersistenceResult<()> {
+        self.persistence
+            .applets()
+            .checkpoint_transaction_replay(cursor, decision)
+            .await
+    }
+
+    pub async fn append_applet_signal(
+        &self,
+        record: coland_storage::SignalRelayRecord,
+        cursor: &coland_storage::AppletReplayCursor,
+    ) -> PersistenceResult<bool> {
+        self.persistence
+            .signal_relay()
+            .append_with_progress(record, Some(cursor))
+            .await
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub async fn prune_replay_ledgers(
+        &self,
+        now: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<usize> {
+        self.persistence
+            .idempotency_keys()
+            .prune_replay_ledgers(now)
+            .await
+    }
+
     pub async fn hydrate_realm_directory(&self) -> PersistenceResult<RealmDirectoryIndex> {
         let mut realms = RealmDirectoryIndex::new();
         hydrate_realms_from_canonical_events(self.persistence.as_ref(), &mut realms).await?;
@@ -328,11 +379,16 @@ impl PersistenceHandle {
         &self,
         projection: &ProjectionService,
         projection_adapter: &dyn HydrationProjectionAdapter,
-        realm_ids: impl IntoIterator<Item = RealmId>,
-    ) -> PersistenceResult<()> {
+    ) -> PersistenceResult<RealmDirectoryIndex> {
+        let mut directory = RealmDirectoryIndex::new();
         projection
-            .hydrate_from_persistence(self.persistence.as_ref(), projection_adapter, realm_ids)
-            .await
+            .rebuild(
+                self.persistence.as_ref(),
+                projection_adapter,
+                Some(&mut directory),
+            )
+            .await?;
+        Ok(directory)
     }
 
     #[cfg(any(test, feature = "test-support"))]

@@ -17,6 +17,7 @@ async fn reconcile_account(state: &AppState, account: &arkret_wire::AccountId) -
     let complete = match result {
         Ok(complete) => complete,
         Err(error) => {
+            metrics::counter!("coland_deactivation_push_reconcile_failures_total").increment(1);
             tracing::warn!(%error, "account push revocation remains incomplete");
             false
         }
@@ -71,7 +72,10 @@ impl Worker {
             let mut drain = self.state.subscribe_connection_drain();
             loop {
                 tokio::select! {
-                    _ = ticker.tick() => { let _ = self.run_once().await; }
+                    _ = ticker.tick() => {
+                        let completed = self.run_once().await;
+                        metrics::counter!("coland_deactivation_push_recovered_total").increment(completed as u64);
+                    }
                     changed = drain.changed() => {
                         if changed.is_err() || drain.borrow().is_some() { break; }
                     }

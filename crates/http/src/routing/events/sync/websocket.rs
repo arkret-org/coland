@@ -1177,6 +1177,7 @@ fn start_channel(
                 {
                     Ok(Ok(permit)) => permit,
                     _ => {
+                        metrics::counter!("coland_websocket_channel_failures_total", "stage" => "permit").increment(1);
                         let _ = failure.send((id.clone(), ErrorCode::RateLimited)).await;
                         ready.notify_one();
                         return;
@@ -1277,6 +1278,7 @@ fn start_channel(
                     )
                 };
                 if !delivered {
+                    metrics::counter!("coland_websocket_channel_failures_total", "stage" => if bounded { "queue" } else { "frame" }).increment(1);
                     let _ = failure.send((id.clone(), ErrorCode::RateLimited)).await;
                     ready.notify_one();
                     return;
@@ -1312,6 +1314,14 @@ async fn connection(
     origin: String,
     base_url: String,
 ) -> WebSocketCloseCode {
+    struct ActiveConnection;
+    impl Drop for ActiveConnection {
+        fn drop(&mut self) {
+            metrics::gauge!("coland_websocket_active").decrement(1.0);
+        }
+    }
+    metrics::gauge!("coland_websocket_active").increment(1.0);
+    let _active = ActiveConnection;
     let id = opaque();
     let result = connection_inner(socket, state.clone(), origin, base_url, id.clone()).await;
     if state
@@ -1321,8 +1331,11 @@ async fn connection(
         .await
         .is_err()
     {
+        metrics::counter!("coland_websocket_release_failures_total").increment(1);
         return WebSocketCloseCode::InternalError;
     }
+    metrics::counter!("coland_websocket_closed_total", "code" => format!("{result:?}"))
+        .increment(1);
     result
 }
 
@@ -1362,6 +1375,11 @@ fn connection_lease(
     })
 }
 
+fn next_lease_renewal() -> tokio::time::Instant {
+    // Spread reconnect bursts well inside the 30-second connection lease.
+    tokio::time::Instant::now() + Duration::from_millis(rand::random_range(8_000..=12_000))
+}
+
 async fn connection_inner(
     socket: &mut WebSocket,
     state: AppState,
@@ -1372,7 +1390,8 @@ async fn connection_inner(
     let mut outgoing = TrafficBudget::new(64, 4 * 1024 * 1024);
     let mut incoming_budget = TrafficBudget::new(64, 2 * 1024 * 1024);
     let mut signal_budget = TrafficBudget::new(16, 1024 * 1024);
-    let mut lease_renewed = tokio::time::Instant::now();
+    let mut renew_at = next_lease_renewal();
+    let mut retry_pending_at: Option<tokio::time::Instant> = None;
     let mut challenge = match prepare_challenge(&state, &id, &origin, &base_url).await {
         Ok(c) => Some(c),
         Err(code) => return code,
@@ -1402,7 +1421,7 @@ async fn connection_inner(
     let started = tokio::time::Instant::now();
     let mut heartbeat = tokio::time::interval(Duration::from_millis(u64::from(HEARTBEAT_MS)));
     heartbeat.tick().await;
-    let mut maintenance = tokio::time::interval(Duration::from_millis(250));
+    let lifetime = Duration::from_secs(state.config().websocket_max_lifetime_seconds);
     let mut outstanding_ping: Option<String> = None;
     let mut drain_retry = None;
     let mut drain_deadline: Option<tokio::time::Instant> = None;
@@ -1429,6 +1448,32 @@ async fn connection_inner(
             let target = tokio::time::Instant::now() + remaining;
             drain_deadline = Some(drain_deadline.map_or(target, |existing| existing.min(target)));
         }
+        let now = tokio::time::Instant::now();
+        let mut maintenance = if drain_deadline.is_some() {
+            Duration::MAX
+        } else {
+            lifetime.saturating_sub(started.elapsed())
+        };
+        if let Some(deadline) = retry_pending_at {
+            maintenance = maintenance.min(deadline.saturating_duration_since(now));
+        }
+        if let Some(c) = challenge.as_ref() {
+            let window = Duration::try_from(c.expires_at - c.issued_at).unwrap_or_default();
+            maintenance = maintenance.min(window.saturating_sub(c.elapsed()));
+        }
+        if let Some(current) = credential.as_ref() {
+            let left =
+                Duration::try_from(current.session.expires_at - arkret_canonical::Timestamp::now())
+                    .unwrap_or_default();
+            let expiry = if challenge.is_none() {
+                left.saturating_sub(Duration::from_secs(5))
+            } else {
+                left
+            };
+            maintenance = maintenance
+                .min(renew_at.saturating_duration_since(now))
+                .min(expiry);
+        }
         tokio::select! {
             changed = drain.changed(), if !service_drain_sent => {
                 if changed.is_err() {
@@ -1443,18 +1488,22 @@ async fn connection_inner(
             } => {
                 return WebSocketCloseCode::GoingAway;
             }
-            _=maintenance.tick()=>{
+            _=tokio::time::sleep(maintenance)=>{
+                if retry_pending_at.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+                    retry_pending_at = None;
+                    ready.notify_one();
+                }
                 if challenge.as_ref().is_some_and(|c|!c.is_open_after(c.elapsed())) {return WebSocketCloseCode::PolicyViolation;}
                 if credential.as_ref().is_some_and(|c|arkret_canonical::Timestamp::now()>=c.session.expires_at) {return WebSocketCloseCode::PolicyViolation;}
                 if let Some(current)=credential.as_ref() {
-                    if lease_renewed.elapsed()>=Duration::from_secs(10) {
+                    if tokio::time::Instant::now()>=renew_at {
                         if crate::routing::identity::auth::websocket_session(&state,current.grant.as_str()).await.is_err() {
                             return WebSocketCloseCode::PolicyViolation;
                         }
                         if !super::subscribe::stream_session_current(&state,&current.session,Some(current.grant.as_str())).await {return WebSocketCloseCode::PolicyViolation;}
                         let lease=match connection_lease(&id,&state,current){Ok(lease)=>lease,Err(code)=>return code};
                         match state.sync().websocket_auth().reserve_connection(&lease).await {Ok(true)=>{},_=>return WebSocketCloseCode::InternalError}
-                        lease_renewed=tokio::time::Instant::now();
+                        renew_at=next_lease_renewal();
                     }
                     if challenge.is_none() && current.session.expires_at-arkret_canonical::Timestamp::now()<=jiff::SignedDuration::from_secs(5) {
                         let c=match prepare_challenge(&state,&id,&origin,&base_url).await {Ok(c)=>c,Err(code)=>return code};
@@ -1471,7 +1520,6 @@ async fn connection_inner(
                     drain_retry=Some(250);
                     drain_deadline=Some(tokio::time::Instant::now()+Duration::from_secs(1));
                 }
-                if !channels.is_empty(){ready.notify_one();}
             }
             _=heartbeat.tick(),if credential.is_some()=>{
                 if outstanding_ping.is_some(){return WebSocketCloseCode::PolicyViolation;}
@@ -1495,6 +1543,7 @@ async fn connection_inner(
                     let Some(queued)=channel.pending.take().or_else(||channel.queue.try_recv().ok()) else{continue;};
                     let length=match queued.frame.length(){Ok(length)=>length,Err(_)=>return WebSocketCloseCode::InternalError};
                     if channel.operation==WebSocketOperationId::SignalStreamSubscribe && !signal_budget.take(length) {
+                        retry_pending_at = Some(signal_budget.started + Duration::from_secs(1));
                         channel.pending=Some(queued);continue;
                     }
                     if let Err(code)=outgoing.wait(length).await{return code;}
@@ -1529,6 +1578,13 @@ async fn connection_inner(
                     }
                     if actual_length>length && (!outgoing.add_bytes(actual_length-length)
                         || (operation==WebSocketOperationId::SignalStreamSubscribe && !signal_budget.add_bytes(actual_length-length))) {
+                        // No producer will wake this frame after its budget resets.
+                        let reset = if operation == WebSocketOperationId::SignalStreamSubscribe {
+                            outgoing.started.max(signal_budget.started)
+                        } else {
+                            outgoing.started
+                        } + Duration::from_secs(1);
+                        retry_pending_at = Some(retry_pending_at.map_or(reset, |next| next.min(reset)));
                         if let Some(channel)=channels.get_mut(&channel_key){channel.pending=Some(QueuedFrame {frame,read_inputs,_permit});}
                         continue;
                     }
@@ -1578,7 +1634,7 @@ async fn connection_inner(
                                 let _=send(socket,&mut outgoing,&frame).await;return WebSocketCloseCode::Normal;
                             },Err(_)=>return WebSocketCloseCode::InternalError,
                         }
-                        lease_renewed=tokio::time::Instant::now();
+                        renew_at=next_lease_renewal();
                         if let Some(tx)=credential_updates.as_ref(){watch::Sender::<Credential>::send_replace(tx,next.clone());}
                         else {let (tx,_)=watch::channel(next.clone());credential_updates=Some(tx);}
                         if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Welcome {limits:limits(),authentication_expires_at:next.session.expires_at}).await{return code;}

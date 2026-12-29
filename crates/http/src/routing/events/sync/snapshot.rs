@@ -370,39 +370,38 @@ pub(crate) async fn projection_record_visible_to_session(
     {
         return false;
     }
-    let projection = state.projections().snapshot();
-    let sidecar_id = match &event.event_kind {
-        arkret_wire::EventKind::RealmCreate
-            if event
-                .payload
-                .pointer("/object/purpose")
+    let actor = session.and_then(|session| session_actor(state, session));
+    state.projections().read(|projection| {
+        let sidecar_id = match &event.event_kind {
+            arkret_wire::EventKind::RealmCreate
+                if event
+                    .payload
+                    .pointer("/object/purpose")
+                    .and_then(Value::as_str)
+                    == Some("sidecar") =>
+            {
+                event
+                    .event_id
+                    .strip_prefix("ak:event:")
+                    .map(|event_token| format!("ak:realm:{event_token}"))
+            }
+            arkret_wire::EventKind::SidecarContextAttach
+            | arkret_wire::EventKind::SidecarExchangeControl => Some(event.realm_id.clone()),
+            // Remaining sidecar-bearing kinds are the MLS events, whose payloads
+            // name the binding `governance_binding` (`mls_governance_binding` is a
+            // profile / reason-code prefix, never a payload field).
+            _ => crate::routing::mls::payload_fields::governance_binding(&event.payload)
+                .and_then(|binding| binding.pointer("/effective_scope/realm_id"))
                 .and_then(Value::as_str)
-                == Some("sidecar") =>
-        {
-            event
-                .event_id
-                .strip_prefix("ak:event:")
-                .map(|event_token| format!("ak:realm:{event_token}"))
+                .filter(|id| projection.sidecars.contains_key(*id))
+                .map(ToOwned::to_owned),
+        };
+        if let Some(sidecar_id) = sidecar_id {
+            return projection.sidecars.get(&sidecar_id).is_some_and(|sidecar| {
+                actor.as_ref().and_then(|actor| actor.as_account_id())
+                    == Some(&sidecar.controller_account_id)
+            });
         }
-        arkret_wire::EventKind::SidecarContextAttach
-        | arkret_wire::EventKind::SidecarExchangeControl => Some(event.realm_id.clone()),
-        // Remaining sidecar-bearing kinds are the MLS events, whose payloads
-        // name the binding `governance_binding` (`mls_governance_binding` is a
-        // profile / reason-code prefix, never a payload field).
-        _ => crate::routing::mls::payload_fields::governance_binding(&event.payload)
-            .and_then(|binding| binding.pointer("/effective_scope/realm_id"))
-            .and_then(Value::as_str)
-            .filter(|id| projection.sidecars.contains_key(*id))
-            .map(ToOwned::to_owned),
-    };
-    if let Some(sidecar_id) = sidecar_id {
-        return session.is_some_and(|session| {
-            projection.sidecars.get(&sidecar_id).is_some_and(|sidecar| {
-                session_actor(state, session).is_some_and(|actor| {
-                    actor.as_account_id() == Some(&sidecar.controller_account_id)
-                })
-            })
-        });
-    }
-    true
+        true
+    })
 }

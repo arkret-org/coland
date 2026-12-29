@@ -105,12 +105,13 @@ async fn validate_sidecar_mention_subjects(
 ) -> Result<(), &'static str> {
     let sidecar_id = operation.payload.get("sidecar_id").and_then(Value::as_str);
     let Some((controller_account_id, realm_id)) = sidecar_id.and_then(|sidecar_id| {
-        let projection = state.projections().snapshot();
-        projection.sidecars.get(sidecar_id).map(|sidecar| {
-            (
-                sidecar.controller_account_id.clone(),
-                sidecar.source_realm_id.clone(),
-            )
+        state.projections().read(|projection| {
+            projection.sidecars.get(sidecar_id).map(|sidecar| {
+                (
+                    sidecar.controller_account_id.clone(),
+                    sidecar.source_realm_id.clone(),
+                )
+            })
         })
     }) else {
         return Ok(());
@@ -154,18 +155,23 @@ async fn validate_sidecar_mention_subjects(
 /// excluding Agents whose membership base has lapsed. Used to size audience
 /// fanout; never an authorization source.
 pub(crate) fn realm_members(state: &AppState, realm_id: &str) -> Vec<String> {
-    let projection = state.projections().snapshot();
-    projection
-        .members_of_realm(realm_id)
-        .into_iter()
-        .filter(|member| serde_json::from_str::<arkret_wire::ActorId>(&member.member).is_ok())
-        .filter(|member| {
+    state
+        .projections()
+        .read(|projection| {
             projection
-                .agent_membership_binding(realm_id, &member.member)
-                .is_none()
-                || projection.effective_agent_membership_base(realm_id, &member.member)
+                .members_of_realm(realm_id)
+                .into_iter()
+                .filter(|member| {
+                    projection
+                        .agent_membership_binding(realm_id, &member.member)
+                        .is_none()
+                        || projection.effective_agent_membership_base(realm_id, &member.member)
+                })
+                .map(|member| member.member.clone())
+                .collect::<Vec<_>>()
         })
-        .map(|member| member.member.clone())
+        .into_iter()
+        .filter(|key| serde_json::from_str::<arkret_wire::ActorId>(key).is_ok())
         .collect()
 }
 
@@ -224,18 +230,9 @@ pub(crate) fn estimate_audience_recipient_count(
             .get("strand_id")
             .and_then(Value::as_str)
             .map(|strand_id| {
-                {
-                    let projection = state.projections().snapshot();
-                    Some({
-                        projection
-                            .messages_for_thread(strand_id)
-                            .into_iter()
-                            .map(|message| message.sender.as_str())
-                            .collect::<std::collections::BTreeSet<_>>()
-                            .len()
-                    })
-                }
-                .unwrap_or(members.len())
+                state
+                    .projections()
+                    .read(|projection| projection.thread_participant_count(strand_id))
             })
             .unwrap_or(members.len()),
         // Conservative upper bound: when the dispatcher cannot cheaply derive

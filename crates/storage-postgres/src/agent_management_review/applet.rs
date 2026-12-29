@@ -329,6 +329,7 @@ pub(super) async fn pins(
         conn,
         event,
         &coland_storage::AppletEventProducerGuard {
+            replay: None,
             capture_host: None,
             service_did_document: material.service_did_document.clone(),
         },

@@ -80,18 +80,28 @@ impl ProjectionState {
 
     /// Get messages for a thread, sorted by creation time.
     pub fn messages_for_thread(&self, thread_id: &str) -> Vec<&MessageState> {
-        let superseded = self.superseded_message_ids();
-        let mut msgs: Vec<_> = self
-            .messages
-            .values()
-            .filter(|m| {
-                m.thread_id == thread_id
-                    && !superseded.contains(m.event_id.as_str())
-                    && self.redaction_cell_for_message(m).is_none()
-            })
-            .collect();
+        let mut msgs: Vec<_> = self.visible_thread_messages(thread_id).collect();
         msgs.sort_by_key(|a| a.created_at);
         msgs
+    }
+
+    pub fn thread_participant_count(&self, thread_id: &str) -> usize {
+        self.visible_thread_messages(thread_id)
+            .map(|message| message.sender.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    }
+
+    fn visible_thread_messages<'a>(
+        &'a self,
+        thread_id: &str,
+    ) -> impl Iterator<Item = &'a MessageState> {
+        let superseded = self.superseded_message_ids();
+        self.messages.values().filter(move |m| {
+            m.thread_id == thread_id
+                && !superseded.contains(m.event_id.as_str())
+                && self.redaction_cell_for_message(m).is_none()
+        })
     }
 
     fn superseded_message_ids(&self) -> std::collections::BTreeSet<&str> {
@@ -188,8 +198,9 @@ impl ProjectionState {
     /// `state` (`invite` / `join` / `leave` / `ban` / `knock`).
     pub fn members_in_state(&self, realm_id: &str, state: &str) -> Vec<&ColandMembershipState> {
         self.members
-            .iter()
-            .filter(|((sid, _), m)| sid == realm_id && m.state == state)
+            .range((realm_id.to_owned(), String::new())..)
+            .take_while(|((sid, _), _)| sid == realm_id)
+            .filter(|(_, m)| m.state == state)
             .map(|(_, m)| m)
             .collect()
     }

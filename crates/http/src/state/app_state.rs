@@ -76,6 +76,7 @@ pub struct ConnectionDrain {
 /// DID resolver service, `ProjectionState`).
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) introspection_context: Arc<std::sync::OnceLock<String>>,
     verifier_private_keystore: Option<Arc<dyn arkret_keystore::KeyStore>>,
     config: AppConfig,
     /// Runtime-authoritative service DID. It is resolved from durable identity
@@ -1206,6 +1207,7 @@ impl AppState {
 
         Self {
             verifier_private_keystore: None,
+            introspection_context: Arc::default(),
             config,
             service_id: service_id.clone(),
             service_identity,
@@ -1684,25 +1686,13 @@ impl AppState {
         // Build the hydrated views off-lock (the async DB reads must not hold
         // a std::sync Mutex guard across `.await`), then merge under a short
         // synchronous critical section.
-        let realm_updates = self.persistence.hydrate_realm_directory().await?;
+        let realm_updates = self
+            .persistence
+            .hydrate_projection(&self.projections, &RuntimeHydrationProjectionAdapter)
+            .await?;
         for (_, entry) in realm_updates.entries_iter() {
             self.realm_directory.upsert(entry.clone());
         }
-
-        let hydrated_realm_ids: Vec<RealmId> = {
-            let realms = self.realm_directory.snapshot();
-            realms
-                .entries_iter()
-                .map(|(_, entry)| entry.realm_id.clone())
-                .collect()
-        };
-        self.persistence
-            .hydrate_projection(
-                &self.projections,
-                &RuntimeHydrationProjectionAdapter,
-                hydrated_realm_ids,
-            )
-            .await?;
         let mut reconciled_realms = self.realm_directory.snapshot();
         coland_services::hydration::reconcile_hydrated_agent_memberships(
             &mut reconciled_realms,

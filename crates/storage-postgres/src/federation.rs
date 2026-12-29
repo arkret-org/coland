@@ -185,6 +185,20 @@ pub(crate) async fn enqueue_federation_outbox_in_connection(
 
 #[async_trait]
 impl FederationOutboxStore for PgFederationOutboxStore {
+    async fn find(
+        &self,
+        peer: &DidCoreId,
+        key: &str,
+    ) -> PersistenceResult<Option<FederationOutboxRecord>> {
+        let mut conn = crate::pg_db(&self.pool);
+        sql_query(format!("SELECT {OUTBOX_COLUMNS} FROM federation_outbox WHERE peer_id = $1 AND idempotency_key = $2"))
+            .bind::<Text,_>(peer.as_str())
+            .bind::<Text,_>(key)
+            .get_result::<FederationOutboxRow>(&mut conn)
+            .await.optional().map_err(PersistenceError::database)?
+            .map(FederationOutboxRecord::try_from).transpose()
+    }
+
     async fn historical_content_holders_for_actor(
         &self,
         actor: &ActorId,
@@ -449,13 +463,24 @@ impl FederationOutboxStore for PgFederationOutboxStore {
         let rows=conn.transaction::<_,PgTransactionError,_>(async move |conn| {
             let lanes=sql_query(
                 "WITH due AS MATERIALIZED (
-                    SELECT DISTINCT coalescing_key AS lane FROM federation_outbox
+                    SELECT coalescing_key AS lane FROM federation_outbox candidate
                     WHERE endpoint='/_arkret/peer/account-status' AND next_attempt_at <= $1
                       AND (state IN ('pending','pending_route')
                            OR (state='leased' AND COALESCE(lease_expires_at,0) <= $1))
+                    GROUP BY coalescing_key
+                    HAVING NOT EXISTS (
+                        SELECT 1 FROM federation_outbox busy
+                        WHERE busy.endpoint='/_arkret/peer/account-status'
+                          AND busy.coalescing_key=candidate.coalescing_key
+                          AND busy.state='leased' AND busy.lease_expires_at > $1
+                        OFFSET 255
+                    )
+                    ORDER BY min(next_attempt_at), coalescing_key
+                    LIMIT $2
                  )
                  SELECT lane FROM due WHERE pg_try_advisory_xact_lock(hashtextextended(lane, 0))"
             ).bind::<BigInt,_>(claim.now_unix_secs)
+             .bind::<BigInt,_>(i64::try_from(claim.limit).unwrap_or(i64::MAX).saturating_mul(2))
              .load::<Lane>(&mut *conn).await.map_err(PersistenceError::database)?
              .into_iter().map(|l|l.lane).collect::<Vec<_>>();
             let rows=sql_query(format!(
@@ -607,8 +632,8 @@ impl FederationOutboxStore for PgFederationOutboxStore {
         let rows = sql_query(format!(
             "SELECT {OUTBOX_COLUMNS} FROM federation_outbox \
              WHERE state = 'policy_suppressed' \
-               AND COALESCE(policy_version, '') <> $1 \
-             ORDER BY created_at ASC, id ASC LIMIT $2"
+               AND COALESCE(policy_version, '') <> $1 AND policy_retry_at <= now() \
+             ORDER BY policy_retry_at, created_at ASC, id ASC LIMIT $2"
         ))
         .bind::<Text, _>(current_policy_version)
         .bind::<BigInt, _>(limit as i64)
@@ -623,29 +648,39 @@ impl FederationOutboxStore for PgFederationOutboxStore {
     async fn resolve_policy_suppressed(
         &self,
         id: &str,
+        expected_policy: Option<&str>,
         resolution: &FederationOutboxPolicyResolution,
     ) -> PersistenceResult<bool> {
         let mut conn = crate::pg_db(&self.pool);
         let updated = match resolution {
+            FederationOutboxPolicyResolution::Defer => {
+                sql_query("UPDATE federation_outbox SET policy_retry_at = now() + interval '30 seconds'
+                    WHERE id = $1 AND state = 'policy_suppressed' AND policy_version IS NOT DISTINCT FROM $2 AND policy_retry_at <= now()")
+                .bind::<Text, _>(id)
+                .bind::<Nullable<Text>, _>(expected_policy)
+                .execute(&mut conn).await
+            }
             FederationOutboxPolicyResolution::Release { next_attempt_at } => {
                 sql_query(
                     "UPDATE federation_outbox SET \
-                 state = 'pending', next_attempt_at = $2, policy_version = NULL, \
+                 state = 'pending', next_attempt_at = $2, policy_version = NULL, policy_retry_at = now(), \
                  last_error_code = NULL, completed_at = NULL \
-                 WHERE id = $1 AND state = 'policy_suppressed'",
+                 WHERE id = $1 AND state = 'policy_suppressed' AND policy_version IS NOT DISTINCT FROM $3",
                 )
                 .bind::<Text, _>(id)
                 .bind::<BigInt, _>(*next_attempt_at)
+                .bind::<Nullable<Text>, _>(expected_policy)
                 .execute(&mut conn)
                 .await
             }
             FederationOutboxPolicyResolution::Repin { policy_version } => {
                 sql_query(
-                    "UPDATE federation_outbox SET policy_version = $2 \
-                 WHERE id = $1 AND state = 'policy_suppressed'",
+                    "UPDATE federation_outbox SET policy_version = $2, policy_retry_at = now() \
+                 WHERE id = $1 AND state = 'policy_suppressed' AND policy_version IS NOT DISTINCT FROM $3",
                 )
                 .bind::<Text, _>(id)
                 .bind::<Text, _>(policy_version)
+                .bind::<Nullable<Text>, _>(expected_policy)
                 .execute(&mut conn)
                 .await
             }
@@ -744,14 +779,18 @@ impl FederationOutboxStore for PgFederationOutboxStore {
         .transpose()
     }
 
-    async fn dead_letters_snapshot(
+    async fn dead_letters(
         &self,
+        outbox_id: Option<&str>,
+        limit: usize,
     ) -> PersistenceResult<Vec<FederationOutboxDeadLetterRecord>> {
         let mut conn = crate::pg_db(&self.pool);
         let rows = sql_query(format!(
             "SELECT {DEAD_LETTER_COLUMNS} FROM federation_outbox_dead_letter \
-             ORDER BY failed_at ASC, id ASC"
+             WHERE ($1::text IS NULL OR outbox_id = $1) ORDER BY failed_at DESC, id DESC LIMIT $2"
         ))
+        .bind::<Nullable<Text>, _>(outbox_id)
+        .bind::<BigInt, _>(i64::try_from(limit).unwrap_or(i64::MAX))
         .load::<FederationOutboxDeadLetterRow>(&mut conn)
         .await
         .map_err(PersistenceError::database)?;
@@ -934,15 +973,12 @@ impl FederationOperationsStore for PgFederationOperationsStore {
         expires_at: arkret_canonical::Timestamp,
     ) -> PersistenceResult<bool> {
         let mut conn = crate::pg_db(&self.pool);
-        sql_query("DELETE FROM federation_signature_nonces WHERE expires_at <= NOW()")
-            .execute(&mut conn)
-            .await
-            .map_err(PersistenceError::database)?;
         let affected = sql_query(
             "INSERT INTO federation_signature_nonces \
              (source_service_id, key_id, nonce, expires_at) \
              VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (source_service_id, key_id, nonce) DO NOTHING",
+             ON CONFLICT (source_service_id, key_id, nonce) DO UPDATE
+             SET expires_at = EXCLUDED.expires_at, consumed_at = clock_timestamp() WHERE federation_signature_nonces.expires_at <= NOW()",
         )
         .bind::<Text, _>(source_service_id)
         .bind::<Text, _>(key_id)

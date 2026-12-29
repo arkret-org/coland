@@ -202,33 +202,33 @@ pub(super) async fn account_status_propagation_state_for_admin(
 
 pub(super) async fn actor_count_maps(
     state: &AppState,
-) -> (BTreeMap<String, u64>, BTreeMap<String, u64>) {
+) -> Result<(BTreeMap<String, u64>, BTreeMap<String, u64>), AppError> {
     let mut device_counts: BTreeMap<String, u64> = BTreeMap::new();
     for actor in state
         .identities()
         .list_active_device_actors(coland_services::identity::ListActiveDeviceActorsQuery)
         .await
-        .unwrap_or_default()
+        .map_err(|error| {
+            tracing::error!(%error, "failed to count active devices");
+            crate::app_error!(TemporarilyUnavailable, "device statistics unavailable")
+        })?
     {
         *device_counts.entry(actor).or_default() += 1;
     }
-    let realm_counts = realm_membership_counts(&state.projections().snapshot());
-    (device_counts, realm_counts)
+    let realm_counts = state.projections().read(realm_membership_counts);
+    Ok((device_counts, realm_counts))
 }
 
 fn realm_membership_counts(
     projection: &coland_domain::reducer::ProjectionState,
 ) -> BTreeMap<String, u64> {
-    let realm_ids: std::collections::BTreeSet<_> = projection
-        .members
-        .keys()
-        .map(|(realm_id, _)| realm_id)
-        .collect();
     let mut counts = BTreeMap::new();
-    for realm_id in realm_ids {
-        for member in projection.members_of_realm(realm_id) {
-            *counts.entry(member.member.clone()).or_default() += 1;
-        }
+    for member in projection
+        .members
+        .values()
+        .filter(|member| member.state == "join")
+    {
+        *counts.entry(member.member.clone()).or_default() += 1;
     }
     counts
 }
@@ -264,7 +264,7 @@ pub(super) async fn admin_list_actors(
         None => None,
     };
 
-    let (device_counts, realm_counts) = actor_count_maps(state).await;
+    let (device_counts, realm_counts) = actor_count_maps(state).await?;
     let accounts = state.identities().accounts().await.map_err(|error| {
         tracing::error!(%error, "failed to list accounts");
         AppError::internal("account store unavailable")

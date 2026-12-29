@@ -20,10 +20,6 @@ pub trait HydrationProjectionAdapter: Send + Sync {
     ) -> Option<arkret_event_draft::ProjectedEventOperation>;
 }
 
-fn application_canonical_event(record: &CanonicalEventRecord) -> crate::events::AcceptedEvent {
-    record.clone()
-}
-
 fn plaintext_service_grants_from_value(payload: &Value) -> Vec<PlaintextVisibleService> {
     let mut grants = Vec::new();
     for key in ["services", "plaintext_visible_services"] {
@@ -126,7 +122,7 @@ fn operation_from_hydration_record(
     projection_name: &str,
 ) -> coland_storage::PersistenceResult<arkret_event_draft::ProjectedEventOperation> {
     projection_adapter
-        .operation_from_canonical_record(&application_canonical_event(record))
+        .operation_from_canonical_record(record)
         .ok_or_else(|| {
             coland_storage::PersistenceError::Internal(format!(
                 "{projection_name} canonical Event {} cannot be projected",
@@ -138,7 +134,7 @@ fn operation_from_hydration_record(
 fn replay_hydration_record(
     projection_adapter: &dyn HydrationProjectionAdapter,
     proj: &mut ProjectionState,
-    record: CanonicalEventRecord,
+    record: &CanonicalEventRecord,
     hydration_hlc: &coland_domain::hlc::ServerHlc,
     projection_name: &str,
 ) -> coland_storage::PersistenceResult<()> {
@@ -155,7 +151,7 @@ fn replay_hydration_record(
 fn replay_hydration_record_with_commit(
     projection_adapter: &dyn HydrationProjectionAdapter,
     proj: &mut ProjectionState,
-    record: CanonicalEventRecord,
+    record: &CanonicalEventRecord,
     hydration_hlc: &coland_domain::hlc::ServerHlc,
     projection_name: &str,
     committed_ref: Option<(
@@ -164,7 +160,7 @@ fn replay_hydration_record_with_commit(
     )>,
 ) -> coland_storage::PersistenceResult<()> {
     let mut operation =
-        operation_from_hydration_record(projection_adapter, &record, projection_name)?;
+        operation_from_hydration_record(projection_adapter, record, projection_name)?;
     if let Some((reference, clock)) = committed_ref {
         operation = operation
             .with_committed_ref(reference)
@@ -198,7 +194,8 @@ fn sidecar_projection_state(
     }
 }
 
-pub async fn hydrate_sidecar_projections(
+async fn hydrate_sidecar_projections(
+    replay: &Replay,
     persistence: &dyn coland_storage::PersistenceStore,
     proj: &mut ProjectionState,
     _hydration_hlc: &coland_domain::hlc::ServerHlc,
@@ -221,29 +218,28 @@ pub async fn hydrate_sidecar_projections(
         );
     }
 
-    let events = hydration_replay_records(persistence).await?;
-    for event in events {
+    for event in &replay.events {
         if event.kind == arkret_wire::EventKind::RealmCreate.as_str() {
             let Ok(event_id) = arkret_wire::EventId::new(event.event_id.clone()) else {
                 continue;
             };
             let sidecar_id = arkret_wire::RealmId::from_event_id(&event_id).into_string();
             if proj.sidecars.contains_key(&sidecar_id) {
-                proj.sidecar_create_refs.insert(sidecar_id, event.event_id);
+                proj.sidecar_create_refs
+                    .insert(sidecar_id, event.event_id.clone());
             }
         }
     }
     Ok(())
 }
 
-pub async fn hydrate_sidecar_context_projections(
-    persistence: &dyn coland_storage::PersistenceStore,
+async fn hydrate_sidecar_context_projections(
+    replay: &Replay,
     proj: &mut ProjectionState,
     hydration_hlc: &coland_domain::hlc::ServerHlc,
     projection_adapter: &dyn HydrationProjectionAdapter,
 ) -> coland_storage::PersistenceResult<()> {
-    let events = hydration_replay_records(persistence).await?;
-    for event in events {
+    for event in &replay.events {
         if event.kind == arkret_wire::EventKind::SidecarContextAttach.as_str() {
             replay_hydration_record(
                 projection_adapter,
@@ -257,67 +253,78 @@ pub async fn hydrate_sidecar_context_projections(
     Ok(())
 }
 
-/// Every committed canonical Event replays, in commit-stream order.
-///
-/// The retired dual plane split this selection into a confirmed command
-/// prefix and an independently published ordinary tail. A canonical Event is
-/// committed only because a `StreamCommit` named it on its Realm or
-/// Sidecar stream, so there is no second plane to reconcile and no timeline
-/// publication check left to apply.
-async fn hydration_replay_records(
-    persistence: &dyn coland_storage::PersistenceStore,
-) -> coland_storage::PersistenceResult<Vec<CanonicalEventRecord>> {
-    let records = persistence.events().snapshot_all().await?;
-    ordered_hydration_replay_records(persistence, records).await
+struct Replay {
+    events: Vec<CanonicalEventRecord>,
+    commits: BTreeMap<String, arkret_wire::StreamCommit>,
 }
 
-async fn ordered_hydration_replay_records(
-    persistence: &dyn coland_storage::PersistenceStore,
-    records: Vec<CanonicalEventRecord>,
-) -> coland_storage::PersistenceResult<Vec<CanonicalEventRecord>> {
-    let mut ordered = BTreeMap::new();
-    for record in records {
-        let id = arkret_wire::EventId::new(record.event_id.clone())
-            .map_err(coland_storage::PersistenceError::database)?;
-        let accepted = persistence
-            .authority_commits()
-            .committed_event(&id)
-            .await?
-            .ok_or_else(|| {
-                coland_storage::PersistenceError::Internal(
-                    "hydration canonical Event has no accepting Commit".to_owned(),
-                )
-            })?;
-        // The accepting Event may be decoded from the same canonical mirror;
-        // compare its content-derived identity with the Commit's frozen ref.
-        accepted
-            .event
-            .verify_event_id_matches_content_with_digest_suite(record.digest_suite)
-            .map_err(|_| {
-                coland_storage::PersistenceError::Internal(
-                    "hydration canonical Event differs from its Commit binding".to_owned(),
-                )
-            })?;
-        if serde_json::to_value(&accepted.event)
-            .map_err(coland_storage::PersistenceError::database)?
-            != record.envelope
-        {
-            return Err(coland_storage::PersistenceError::Internal(
-                "hydration canonical Event differs from its Commit binding".to_owned(),
-            ));
-        }
-        let stream = arkret_canonical::canonical_json_bytes(&accepted.commit.stream_ref)
-            .map_err(coland_storage::PersistenceError::database)?;
-        if ordered
-            .insert((stream, accepted.commit.stream_position), record)
-            .is_some()
-        {
-            return Err(coland_storage::PersistenceError::Internal(
-                "hydration contains two Events at one Commit stream position".to_owned(),
-            ));
-        }
+impl Replay {
+    fn commit(
+        &self,
+        event_id: &str,
+    ) -> coland_storage::PersistenceResult<&arkret_wire::StreamCommit> {
+        self.commits.get(event_id).ok_or_else(|| {
+            coland_storage::PersistenceError::Internal(
+                "missing accepting Commit during hydration".into(),
+            )
+        })
     }
-    Ok(ordered.into_values().collect())
+}
+
+#[tracing::instrument(skip_all, fields(event_count = tracing::field::Empty))]
+async fn hydration_replay_records(
+    persistence: &dyn coland_storage::PersistenceStore,
+    realm: Option<&RealmId>,
+) -> coland_storage::PersistenceResult<Replay> {
+    let mut ordered = BTreeMap::new();
+    let mut commits = BTreeMap::new();
+    persistence
+        .events()
+        .replay_events(realm.map(|id| id.as_str()), &mut |record, commit| {
+            let event: Event = serde_json::from_value(record.envelope.clone())
+                .map_err(coland_storage::PersistenceError::database)?;
+            if commit.event_ref != event.event_id || event.event_id.as_str() != record.event_id {
+                return Err(coland_storage::PersistenceError::Internal(
+                    "durable committed Event pair disagrees with its lookup key".into(),
+                ));
+            }
+            // The accepting Event may be decoded from the same canonical mirror;
+            // compare its content-derived identity with the Commit's frozen ref.
+            event
+                .verify_event_id_matches_content_with_digest_suite(record.digest_suite)
+                .map_err(|_| {
+                    coland_storage::PersistenceError::Internal(
+                        "hydration canonical Event differs from its Commit binding".to_owned(),
+                    )
+                })?;
+            if serde_json::to_value(&event).map_err(coland_storage::PersistenceError::database)?
+                != record.envelope
+            {
+                return Err(coland_storage::PersistenceError::Internal(
+                    "hydration canonical Event differs from its Commit binding".to_owned(),
+                ));
+            }
+            let stream = arkret_canonical::canonical_json_bytes(&commit.stream_ref)
+                .map_err(coland_storage::PersistenceError::database)?;
+            let position = commit.stream_position;
+            if commits.insert(record.event_id.clone(), commit).is_some() {
+                return Err(coland_storage::PersistenceError::Internal(
+                    "hydration contains multiple accepting Commits for one Event".into(),
+                ));
+            }
+            if ordered.insert((stream, position), record).is_some() {
+                return Err(coland_storage::PersistenceError::Internal(
+                    "hydration contains two Events at one Commit stream position".to_owned(),
+                ));
+            }
+            Ok(())
+        })
+        .await?;
+    tracing::Span::current().record("event_count", ordered.len());
+    Ok(Replay {
+        events: ordered.into_values().collect(),
+        commits,
+    })
 }
 
 fn install_relation_current_states(
@@ -455,6 +462,7 @@ async fn is_member_replica(
 /// Rebuild ordinary Realm genesis from its exact confirmed command unit.
 /// Raw admission, actor sequence and timestamps confer no execution outcome.
 async fn hydrate_canonical_realm_bootstraps(
+    replay: &Replay,
     persistence: &dyn coland_storage::PersistenceStore,
     proj: &mut ProjectionState,
     hydration_hlc: &coland_domain::hlc::ServerHlc,
@@ -462,7 +470,11 @@ async fn hydrate_canonical_realm_bootstraps(
 ) -> coland_storage::PersistenceResult<()> {
     use coland_domain::reducer::ProjectionEffect;
 
-    let records = hydration_replay_records(persistence).await?;
+    let records = &replay.events;
+    let by_id = records
+        .iter()
+        .map(|record| (record.event_id.as_str(), record))
+        .collect::<BTreeMap<_, _>>();
     for create in records
         .iter()
         .filter(|record| record.kind == arkret_wire::EventKind::RealmCreate.as_str())
@@ -518,12 +530,12 @@ async fn hydrate_canonical_realm_bootstraps(
         )
         .await?;
         if create_payload.object.purpose == RealmPurpose::Collaboration {
-            let facets = confirmed_ordinary_bootstrap_facets(&prefix, &records, &create_event)?;
+            let facets = confirmed_ordinary_bootstrap_facets(&prefix, &by_id, &create_event)?;
             let operations = facets
                 .iter()
                 .map(|record| {
                     projection_adapter
-                        .operation_from_canonical_record(&application_canonical_event(record))
+                        .operation_from_canonical_record(record)
                         .ok_or_else(|| {
                             coland_storage::PersistenceError::Internal(format!(
                                 "ordinary bootstrap Event {} cannot rebuild its projection operation",
@@ -532,9 +544,8 @@ async fn hydrate_canonical_realm_bootstraps(
                         })
                 })
                 .collect::<coland_storage::PersistenceResult<Vec<_>>>()?;
-            let mut staged = proj.clone();
             crate::projection::ProjectionService::apply_realm_bootstrap_to_state(
-                &mut staged,
+                proj,
                 &operations,
                 false,
                 hydration_hlc,
@@ -545,7 +556,6 @@ async fn hydrate_canonical_realm_bootstraps(
                     error.operation_index, error.reason
                 ))
             })?;
-            *proj = staged;
             continue;
         }
 
@@ -559,16 +569,13 @@ async fn hydrate_canonical_realm_bootstraps(
             },
         )?;
 
-        let Some(operation) = projection_adapter
-            .operation_from_canonical_record(&application_canonical_event(create))
-        else {
+        let Some(operation) = projection_adapter.operation_from_canonical_record(create) else {
             return Err(coland_storage::PersistenceError::Internal(format!(
                 "Realm genesis Event {} cannot rebuild its projection operation",
                 create.event_id
             )));
         };
-        let mut staged = proj.clone();
-        match staged.apply_projected(&operation, hydration_hlc) {
+        match proj.apply_projected(&operation, hydration_hlc) {
             ProjectionEffect::Rejected { reason } => {
                 return Err(coland_storage::PersistenceError::Internal(format!(
                     "Realm genesis Event {} failed deterministic hydration: {reason}",
@@ -583,7 +590,6 @@ async fn hydrate_canonical_realm_bootstraps(
             }
             _ => {}
         }
-        *proj = staged;
     }
     Ok(())
 }
@@ -615,7 +621,7 @@ async fn confirmed_realm_bootstrap_prefix(
 
 fn confirmed_ordinary_bootstrap_facets(
     items: &[arkret_wire::CommittedEventView],
-    records: &[CanonicalEventRecord],
+    by_id: &BTreeMap<&str, &CanonicalEventRecord>,
     create: &Event,
 ) -> coland_storage::PersistenceResult<Vec<CanonicalEventRecord>> {
     use arkret_schema::{
@@ -688,10 +694,6 @@ fn confirmed_ordinary_bootstrap_facets(
     // after every Realm genesis has been installed. Apply the other facets in
     // exact Commit order here.
     prefix.pop();
-    let by_id = records
-        .iter()
-        .map(|record| (record.event_id.as_str(), record))
-        .collect::<BTreeMap<_, _>>();
     prefix
         .into_iter()
         .map(|event| {
@@ -718,6 +720,7 @@ fn confirmed_ordinary_bootstrap_facets(
 /// confirmed command order. Agent lifecycle must be restored before
 /// ordinary Realm membership is replayed.
 async fn hydrate_managed_pcr_identity(
+    replay: &Replay,
     persistence: &dyn coland_storage::PersistenceStore,
     proj: &mut ProjectionState,
     hydration_hlc: &coland_domain::hlc::ServerHlc,
@@ -725,7 +728,7 @@ async fn hydrate_managed_pcr_identity(
 ) -> coland_storage::PersistenceResult<()> {
     use coland_domain::reducer::ProjectionEffect;
 
-    let records = hydration_replay_records(persistence).await?;
+    let records = &replay.events;
     let mut managed_pcr_realms = BTreeSet::new();
     for record in records
         .iter()
@@ -749,7 +752,7 @@ async fn hydrate_managed_pcr_identity(
     }
 
     let lineage = records
-        .into_iter()
+        .iter()
         .filter(|record| {
             managed_pcr_realms.contains(&record.realm_id)
                 && matches!(
@@ -773,7 +776,7 @@ async fn hydrate_managed_pcr_identity(
             ))
         })?;
         let operation = projection_adapter
-            .operation_from_canonical_record(&application_canonical_event(&record))
+            .operation_from_canonical_record(&record)
             .ok_or_else(|| {
                 coland_storage::PersistenceError::Internal(format!(
                     "Managed PCR Event {} cannot rebuild its projection operation",
@@ -899,14 +902,15 @@ async fn hydrate_managed_pcr_identity(
 /// `ak.member.state` and `ak.invite.accept` Events.
 ///
 /// MLS admission reads the reducer membership cache independently of the directory.
-pub async fn hydrate_canonical_realm_memberships(
+async fn hydrate_canonical_realm_memberships(
+    replay: &Replay,
     persistence: &dyn coland_storage::PersistenceStore,
     proj: &mut ProjectionState,
     projection_adapter: &dyn HydrationProjectionAdapter,
 ) -> coland_storage::PersistenceResult<()> {
     use coland_domain::reducer::ProjectionEffect;
 
-    let all_records = hydration_replay_records(persistence).await?;
+    let all_records = &replay.events;
     let invite_times = all_records
         .iter()
         .filter(|record| record.kind == arkret_wire::EventKind::InviteCreate.as_str())
@@ -928,7 +932,7 @@ pub async fn hydrate_canonical_realm_memberships(
         })
         .collect::<BTreeMap<_, _>>();
     let records = all_records
-        .into_iter()
+        .iter()
         .filter(|record| {
             matches!(
                 arkret_wire::EventKind::from_wire(&record.kind),
@@ -940,9 +944,7 @@ pub async fn hydrate_canonical_realm_memberships(
         .collect::<Vec<_>>();
 
     for record in records {
-        let Some(operation) = projection_adapter
-            .operation_from_canonical_record(&application_canonical_event(&record))
-        else {
+        let Some(operation) = projection_adapter.operation_from_canonical_record(&record) else {
             return Err(coland_storage::PersistenceError::Internal(format!(
                 "Realm membership Event {} cannot rebuild its projection operation",
                 record.event_id
@@ -982,18 +984,7 @@ pub async fn hydrate_canonical_realm_memberships(
                     // membership Commit without receiving the private Invite
                     // original. Only a verified replica anchor permits this;
                     // an absence in the governing Station is corruption.
-                    let accepted_id = arkret_wire::EventId::new(record.event_id.clone())
-                        .map_err(coland_storage::PersistenceError::database)?;
-                    let accepted_commit = persistence
-                        .authority_commits()
-                        .committed_event(&accepted_id)
-                        .await?
-                        .ok_or_else(|| {
-                            coland_storage::PersistenceError::Internal(
-                                "missing accepted Invite Commit".into(),
-                            )
-                        })?
-                        .commit;
+                    let accepted_commit = replay.commit(&record.event_id)?;
                     let anchor = persistence
                         .authority_commits()
                         .replica_stream_anchor(&realm_id)
@@ -1008,7 +999,7 @@ pub async fn hydrate_canonical_realm_memberships(
                         .and_then(|did| arkret_wire::project_did_to_core_id(&did).ok());
                     let authenticated_replica = anchor.is_some_and(|anchor| {
                         anchor.anchored_head.is_some()
-                            && ((anchor.join_commit == accepted_commit
+                            && ((&anchor.join_commit == accepted_commit
                                 && Some(&anchor.member_account_id)
                                     == operation.context.sender.as_account_id())
                                 || local.as_ref().zip(signer.as_ref()).is_some_and(
@@ -1084,7 +1075,9 @@ pub async fn hydrate_canonical_realm_memberships(
 /// Rebuild the process-local reducer cache from durable state at startup.
 /// Registered Space and Strand values come from StreamCommit-backed typed
 /// current rows; their old mirror tables cannot resurrect stale state.
-pub async fn hydrate_projections_from_persistence(
+#[tracing::instrument(skip_all)]
+pub(crate) async fn hydrate_projections_from_persistence(
+    directory: Option<&mut RealmDirectoryIndex>,
     persistence: &dyn coland_storage::PersistenceStore,
     proj: &mut ProjectionState,
     hydration_hlc: &coland_domain::hlc::ServerHlc,
@@ -1095,18 +1088,35 @@ pub async fn hydrate_projections_from_persistence(
         StrandProjection,
     };
 
-    hydrate_managed_pcr_identity(persistence, proj, hydration_hlc, projection_adapter).await?;
-    hydrate_canonical_realm_bootstraps(persistence, proj, hydration_hlc, projection_adapter)
-        .await?;
-    hydrate_canonical_realm_memberships(persistence, proj, projection_adapter).await?;
-    hydrate_sidecar_projections(persistence, proj, hydration_hlc).await?;
+    let replay = hydration_replay_records(persistence, None).await?;
+    if let Some(directory) = directory {
+        hydrate_realm_directory_records(persistence, directory, &replay.events).await;
+    }
+    hydrate_managed_pcr_identity(
+        &replay,
+        persistence,
+        proj,
+        hydration_hlc,
+        projection_adapter,
+    )
+    .await?;
+    hydrate_canonical_realm_bootstraps(
+        &replay,
+        persistence,
+        proj,
+        hydration_hlc,
+        projection_adapter,
+    )
+    .await?;
+    hydrate_canonical_realm_memberships(&replay, persistence, proj, projection_adapter).await?;
+    hydrate_sidecar_projections(&replay, persistence, proj, hydration_hlc).await?;
 
     // Agent key authorization is consulted by sidecar eligibility and has no
     // mirror-table integration, so restore it from the durable event stream.
     // Agent authorize/revoke transitions must retain confirmed command order;
     // querying each kind independently would lose their relative ordering.
-    let events = hydration_replay_records(persistence).await?;
-    for event in events.iter().cloned() {
+    let events = &replay.events;
+    for event in events {
         let projection_name = match arkret_wire::EventKind::from_wire(&event.kind) {
             arkret_wire::EventKind::AgentKeyAuthorize | arkret_wire::EventKind::AgentKeyRevoke => {
                 "agent-key"
@@ -1335,8 +1345,8 @@ pub async fn hydrate_projections_from_persistence(
     // claim a joined invitee_id's KeyPackage after a restart and admission stalls
     // ("waiting for a Welcome"). The durable `mls_key_packages` table is the
     // authoritative store; mirror it back 1:1.
-    if let Ok(rows) = persistence.mls_key_packages().snapshot_all().await {
-        for row in rows {
+    {
+        for row in persistence.mls_key_packages().snapshot_all().await? {
             proj.mls_key_packages.insert(
                 row.id.clone(),
                 crate::projection::key_package_projection_from_record(row),
@@ -1375,7 +1385,7 @@ pub async fn hydrate_projections_from_persistence(
         })
         .collect::<coland_storage::PersistenceResult<BTreeSet<_>>>()?;
     let replay_events = events
-        .into_iter()
+        .iter()
         .filter(|event| {
             if matches!(
                 arkret_wire::EventKind::from_wire(&event.kind),
@@ -1440,35 +1450,18 @@ pub async fn hydrate_projections_from_persistence(
     for record in ordered_events {
         let id = arkret_wire::EventId::new(record.event_id.clone())
             .map_err(coland_storage::PersistenceError::database)?;
-        let accepted = persistence
-            .authority_commits()
-            .committed_event(&id)
-            .await?
-            .ok_or_else(|| {
-                coland_storage::PersistenceError::Internal(
-                    "ordered event hydration has no accepting Commit".to_owned(),
-                )
-            })?;
-        if serde_json::to_value(&accepted.event)
-            .map_err(coland_storage::PersistenceError::database)?
-            != record.envelope
-        {
-            return Err(coland_storage::PersistenceError::Internal(
-                "ordered event hydration canonical Event differs from its Commit binding"
-                    .to_owned(),
-            ));
-        }
+        let commit = replay.commit(&record.event_id)?;
         let reference = arkret_wire::CommittedEventRef {
             event_id: id,
-            commit_id: accepted.commit.commit_id,
-            stream_ref: accepted.commit.stream_ref,
-            stream_position: accepted.commit.stream_position,
+            commit_id: commit.commit_id.clone(),
+            stream_ref: commit.stream_ref.clone(),
+            stream_position: commit.stream_position,
         };
         let scope = arkret_canonical::canonical_json_bytes(&reference.stream_ref)
             .map_err(coland_storage::PersistenceError::database)?;
         by_commit.insert(
             (scope, reference.stream_position),
-            (record, reference, accepted.commit.committed_at),
+            (record, reference, commit.committed_at),
         );
     }
     for (record, reference, clock) in by_commit.into_values() {
@@ -1568,10 +1561,9 @@ pub async fn hydrate_projections_from_persistence(
 
     // Run after object mirrors because a native Sidecar attachment validates
     // that its referenced source Relation or Strand already exists.
-    hydrate_sidecar_context_projections(persistence, proj, hydration_hlc, projection_adapter)
-        .await?;
+    hydrate_sidecar_context_projections(&replay, proj, hydration_hlc, projection_adapter).await?;
     let mut lifecycle = BTreeMap::new();
-    for record in hydration_replay_records(persistence).await? {
+    for record in events {
         if !matches!(
             arkret_wire::EventKind::from_wire(&record.kind),
             arkret_wire::EventKind::RealmLifecycleSet | arkret_wire::EventKind::RealmTombstone
@@ -1580,26 +1572,15 @@ pub async fn hydrate_projections_from_persistence(
         }
         let id = arkret_wire::EventId::new(record.event_id.clone())
             .map_err(coland_storage::PersistenceError::database)?;
-        let accepted = persistence
-            .authority_commits()
-            .committed_event(&id)
-            .await?
-            .ok_or_else(|| {
-                coland_storage::PersistenceError::Internal(
-                    "lifecycle hydration has no accepting Commit".to_owned(),
-                )
-            })?;
-        if serde_json::to_value(&accepted.event)
-            .map_err(coland_storage::PersistenceError::database)?
-            != record.envelope
-            || accepted.commit.event_ref != id
-            || accepted.commit.stream_ref
-                != (StreamRef::Realm {
-                    realm_id: accepted
-                        .event
-                        .require_realm_id()
-                        .map_err(coland_storage::PersistenceError::wire_validation)?,
-                })
+        let commit = replay.commit(&record.event_id)?;
+        let event: Event = serde_json::from_value(record.envelope.clone())
+            .map_err(coland_storage::PersistenceError::database)?;
+        if commit.stream_ref
+            != (StreamRef::Realm {
+                realm_id: event
+                    .require_realm_id()
+                    .map_err(coland_storage::PersistenceError::wire_validation)?,
+            })
         {
             return Err(coland_storage::PersistenceError::Internal(
                 "lifecycle hydration differs from its accepted Realm stream binding".to_owned(),
@@ -1607,9 +1588,9 @@ pub async fn hydrate_projections_from_persistence(
         }
         let reference = arkret_wire::CommittedEventRef {
             event_id: id,
-            commit_id: accepted.commit.commit_id,
-            stream_ref: accepted.commit.stream_ref,
-            stream_position: accepted.commit.stream_position,
+            commit_id: commit.commit_id.clone(),
+            stream_ref: commit.stream_ref.clone(),
+            stream_position: commit.stream_position,
         };
         let stream = arkret_canonical::canonical_json_bytes(&reference.stream_ref)
             .map_err(coland_storage::PersistenceError::database)?;
@@ -1639,7 +1620,7 @@ pub async fn hydrate_realms_from_canonical_events(
     persistence: &dyn coland_storage::PersistenceStore,
     realms: &mut RealmDirectoryIndex,
 ) -> coland_storage::PersistenceResult<()> {
-    let events = hydration_replay_records(persistence).await?;
+    let events = hydration_replay_records(persistence, None).await?.events;
     hydrate_realm_directory_records(persistence, realms, &events).await;
     Ok(())
 }
@@ -1650,10 +1631,9 @@ pub async fn hydrate_realm_from_canonical_events(
     realms: &mut RealmDirectoryIndex,
     realm_id: &RealmId,
 ) -> coland_storage::PersistenceResult<()> {
-    let records = persistence
-        .events()
-        .realm_events_newest_first(realm_id.as_str())
-        .await?;
+    let records = hydration_replay_records(persistence, Some(realm_id))
+        .await?
+        .events;
     if records.iter().any(|record| {
         record.realm_id.as_deref() != Some(realm_id.as_str())
             || serde_json::from_value::<Event>(record.envelope.clone())
@@ -1664,8 +1644,7 @@ pub async fn hydrate_realm_from_canonical_events(
             "Realm-local hydration contains a foreign canonical Event".to_owned(),
         ));
     }
-    let events = ordered_hydration_replay_records(persistence, records).await?;
-    hydrate_realm_directory_records(persistence, realms, &events).await;
+    hydrate_realm_directory_records(persistence, realms, &records).await;
     Ok(())
 }
 

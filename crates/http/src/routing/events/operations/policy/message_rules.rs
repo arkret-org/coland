@@ -23,10 +23,9 @@ pub(super) fn validate_reaction_scope_policy(
     let Some(target) = target else {
         return Ok(());
     };
-    let target_realm = {
-        let projection = state.projections().snapshot();
-        projection.message_realm(&target)
-    };
+    let target_realm = state
+        .projections()
+        .read(|projection| projection.message_realm(&target));
     let Some(target_realm) = target_realm else {
         // Target not yet observed — reducer keeps the reaction pending.
         return Ok(());
@@ -112,16 +111,13 @@ pub(in crate::routing::events::operations) fn validate_principal_control_realm_b
     if !PRINCIPAL_CONTROL_EVENT_KINDS.contains(&kind.as_str()) {
         return Ok(());
     }
-    let snapshot = state.projections().snapshot();
-    if operation.context.sender.as_account_id().is_some()
-        && snapshot.realm_is_principal_control_for_actor(
-            operation
-                .require_realm_id()
-                .map_err(|_| "realm_required")?
-                .as_str(),
-            &operation.context.sender.to_string(),
-        )
-    {
+    if operation.context.sender.as_account_id().is_some() && {
+        let realm_id = operation.require_realm_id().map_err(|_| "realm_required")?;
+        let sender = operation.context.sender.to_string();
+        state.projections().read(|projection| {
+            projection.realm_is_principal_control_for_actor(realm_id.as_str(), &sender)
+        })
+    } {
         Ok(())
     } else {
         // A principal-control binding failure remains a hard deny. Its

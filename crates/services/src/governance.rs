@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-pub use coland_storage::{PolicyDocumentRecord, RetentionTombstoneRecord};
+pub use coland_storage::{PolicyDocumentQuery, PolicyDocumentRecord, RetentionTombstoneRecord};
 use parking_lot::Mutex;
 use serde_json::Value;
 
@@ -35,7 +35,7 @@ pub trait GovernanceRecordsPort: Send + Sync {
     async fn delete_policy_document(&self, policy_id: &str) -> ServiceResult<bool>;
     async fn policy_documents_for_owner(
         &self,
-        owner: &str,
+        query: PolicyDocumentQuery<'_>,
     ) -> ServiceResult<Vec<PolicyDocumentRecord>>;
     async fn policy_documents(&self) -> ServiceResult<Vec<PolicyDocumentRecord>>;
     async fn retention_tombstones(&self) -> ServiceResult<Vec<RetentionTombstoneRecord>>;
@@ -128,9 +128,9 @@ impl GovernanceService {
 
     pub async fn policy_documents_for_owner(
         &self,
-        owner: &str,
+        query: PolicyDocumentQuery<'_>,
     ) -> ServiceResult<Vec<PolicyDocumentRecord>> {
-        self.records.policy_documents_for_owner(owner).await
+        self.records.policy_documents_for_owner(query).await
     }
 
     pub async fn policy_documents(&self) -> ServiceResult<Vec<PolicyDocumentRecord>> {
@@ -182,7 +182,7 @@ mod tests {
         }
         async fn policy_documents_for_owner(
             &self,
-            _owner: &str,
+            _query: PolicyDocumentQuery<'_>,
         ) -> ServiceResult<Vec<PolicyDocumentRecord>> {
             Ok(Vec::new())
         }

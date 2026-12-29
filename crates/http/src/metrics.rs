@@ -29,6 +29,19 @@ const DURATION_BUCKETS: [f64; 11] = [
 /// (e.g. forgot to fold `ak:...` ids in `normalize_path_for_metrics`).
 const REQUEST_OP_LABEL_CARDINALITY_THRESHOLD: usize = 200;
 
+pub(crate) fn record_introspection(duration: Duration, success: bool) {
+    let result = if success { "ok" } else { "error" };
+    histogram!(INTROSPECTION_DURATION, "result" => result).record(duration.as_secs_f64());
+}
+
+pub(crate) fn record_grant_cache(outcome: &'static str) {
+    counter!(INTROSPECTION_CACHE, "outcome" => outcome).increment(1);
+}
+
+pub(crate) fn record_delivery(duration: Duration) {
+    histogram!(DELIVERY_DURATION).record(duration.as_secs_f64());
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // Metric names. The `metrics-exporter-prometheus` text exporter renders metric
 // keys verbatim — it does NOT auto-append the `_total` counter suffix — so the
@@ -38,6 +51,9 @@ const REQUEST_OP_LABEL_CARDINALITY_THRESHOLD: usize = 200;
 // ─────────────────────────────────────────────────────────────────────────
 const REQUEST_COUNTER: &str = "coland_request_total";
 const REQUEST_DURATION: &str = "coland_request_duration_seconds";
+const INTROSPECTION_DURATION: &str = "coland_introspection_duration_seconds";
+const INTROSPECTION_CACHE: &str = "coland_introspection_cache_total";
+const DELIVERY_DURATION: &str = "coland_federation_delivery_duration_seconds";
 const STREAM_SCAN_BYTES: &str = "coland_stream_scan_response_bytes_total";
 const AUDIT_APPEND_FAILURES: &str = "coland_audit_append_failures_total";
 const FEDERATION_DLQ: &str = "coland_federation_outbox_dead_letter_total";
@@ -154,6 +170,10 @@ fn prometheus_handle() -> Result<&'static PrometheusHandle, String> {
                 &DURATION_BUCKETS,
             )
             .map_err(|err| err.to_string())?
+            .set_buckets_for_metric(Matcher::Full(INTROSPECTION_DURATION.to_owned()), &DURATION_BUCKETS)
+            .map_err(|err| err.to_string())?
+            .set_buckets_for_metric(Matcher::Full(DELIVERY_DURATION.to_owned()), &DURATION_BUCKETS)
+            .map_err(|err| err.to_string())?
             .set_buckets_for_metric(
                 Matcher::Full(FEDERATION_RETRY_DELAY.to_owned()),
                 &RETRY_DELAY_BUCKETS,
@@ -164,6 +184,9 @@ fn prometheus_handle() -> Result<&'static PrometheusHandle, String> {
 
         describe_counter!(REQUEST_COUNTER, "HTTP requests by operation and status.");
         describe_histogram!(REQUEST_DURATION, "HTTP request duration by operation.");
+        describe_histogram!(INTROSPECTION_DURATION, "Authenticated Coauth request duration by result.");
+        describe_counter!(INTROSPECTION_CACHE, "Grant cache reads and capacity evictions by outcome.");
+        describe_histogram!(DELIVERY_DURATION, "Federation delivery duration including lease transition.");
         describe_counter!(STREAM_SCAN_BYTES,"Successful caller-scoped stream scan JSON body bytes, excluding HTTP framing.");
         describe_counter!(
             AUDIT_APPEND_FAILURES,

@@ -44,7 +44,7 @@ async fn get_actor(
             coland_http::error::AppError::internal("account store unavailable")
         })?
         .ok_or_else(|| coland_http::error::AppError::not_found("actor not found"))?;
-    let (device_counts, realm_counts) = queries::actor_count_maps(state).await;
+    let (device_counts, realm_counts) = queries::actor_count_maps(state).await?;
     let deactivated = state.account_lifecycle_status(&account.account_id)
         == arkret_models_kernel::objects::account_status::AccountStatus::Deactivated;
     let propagation_state = queries::account_status_propagation_state_for_admin(

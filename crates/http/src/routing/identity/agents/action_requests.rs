@@ -33,20 +33,21 @@ pub(crate) fn map_persistence_error(error: PersistenceError) -> AppError {
             if message.starts_with("revision_unavailable:") {
                 return revision_unavailable();
             }
+            match coland_storage::ConflictCode::from_detail(&message) {
+                Some(reason @ coland_storage::ConflictCode::AgentRequestAlreadyApproved) => {
+                    return crate::app_error!(DuplicateConflict, message)
+                        .with_reason_code(reason.as_str());
+                }
+                Some(reason @ coland_storage::ConflictCode::AgentRequestTerminalClosed) => {
+                    return crate::app_error!(FailedPrecondition, message)
+                        .with_reason_code(reason.as_str());
+                }
+                _ => {}
+            }
             if let Some(rest) = message.strip_prefix("duplicate_conflict:") {
-                let detail = rest.trim();
-                let mut err = crate::app_error!(DuplicateConflict, detail);
-                if detail.starts_with("agent_request_already_approved:") {
-                    err = err.with_reason_code(ReasonCode::AGENT_REQUEST_ALREADY_APPROVED);
-                }
-                err
+                crate::app_error!(DuplicateConflict, rest.trim())
             } else if let Some(rest) = message.strip_prefix("failed_precondition:") {
-                let detail = rest.trim();
-                let mut err = crate::app_error!(FailedPrecondition, detail);
-                if detail.starts_with("agent_request_terminal_closed:") {
-                    err = err.with_reason_code(ReasonCode::AGENT_REQUEST_TERMINAL_CLOSED);
-                }
-                err
+                crate::app_error!(FailedPrecondition, rest.trim())
             } else if let Some(rest) = message.strip_prefix("temporarily_unavailable:") {
                 crate::app_error!(TemporarilyUnavailable, rest.trim())
             } else if let Some(rest) = message.strip_prefix("dependency_missing:") {

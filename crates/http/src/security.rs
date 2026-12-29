@@ -427,6 +427,30 @@ fn egress_http_client_builder() -> Result<reqwest::ClientBuilder, String> {
     Ok(builder.tls_backend_preconfigured(config))
 }
 
+/// A temporary DNS failure cannot prove that a changed egress policy still denies a peer.
+pub(crate) fn recheck_egress_policy(raw_url: &str, development_mode: bool) -> Option<bool> {
+    let url = Url::parse(raw_url).ok()?;
+    let mut unresolved = false;
+    let result = validate_url_for_egress_with_resolver(
+        &url,
+        "federation outbox",
+        private_networks_allowed(development_mode),
+        |host, port| {
+            let addresses = (host, port)
+                .to_socket_addrs()
+                .map(|ips| ips.map(|addr| addr.ip()).collect::<Vec<_>>());
+            match addresses {
+                Ok(addresses) if !addresses.is_empty() => Ok(addresses),
+                _ => {
+                    unresolved = true;
+                    Err("peer DNS temporarily unavailable".into())
+                }
+            }
+        },
+    );
+    (!unresolved).then_some(result.is_ok())
+}
+
 pub fn validate_url_for_egress(
     url: &Url,
     purpose: &str,

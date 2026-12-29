@@ -215,6 +215,15 @@ impl ProjectionService {
         projection_adapter: &dyn HydrationProjectionAdapter,
         _realm_ids: impl IntoIterator<Item = RealmId>,
     ) -> PersistenceResult<()> {
+        self.rebuild(persistence, projection_adapter, None).await
+    }
+
+    pub(crate) async fn rebuild(
+        &self,
+        persistence: &dyn PersistenceStore,
+        projection_adapter: &dyn HydrationProjectionAdapter,
+        mut directory: Option<&mut crate::events::RealmDirectoryIndex>,
+    ) -> PersistenceResult<()> {
         // Reconstruct privately, then publish only if no live writer ran
         // since the first persistence read. A moved cut requires a fresh
         // rebuild, never overwriting a concurrent bootstrap or successor.
@@ -222,7 +231,11 @@ impl ProjectionService {
             let generation = self.rebuild_generation();
             let reconstructed: PersistenceResult<ProjectionState> = async {
                 let mut state = ProjectionState::new();
+                if let Some(index) = directory.as_deref_mut() {
+                    *index = crate::events::RealmDirectoryIndex::new();
+                }
                 hydrate_projections_from_persistence(
+                    directory.as_deref_mut(),
                     persistence,
                     &mut state,
                     self.clock(),
@@ -305,9 +318,32 @@ impl ProjectionService {
         &self.clock
     }
 
+    /// Return only owned query results. No I/O or other service locks inside the callback.
+    pub fn read<T>(&self, read: impl FnOnce(&ProjectionState) -> T) -> T {
+        let start = std::time::Instant::now();
+        let state = self.state.lock();
+        let acquired = std::time::Instant::now();
+        let value = read(&state);
+        drop(state);
+        let held = acquired.elapsed();
+        metrics::histogram!("coland_projection_read_wait_seconds")
+            .record(acquired.duration_since(start));
+        metrics::histogram!("coland_projection_read_hold_seconds").record(held);
+        value
+    }
+
     #[must_use]
     pub fn snapshot(&self) -> ProjectionState {
         self.state.lock().clone()
+    }
+
+    /// Read one consistent Space index without cloning unrelated projections.
+    /// The callback must not acquire other service locks or perform I/O.
+    pub fn read_spaces<T>(
+        &self,
+        read: impl FnOnce(&coland_domain::reducer::SpaceDirectory) -> T,
+    ) -> T {
+        self.read(|state| read(&state.space_containers))
     }
 
     /// The committed `ak.agent.action_approve` Event indexed for one complete

@@ -226,6 +226,27 @@ impl PgMlsKeyPackageStore {
 }
 #[async_trait]
 impl MlsKeyPackageStore for PgMlsKeyPackageStore {
+    async fn retire_unused_for_account(
+        &self,
+        account: arkret_wire::AccountId,
+    ) -> PersistenceResult<usize> {
+        let owner = serde_json::to_value(arkret_wire::ActorId::account(account))
+            .map_err(PersistenceError::database)?;
+        // The Retire transition is timestamp-free. PostgreSQL rechecks the
+        // predicate after waiting for a concurrent group claim or disposal.
+        let mut conn = crate::pg_db(&self.pool);
+        sql_query(
+            "UPDATE mls_key_packages SET claimed_by_mls_group_id = 'retired',
+            claimed_at = NULL, claim_expires_at_unix_ms = NULL
+            WHERE owner_actor_id = $1 AND NOT last_resort AND disposal_receipt IS NULL
+            AND claimed_by_mls_group_id IS NULL AND consumed_at IS NULL",
+        )
+        .bind::<Jsonb, _>(owner)
+        .execute(&mut conn)
+        .await
+        .map_err(PersistenceError::database)
+    }
+
     async fn retain_outbound_claim_history(
         &self,
         outcome: &arkret_models_crypto::KeyPackagesClaimResponseBody,

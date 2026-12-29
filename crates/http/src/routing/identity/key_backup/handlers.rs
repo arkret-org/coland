@@ -961,7 +961,7 @@ fn unlock_consumption_error(error: coland_services::ServiceError) -> AppError {
         Some(ConflictCode::TemporarilyUnavailable) => {
             crate::app_error!(TemporarilyUnavailable, error.to_string())
         }
-        _ if error.to_string().contains("rate_limited") => {
+        Some(coland_storage::ConflictCode::RateLimited) => {
             crate::app_error!(RateLimited, "backup unlock rate limit")
         }
         _ => AppError::conflict(error.to_string()),
@@ -980,4 +980,26 @@ fn unlock_client_ip(req: &Request) -> String {
             })
             .unwrap_or_else(|| "unknown".to_owned())
     })
+}
+
+#[test]
+fn unlock_rate_limit_requires_registered_conflict_code() {
+    use coland_services::ServiceError;
+    for render in [
+        unlock_consumption_error,
+        super::unlock::history_unlock_error,
+    ] {
+        assert_eq!(
+            render(ServiceError::Conflict("rate_limited: quota".into())).wire_code(),
+            "rate_limited"
+        );
+        assert_ne!(
+            render(ServiceError::Database("rate_limited".into())).wire_code(),
+            "rate_limited"
+        );
+        assert_ne!(
+            render(ServiceError::Conflict("other: rate_limited".into())).wire_code(),
+            "rate_limited"
+        );
+    }
 }

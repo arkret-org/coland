@@ -59,6 +59,17 @@ pub async fn verify_session_pop(
         .get_typed::<AppState>()
         .expect("state injected")
         .clone();
+    if request_matches_operation(
+        req,
+        arkret_wire::ServiceOperationId::SelfBlobCommandUploadV1,
+    ) || (req.method() == salvo::http::Method::PATCH
+        && req
+            .uri()
+            .path()
+            .starts_with("/_arkret/self/blob/resumable/"))
+    {
+        req.set_secure_max_size(crate::routing::interop::MAX_BLOB_UPLOAD_FORM_BYTES);
+    }
     if mixed_credentials(req) {
         AppError::unauthenticated("mixed self credentials")
             .write(req, depot, res)
@@ -72,7 +83,10 @@ pub async fn verify_session_pop(
                 depot.insert_typed(verified);
                 ctrl.call_next(req, depot, res).await;
             }
-            Err(error) => error.write(req, depot, res).await,
+            Err(error) => {
+                error.write(req, depot, res).await;
+                ctrl.skip_rest();
+            }
         }
         return;
     }
@@ -84,6 +98,7 @@ pub async fn verify_session_pop(
         }
         Err(error) => {
             error.write(req, depot, res).await;
+            ctrl.skip_rest();
         }
     }
 }
@@ -117,18 +132,38 @@ pub(crate) async fn enforce_native_reply_session_pop(
 }
 
 async fn enforce_session_pop(state: &AppState, req: &mut Request) -> Result<(), AppError> {
-    // This registered Service branch is authenticated in the handler with
-    // its own current assertion key, never with a session or a Device key.
-    if req.headers().contains_key("source-service-id")
-        && [
-            arkret_wire::ServiceOperationId::SelfEventsCommandSubmitV1,
-            arkret_wire::ServiceOperationId::SelfRealmActorMaterialReadResolveV1,
-            arkret_wire::ServiceOperationId::SelfKeysBackupReadListV1,
-            arkret_wire::ServiceOperationId::SelfKeysBackupUnlockChallengeCommandIssueV1,
-            arkret_wire::ServiceOperationId::SelfKeysBackupCommandUnlockV1,
-        ]
-        .into_iter()
-        .any(|operation| request_matches_operation(req, operation))
+    if req.headers().contains_key("source-service-id") {
+        let operation = arkret_wire::ServiceOperationId::from_http_request(
+            req.method().as_str(),
+            req.uri().path(),
+        )
+        .ok_or_else(|| AppError::unauthenticated("unknown Service operation"))?;
+        arkret_server::http_selector::check(
+            operation,
+            req.headers().keys().map(|name| name.as_str()),
+            req.queries().iter_all().any(|(name, _)| name == "presign"),
+            state.config().sovereign_enclave_enabled,
+        )
+        .map_err(|_| AppError::unauthenticated("invalid Service credentials"))?;
+        let verified =
+            crate::routing::extensions::applet_bridge::verify_self_control_service(state, req)
+                .await?;
+        req.extensions_mut().insert(verified);
+        return Ok(());
+    }
+    // Presigned reads carry their own grant. The SDK selector already
+    // excludes all simultaneous credentials on this branch.
+    if req.queries().iter_all().any(|(name, _)| name == "presign")
+        && matches!(
+            arkret_wire::ServiceOperationId::from_http_request(
+                req.method().as_str(),
+                req.uri().path()
+            ),
+            Some(
+                arkret_wire::ServiceOperationId::SelfBlobResourceGetV1
+                    | arkret_wire::ServiceOperationId::SelfBlobResourceHeadV1
+            )
+        )
     {
         return Ok(());
     }
@@ -199,8 +234,9 @@ pub(super) async fn verify_session_signature(
         AppError::unauthenticated(format!("RFC 9421 PoP policy is invalid: {error}"))
     })?;
 
-    let json = arkret_wire::ServiceOperationId::from_http_request(&method, &path)
-        .is_none_or(|op| op.descriptor().body_class != Some("binary_stream"));
+    let json = !path.starts_with("/_arkret/self/blob/resumable")
+        && arkret_wire::ServiceOperationId::from_http_request(&method, &path)
+            .is_none_or(|op| op.descriptor().body_class != Some("binary_stream"));
     coland_http::http_signature::preflight(req, &body, &policy, json)?;
     let verified = verify_signed_http_message(
         &method,
@@ -559,7 +595,7 @@ mod tests {
             assert_eq!(error.wire_code(), "unauthenticated", "{path}");
             assert_eq!(
                 error.message.as_ref(),
-                "PoP presentation requires a session token",
+                "invalid Service credentials",
                 "{path}"
             );
         }

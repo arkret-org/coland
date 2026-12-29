@@ -45,12 +45,25 @@ pub(crate) fn start(state: &AppState) {
                 .filter(|m| m.is_file() && m.len() <= 8192)
                 .and_then(|_| std::fs::read(&claimed).ok())
                 .and_then(|bytes| serde_json::from_slice::<Request>(&bytes).ok());
-            if std::fs::remove_file(&claimed).is_err() {
+            if let Err(error) = std::fs::remove_file(&claimed) {
+                metrics::counter!("coland_recording_lease_failures_total", "stage" => "cleanup")
+                    .increment(1);
+                tracing::error!(%error, "recording lease inbox stopped");
                 break;
             }
-            if let Some(job) = request {
-                let _ = tokio::time::timeout(Duration::from_secs(4), serve(&state, job)).await;
-            }
+            let stage = match request {
+                None => "decode",
+                Some(job) => {
+                    match tokio::time::timeout(Duration::from_secs(4), serve(&state, job)).await {
+                        Ok(Ok(())) => continue,
+                        Ok(Err(_)) => "serve",
+                        Err(_) => "timeout",
+                    }
+                }
+            };
+            metrics::counter!("coland_recording_lease_failures_total", "stage" => stage)
+                .increment(1);
+            tracing::warn!(stage, "recording lease request failed");
         }
     });
 }

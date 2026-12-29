@@ -467,6 +467,7 @@ async fn govern(
             &intent,
             &source,
             &coland_storage::AppletEventProducerGuard {
+                replay: None,
                 capture_host: None,
                 service_did_document: source_document,
             },
@@ -516,6 +517,7 @@ async fn govern(
             .admit_realm_actor_creation(
                 event,
                 &coland_storage::AppletEventProducerGuard {
+                    replay: None,
                     capture_host: None,
                     service_did_document: producer.service_did_document,
                 },

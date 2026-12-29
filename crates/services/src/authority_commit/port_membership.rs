@@ -1,6 +1,17 @@
 use super::*;
 
 impl AuthorityCommitApplication {
+    pub async fn accepted_join_generation(
+        &self,
+        realm_id: &arkret_wire::RealmId,
+        actor: &arkret_wire::ActorId,
+    ) -> ServiceResult<Option<arkret_wire::EventId>> {
+        Ok(self
+            .store()
+            .accepted_join_generation(realm_id, actor)
+            .await?)
+    }
+
     /// Optional authoring preparation may read current membership only while
     /// this service is the verified governing Station. This read grants no
     /// Event authority; admission still checks the current commit cut.

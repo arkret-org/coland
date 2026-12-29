@@ -27,15 +27,15 @@ async fn development_network_config_does_not_relax_formal_verification() {
         );
         let state = coland_test_support::app_state(config);
         let service = Service::new(coland_http::router(state));
-        let mut describe = TestClient::get("http://server/_coland/gate/auth/bridge/describe")
-            .send(&service)
-            .await;
-        assert_eq!(describe.status_code, Some(StatusCode::OK));
-        let body: serde_json::Value = describe.take_json().await.expect("bridge describe");
-        assert_eq!(
-            body["auth"].get("dev_login_path").is_some(),
-            cfg!(feature = "conformance-harness")
-        );
+        for path in [
+            "/_coland/gate/auth/bridge/describe",
+            "/_coland/self/integration/describe",
+        ] {
+            let response = TestClient::get(format!("http://server{path}"))
+                .send(&service)
+                .await;
+            assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
+        }
         // This syntactically invalid fixture credential must reach validation
         // only in the explicit harness; the normal artifact has no issuer route.
         let login = TestClient::post("http://server/_coland/gate/auth/dev-login")

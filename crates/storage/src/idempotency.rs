@@ -35,6 +35,10 @@ pub struct ErasureReceiptTenure {
 /// Durable `(authenticated actor, operation, key) -> first response` table.
 #[async_trait]
 pub trait IdempotencyStore: Send + Sync {
+    async fn prune_replay_ledgers(
+        &self,
+        now: arkret_canonical::Timestamp,
+    ) -> PersistenceResult<usize>;
     /// Read the cached record for a key, if any (used to decide Fresh / Replay /
     /// Conflict against the request hash at the call site).
     async fn get(

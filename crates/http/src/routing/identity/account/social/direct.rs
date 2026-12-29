@@ -143,7 +143,7 @@ pub(crate) fn direct_binding_matches_projection(
     if binding.participants_unordered.len() != 2 {
         return false;
     }
-    let projection = state.projections().snapshot();
+    state.projections().read(|projection| {
     if !projection.realm_is_direct_conversation(&binding.realm_id)
         || projection.realm_is_tombstoned(&binding.realm_id)
     {
@@ -175,6 +175,7 @@ pub(crate) fn direct_binding_matches_projection(
                         discussion.enabled != Some(false) && discussion.is_primary == Some(true)
                     })
         })
+    })
 }
 
 /// Derive the founding authority from an accepted Contact record.

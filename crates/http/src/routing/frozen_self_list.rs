@@ -148,10 +148,7 @@ where
     let (position, expiry, rows, initial) = match prior {
         Some((position, expiry)) => {
             if position.offset >= position.total || position.total > i64::MAX as usize {
-                return Err(crate::app_error!(
-                    StreamResyncRequired,
-                    "invalid frozen list position"
-                ));
+                return Err(crate::routing::collection_cursor::integrity_invalid());
             }
             let mut visible = Vec::new();
             let mut start = position.offset;
@@ -165,18 +162,13 @@ where
                     .await
                     .map_err(|e| AppError::internal(e.to_string()))?;
                 if values.len() != end - start {
-                    return Err(crate::app_error!(
-                        StreamResyncRequired,
-                        "the frozen list cut is unavailable; restart from the first page"
-                    ));
+                    return Err(crate::routing::collection_cursor::integrity_invalid());
                 }
                 let batch = values
                     .into_iter()
                     .map(serde_json::from_value)
                     .collect::<Result<Vec<T>, _>>()
-                    .map_err(|_| {
-                        crate::app_error!(StreamResyncRequired, "invalid frozen list item")
-                    })?;
+                    .map_err(|_| crate::routing::collection_cursor::integrity_invalid())?;
                 let checked = recheck(batch).await?;
                 if checked.len() != end - start {
                     return Err(AppError::internal("invalid disclosure result length"));

@@ -54,8 +54,12 @@ pub(crate) fn scope_keys_for_message(
     if !strand_id.starts_with("ak:strand:") {
         return Some(keys);
     }
-    let projection = state.projections().snapshot();
-    if projection.strands.get(strand_id)?.realm_id != realm_id {
+    if !state.projections().read(|projection| {
+        projection
+            .strands
+            .get(strand_id)
+            .is_some_and(|strand| strand.realm_id == realm_id)
+    }) {
         return None;
     }
     keys.push(strand_scope_key(realm_id, strand_id));

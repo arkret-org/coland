@@ -22,6 +22,7 @@ conformance-harness = []
 test-support = ["dep:arkret-test-kit", "coland-storage/test-support", "arkret-crypto/identity-root", "arkret-crypto/test-support", "arkret-wire/test-support", "arkret-signatures/signer", "dep:ed25519-dalek"]
 
 [dependencies]
+futures-util.workspace = true
 arkret-test-kit = { workspace = true, optional = true }
 arkret-models-kernel = { workspace = true }
 arkret-push.workspace = true
@@ -81,7 +82,6 @@ arkret-identity = { workspace = true, features = ["extension-submission"] }
 reqwest = { workspace = true, features = ["json", "rustls"] }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 bytes.workspace = true
-futures-util.workspace = true
 tokio-tungstenite.workspace = true
 arkret-test-kit.workspace = true
 salvo = { workspace = true, features = ["test"] }

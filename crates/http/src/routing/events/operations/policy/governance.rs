@@ -63,9 +63,12 @@ pub(super) async fn validate_member_state_policy(
                 AgentLifecycleState::Paused => return Err("agent_paused"),
                 AgentLifecycleState::Deactivated => return Err("agent_deactivated"),
             }
-            if !realm_member_is_joined(state, operation_realm_id.as_str(), actor).await {
-                return Err("not_member");
-            }
+            let generation = state
+                .authority_commits()
+                .accepted_join_generation(&operation_realm_id, actor)
+                .await
+                .map_err(|_| "temporarily_unavailable")?
+                .ok_or("not_member")?;
             let binding = operation
                 .payload
                 .get("agent_controller_binding")
@@ -77,25 +80,18 @@ pub(super) async fn validate_member_state_policy(
                     .ok()
                 })
                 .ok_or("agent_controller_binding_missing")?;
-            let projection = state.projections().snapshot();
-            let actor_key = actor.to_string();
-            let current_controller = projection
-                .member(operation_realm_id.as_str(), &actor_key)
-                .ok_or("not_member")?;
             let current_authority = actor
                 .as_account_id()
                 .ok_or("agent_controller_binding_invalid")?
                 .clone();
             if binding.controller_account_id != current_authority
                 || Some(&binding.controller_account_id.principal_id) != actor.signing_principal_id()
-                || current_controller.membership_event_ref.as_deref()
-                    != Some(binding.controller_membership_generation_ref.as_str())
+                || generation != binding.controller_membership_generation_ref
                 || binding.controller_terminal_event_ref.is_some()
                 || operation.payload.get("membership_cause").is_some()
             {
                 return Err("agent_controller_binding_invalid");
             }
-            drop(projection);
             if !has_active_accountability_grant(state, &target, actor).await {
                 return Err(arkret_wire::ReasonCode::ACCOUNTABILITY_GRANT_MISSING);
             }
@@ -183,26 +179,28 @@ fn controller_has_bound_agent_memberships(state: &AppState, operation: &Operatio
     let Some(controller_actor_id) = membership_target(operation) else {
         return false;
     };
-    let projection = state.projections().snapshot();
     let controller_key = controller_actor_id.to_string();
-    let Some(controller) = projection.member(operation_realm_id.as_str(), &controller_key) else {
-        return false;
-    };
-    let Some(generation) = controller.membership_event_ref.as_deref() else {
-        return false;
-    };
-    let Some(authority) = controller_actor_id.as_account_id() else {
-        return false;
-    };
-    projection
-        .agent_membership_bindings
-        .iter()
-        .any(|((realm_id, agent_id), binding)| {
-            realm_id == operation_realm_id.as_str()
-                && &binding.controller_account_id == authority
-                && binding.controller_membership_generation_ref.as_str() == generation
-                && projection.effective_agent_membership_base(realm_id, agent_id)
-        })
+    state.projections().read(|projection| {
+        let Some(controller) = projection.member(operation_realm_id.as_str(), &controller_key)
+        else {
+            return false;
+        };
+        let Some(generation) = controller.membership_event_ref.as_deref() else {
+            return false;
+        };
+        let Some(authority) = controller_actor_id.as_account_id() else {
+            return false;
+        };
+        projection
+            .agent_membership_bindings
+            .iter()
+            .any(|((realm_id, agent_id), binding)| {
+                realm_id == operation_realm_id.as_str()
+                    && &binding.controller_account_id == authority
+                    && binding.controller_membership_generation_ref.as_str() == generation
+                    && projection.effective_agent_membership_base(realm_id, agent_id)
+            })
+    })
 }
 
 async fn agent_controlled_by_record(
@@ -222,23 +220,6 @@ async fn agent_controlled_by_record(
                     .signing_principal_id()
                     .map(|id| id.as_str())
         })
-}
-
-async fn realm_member_is_joined(
-    state: &AppState,
-    realm_id: &str,
-    actor_id: &arkret_wire::ActorId,
-) -> bool {
-    let actor_key = actor_id.to_string();
-    if state
-        .projections()
-        .snapshot()
-        .member(realm_id, &actor_key)
-        .is_some_and(|member| member.state == "join")
-    {
-        return true;
-    }
-    crate::routing::spaces::space::realm_has_member_by_id(state, realm_id, &actor_key).await
 }
 
 /// The controller's accountability for the Agent, read from the committed

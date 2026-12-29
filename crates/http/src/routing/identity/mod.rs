@@ -36,51 +36,35 @@ pub(crate) mod session_actor;
 pub(in crate::routing) mod session_pop;
 pub(crate) mod webvh_validation;
 
-use super::system::describe;
-use super::{
-    AuthArgs, SyncCursorError, append_audit_log, bearer_token, dpop_token, now, render_error,
-    sha256_hex, validate_did,
-};
+use super::{AuthArgs, append_audit_log, bearer_token, dpop_token, now, render_error};
 #[cfg(any(test, feature = "conformance-harness"))]
 use super::{handle_for_did, normalize_localpart, validate_device_id};
 
-pub fn router() -> Router {
-    protocol_router()
+pub fn gate_router() -> Router {
+    Router::with_path("gate").push(auth::protocol_account_router())
 }
 
-pub fn protocol_router() -> Router {
+pub fn self_router() -> Router {
     Router::new()
-        .push(Router::with_path("gate").push(auth::protocol_account_router()))
-        .push(
-            Router::with_path("self")
-                .hoop(session_pop::verify_session_pop)
-                .push(account::protocol_router())
-                // Spec `account_data` group (`ak.self.account_data.*`).
-                .push(account_data::router())
-                .push(realm_actor_material::router())
-                // Spec `consent` group (`ak.self.consent.*`).
-                .push(consent::router())
-                .push(current_signer_evidence::self_router())
-                .push(keys::router())
-                .push(key_backup::protocol_router())
-                .push(recovery::self_protocol_router())
-                .push(device_messages::protocol_router())
-                .push(agents::protocol_router()),
-        )
+        .push(account::protocol_router())
+        // Spec `account_data` group (`ak.self.account_data.*`).
+        .push(account_data::router())
+        .push(realm_actor_material::router())
+        // Spec `consent` group (`ak.self.consent.*`).
+        .push(consent::router())
+        .push(current_signer_evidence::self_router())
+        .push(keys::router())
+        .push(key_backup::protocol_router())
+        .push(recovery::self_protocol_router())
+        .push(device_messages::protocol_router())
+        .push(agents::protocol_router())
 }
 
 pub fn local_router() -> Router {
-    Router::new()
-        // Product-private authentication entry. Canonical account operations
-        // are exposed only by `protocol_router` under `/_arkret`.
-        .push(
-            Router::with_path("gate")
-                .push(auth::router())
-                // Deployment-private durable account projection, invoked by
-                // the Account Authority after canonical registration.
-                .push(account::local_gate_router()),
-        )
-        .push(Router::with_path("root").push(recovery::router()))
+    let gate = Router::with_path("gate").push(account::local_gate_router());
+    #[cfg(any(test, feature = "conformance-harness"))]
+    let gate = gate.push(auth::local_router());
+    Router::new().push(gate)
 }
 
 pub(super) fn embedded_webvh_public_router() -> Router {

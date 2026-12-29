@@ -52,8 +52,10 @@ async fn read_service_material(
     {
         return Err(AppError::not_found("Realm actor material not found"));
     }
-    let service =
-        crate::routing::extensions::applet_bridge::verify_self_control_service(state, req).await?;
+    let service = req
+        .extensions_mut()
+        .remove::<crate::routing::extensions::applet_bridge::VerifiedAppletService>()
+        .ok_or_else(|| AppError::unauthenticated("verified Service required"))?;
     let caller = coland_storage::RealmActorMaterialCaller::Service {
         service_id: service.service_id,
         verification_method: service.verification_method,

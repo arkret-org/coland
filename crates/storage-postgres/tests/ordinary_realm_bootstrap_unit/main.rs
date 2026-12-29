@@ -331,6 +331,51 @@ async fn owned_agent_exact_current_is_issuer_only_even_after_membership_ends() {
     ));
 }
 
+// current-state.md: settings are one replacement singleton. Strand creation
+// adds the Strand and its same-revision Calendar source. Messages do not add
+// an enumerable revision to an Account snapshot.
+fn assert_founder_current(
+    entries: &[arkret_wire::CurrentState],
+    unit: &OrdinaryRealmBootstrapCommitUnit,
+    strand: Option<&EventCommitRequest>,
+    settings: Option<&EventCommitRequest>,
+) {
+    use arkret_wire::CurrentSelector as Selector;
+    let mut expected = vec![
+        (Selector::RealmGenesis, &unit.transactions[0].commit),
+        (Selector::RealmAuthorityRoot, &unit.transactions[0].commit),
+        (Selector::RealmProfile, &unit.transactions[1].commit),
+        (
+            Selector::RealmSettings,
+            settings.map_or(&unit.transactions[2].commit, |request| {
+                &request.authority_commit.commit
+            }),
+        ),
+        (
+            Selector::MemberState {
+                actor_id: unit.transactions[0].event.actor_id.clone(),
+            },
+            &unit.transactions[3].commit,
+        ),
+    ];
+    if let Some(request) = strand {
+        let commit = &request.authority_commit.commit;
+        let strand_id = arkret_wire::StrandId::from_event_id(&commit.event_ref);
+        expected.push((
+            Selector::Strand {
+                strand_id: strand_id.clone(),
+            },
+            commit,
+        ));
+        expected.push((Selector::CalendarScheduleSource { strand_id }, commit));
+    }
+    assert_eq!(entries.len(), expected.len());
+    for (key, commit) in expected {
+        assert!(entries.iter().any(|entry| matches!(entry, arkret_wire::CurrentState::Value { selector, revision, .. }
+            if selector == &key && revision.commit_id == commit.commit_id && revision.stream_position == commit.stream_position)), "missing or stale {key:?}");
+    }
+}
+
 #[tokio::test]
 async fn founder_disclosure_covers_every_accepted_cut_of_disclosed_kinds() {
     let database = TestDatabase::lease().await;
@@ -367,7 +412,7 @@ async fn founder_disclosure_covers_every_accepted_cut_of_disclosed_kinds() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(material.current_state_entries.len(), 5);
+    assert_founder_current(&material.current_state_entries, &unit, None, None);
     assert!(material.current_state_entries.iter().any(|entry| matches!(
         entry,
         arkret_wire::CurrentState::Value {
@@ -428,7 +473,7 @@ async fn founder_disclosure_covers_every_accepted_cut_of_disclosed_kinds() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(isolated.current_state_entries.len(), 9);
+    assert_founder_current(&isolated.current_state_entries, &unit, None, None);
     assert!(
         isolated
             .visible_stream_heads
@@ -475,7 +520,7 @@ async fn founder_disclosure_covers_every_accepted_cut_of_disclosed_kinds() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(material.current_state_entries.len(), 11);
+    assert_founder_current(&material.current_state_entries, &unit, Some(&strand), None);
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     assert!(material.current_state_entries.iter().any(|entry| matches!(entry,
         arkret_wire::CurrentState::Value {
@@ -485,7 +530,10 @@ async fn founder_disclosure_covers_every_accepted_cut_of_disclosed_kinds() {
             && revision.commit_id == strand.authority_commit.commit.commit_id
             && revision.stream_position == strand.authority_commit.commit.stream_position
     )));
-    assert_eq!(material.visible_stream_heads[0].stream_position, 5);
+    assert_eq!(
+        material.visible_stream_heads[0].stream_position,
+        strand.authority_commit.commit.stream_position
+    );
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = set_default_strand_request(&strand, &strand_id, &unit);
     uow.commit_event(default.clone()).await.unwrap();
@@ -493,7 +541,12 @@ async fn founder_disclosure_covers_every_accepted_cut_of_disclosed_kinds() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(material.current_state_entries.len(), 12);
+    assert_founder_current(
+        &material.current_state_entries,
+        &unit,
+        Some(&strand),
+        Some(&default),
+    );
     let first = message_create_request(&default, &strand_id, "first");
     uow.commit_event(first.clone()).await.unwrap();
     let second = message_create_request(&first, &strand_id, "second");
@@ -502,9 +555,17 @@ async fn founder_disclosure_covers_every_accepted_cut_of_disclosed_kinds() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(material.current_state_entries.len(), 12);
+    assert_founder_current(
+        &material.current_state_entries,
+        &unit,
+        Some(&strand),
+        Some(&default),
+    );
     assert_no_message_revisions(&material.current_state_entries);
-    assert_eq!(material.visible_stream_heads[0].stream_position, 11);
+    assert_eq!(
+        material.visible_stream_heads[0].stream_position,
+        second.authority_commit.commit.stream_position
+    );
     assert_eq!(
         material.retention_and_history_floor.stream_floors[0].oldest_position,
         0
@@ -625,7 +686,7 @@ async fn account_current_snapshot_rechecks_membership_and_tenure() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(first.current_state_entries.len(), 9);
+    assert_founder_current(&first.current_state_entries, &unit, None, None);
     assert_eq!(issuance_count(&pool, &realm_id).await, 1);
     let unsigned = arkret_canonical::unsigned_value(&first, &["signature"]).unwrap();
     arkret_signatures::detached_object::verify_detached_object_signature(
@@ -643,15 +704,20 @@ async fn account_current_snapshot_rechecks_membership_and_tenure() {
     let strand_id = arkret_wire::StrandId::from_event_id(&strand.authority_commit.event.event_id);
     let default = set_default_strand_request(&strand, &strand_id, &unit);
     uow.commit_event(default.clone()).await.unwrap();
-    uow.commit_event(message_create_request(&default, &strand_id, "hello"))
-        .await
-        .unwrap();
+    let message = message_create_request(&default, &strand_id, "hello");
+    let last_position = message.authority_commit.commit.stream_position;
+    uow.commit_event(message).await.unwrap();
     let second = store
         .issue_realm_state_snapshot_for_account(&realm_id, &creator, &issuer, &sign)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(second.current_state_entries.len(), 12);
+    assert_founder_current(
+        &second.current_state_entries,
+        &unit,
+        Some(&strand),
+        Some(&default),
+    );
     assert_no_message_revisions(&second.current_state_entries);
     let (source_revision, source_value) = second
         .current_state_entries
@@ -678,13 +744,33 @@ async fn account_current_snapshot_rechecks_membership_and_tenure() {
         source_revision.commit_id,
         strand.authority_commit.commit.commit_id
     );
-    assert_eq!(second.visible_stream_heads[0].stream_position, 10);
+    assert_eq!(
+        second.visible_stream_heads[0].stream_position,
+        last_position
+    );
     assert_ne!(second.snapshot_id, first.snapshot_id);
     assert_eq!(issuance_count(&pool, &realm_id).await, 2);
     // The Realm-wide anchor ignores Account-issued disclosures.
     assert_eq!(store.latest_snapshot(&realm_id).await.unwrap(), None);
 
     let mut conn = pool.get().await.unwrap();
+    let reader = PgAuthorityCommitStore {
+        pool: database.pool(),
+    };
+    let actor = arkret_wire::ActorId::account(creator.clone());
+    assert!(
+        reader
+            .accepted_realm_reader(&realm_id, &actor)
+            .await
+            .unwrap()
+    );
+    assert!(
+        reader
+            .accepted_join_generation(&realm_id, &actor)
+            .await
+            .unwrap()
+            .is_some()
+    );
     let member = arkret_wire::ActorId::account(creator.clone()).to_string();
     diesel::sql_query(
         "UPDATE member_state_current_states SET membership='leave', \
@@ -695,6 +781,21 @@ async fn account_current_snapshot_rechecks_membership_and_tenure() {
     .execute(&mut conn)
     .await
     .unwrap();
+    // A separate connection invalidated the accepted evidence. A cached
+    // positive result must not survive the next read (including corrupt cuts).
+    assert!(
+        !reader
+            .accepted_realm_reader(&realm_id, &actor)
+            .await
+            .unwrap()
+    );
+    assert!(
+        reader
+            .accepted_join_generation(&realm_id, &actor)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         store
             .issue_realm_state_snapshot_for_account(&realm_id, &creator, &issuer, &sign)
@@ -7106,4 +7207,43 @@ async fn relation_exact_current_checks_membership_and_source_integrity() {
             .unwrap(),
         SelfExactCurrentRead::Unresolved(_)
     ));
+}
+
+#[tokio::test]
+async fn hydration_station_statistics_distinguish_unscoped_blobs_from_totals() {
+    use coland_storage::{AccountStore, BlobStore};
+    use coland_storage_postgres::{PgAccountStore, PgBlobStore};
+    let database = TestDatabase::lease().await;
+    let accounts = PgAccountStore {
+        pool: database.pool(),
+    };
+    let blobs = PgBlobStore {
+        pool: database.pool(),
+    };
+    let station =
+        arkret_wire::DidCoreId::new("ak:did_core:web:station.example".to_owned()).unwrap();
+    let counts = accounts.station_counts().await.unwrap();
+    assert_eq!((counts.blobs, counts.blob_bytes), (0, 0));
+    for actors_only in [false, true] {
+        let usage = blobs.media_usage(&station, actors_only).await.unwrap();
+        assert!(usage.by_actor.is_empty());
+        assert_eq!((usage.total.count, usage.encrypted), (0, 0));
+    }
+    let mut conn = database.pool().get().await.unwrap();
+    diesel::sql_query("INSERT INTO blobs (id,sha256,media_type,uploaded_by,realm_id,size_bytes,storage_backend,storage_key)
+        VALUES ('one','a','text/plain','alice',NULL,8,'local','one'),
+               ('two','b','text/plain','alice','realm',17,'local','two')")
+        .execute(&mut conn).await.unwrap();
+    drop(conn);
+    let usage = blobs.media_usage(&station, false).await.unwrap();
+    assert_eq!((usage.total.count, usage.total.bytes), (2, 25));
+    assert_eq!(usage.by_realm.len(), 1);
+    assert_eq!(usage.by_realm[0].1.bytes, 17);
+    assert_eq!(usage.by_media_type[0].1.count, 2);
+    let actors = blobs.media_usage(&station, true).await.unwrap();
+    assert_eq!(actors.by_actor.len(), 1);
+    assert_eq!(actors.by_actor[0].2.bytes, 25);
+    assert!(actors.by_realm.is_empty());
+    let counts = accounts.station_counts().await.unwrap();
+    assert_eq!((counts.blobs, counts.blob_bytes), (2, 25));
 }

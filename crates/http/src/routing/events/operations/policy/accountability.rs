@@ -9,8 +9,9 @@ pub(super) fn validate_pin_scope_safety(
     {
         return Ok(());
     }
-    let projection = state.projections().snapshot();
-    projection.check_pin_scope_safety(operation)
+    state
+        .projections()
+        .read(|projection| projection.check_pin_scope_safety(operation))
 }
 
 /// `zh/models/actor.md` section 3.3.1 preflight for a profile Event on any

@@ -170,3 +170,59 @@ async fn same_principal_at_two_stations_keeps_distinct_admitted_relay_envelopes(
             .station_id
     );
 }
+
+#[tokio::test]
+async fn applet_signal_progress_rolls_back_with_the_relay_and_fences_repeats() {
+    let database = TestDatabase::lease().await;
+    let relay = PgSignalRelayStore {
+        pool: database.pool(),
+    };
+    let mut conn = database.pool().get().await.unwrap();
+    diesel::sql_query(
+        "INSERT INTO applet_transactions
+        (applet_id,source_id,idempotency_key,delivery_authentication_record,
+         delivery_authentication_record_digest,request_digest,worker_token,worker_until)
+        VALUES ('applet','source','key','{}','binding','body','worker',now()+interval '1 minute')",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let cursor = coland_storage::AppletReplayCursor {
+        token: "worker".into(),
+        offset: 0,
+    };
+    let valid = record();
+    // Fail the insert after the progress update. PostgreSQL rejects a NUL in text.
+    let mut invalid = valid.clone();
+    invalid.sender_actor_id.push('\0');
+    assert!(
+        relay
+            .append_with_progress(invalid, Some(&cursor))
+            .await
+            .is_err()
+    );
+    assert!(
+        relay
+            .append_with_progress(valid.clone(), Some(&cursor))
+            .await
+            .unwrap()
+    );
+    assert!(
+        relay
+            .append_with_progress(valid.clone(), Some(&cursor))
+            .await
+            .is_err()
+    );
+    let saved = diesel::sql_query(
+        "SELECT jsonb_array_length(progress)::bigint AS next_position
+        FROM applet_transactions WHERE worker_token='worker'",
+    )
+    .get_result::<Progress>(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(saved.next_position, 1);
+    assert_eq!(
+        relay.list_for_realm(&valid.realm_id).await.unwrap().len(),
+        1
+    );
+}

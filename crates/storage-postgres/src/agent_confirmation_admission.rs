@@ -82,17 +82,17 @@ fn invalid(detail: &str) -> PersistenceError {
 }
 
 fn already_approved() -> PersistenceError {
-    PersistenceError::Conflict(
-        "duplicate_conflict: agent_request_already_approved: Agent action request already has a winning approval"
-            .into(),
-    )
+    PersistenceError::Conflict(format!(
+        "{}: Agent action request already has a winning approval",
+        coland_storage::ConflictCode::AgentRequestAlreadyApproved
+    ))
 }
 
 fn terminal_closed() -> PersistenceError {
-    PersistenceError::Conflict(
-        "failed_precondition: agent_request_terminal_closed: Agent action request is already closed as expired"
-            .into(),
-    )
+    PersistenceError::Conflict(format!(
+        "{}: Agent action request is already closed as expired",
+        coland_storage::ConflictCode::AgentRequestTerminalClosed
+    ))
 }
 
 fn required(event: &Event) -> PersistenceError {

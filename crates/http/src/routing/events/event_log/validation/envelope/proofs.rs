@@ -226,24 +226,24 @@ pub(crate) async fn validate_event_proofs(
         let resolution = if let Some(resolution) = staged_resolution.clone() {
             resolution
         } else {
+            let realm_id = typed_identity_anchor_event
+                .as_ref()
+                .expect("candidate payload came from a typed Event")
+                .require_realm_id()
+                .map_err(|_| {
+                    event_validation_error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "schema_violation",
+                        "device Event requires a PCR scope",
+                    )
+                })?;
             let resolution = state
                 .projections()
-                .snapshot()
-                .principal_resolution_for_realm(
-                    typed_identity_anchor_event
-                        .as_ref()
-                        .expect("candidate payload came from a typed Event")
-                        .require_realm_id()
-                        .map_err(|_| {
-                            event_validation_error(
-                                StatusCode::UNPROCESSABLE_ENTITY,
-                                "schema_violation",
-                                "device Event requires a PCR scope",
-                            )
-                        })?
-                        .as_str(),
-                )
-                .cloned()
+                .read(|projection| {
+                    projection
+                        .principal_resolution_for_realm(realm_id.as_str())
+                        .cloned()
+                })
                 .ok_or_else(|| {
                     event_validation_error(
                         StatusCode::SERVICE_UNAVAILABLE,

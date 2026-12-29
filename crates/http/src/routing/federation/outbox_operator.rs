@@ -167,15 +167,11 @@ pub async fn list_dead_letters(
     state: &AppState,
     limit: usize,
 ) -> Result<Vec<DeadLetterDetail>, String> {
-    let mut records = state
+    let records = state
         .federation()
-        .dead_letters()
+        .dead_letters(None, limit)
         .await
         .map_err(|error| error.to_string())?;
-    records.sort_by(|left, right| {
-        (right.failed_at, right.id.as_str()).cmp(&(left.failed_at, left.id.as_str()))
-    });
-    records.truncate(limit);
     Ok(records.into_iter().map(DeadLetterDetail::from).collect())
 }
 
@@ -198,11 +194,10 @@ pub async fn inspect(state: &AppState, id: &str) -> Result<OutboxDetail, String>
         .ok_or_else(|| format!("no federation outbox row or dead letter with id {id}"))?;
     let mut dead_letters = state
         .federation()
-        .dead_letters()
+        .dead_letters(Some(&outbox_id), usize::MAX)
         .await
         .map_err(|error| error.to_string())?
         .into_iter()
-        .filter(|record| record.outbox_id == outbox_id)
         .map(DeadLetterDetail::from)
         .collect::<Vec<_>>();
     dead_letters.sort_by_key(|record| record.failed_at);
@@ -379,11 +374,10 @@ pub async fn requeue_dead_letter(
 }
 
 /// Re-run the wire contract over the stored request body.
-///
-/// The peer-Event and peer-invite rails carry typed federation transport
-/// contracts; the private operations rail carries its own envelope, so there is
-/// nothing to re-derive for it beyond it still being parseable JSON.
 fn revalidate_transport(delivery: &FederationDeliveryRecord) -> Result<(), String> {
+    if !super::outbox::registered_peer_post(&delivery.endpoint) {
+        return Err("stored delivery has no registered peer POST binding".into());
+    }
     if delivery.endpoint == "/_arkret/peer/invites" {
         let body: arkret_models_kernel::governance::invite_addressing::InviteDeliveryRequestBody =
             serde_json::from_str(&delivery.payload_json)

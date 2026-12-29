@@ -794,6 +794,9 @@ CREATE TABLE public.applet_transactions (
     delivery_authentication_record jsonb NOT NULL,
     delivery_authentication_record_digest text NOT NULL,
     request_digest text NOT NULL,
+    progress jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(progress) = 'array'),
+    worker_token text UNIQUE,
+    worker_until timestamptz,
     outcome jsonb,
     received_at timestamp with time zone DEFAULT now() NOT NULL,
     completed_at timestamp with time zone,
@@ -2279,6 +2282,7 @@ CREATE TABLE public.federation_outbox (
     lease_token text,
     lease_expires_at bigint,
     policy_version text,
+    policy_retry_at timestamptz NOT NULL DEFAULT now(),
     supersedes_outbox_id text,
     completed_at bigint,
     created_at bigint NOT NULL,
@@ -2321,7 +2325,7 @@ CREATE UNIQUE INDEX federation_outbox_unfinished_coalescing_lane
 CREATE INDEX federation_outbox_claim ON public.federation_outbox USING btree (state, next_attempt_at, lease_expires_at);
 
 -- Policy-suppressed revalidation sweep (`federation.md` Â§4.4).
-CREATE INDEX federation_outbox_policy_suppressed ON public.federation_outbox USING btree (policy_version) WHERE (state = 'policy_suppressed'::text);
+CREATE INDEX federation_outbox_policy_suppressed ON public.federation_outbox USING btree (policy_retry_at, created_at, id) WHERE (state = 'policy_suppressed'::text);
 
 CREATE INDEX federation_outbox_state_peer ON public.federation_outbox USING btree (state, peer_id, created_at);
 CREATE INDEX federation_outbox_pending_stream ON public.federation_outbox
@@ -2471,12 +2475,14 @@ CREATE TABLE invite_locator_bindings (
     one_time_locator text UNIQUE REFERENCES invite_locators(locator_id) ON DELETE CASCADE,
     valid_until timestamptz NOT NULL
 );
+CREATE INDEX invite_locator_bindings_reference_hash_idx ON invite_locator_bindings (reference_hash);
 
 CREATE TABLE invite_locator_attempts (
     key_digest text PRIMARY KEY CHECK (key_digest ~ '^sha256:[0-9a-f]{64}$'),
     intent_digest text NOT NULL REFERENCES invite_locator_bindings(intent_digest) ON DELETE CASCADE,
     request_digest text NOT NULL CHECK (request_digest ~ '^sha256:[0-9a-f]{64}$')
 );
+CREATE INDEX invite_locator_attempts_intent_digest_idx ON invite_locator_attempts (intent_digest);
 
 -- A new proxy nonce, transport key or governance retry cannot create another
 -- quota debit or private write. No private delivery bytes are stored here.
@@ -3183,7 +3189,7 @@ CREATE TABLE public.policy_documents (
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
-CREATE INDEX policy_documents_owner_idx ON public.policy_documents USING btree (owner_id);
+CREATE INDEX policy_documents_owner_idx ON public.policy_documents USING btree (owner_id, id);
 
 CREATE INDEX policy_documents_scope_subject_idx ON public.policy_documents USING btree (scope, subject_ref, policy_kind);
 
@@ -4898,6 +4904,7 @@ CREATE TABLE call_voluntary_join_nonces (
  PRIMARY KEY(subject_actor_id,subject_endpoint,nonce),
  CHECK(jsonb_typeof(subject_actor_id)='object' AND jsonb_typeof(subject_endpoint)='object')
 );
+CREATE INDEX call_voluntary_join_nonces_expires_at_idx ON call_voluntary_join_nonces (expires_at);
 
 CREATE TABLE realm_media_service_current_states (
  realm_id TEXT PRIMARY KEY,
@@ -6060,6 +6067,7 @@ CREATE TABLE key_backup_unlock_attempt_windows (
  last_attempt_at TIMESTAMPTZ NOT NULL,
  PRIMARY KEY(authority_id,window_start)
 );
+CREATE INDEX key_backup_unlock_attempt_windows_window_start_idx ON key_backup_unlock_attempt_windows (window_start);
 
 -- Immutable complete ordinary account-device signer evidence. Every row is
 -- separately checked against the accepted PCR authorization Event/Commit at

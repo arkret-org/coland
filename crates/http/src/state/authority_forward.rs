@@ -280,6 +280,7 @@ pub(super) async fn resolve_service_producer(
         return Ok(Some((
             super::authority_self_event_unit::AdmittedProducer::Applet(
                 coland_storage::AppletEventProducerGuard {
+                    replay: None,
                     capture_host: None,
                     service_did_document: document,
                 },

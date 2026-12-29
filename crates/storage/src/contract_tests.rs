@@ -6,8 +6,7 @@ use arkret_models_kernel::account_status::{
 };
 use arkret_models_kernel::objects::account_status::AccountStatus;
 use arkret_wire::{
-    AccountStatusRecordId, Did, DidCoreId, DidUrl, Hash, PayloadProof, RealmId,
-    ReceiptId, SchemaId,
+    AccountStatusRecordId, Did, DidCoreId, DidUrl, Hash, PayloadProof, RealmId, ReceiptId, SchemaId,
 };
 use jiff::SignedDuration;
 
@@ -2169,9 +2168,38 @@ pub async fn assert_federation_outbox_store_contract(
         .expect("changed policy sweep");
     assert!(stale.iter().any(|row| row.id == suppressed.id));
     assert!(
+        !store
+            .resolve_policy_suppressed(
+                &suppressed.id,
+                Some("obsolete"),
+                &FederationOutboxPolicyResolution::Defer
+            )
+            .await
+            .expect("stale defer")
+    );
+    assert!(
         store
             .resolve_policy_suppressed(
                 &suppressed.id,
+                Some("sha256:policy-v1"),
+                &FederationOutboxPolicyResolution::Defer
+            )
+            .await
+            .expect("defer")
+    );
+    assert!(
+        store
+            .policy_suppressed_stale("sha256:policy-v2", 8)
+            .await
+            .expect("deferred sweep")
+            .iter()
+            .all(|row| row.id != suppressed.id)
+    );
+    assert!(
+        store
+            .resolve_policy_suppressed(
+                &suppressed.id,
+                Some("sha256:policy-v1"),
                 &FederationOutboxPolicyResolution::Repin {
                     policy_version: "sha256:policy-v2".to_owned(),
                 },
@@ -2190,9 +2218,22 @@ pub async fn assert_federation_outbox_store_contract(
         "a repin records the newer policy without releasing the row"
     );
     assert!(
+        !store
+            .resolve_policy_suppressed(
+                &suppressed.id,
+                Some("sha256:policy-v1"),
+                &FederationOutboxPolicyResolution::Release {
+                    next_attempt_at: 900
+                }
+            )
+            .await
+            .expect("stale release must lose to repin")
+    );
+    assert!(
         store
             .resolve_policy_suppressed(
                 &suppressed.id,
+                Some("sha256:policy-v2"),
                 &FederationOutboxPolicyResolution::Release {
                     next_attempt_at: 900,
                 },

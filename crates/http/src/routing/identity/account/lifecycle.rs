@@ -348,14 +348,27 @@ pub(crate) fn deactivation_peer_service_targets_for_account(
     state: &AppState,
     account_id: &arkret_wire::AccountId,
 ) -> Vec<Value> {
-    let projection = state.projections().snapshot();
     let account_actor = arkret_wire::ActorId::account(account_id.clone()).to_string();
-    let actor_realms = projection
-        .members
-        .values()
-        .filter(|member| member.member == account_actor && member.state == "join")
-        .map(|member| member.realm_id.clone())
-        .collect::<std::collections::BTreeSet<_>>();
+    let peers = state.projections().read(|projection| {
+        let actor_realms = projection
+            .members
+            .values()
+            .filter(|member| member.member == account_actor && member.state == "join")
+            .map(|member| &member.realm_id)
+            .collect::<std::collections::BTreeSet<_>>();
+        projection
+            .members
+            .values()
+            .filter(|member| member.state == "join" && actor_realms.contains(&member.realm_id))
+            .map(|member| {
+                (
+                    member.realm_id.clone(),
+                    member.member.clone(),
+                    member.membership_event_ref.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
     let mut targets: std::collections::BTreeMap<
         String,
         (
@@ -363,26 +376,21 @@ pub(crate) fn deactivation_peer_service_targets_for_account(
             std::collections::BTreeSet<String>,
         ),
     > = std::collections::BTreeMap::new();
-    for realm_id in actor_realms {
-        for member in projection.members_of_realm(&realm_id) {
-            if member.state != "join" {
-                continue;
-            }
-            let Ok(member_id) = serde_json::from_str::<arkret_wire::ActorId>(&member.member) else {
-                continue;
-            };
-            let Some(account) = member_id.as_account_id() else {
-                continue;
-            };
-            let service_id = account.station_id.as_str();
-            if service_id == state.service_id() {
-                continue;
-            }
-            let entry = targets.entry(service_id.to_owned()).or_default();
-            entry.0.insert(realm_id.clone());
-            if let Some(frontier) = member.membership_event_ref.as_deref() {
-                entry.1.insert(frontier.to_owned());
-            }
+    for (realm_id, actor, frontier) in peers {
+        let Ok(member_id) = serde_json::from_str::<arkret_wire::ActorId>(&actor) else {
+            continue;
+        };
+        let Some(account) = member_id.as_account_id() else {
+            continue;
+        };
+        let service_id = account.station_id.as_str();
+        if service_id == state.service_id() {
+            continue;
+        }
+        let entry = targets.entry(service_id.to_owned()).or_default();
+        entry.0.insert(realm_id);
+        if let Some(frontier) = frontier {
+            entry.1.insert(frontier.to_owned());
         }
     }
     targets

@@ -10,8 +10,6 @@
 //! - `GET /readyz` — readiness gate for deploy orchestrators
 //! - `GET /_arkret/describe`
 //! - `GET /_coland/describe`
-//! - `GET /_coland/gate/auth/bridge/describe`
-//! - `GET /_coland/self/integration/describe`
 //!
 //! `sync_describe` is still in `mod.rs` pending sync-module extraction.
 
@@ -24,11 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::state::AppState;
-use crate::wire::{
-    AuthBridgeAuthDescriptor, AuthBridgeDescription, AuthBridgeExamples, AuthBridgePushDescriptor,
-    ColandServiceDescription, HealthReport, IntegrationDependencyDescriptor, IntegrationManifest,
-    IntegrationSurfaceDescriptor, UnsupportedProfileDescriptor, describe,
-};
+use crate::wire::{ColandServiceDescription, HealthReport, UnsupportedProfileDescriptor, describe};
 use crate::{JsonResult, json_ok};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -93,10 +87,7 @@ pub(super) fn protocol_router() -> Router {
 }
 
 pub(super) fn local_router() -> Router {
-    Router::new()
-        .push(Router::with_path("describe").get(coland_describe))
-        // coland-local integration describe → self-scoped.
-        .push(Router::with_path("self/integration/describe").get(integration_describe))
+    Router::new().push(Router::with_path("describe").get(coland_describe))
 }
 
 crate::extension_operations::extension_endpoint! { ["org.arkret.coland.system.health"];
@@ -112,8 +103,8 @@ async fn health(depot: &mut Depot, res: &mut Response) -> JsonResult<HealthRepor
     }
     json_ok(HealthReport {
         ok,
-        service: "coland",
-        storage: state.jobs().storage_mode(),
+        service: "coland".to_owned(),
+        storage: state.jobs().storage_mode().to_owned(),
         checks: json!({
             "database": {
                 "ok": database_ok,
@@ -125,8 +116,8 @@ async fn health(depot: &mut Depot, res: &mut Response) -> JsonResult<HealthRepor
             "service_identity": service_identity_health(identity_state.as_ref()),
         }),
         development_mode: state.config().development_mode,
-        proof_verifier_mode: state.config().proof_verifier_mode(),
-        admin_auth_mode: state.admin_auth_mode(),
+        proof_verifier_mode: state.config().proof_verifier_mode().to_owned(),
+        admin_auth_mode: state.admin_auth_mode().to_owned(),
         hardening: state.config().hardening_status(),
     })
 }
@@ -458,132 +449,6 @@ pub(crate) fn apply_conformance_evidence(
     );
     description.verified_profiles = verified_profiles;
     description.interop_surfaces.clear();
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.auth.bridge.describe"];
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.auth.bridge.describe"))]
-pub(in crate::routing) async fn auth_bridge_describe() -> JsonResult<AuthBridgeDescription> {
-    json_ok(AuthBridgeDescription {
-        contract: "arkret.rest.principal_bridge.v1".to_owned(),
-        version: "2026-06-21-session-grant-direct".to_owned(),
-        api_base_path: "/_coland".to_owned(),
-        auth: AuthBridgeAuthDescriptor {
-            #[cfg(any(test, feature = "conformance-harness"))]
-            dev_login_path: "/_coland/gate/auth/dev-login".to_owned(),
-            session_grant_issuance_path: "/_arkret/gate/account/session-grants".to_owned(),
-            session_grant_presentation:
-                "Authorization: DPoP <ak.session.grant> with a DPoP proof on /_arkret/self/*"
-                    .to_owned(),
-            principal_id_body_field: "principal_id".to_owned(),
-        },
-        push: AuthBridgePushDescriptor {
-            register_device_path: "/_arkret/edge/push/device-registrations/register".to_owned(),
-            unregister_device_path: "/_arkret/edge/push/device-registrations/unregister".to_owned(),
-            principal_id_body_field: "principal_id".to_owned(),
-            register_device_mode: "session_grant_presentation".to_owned(),
-        },
-        examples: AuthBridgeExamples {
-            session_grant_issue_request: json!({
-                "principal_id": "ak:did_core:web:alice.example",
-                "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
-                "proof": {
-                    "proof_kind": "did_bound_signature",
-                    "challenge": "challenge-01js0000000000000000000000",
-                    "request_canonical_digest": "sha256:7e4f3a0b6f0d0f3d9f8c3a2b1e0d9c8b7a6f5e4d3c2b1a009988776655443322",
-                    "audience": "did:webvh:z2dmjYwAPJzv5CZsnAzt8auVZRn1GfuxhpK2t3Q3K3rj4B1x:coland.local:webvh:service",
-                    "signature": "eyJhbGciOiJFZDI1NTE5Iiwia2lkIjoiZGlkOndlYjphbGljZS5leGFtcGxlI2RldmljZS1rZXkifQ.example"
-                }
-            }),
-            register_device_request: json!({
-                "principal_id": "ak:did_core:web:alice.example",
-                "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
-                "push_gateway": "https://floria.example/_arkret/edge/push/notify",
-                "push_key": "webpush:https://fcm.googleapis.com/wp/01js0000000000000000000000",
-                "platform": "web"
-            }),
-            unregister_device_request: json!({
-                "principal_id": "ak:did_core:web:alice.example",
-                "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
-                "push_registration_handle": "push:01904100-0000-7000-8000-000000000001.webpush"
-            }),
-        },
-        todos: Vec::new(),
-    })
-}
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.integration.describe"];
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.integration.describe"))]
-async fn integration_describe() -> JsonResult<IntegrationManifest> {
-    json_ok(IntegrationManifest {
-        contract: "arkret.rest.integration_manifest.v1".to_owned(),
-        version: "2026-05-04-scaffold".to_owned(),
-        service: "coland".to_owned(),
-        service_kind: "station".to_owned(),
-        api_base_path: "/_arkret".to_owned(),
-        describe_path: "/_coland/self/integration/describe".to_owned(),
-        dependencies: vec![IntegrationDependencyDescriptor {
-                service: "floria".to_owned(),
-                purpose: "push_gateway_delivery".to_owned(),
-                required_contract:
-                    arkret_wire::ServiceOperationId::SERVER_READ_DESCRIBE_V1.to_owned(),
-                discovery_path: "/_arkret/describe".to_owned(),
-                mode: "canonical_service_describe".to_owned(),
-            }],
-        surfaces: vec![
-            IntegrationSurfaceDescriptor {
-                name: "auth_bridge".to_owned(),
-                method: "GET".to_owned(),
-                path: "/_coland/gate/auth/bridge/describe".to_owned(),
-                contract: "arkret.rest.principal_bridge.v1".to_owned(),
-                stability: "scaffold".to_owned(),
-                todo: "publish the same session-grant presentation requirements in the registry artifact.".to_owned(),
-            },
-            IntegrationSurfaceDescriptor {
-                name: "session_grant_presentation".to_owned(),
-                method: "Authorization".to_owned(),
-                path: "all protected /_arkret routes".to_owned(),
-                contract: "ak.session.grant+dpop".to_owned(),
-                stability: "scaffold".to_owned(),
-                todo: "make the session-grant introspection cache/timeout policy explicit in the published contract.".to_owned(),
-            },
-            IntegrationSurfaceDescriptor {
-                name: "push_register_device".to_owned(),
-                method: "POST".to_owned(),
-                path: "/_arkret/edge/push/device-registrations/register".to_owned(),
-                contract: "arkret.rest.principal_push_register.v1".to_owned(),
-                stability: "limited".to_owned(),
-                todo: "unify push registration behind the same session-grant presentation used by ordinary requests.".to_owned(),
-            },
-            IntegrationSurfaceDescriptor {
-                name: "member_identity_update".to_owned(),
-                method: "POST".to_owned(),
-                path: "/_arkret/self/events".to_owned(),
-                contract: arkret_wire::event_kind_str::MEMBER_IDENTITY_UPDATE.to_owned(),
-                stability: "partial_fail_closed".to_owned(),
-                todo: "plaintext Ed25519 MemberIdentity proofs are verified; encrypted proof verification and ES256/ES384 are unsupported and rejected.".to_owned(),
-            },
-            IntegrationSurfaceDescriptor {
-                name: "blob_presign".to_owned(),
-                method: "POST".to_owned(),
-                path: "/_arkret/self/blobs/presign".to_owned(),
-                contract: arkret_wire::ServiceOperationId::SELF_BLOB_COMMAND_PRESIGN_V1.to_owned(),
-                stability: "local_direct_serve".to_owned(),
-                todo: "issues coland-signed local /blob/get URLs; backend-native object-store presign is not claimed.".to_owned(),
-            },
-        ],
-        examples: json!({
-            "compose_strand": {
-                "step_1": {"service": "coauth", "path": "/_arkret/gate/account/session-grants", "method": "POST"},
-                "step_2": {"service": "coland", "path": "protected route", "method": "Authorization: DPoP <ak.session.grant> + DPoP"},
-                "step_3": {"service": "coland", "path": "/_arkret/edge/push/device-registrations/register", "method": "POST"}
-            }
-        }),
-        todos: vec![
-            "publish the same integration manifest fields in the OpenAPI surface.".to_owned(),
-        ],
-    })
-}
 }
 
 #[cfg(test)]

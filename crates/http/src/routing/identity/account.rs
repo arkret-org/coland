@@ -55,7 +55,6 @@ use coland_services::identity::{
     SessionIdentityState as SessionRecord,
 };
 use salvo::extract::JsonBody;
-use salvo::http::StatusCode;
 use salvo::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -64,11 +63,9 @@ use self::social::direct::direct_founder_for_pair;
 use super::auth::{
     purge_device_delivery_state, revoke_devices_for_account, revoke_sessions_for_account,
 };
-use super::{AuthArgs, append_audit_log, now, validate_did};
+use super::{AuthArgs, append_audit_log, now};
 use crate::routing::events::peer::authenticate_account_authority_private_request;
-use crate::routing::validate_device_id;
 use crate::state::{AccountRegistrationPolicy, AccountRegistrationRateLimitPolicy, AppState};
-use crate::wire::LocalAccountView;
 
 /// Deployment-local Station projection result. The Account
 /// Authority owns `AccountRegisterResponseBody` and its signed binding receipt;
@@ -180,14 +177,6 @@ pub(super) fn protocol_router() -> Router {
         )
 }
 
-pub(in crate::routing) fn local_router() -> Router {
-    Router::new().push(
-        Router::with_path("account")
-            .push(Router::with_path("register").post(local_account_register))
-            .push(Router::with_path("me").get(local_account_me)),
-    )
-}
-
 fn contact_routes() -> Router {
     Router::with_path("contacts")
         .get(list_contacts)
@@ -202,18 +191,6 @@ fn contact_routes() -> Router {
 fn direct_conversation_routes() -> Router {
     Router::with_path("direct-conversations")
         .push(Router::with_path("resolve").post(direct_conversation_resolve))
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(salvo::oapi::ToSchema))]
-#[serde(deny_unknown_fields)]
-struct LocalAccountRegisterRequestBody {
-    pub did: String,
-    pub handle: String,
-    #[serde(default)]
-    pub display_name: Option<String>,
-    #[serde(default)]
-    pub device_id: Option<String>,
 }
 
 fn normalize_account_localpart_for_request(localpart: &str) -> Result<String, AppError> {
@@ -641,120 +618,6 @@ fn agent_direct_authorization_basis_from_record(
         arkret_models_collaboration::objects::direct_conversation::DirectConversationAuthorizationBasis::agent_controller(event_refs);
     basis.validate_shape().ok()?;
     Some(basis)
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.account.register", tags("identity")];
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.account.register"))]
-async fn local_account_register(
-    depot: &mut Depot,
-    body: JsonBody<LocalAccountRegisterRequestBody>,
-) -> JsonResult<LocalAccountView> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let body = body.into_inner();
-    let did =
-        validate_did(&body.did).map_err(|_| AppError::param_invalid("invalid account DID"))?;
-    let principal_id = arkret_wire::project_did_to_core_id(&did)
-        .map_err(|error| AppError::param_invalid(format!("invalid account DID: {error}")))?;
-
-    let localpart = normalize_account_localpart_for_request(&body.handle)?;
-    let account_exists = state
-        .identities()
-        .account(&arkret_wire::AccountId::new(
-            principal_id.clone(),
-            state.service_core_id().clone(),
-        ))
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-        .is_some();
-    let localpart_exists = state
-        .identities()
-        .localpart_owner(&localpart)
-        .await
-        .map_err(localpart_persistence_error)?
-        .is_some();
-    if account_exists || localpart_exists {
-        return Err(crate::app_error!(
-            DuplicateConflict,
-            "account already exists",
-        ));
-    }
-
-    let account_id = arkret_wire::AccountId::new(
-        principal_id.clone(),
-        arkret_wire::DidCoreId::new(state.service_id().to_owned())
-            .map_err(|error| AppError::internal(format!("service id is invalid: {error}")))?,
-    );
-    let created_at = now();
-    let display_name = body
-        .display_name
-        .clone()
-        .or_else(|| Some(body.handle.trim_start_matches('@').to_owned()));
-    let identity = state
-        .identities()
-        .register_account(coland_services::identity::RegisterAccountCommand {
-            account_id: account_id.clone(),
-            localpart: localpart.clone(),
-            display_name: display_name.clone(),
-            created_at,
-        })
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    let account = AccountRecord {
-        pk: identity.account_pk,
-        account_id,
-        principal_id: principal_id.clone(),
-        localpart,
-        display_name,
-        biography: None,
-        avatar_blob_ref: None,
-        created_at,
-    };
-    if let Some(device_id) = body.device_id.as_deref() {
-        let device_id = validate_device_id(device_id)
-            .map_err(|_| AppError::param_invalid("invalid device_id"))?;
-        put_account_device_placeholder(
-            state,
-            principal_id.as_str(),
-            account.display_name.clone(),
-            device_id.as_str(),
-        )
-        .await?;
-    }
-    append_audit_log(
-        state,
-        Some(principal_id.as_str()),
-        "account.register",
-        json!({"handle": account.handle(), "via": "local"}),
-        "accepted",
-    )
-    .await;
-
-    json_ok(account_response(account, state))
-}
-}
-
-crate::extension_operations::extension_endpoint! { ["org.arkret.coland.account.me", tags("identity")];
-#[tracing::instrument(skip_all, fields(op = "org.arkret.coland.account.me"))]
-async fn local_account_me(
-    aa: AuthArgs,
-    depot: &mut Depot,
-    req: &mut Request,
-) -> JsonResult<LocalAccountView> {
-    let state = depot.get_typed::<AppState>().expect("state injected");
-    let session = aa.authenticated_session(state, req).await?;
-    let account = state
-        .identities()
-        .account(&arkret_wire::AccountId::new(
-            DidCoreId::new(session.actor.clone())
-                .map_err(|error| AppError::internal(format!("invalid session actor: {error}")))?,
-            state.service_core_id().clone(),
-        ))
-        .await
-        .map_err(|error| AppError::internal(error.to_string()))?
-        .ok_or_else(|| AppError::not_found("not found"))?;
-
-    json_ok(account_response(account, state))
-}
 }
 
 #[salvo::handler]
@@ -1531,8 +1394,10 @@ async fn resolve_direct_peer(
             .as_ref()
             .and_then(|facts| facts.group_state_ref.clone());
         let mut group_state_ref = group_state.clone();
-        let projection = state.projections().snapshot();
-        if projection.realm_is_tombstoned(&binding.realm_id) {
+        if state
+            .projections()
+            .read(|projection| projection.realm_is_tombstoned(&binding.realm_id))
+        {
             return json_ok(DirectConversationResolveResponseBody::Suspended {
                 coordinates,
                 blockers: vec![DirectConversationSendBlocker::RealmTerminalFault],
@@ -1625,8 +1490,13 @@ async fn resolve_direct_peer(
                 group_state_ref,
             });
         }
-        let projection = state.projections().snapshot();
-        if projection.realm_is_tombstoned(&binding.realm_id) {
+        let (tombstoned, blocked) = state.projections().read(|projection| {
+            (
+                projection.realm_is_tombstoned(&binding.realm_id),
+                projection.realm_ordinary_writes_blocked(&binding.realm_id),
+            )
+        });
+        if tombstoned {
             return json_ok(DirectConversationResolveResponseBody::Suspended {
                 coordinates,
                 blockers: vec![DirectConversationSendBlocker::RealmTerminalFault],
@@ -1657,7 +1527,7 @@ async fn resolve_direct_peer(
             });
         }
         let mut send_blockers = Vec::new();
-        if projection.realm_ordinary_writes_blocked(&binding.realm_id) {
+        if blocked {
             send_blockers.push(DirectConversationSendBlocker::PolicyStale);
         }
         if let Some(contact) = contact.as_ref() {
@@ -1948,17 +1818,6 @@ fn direct_slot_coordinates(
             .map_err(|error| AppError::internal(format!("stored direct Strand id: {error}")))?,
         binding_event_ref: None,
     })
-}
-
-fn account_response(account: AccountRecord, state: &AppState) -> LocalAccountView {
-    let lifecycle_state = state.account_lifecycle_state(&account.account_id);
-    LocalAccountView {
-        handle: account.handle(),
-        principal_id: account.principal_id,
-        display_name: account.display_name,
-        state: lifecycle_state,
-        created_at: account.created_at,
-    }
 }
 
 async fn put_account_device_placeholder(

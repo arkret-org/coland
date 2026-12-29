@@ -1,3 +1,5 @@
+use coland_storage::{AppletReplayCursor, AppletReplayDecision};
+
 use super::{
     AppletAuthoringPreviewRecord, AppletStore, AppletTransactionReplayBegin,
     AppletTransactionReplayRecord, AsyncConnection, ExistsRow, Jsonb, Nullable, OptionalExtension,
@@ -5,6 +7,49 @@ use super::{
     Text, Timestamptz, Value, applet_registration_select_sql, applet_transaction_replay_select_sql,
     async_trait, pg_conn, sql_query,
 };
+
+#[derive(QueryableByName)]
+struct ReplayClaim {
+    #[diesel(sql_type = Text)]
+    worker_token: String,
+    #[diesel(sql_type = Jsonb)]
+    progress: Value,
+}
+
+// The write both fences a superseded worker and journals the result. A
+// business transaction must own the next position, never an earlier one.
+// Only the outer worker may confirm an already journaled identical outcome.
+pub(crate) async fn checkpoint(
+    conn: &mut diesel_async::AsyncPgConnection,
+    cursor: &AppletReplayCursor,
+    decision: &AppletReplayDecision,
+    confirm: bool,
+) -> PersistenceResult<()> {
+    let value = serde_json::to_value(decision).map_err(PersistenceError::database)?;
+    let updated = sql_query(
+        "UPDATE applet_transactions
+        SET progress = CASE WHEN jsonb_array_length(progress) = $2
+                THEN progress || jsonb_build_array($3::jsonb) ELSE progress END,
+            worker_until = clock_timestamp() + interval '60 seconds'
+        WHERE worker_token = $1 AND outcome IS NULL
+          AND (jsonb_array_length(progress) = $2 OR
+               ($4 AND jsonb_array_length(progress) = $2 + 1 AND progress -> $2 = $3))",
+    )
+    .bind::<Text, _>(&cursor.token)
+    .bind::<diesel::sql_types::Integer, _>(cursor.offset)
+    .bind::<Jsonb, _>(value)
+    .bind::<diesel::sql_types::Bool, _>(confirm)
+    .execute(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    if updated != 1 {
+        return Err(PersistenceError::Conflict(
+            "failed_precondition: stale Applet transaction worker or position".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(QueryableByName)]
 struct AppletRegistrationRow {
     #[diesel(sql_type = Jsonb)]
@@ -617,7 +662,7 @@ impl AppletStore for PgAppletStore {
         record: AppletTransactionReplayRecord,
     ) -> PersistenceResult<AppletTransactionReplayBegin> {
         validate_delivery_binding(&record)?;
-        let mut conn = crate::pg_db(&self.pool);
+        let mut conn = pg_conn(&self.pool).await?;
         let inserted = sql_query(
             "INSERT INTO applet_transactions \
              (applet_id, source_id, idempotency_key, delivery_authentication_record, \
@@ -634,59 +679,79 @@ impl AppletStore for PgAppletStore {
         .bind::<Nullable<Jsonb>, _>(&record.outcome)
         .bind::<Timestamptz, _>(record.received_at)
         .bind::<Nullable<Timestamptz>, _>(record.completed_at)
-        .execute(&mut conn)
+        .execute(&mut *conn)
         .await
         .map_err(PersistenceError::database)?;
-        if inserted == 1 {
-            return Ok(AppletTransactionReplayBegin::Fresh);
+        if inserted == 0 {
+            let existing = existing_transaction_replay(&mut conn, &record)
+                .await?
+                .ok_or_else(|| {
+                    PersistenceError::Internal("Applet replay record disappeared".into())
+                })?;
+            if existing.outcome.is_some() {
+                return Ok(AppletTransactionReplayBegin::Existing(Box::new(existing)));
+            }
         }
-        let existing = sql_query(applet_transaction_replay_select_sql())
-            .bind::<Text, _>(record.applet_id.as_str())
-            .bind::<Text, _>(&record.source_id)
-            .bind::<Text, _>(&record.idempotency_key)
-            .get_result::<AppletTransactionReplayRow>(&mut conn)
-            .await
-            .optional()
-            .map_err(PersistenceError::database)?
-            .map(AppletTransactionReplayRecord::from)
-            .ok_or_else(|| {
-                PersistenceError::Internal(
-                    "applet transaction conflict row disappeared after insert".to_owned(),
-                )
-            })?;
-        require_same_delivery(&record, &existing)?;
+        let claim = sql_query(
+            "UPDATE applet_transactions SET worker_token = gen_random_uuid()::text,
+             worker_until = clock_timestamp() + interval '60 seconds'
+             WHERE applet_id = $1 AND source_id = $2 AND idempotency_key = $3
+             AND delivery_authentication_record_digest = $4 AND request_digest = $5
+             AND outcome IS NULL AND completed_at IS NULL
+             AND (worker_until IS NULL OR worker_until <= clock_timestamp())
+             RETURNING worker_token, progress",
+        )
+        .bind::<Text, _>(record.applet_id.as_str())
+        .bind::<Text, _>(&record.source_id)
+        .bind::<Text, _>(&record.idempotency_key)
+        .bind::<Text, _>(&record.delivery_authentication_record_digest)
+        .bind::<Text, _>(&record.request_digest)
+        .get_result::<ReplayClaim>(&mut *conn)
+        .await
+        .optional()
+        .map_err(PersistenceError::database)?;
+        if let Some(claim) = claim {
+            return Ok(AppletTransactionReplayBegin::Claimed {
+                token: claim.worker_token,
+                progress: serde_json::from_value(claim.progress)
+                    .map_err(PersistenceError::database)?,
+            });
+        }
+        let existing = existing_transaction_replay(&mut conn, &record)
+            .await?
+            .ok_or_else(|| PersistenceError::Internal("Applet replay record disappeared".into()))?;
         Ok(AppletTransactionReplayBegin::Existing(Box::new(existing)))
+    }
+
+    async fn checkpoint_transaction_replay(
+        &self,
+        cursor: &AppletReplayCursor,
+        decision: &AppletReplayDecision,
+    ) -> PersistenceResult<()> {
+        let mut conn = pg_conn(&self.pool).await?;
+        checkpoint(&mut conn, cursor, decision, true).await
     }
 
     async fn complete_transaction_replay(
         &self,
-        applet_id: &str,
-        source_id: &str,
-        idempotency_key: &str,
+        cursor: &AppletReplayCursor,
         outcome: Value,
     ) -> PersistenceResult<()> {
         let mut conn = crate::pg_db(&self.pool);
-        sql_query(
-            "UPDATE applet_transactions \
-             SET outcome = $4, completed_at = NOW() \
-             WHERE applet_id = $1 AND source_id = $2 AND idempotency_key = $3",
-        )
-        .bind::<Text, _>(applet_id)
-        .bind::<Text, _>(source_id)
-        .bind::<Text, _>(idempotency_key)
+        let updated = sql_query("UPDATE applet_transactions
+             SET outcome = $3, completed_at = NOW(), worker_token = NULL, worker_until = NULL, progress = '[]'
+             WHERE worker_token = $1 AND jsonb_array_length(progress) = $2
+               AND outcome IS NULL AND completed_at IS NULL")
+        .bind::<Text, _>(&cursor.token)
+        .bind::<diesel::sql_types::Integer, _>(cursor.offset)
         .bind::<Jsonb, _>(&outcome)
-        .execute(&mut conn)
-        .await
-        .map_err(PersistenceError::database)
-        .and_then(|updated| {
-            if updated == 0 {
-                Err(PersistenceError::NotFound(format!(
-                    "applet transaction replay missing for {applet_id}/{source_id}/{idempotency_key}"
-                )))
-            } else {
-                Ok(())
-            }
-        })
+        .execute(&mut conn).await.map_err(PersistenceError::database)?;
+        if updated != 1 {
+            return Err(PersistenceError::Conflict(
+                "failed_precondition: stale Applet transaction completion".into(),
+            ));
+        }
+        Ok(())
     }
 
     async fn issue_authoring_preview(
@@ -886,13 +951,15 @@ mod tests {
                 "preflight of a new identity must not allocate its replay slot"
             );
         }
-        assert!(matches!(
-            store
-                .begin_transaction_replay(record.clone())
-                .await
-                .unwrap(),
-            AppletTransactionReplayBegin::Fresh
-        ));
+        let AppletTransactionReplayBegin::Claimed { token, progress } = store
+            .begin_transaction_replay(record.clone())
+            .await
+            .unwrap()
+        else {
+            panic!("first claim");
+        };
+        assert!(progress.is_empty());
+        let prior = AppletReplayCursor { token, offset: 0 };
         let mut fresh = record.clone();
         fresh.delivery_authentication_record["created"] = serde_json::json!(1_790_000_060);
         fresh.delivery_authentication_record["expires"] = serde_json::json!(1_790_000_360);
@@ -948,7 +1015,7 @@ mod tests {
             fresh.delivery_authentication_record_digest.clone();
         assert!(matches!(store.begin_transaction_replay(changed_key).await,
             Err(PersistenceError::Conflict(detail)) if detail.starts_with("schema_violation:")));
-        let mut changed_body = fresh;
+        let mut changed_body = fresh.clone();
         changed_body.request_digest = format!("sha256:{}", "e".repeat(64));
         {
             let mut conn = pg_conn(&store.pool).await.unwrap();
@@ -969,12 +1036,52 @@ mod tests {
         )
         .unwrap();
         store
-            .complete_transaction_replay(
-                record.applet_id.as_str(),
-                &record.source_id,
-                &record.idempotency_key,
-                complete.clone(),
+            .checkpoint_transaction_replay(&prior, &AppletReplayDecision::Accepted)
+            .await
+            .unwrap();
+        {
+            let mut conn = pg_conn(&store.pool).await.unwrap();
+            assert!(
+                checkpoint(&mut conn, &prior, &AppletReplayDecision::Accepted, false)
+                    .await
+                    .is_err()
+            );
+            sql_query(
+                "UPDATE applet_transactions SET worker_until = now() WHERE worker_token = $1",
             )
+            .bind::<Text, _>(&prior.token)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        let AppletTransactionReplayBegin::Claimed { token, progress } =
+            store.begin_transaction_replay(fresh.clone()).await.unwrap()
+        else {
+            panic!("recover abandoned worker");
+        };
+        assert!(matches!(
+            progress.as_slice(),
+            [AppletReplayDecision::Accepted]
+        ));
+        let stale = AppletReplayCursor {
+            token: prior.token,
+            offset: 1,
+        };
+        assert!(
+            store
+                .checkpoint_transaction_replay(&stale, &AppletReplayDecision::Accepted)
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .complete_transaction_replay(&stale, complete.clone())
+                .await
+                .is_err()
+        );
+        let current = AppletReplayCursor { token, offset: 1 };
+        store
+            .complete_transaction_replay(&current, complete.clone())
             .await
             .unwrap();
         {
@@ -983,12 +1090,29 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(accepted.outcome, Some(complete));
+            assert_eq!(accepted.outcome, Some(complete.clone()));
             assert_eq!(
                 accepted.delivery_authentication_record,
                 record.delivery_authentication_record
             );
         }
+        assert!(
+            store
+                .complete_transaction_replay(&current, serde_json::json!({}))
+                .await
+                .is_err(),
+            "a second writer must not replace a terminal outcome"
+        );
+        let mut conn = pg_conn(&store.pool).await.unwrap();
+        assert_eq!(
+            existing_transaction_replay(&mut conn, &record)
+                .await
+                .unwrap()
+                .unwrap()
+                .outcome,
+            Some(complete)
+        );
+        drop(conn);
         assert!(matches!(store.begin_transaction_replay(changed_body).await,
             Err(PersistenceError::Conflict(detail)) if detail.starts_with("duplicate_conflict:")));
     }

@@ -56,39 +56,6 @@ pub async fn realm_history_access(state: &AppState, realm_or_internal_id: &str) 
     }
 }
 
-fn projection_member_is_joined(
-    projection: &coland_domain::reducer::ProjectionState,
-    realm_id: &str,
-    actor: &arkret_wire::ActorId,
-    actor_key: &str,
-) -> bool {
-    if projection
-        .member(realm_id, actor_key)
-        .is_some_and(|member| member.state == "join")
-    {
-        return true;
-    }
-
-    // Membership authority is the Realm-scoped sealed transition cell. The
-    // structured `members` map is a side-band cache and can legitimately be
-    // absent after cold hydration or during the narrow Commit projection window.
-    // Falling back to the confirmed cell preserves the exact ActorId subject
-    // and never grants access from an unsealed Event or a principal-only row.
-    let Ok(actor_key) = actor.canonical_key() else {
-        return false;
-    };
-    projection
-        .facet_value(
-            realm_id,
-            &coland_domain::reducer::FacetRef::new(
-                coland_domain::reducer::facet::MEMBER_STATE,
-                actor_key,
-            ),
-        )
-        .and_then(Value::as_str)
-        == Some("join")
-}
-
 pub async fn realm_member_joined_at(
     state: &AppState,
     realm_or_internal_id: &str,
@@ -116,7 +83,7 @@ pub async fn realm_event_visible_to_session(
         return false;
     };
     let actor_key = actor.to_string();
-    if !realm_active_member_at_read_time(state, realm_or_internal_id, &actor_key).await {
+    if !realm_has_member(state, realm_or_internal_id, &actor_key).await {
         return false;
     }
     match realm_history_access(state, realm_or_internal_id)
@@ -161,8 +128,7 @@ pub async fn realm_discoverability_for_id(state: &AppState, realm_id: &str) -> S
     // replay stores the ordered-log value as `{value: Realm + entry_id}`.
     // Resolve both before consulting the service-local metadata mirror, which
     // may legitimately lag a freshly materialized Commit.
-    let projected = {
-        let projection = state.projections().snapshot();
+    let projected = state.projections().read(|projection| {
         projection
             .realm_facet_value(realm_id, coland_domain::reducer::facet::REALM_DISCOVERY)
             .and_then(|value| {
@@ -172,7 +138,7 @@ pub async fn realm_discoverability_for_id(state: &AppState, realm_id: &str) -> S
                     .or_else(|| value.as_str())
             })
             .map(ToOwned::to_owned)
-    };
+    });
     if let Some(discoverability) = projected {
         return discoverability;
     }
@@ -197,7 +163,7 @@ pub async fn realm_has_member_by_id(state: &AppState, realm_id: &str, actor: &st
         tracing::warn!(%realm_id, %actor, "realm_has_member_by_id: realm marked deleted");
         return false;
     }
-    let Ok(_realm_id_typed) = RealmId::new(realm_id.to_owned()) else {
+    let Ok(realm_id_typed) = RealmId::new(realm_id.to_owned()) else {
         tracing::warn!(%realm_id, %actor, "realm_has_member_by_id: invalid realm_id shape");
         return false;
     };
@@ -205,44 +171,26 @@ pub async fn realm_has_member_by_id(state: &AppState, realm_id: &str, actor: &st
         tracing::warn!(%realm_id, %actor, "realm_has_member_by_id: invalid ActorId shape");
         return false;
     };
-    if state
-        .projections()
-        .snapshot()
-        .realm_is_principal_control_for_actor(realm_id, actor)
-    {
-        return true;
-    }
-    {
-        let projection = state.projections().snapshot();
-        if !projection_member_is_joined(&projection, realm_id, &actor_typed, actor) {
-            return false;
-        }
-        if projection
-            .agent_membership_binding(realm_id, actor)
-            .is_none()
-        {
-            return true;
-        }
-        if !projection.effective_agent_membership_base(realm_id, actor) {
-            return false;
-        }
-    }
-    if matches!(&actor_typed, arkret_wire::ActorId::Account { account_id: arkret_wire::AccountId { station_id, .. } } if *station_id == state.service_core_id())
-        && let Some(principal) = actor_typed.signing_principal_id()
-        && let Ok(Some(agent)) = state.agent_principals().agent(principal.as_str()).await
-        && crate::routing::identity::agent_pcr::validate_effective_agent_realm_membership(
-            state,
-            &agent,
-            realm_id,
-            arkret_canonical::Timestamp::now(),
-        )
+    // A process-local join can outlive a leave committed by another Station worker.
+    if !state
+        .authority_commits()
+        .accepted_realm_reader(&realm_id_typed, &actor_typed)
         .await
-        .is_err()
+        .unwrap_or(false)
     {
         return false;
     }
-    // Only the exact projected member and its effective Agent binding prove
-    // membership. Principal-only directory entries are not authority.
+    if matches!(&actor_typed, arkret_wire::ActorId::Account { account_id: arkret_wire::AccountId { station_id, .. } } if *station_id == state.service_core_id())
+        && let Some(principal) = actor_typed.signing_principal_id()
+    {
+        match state.agent_principals().agent(principal.as_str()).await {
+            Err(_) => return false,
+            Ok(Some(agent)) => return crate::routing::identity::agent_pcr::validate_effective_agent_realm_membership(
+                state, &agent, realm_id, Timestamp::now(),
+            ).await.is_ok(),
+            Ok(None) => {}
+        }
+    }
     true
 }
 
@@ -281,8 +229,7 @@ pub async fn realm_id_accessible_for_id(
 pub async fn realm_history_access_for_id(state: &AppState, realm_id: &str) -> String {
     if let Some(value) = state
         .projections()
-        .snapshot()
-        .realm_history_access(realm_id)
+        .read(|projection| projection.realm_history_access(realm_id))
     {
         return value;
     }
@@ -308,54 +255,56 @@ fn directory_realm_is_public(state: &AppState, realm_id: &str) -> bool {
     };
     state
         .realm_directory()
-        .snapshot()
-        .get(&realm_id)
+        .entry(&realm_id)
         .is_some_and(|entry| entry.public)
 }
 
-/// Best-effort joined-at timestamp for event history filtering.
-///
-/// The reducer's member projection is authoritative when present. Bootstrap
-/// owners predate that side-band cache, so only the owner falls back to the
-/// Realm creation time. Non-owner members without joined_at are hidden by
-/// `history_access=since_join` instead of leaking pre-join history.
+/// A cached join timestamp is usable only for the same persisted generation.
+/// An ordinary Realm owner can also leave and rejoin.
 pub async fn realm_member_joined_at_for_id(
     state: &AppState,
     realm_id: &str,
     actor: &str,
 ) -> Option<Timestamp> {
+    let realm = RealmId::new(realm_id.to_owned()).ok()?;
+    let member = serde_json::from_str::<arkret_wire::ActorId>(actor).ok()?;
+    if let Some(generation) = state
+        .authority_commits()
+        .accepted_join_generation(&realm, &member)
+        .await
+        .ok()?
     {
-        let projection = state.projections().snapshot();
-        if let Some(member) = projection.member(realm_id, actor)
-            && member.state == "join"
-        {
-            return Some(member.joined_at);
+        if let Some(joined) = state.projections().read(|projection| {
+            projection
+                .member(realm_id, actor)
+                .filter(|m| {
+                    m.state == "join"
+                        && m.membership_event_ref.as_deref() == Some(generation.as_str())
+                })
+                .map(|m| m.joined_at)
+        }) {
+            return Some(joined);
         }
+        let record = state
+            .content_authority()
+            .committed_event(&generation)
+            .await
+            .ok()??;
+        return (record.event.event_id == generation).then_some(record.event.created_at);
+    }
+    if state
+        .authority_commits()
+        .accepted_ordinary_realm(&realm)
+        .await
+        .ok()?
+    {
+        return None;
     }
     let meta = state.realms().realm_metadata(realm_id).await.ok().flatten();
     if meta.as_ref().is_some_and(|record| record.owner == actor) {
         return meta.map(|record| record.created_at);
     }
     None
-}
-
-async fn realm_active_member_at_read_time(
-    state: &AppState,
-    realm_or_internal_id: &str,
-    actor: &str,
-) -> bool {
-    match realm_scope_to_realm_id(realm_or_internal_id) {
-        Some(realm_id) => {
-            {
-                let projection = state.projections().snapshot();
-                if let Some(member) = projection.member(&realm_id, actor) {
-                    return member.state == "join";
-                }
-            }
-            realm_has_member_by_id(state, &realm_id, actor).await
-        }
-        None => false,
-    }
 }
 
 #[cfg(test)]

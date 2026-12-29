@@ -65,10 +65,6 @@ pub(crate) use sessions::{
     websocket_session,
 };
 
-pub(super) fn router() -> Router {
-    local_router()
-}
-
 pub(super) fn protocol_account_router() -> Router {
     Router::with_path("account")
         // Spec `ak.gate.account.command.logout.v1` — Station device
@@ -80,6 +76,7 @@ pub(super) fn protocol_account_router() -> Router {
         .push(Router::with_path("logout").post(logout::logout))
 }
 
+#[cfg(any(test, feature = "conformance-harness"))]
 pub(super) fn local_router() -> Router {
     // Device logout is the spec op `ak.gate.account.command.logout.v1`, served at
     // the canonical `/_arkret/gate/account/logout` (see `protocol_account_router`).
@@ -89,9 +86,5 @@ pub(super) fn local_router() -> Router {
     // issuance endpoint is mounted under `session-grants`. dev-login remains the only local
     // development session issuer; production clients present the grant + DPoP
     // directly to `/_arkret/self/*`.
-    let router = Router::with_path("auth")
-        .push(Router::with_path("bridge/describe").get(super::describe::auth_bridge_describe));
-    #[cfg(any(test, feature = "conformance-harness"))]
-    let router = router.push(Router::with_path("dev-login").post(dev_login));
-    router
+    Router::with_path("auth").push(Router::with_path("dev-login").post(dev_login))
 }

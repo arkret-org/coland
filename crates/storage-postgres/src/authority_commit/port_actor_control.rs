@@ -55,7 +55,7 @@ impl ActorControlPort for PgAuthorityCommitStore {
         transaction.validate().map_err(invalid)?;
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async |conn| {
-            crate::realm_actor_creation::admit(
+            let result = crate::realm_actor_creation::admit(
                 conn,
                 transaction,
                 producer,
@@ -63,7 +63,22 @@ impl ActorControlPort for PgAuthorityCommitStore {
                 prepared,
                 digest,
             )
-            .await
+            .await?;
+            if let Some(cursor) = &producer.replay {
+                if result.is_some() {
+                    crate::applets::checkpoint(conn, cursor, &coland_storage::AppletReplayDecision::Accepted, false).await?;
+                } else {
+                    // Even terminal expiry may mutate configuration. Fence the worker before commit.
+                    let locked = sql_query("SELECT EXISTS (SELECT 1 FROM applet_transactions
+                        WHERE worker_token = $1 AND jsonb_array_length(progress) = $2 FOR UPDATE) AS present")
+                        .bind::<Text,_>(&cursor.token).bind::<diesel::sql_types::Integer,_>(cursor.offset)
+                        .get_result::<PresenceRow>(&mut *conn).await?;
+                    if !locked.present {
+                        return Err(PersistenceError::Conflict("failed_precondition: stale Applet worker".into()).into());
+                    }
+                }
+            }
+            Ok(result)
         })
         .await
         .map_err(PgTransactionError::into_persistence)?

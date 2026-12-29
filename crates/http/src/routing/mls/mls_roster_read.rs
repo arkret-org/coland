@@ -102,23 +102,7 @@ fn internal_read_error(_error: coland_services::ServiceError, _stage: &'static s
     }
     #[cfg(feature = "conformance-harness")]
     {
-        let cause = match &_error {
-            coland_services::ServiceError::Database(detail)
-                if detail.contains("Record not found") =>
-            {
-                "missing_row"
-            }
-            coland_services::ServiceError::Database(detail)
-                if detail.contains("does not exist") =>
-            {
-                "missing_relation_or_column"
-            }
-            coland_services::ServiceError::Internal(detail) if detail.starts_with("stored MLS") => {
-                "stored_mls"
-            }
-            _ => "other",
-        };
-        tracing::warn!(target: "conformance_harness", stage = _stage, kind = ?_error.kind(), cause, "MLS roster read failed");
+        tracing::warn!(target: "conformance_harness", stage = _stage, kind = ?_error.kind(), reason = ?_error.conflict_code(), "MLS roster read failed");
     }
     AppError::internal("MLS roster authority read unavailable")
 }

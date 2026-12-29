@@ -168,7 +168,11 @@ impl SignalRelayStore for PgSignalRelayStore {
             .map(|row| serde_json::from_value(row.request).map_err(|e| PersistenceError::SchemaViolation(e.to_string()))).transpose()
     }
 
-    async fn append(&self, record: SignalRelayRecord) -> PersistenceResult<bool> {
+    async fn append_with_progress(
+        &self,
+        record: SignalRelayRecord,
+        cursor: Option<&coland_storage::AppletReplayCursor>,
+    ) -> PersistenceResult<bool> {
         let envelope = serde_json::to_value(&record.envelope).map_err(|error| {
             PersistenceError::Internal(format!("failed to encode signal envelope: {error}"))
         })?;
@@ -185,6 +189,9 @@ impl SignalRelayStore for PgSignalRelayStore {
             .await
             .map_err(PersistenceError::database)?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
+        if let Some(cursor) = cursor {
+            crate::applets::checkpoint(conn, cursor, &coland_storage::AppletReplayDecision::Accepted, false).await?;
+        }
         // The existing per-Realm allocator serializes duplicate checks and
         // insertion across Station processes. Allocation and retention share
         // the same transaction, so a failed append cannot burn progress.

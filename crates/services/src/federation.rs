@@ -203,6 +203,7 @@ pub trait FederationOutboxPort: Send + Sync {
     async fn resolve_policy_suppressed(
         &self,
         id: &str,
+        expected_policy: Option<&str>,
         resolution: &FederationOutboxPolicyResolution,
     ) -> ServiceResult<bool>;
     async fn delivery(&self, id: &str) -> ServiceResult<Option<PendingFederationDelivery>>;
@@ -217,7 +218,11 @@ pub trait FederationOutboxPort: Send + Sync {
     ) -> ServiceResult<Vec<PendingFederationDelivery>>;
     async fn state_depth(&self) -> ServiceResult<Vec<FederationOutboxStateDepth>>;
     async fn dead_letter(&self, id: &str) -> ServiceResult<Option<FederationDeadLetter>>;
-    async fn dead_letters(&self) -> ServiceResult<Vec<FederationDeadLetter>>;
+    async fn dead_letters(
+        &self,
+        outbox_id: Option<&str>,
+        limit: usize,
+    ) -> ServiceResult<Vec<FederationDeadLetter>>;
     async fn requeue_dead_letter(
         &self,
         command: &RequeueFederationDeadLetterCommand,
@@ -305,9 +310,12 @@ impl FederationService {
     pub async fn resolve_policy_suppressed(
         &self,
         id: &str,
+        expected_policy: Option<&str>,
         resolution: FederationOutboxPolicyResolution,
     ) -> ServiceResult<bool> {
-        self.outbox.resolve_policy_suppressed(id, &resolution).await
+        self.outbox
+            .resolve_policy_suppressed(id, expected_policy, &resolution)
+            .await
     }
 
     pub async fn delivery(&self, id: &str) -> ServiceResult<Option<PendingFederationDelivery>> {
@@ -337,8 +345,12 @@ impl FederationService {
         self.outbox.dead_letter(id).await
     }
 
-    pub async fn dead_letters(&self) -> ServiceResult<Vec<FederationDeadLetter>> {
-        self.outbox.dead_letters().await
+    pub async fn dead_letters(
+        &self,
+        outbox_id: Option<&str>,
+        limit: usize,
+    ) -> ServiceResult<Vec<FederationDeadLetter>> {
+        self.outbox.dead_letters(outbox_id, limit).await
     }
 
     pub async fn requeue_dead_letter(
@@ -528,6 +540,7 @@ mod tests {
         async fn resolve_policy_suppressed(
             &self,
             _id: &str,
+            _expected_policy: Option<&str>,
             _resolution: &FederationOutboxPolicyResolution,
         ) -> ServiceResult<bool> {
             Ok(false)
@@ -594,8 +607,16 @@ mod tests {
                 .cloned())
         }
 
-        async fn dead_letters(&self) -> ServiceResult<Vec<FederationDeadLetter>> {
-            Ok(self.dead_letters.lock().expect("dead-letter lock").clone())
+        async fn dead_letters(
+            &self,
+            outbox_id: Option<&str>,
+            limit: usize,
+        ) -> ServiceResult<Vec<FederationDeadLetter>> {
+            let mut rows = self.dead_letters.lock().expect("dead-letter lock").clone();
+            rows.retain(|r| outbox_id.is_none_or(|id| r.outbox_id == id));
+            rows.sort_by(|a, b| (b.failed_at, &b.id).cmp(&(a.failed_at, &a.id)));
+            rows.truncate(limit);
+            Ok(rows)
         }
 
         async fn requeue_dead_letter(

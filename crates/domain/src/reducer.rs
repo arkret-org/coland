@@ -38,6 +38,7 @@ mod patch_helpers;
 mod policy_validation;
 mod projection_state;
 mod projections;
+mod space_directory;
 
 // Shared imports that the sibling `impl ProjectionState` blocks reach through
 // `use super::*;`.
@@ -81,6 +82,7 @@ pub use projections::{
     object_stage_from_wire_value, object_stage_wire_value,
 };
 use serde_json::Value;
+pub use space_directory::SpaceDirectory;
 
 pub use crate::hlc::ServerHlc;
 

@@ -257,6 +257,49 @@ impl TryFrom<DirectConversationFoundingSlotRow> for DirectConversationFoundingSl
 
 #[async_trait]
 impl EventStore for PgEventStore {
+    async fn replay_events(
+        &self,
+        realm: Option<&str>,
+        accept: &mut (
+                 dyn FnMut(CanonicalEventRecord, arkret_wire::StreamCommit) -> PersistenceResult<()>
+                     + Send
+             ),
+    ) -> PersistenceResult<()> {
+        #[derive(QueryableByName)]
+        struct ReplayRow {
+            #[diesel(embed)]
+            original: CanonicalEventRow,
+            #[diesel(sql_type = Nullable<Jsonb>)]
+            commit_json: Option<Value>,
+        }
+        // A missing Commit must fail the rebuild, never silently drop an original.
+        let mut conn = pg_conn(&self.pool).await?;
+        let query = sql_query(
+            "SELECT e.id, e.digest_suite, e.digest, e.actor_id, e.realm_id,
+            e.kind, e.canonical_bytes, e.envelope, e.received_at, c.commit_json
+            FROM canonical_events e LEFT JOIN stream_commits c ON c.event_pk = e.pk
+            WHERE e.state = 'committed' AND ($1::text IS NULL OR e.realm_id = $1)",
+        )
+        .bind::<Nullable<Text>, _>(realm);
+        let rows = diesel_async::RunQueryDsl::load_stream::<ReplayRow>(query, &mut *conn)
+            .await
+            .map_err(PersistenceError::database)?;
+        futures_util::pin_mut!(rows);
+        while let Some(row) = futures_util::TryStreamExt::try_next(&mut rows)
+            .await
+            .map_err(PersistenceError::database)?
+        {
+            let value = row.commit_json.ok_or_else(|| {
+                PersistenceError::Internal(
+                    "hydration canonical Event has no accepting Commit".into(),
+                )
+            })?;
+            let commit = serde_json::from_value(value).map_err(PersistenceError::database)?;
+            accept(row.original.try_into()?, commit)?;
+        }
+        Ok(())
+    }
+
     async fn federation_outbox_for_event(
         &self,
         event_id: &str,

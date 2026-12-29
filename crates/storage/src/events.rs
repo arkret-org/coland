@@ -27,6 +27,15 @@ pub trait MessageStore: Send + Sync {
 /// collisions and must be handled by producer proof validation.
 #[async_trait]
 pub trait EventStore: Send + Sync {
+    /// Select canonical originals and their accepting Commit in one database snapshot.
+    async fn replay_events(
+        &self,
+        realm: Option<&str>,
+        accept: &mut (
+                 dyn FnMut(CanonicalEventRecord, arkret_wire::StreamCommit) -> PersistenceResult<()>
+                     + Send
+             ),
+    ) -> PersistenceResult<()>;
     /// Durable fanout intents atomically associated with one accepted Event.
     /// The join is authoritative for batch rows that cover multiple Events.
     async fn federation_outbox_for_event(

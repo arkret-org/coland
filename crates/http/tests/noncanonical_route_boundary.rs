@@ -122,3 +122,52 @@ fn inventory_tracks_every_noncanonical_product_route_once() {
         "the committed inventory must exactly match every current /_coland route and method"
     );
 }
+
+#[tokio::test]
+async fn inventory_session_pop_routes_reject_anonymous_and_forged_requests() {
+    use salvo::http::StatusCode;
+    use salvo::prelude::Service;
+    use salvo::test::TestClient;
+
+    let mut config = coland_test_support::app_config();
+    config.sovereign_enclave_enabled = true;
+    let service = Service::new(coland_http::router(coland_test_support::app_state(config)));
+    let mut checked = 0;
+    for line in INVENTORY.lines().filter(|line| !line.trim().is_empty()) {
+        let InventoryRecord::Route {
+            methods,
+            path,
+            auth_boundary,
+            ..
+        } = serde_json::from_str(line).unwrap()
+        else {
+            continue;
+        };
+        if auth_boundary != "session_pop" {
+            continue;
+        }
+        let url = format!("http://server{}", path.replace("{policy_id}", "probe"));
+        assert!(!url.contains('{'), "missing path fixture for {path}");
+        for method in methods {
+            for forged in [false, true] {
+                let mut request = match method.as_str() {
+                    "GET" => TestClient::get(&url),
+                    "POST" => TestClient::post(&url),
+                    "DELETE" => TestClient::delete(&url),
+                    _ => panic!("missing method fixture for {method} {path}"),
+                };
+                if forged {
+                    request = request.add_header("signature", "sig1=:AAAA:", true);
+                }
+                let response = request.send(&service).await;
+                assert_eq!(
+                    response.status_code,
+                    Some(StatusCode::UNAUTHORIZED),
+                    "{method} {path}, forged={forged}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+}

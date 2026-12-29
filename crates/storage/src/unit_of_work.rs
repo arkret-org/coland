@@ -72,6 +72,7 @@ pub struct AccountDataCasCommit {
 /// and verified inside its accepting domain transaction. This is not a verdict.
 #[derive(Clone, Debug)]
 pub struct AppletEventProducerGuard {
+    pub replay: Option<crate::AppletReplayCursor>,
     pub capture_host: Option<CaptureHostCheck>,
     pub service_did_document: arkret_identity::W3cDidDocument,
 }

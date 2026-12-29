@@ -6,6 +6,7 @@ use arkret_models_applet::{AppletEventRejection, AppletTransactionResponseBody};
 use arkret_wire::CommittedEventRef;
 use coland_http::error::AppError;
 use coland_services::events::{AppletTransactionReplayResult, AppletTransactionReplayState};
+use coland_storage::{AppletReplayCursor, AppletReplayDecision};
 
 use super::signature::VerifiedAppletServiceSignature;
 use crate::state::AppState;
@@ -16,16 +17,37 @@ pub(super) async fn process_verified_transaction(
     idempotency_key: &str,
     verified: VerifiedAppletServiceSignature,
 ) -> Result<AppletTransactionResponseBody, AppError> {
-    let applet_id = transaction.applet_id.clone();
-    let source_id = transaction.source_id.to_string();
     // applet-integration.md 7.3: a saturated inbound queue is a protocol
     // outcome. The shed delivery comes back as a per-event `queue_full` with
     // `retry_after_ms`, and the slot is claimed BEFORE the replay record is
     // begun so the rejection leaves the idempotency identity unconsumed and the
     // sender may re-deliver the same bytes under the same key.
-    let Some(_admission_slot) = state.try_claim_applet_transaction_slot() else {
+    let Some(admission_slot) = state.try_claim_applet_transaction_slot() else {
         return Ok(queue_full_outcome(&transaction));
     };
+    // Once a slot is reserved the worker owns completion. Dropping the HTTP
+    // request must not cancel it between side effects and outcome persistence.
+    let state = state.clone();
+    let key = idempotency_key.to_owned();
+    tokio::spawn(async move {
+        let _slot = admission_slot;
+        finish_transaction(&state, transaction, &key, verified).await
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "applet transaction worker stopped");
+        crate::app_error!(TemporarilyUnavailable, "transaction worker unavailable")
+    })?
+}
+
+async fn finish_transaction(
+    state: &AppState,
+    transaction: AppletEventTransactionRequestBody,
+    idempotency_key: &str,
+    verified: VerifiedAppletServiceSignature,
+) -> Result<AppletTransactionResponseBody, AppError> {
+    let applet_id = transaction.applet_id.clone();
+    let source_id = transaction.source_id.to_string();
     let begin = state
         .event_queries()
         .begin_applet_transaction(AppletTransactionReplayState {
@@ -46,84 +68,113 @@ pub(super) async fn process_verified_transaction(
             tracing::error!(%error, "failed to begin applet transaction replay record");
             AppError::internal("applet transaction replay store unavailable")
         })?;
-    match begin {
-        AppletTransactionReplayResult::Fresh => {}
+    let (token, progress) = match begin {
+        AppletTransactionReplayResult::Claimed { token, progress } => (token, progress),
         AppletTransactionReplayResult::Existing(existing) => {
             return replayed_transaction_outcome(*existing, &verified);
         }
-    }
-
+    };
     let item_count = transaction.events.len() + transaction.signals.len();
+    if progress.len() > item_count || i32::try_from(item_count).is_err() {
+        return Err(AppError::internal("invalid Applet transaction progress"));
+    }
+    let mut cursor = AppletReplayCursor { token, offset: 0 };
+    let mut saved = progress.into_iter();
     let mut committed_event_refs = Vec::new();
     let mut rejected = Vec::new();
     for event in transaction.events {
         let event_id = event.event_id.to_string();
-        if let Some(native) = &verified.native_maintenance
-            && (event.kind != arkret_wire::EventKind::KeyBackupActiveSeries
-                || event
-                    .require_realm_id()
-                    .map_err(|e| crate::error::AppError::schema_violation(e.to_string()))?
-                    != native.realm_id
-                || event.applet_id.as_ref() != Some(&native.applet_id)
-                || event.actor_id != arkret_wire::ActorId::service(native.service_id.clone())
-                || native.service_id.as_str() != source_id)
-        {
-            rejected.push(rejected_event(
-                &event_id,
-                "applet_registration_unauthorized",
-            ));
-            continue;
-        }
-        let document = verified.authenticated_document.clone();
-        match crate::state::submit_applet_event(state, event.clone(), document).await {
-            Ok(outcome) => {
-                committed_event_refs.push(
-                    durable_transaction_event_ref(state, &event.event_id, event.event_id.as_str())
-                        .await?,
-                );
-                tracing::debug!(
-                    event_id = %event.event_id,
-                    outcome = ?outcome,
-                    "applet transaction event accepted"
-                );
-            }
-            Err(error) => {
-                tracing::warn!(
-                    event_id = %event_id,
-                    error = %error,
-                    "applet transaction event rejected"
-                );
-                rejected.push(rejected_event_with_detail(
+        let decision = if let Some(saved) = saved.next() {
+            saved
+        } else {
+            let decision = if let Some(native) = &verified.native_maintenance
+                && (event.kind != arkret_wire::EventKind::KeyBackupActiveSeries
+                    || event
+                        .require_realm_id()
+                        .map_err(|e| AppError::schema_violation(e.to_string()))?
+                        != native.realm_id
+                    || event.applet_id.as_ref() != Some(&native.applet_id)
+                    || event.actor_id != arkret_wire::ActorId::service(native.service_id.clone())
+                    || native.service_id.as_str() != source_id)
+            {
+                AppletReplayDecision::Rejected(rejected_event(
                     &event_id,
-                    error
-                        .conflict_code()
-                        .map(|code| code.as_str())
-                        .unwrap_or("schema_violation"),
-                    error.to_string(),
-                ));
-            }
+                    "applet_registration_unauthorized",
+                ))
+            } else {
+                match crate::state::submit_applet_event(
+                    state,
+                    event.clone(),
+                    &cursor,
+                    verified.authenticated_document.clone(),
+                )
+                .await
+                {
+                    Ok(_) => AppletReplayDecision::Accepted,
+                    Err(error) => {
+                        tracing::warn!(%event_id, %error, "applet transaction event rejected");
+                        AppletReplayDecision::Rejected(rejected_event_with_detail(
+                            &event_id,
+                            error
+                                .conflict_code()
+                                .map(|code| code.as_str())
+                                .unwrap_or("schema_violation"),
+                            error.to_string(),
+                        ))
+                    }
+                }
+            };
+            // Exact Event replays may return before opening a write transaction.
+            checkpoint_item(state, &cursor, &decision).await?;
+            decision
+        };
+        match decision {
+            AppletReplayDecision::Accepted => committed_event_refs.push(
+                durable_transaction_event_ref(state, &event.event_id, event.event_id.as_str())
+                    .await?,
+            ),
+            AppletReplayDecision::Rejected(reason) => rejected.push(reason),
         }
+        cursor.offset += 1;
     }
 
     for signal in &transaction.signals {
-        let digest = signal
-            .envelope_digest()
-            .map_err(|error| AppError::schema_violation(error.to_string()))?;
-        let result = crate::routing::events::sync::signal::submit_applet_signal(
-            state,
-            signal,
-            &transaction.applet_id,
-            &transaction.source_id,
-        )
-        .await;
-        if let Err(error) = result {
-            tracing::warn!(%error, applet_id = %applet_id, "applet transaction Signal rejected");
-            rejected.push(AppletEventRejection::for_signal(
-                digest,
-                crate::routing::events::sync::signal::applet_signal_rejection_reason(&error),
-                None,
-            ));
+        let decision = if let Some(saved) = saved.next() {
+            saved
+        } else {
+            let digest = signal
+                .envelope_digest()
+                .map_err(|error| AppError::schema_violation(error.to_string()))?;
+            match crate::routing::events::sync::signal::submit_applet_signal(
+                state,
+                &cursor,
+                signal,
+                &transaction.applet_id,
+                &transaction.source_id,
+            )
+            .await
+            {
+                // The relay and progress share one transaction, including duplicate suppression.
+                Ok(()) => AppletReplayDecision::Accepted,
+                Err(error) => {
+                    tracing::warn!(%error, applet_id = %applet_id, "applet transaction Signal rejected");
+                    let decision =
+                        AppletReplayDecision::Rejected(AppletEventRejection::for_signal(
+                            digest,
+                            crate::routing::events::sync::signal::applet_signal_rejection_reason(
+                                &error,
+                            ),
+                            None,
+                        ));
+                    checkpoint_item(state, &cursor, &decision).await?;
+                    decision
+                }
+            }
+        };
+        if let AppletReplayDecision::Rejected(reason) = decision {
+            rejected.push(reason);
         }
+        cursor.offset += 1;
     }
 
     let outcome = if rejected.is_empty() {
@@ -148,18 +199,31 @@ pub(super) async fn process_verified_transaction(
     })?;
     state
         .event_queries()
-        .complete_applet_transaction(
-            applet_id.as_str(),
-            &source_id,
-            idempotency_key,
-            outcome_value,
-        )
+        .complete_applet_transaction(&cursor, outcome_value)
         .await
         .map_err(|error| {
             tracing::error!(%error, "failed to complete applet transaction replay record");
             AppError::internal("applet transaction replay store unavailable")
         })?;
     Ok(outcome)
+}
+
+async fn checkpoint_item(
+    state: &AppState,
+    cursor: &AppletReplayCursor,
+    decision: &AppletReplayDecision,
+) -> Result<(), AppError> {
+    state
+        .persistence()
+        .checkpoint_applet_item(cursor, decision)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "applet transaction checkpoint failed");
+            crate::app_error!(
+                TemporarilyUnavailable,
+                "applet transaction progress unavailable"
+            )
+        })
 }
 
 pub(super) async fn require_signal_installation(

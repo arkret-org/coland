@@ -327,6 +327,70 @@ async fn charge_blob_upload(
 }
 #[async_trait]
 impl BlobStore for PgBlobStore {
+    async fn media_usage(
+        &self,
+        station: &arkret_wire::DidCoreId,
+        actors_only: bool,
+    ) -> PersistenceResult<coland_storage::MediaUsage> {
+        #[derive(QueryableByName)]
+        struct Bucket {
+            #[diesel(sql_type = Nullable<Text>)]
+            uploaded_by: Option<String>,
+            #[diesel(sql_type = Nullable<Text>)]
+            display_name: Option<String>,
+            #[diesel(sql_type = Nullable<Text>)]
+            media_type: Option<String>,
+            #[diesel(sql_type = Nullable<Text>)]
+            realm_id: Option<String>,
+            #[diesel(sql_type = BigInt)]
+            count: i64,
+            #[diesel(sql_type = BigInt)]
+            bytes: i64,
+            #[diesel(sql_type = BigInt)]
+            encrypted: i64,
+        }
+        let (dimensions, grouping) = if actors_only {
+            (
+                "NULL::text AS media_type, NULL::text AS realm_id",
+                "GROUP BY uploaded_by",
+            )
+        } else {
+            (
+                "media_type, realm_id",
+                "GROUP BY GROUPING SETS ((), (media_type), (realm_id), (uploaded_by))
+             HAVING GROUPING(realm_id) = 1 OR realm_id IS NOT NULL",
+            )
+        };
+        let mut conn = crate::pg_db(&self.pool);
+        let rows = sql_query(format!("WITH usage AS (
+            SELECT uploaded_by, {dimensions}, count(*) AS count,
+                   COALESCE(sum(GREATEST(size_bytes, 0)), 0)::bigint AS bytes,
+                   count(*) FILTER (WHERE NULLIF(payload->'encryption','null'::jsonb) IS NOT NULL) AS encrypted
+            FROM blobs {grouping}
+        ) SELECT u.*, a.display_name FROM usage u
+          LEFT JOIN accounts a ON a.station_id = $1 AND a.principal_id = u.uploaded_by
+          ORDER BY u.uploaded_by COLLATE \"C\""))
+            .bind::<Text,_>(station.as_str()).load::<Bucket>(&mut conn).await.map_err(PersistenceError::database)?;
+        let mut usage = coland_storage::MediaUsage::default();
+        for row in rows {
+            let totals = coland_storage::MediaTotals {
+                count: row.count as u64,
+                bytes: row.bytes as u64,
+            };
+            if let Some(actor) = row.uploaded_by {
+                usage.by_actor.push((actor, row.display_name, totals));
+            } else if let Some(media_type) = row.media_type {
+                usage.by_media_type.push((media_type, totals));
+            } else if let Some(realm) = row.realm_id {
+                usage.by_realm.push((realm, totals));
+            } else {
+                usage.total = totals;
+                usage.encrypted = row.encrypted as u64;
+            }
+        }
+        Ok(usage)
+    }
+
     async fn confirmed_blob_uploader(
         &self,
         reference: &arkret_wire::BlobRef,

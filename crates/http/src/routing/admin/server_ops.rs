@@ -32,23 +32,10 @@ async fn get_server_status(admin: AdminAuth, depot: &mut Depot) -> JsonResult<Ad
     let state = depot.get_typed::<AppState>().expect("state injected");
     let session = admin.session()?;
     let session = require_admin_principal(state, session)?;
-    let account_count = state
-        .identities()
-        .accounts()
-        .await
-        .map(|items| items.len())
-        .ok();
-    let device_count = state
-        .identities()
-        .devices()
-        .await
-        .map(|items| items.len())
-        .ok();
-    let realm_count = state
-        .realm_directory()
-        .snapshot()
-        .search(Default::default())
-        .len();
+    let counts = state.persistence().station_counts().await.map_err(super::media::statistics_error)?;
+    let account_count = Some(counts.accounts as usize);
+    let device_count = Some(counts.devices as usize);
+    let realm_count = state.realm_directory().realm_count();
     json_ok(AdminServerStatus {
         status: AdminServerStatus::OK.to_owned(),
         service_id: DidCoreId::new(state.service_id().clone())
@@ -94,31 +81,15 @@ async fn get_server_stats(admin: AdminAuth, depot: &mut Depot) -> JsonResult<Adm
     let session = admin.session()?;
     let _ = require_admin_principal(state, session)?;
 
-    let accounts = state.identities().accounts().await.unwrap_or_default();
-    let actor_count = accounts.len() as u64;
-    let active_actor_count = accounts
-        .iter()
-        .filter(|account| state.account_lifecycle_state(&account.account_id) == "active")
-        .count() as u64;
-    let realm_count = state
-        .realm_directory()
-        .snapshot()
-        .search(Default::default())
-        .len() as u64;
-    let device_count = state
-        .identities()
-        .devices()
-        .await
-        .map(|items| items.len() as u64)
-        .unwrap_or(0);
+    let counts = state.persistence().station_counts().await.map_err(super::media::statistics_error)?;
+    let actor_count = counts.accounts;
+    let active_actor_count = counts.active;
+    let realm_count = state.realm_directory().realm_count() as u64;
+    let device_count = counts.devices;
     let federation_peer_count = state.settings().federation_peers.len() as u64;
-    let applet_count = {
-        let proj = state.projections().snapshot();
-        proj.applets.len() as u64
-    };
-    let blobs = state.deliveries().blobs().await.unwrap_or_default();
-    let blob_count = blobs.len() as u64;
-    let blob_total_size = blobs.iter().map(|blob| blob.size_bytes as u64).sum();
+    let applet_count = state.projections().read(|proj| proj.applets.len()) as u64;
+    let blob_count = counts.blobs;
+    let blob_total_size = counts.blob_bytes;
 
     json_ok(AdminServerStats {
         actor_count,

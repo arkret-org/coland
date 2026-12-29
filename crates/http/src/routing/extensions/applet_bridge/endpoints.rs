@@ -74,7 +74,7 @@ async fn resolve_ghost(
     depot: &mut Depot,
 ) -> JsonResult<arkret_models_applet::AppletGhostLookupResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
-    let verified = super::signature::verify_ghost_lookup(state, req).await?;
+    let verified = super::signature::verify_service_get(state, req).await?;
     let query = ghost_query(req.uri().query().unwrap_or_default())?;
     let body = state
         .authority_commits()
@@ -120,29 +120,23 @@ pub(in crate::routing::extensions) fn protocol_router() -> Router {
                     ),
             ),
         )
+}
+
+pub(in crate::routing) fn self_router() -> Router {
+    Router::with_path("applets")
         .push(
-            Router::with_path("self").push(
-                Router::with_path("applets")
-                    .push(
-                        Router::with_path("install")
-                            .push(Router::with_path("preview").post(install_preview_endpoint))
-                            .post(install_endpoint),
-                    )
-                    .push(
-                        Router::with_path("{applet_id}")
-                            .push(
-                                Router::with_path("configurations")
-                                    .post(super::configuration::self_submit),
-                            )
-                            .push(
-                                Router::with_path("revoke")
-                                    .push(
-                                        Router::with_path("preview").post(revoke_preview_endpoint),
-                                    )
-                                    .post(revoke_install_endpoint),
-                            ),
-                    ),
-            ),
+            Router::with_path("install")
+                .push(Router::with_path("preview").post(install_preview_endpoint))
+                .post(install_endpoint),
+        )
+        .push(
+            Router::with_path("{applet_id}")
+                .push(Router::with_path("configurations").post(super::configuration::self_submit))
+                .push(
+                    Router::with_path("revoke")
+                        .push(Router::with_path("preview").post(revoke_preview_endpoint))
+                        .post(revoke_install_endpoint),
+                ),
         )
 }
 
@@ -152,8 +146,12 @@ pub(in crate::routing::extensions) fn protocol_router() -> Router {
 )]
 #[cfg_attr(not(feature = "openapi"), salvo::handler)]
 #[tracing::instrument(skip_all, fields(op = "ak.edge.applet.read.ping.v1"))]
-async fn protocol_ping_endpoint(depot: &mut Depot) -> JsonResult<AppletPingResponseBody> {
+async fn protocol_ping_endpoint(
+    req: &mut Request,
+    depot: &mut Depot,
+) -> JsonResult<AppletPingResponseBody> {
     let state = depot.get_typed::<AppState>().expect("state injected");
+    super::signature::verify_service_get(state, req).await?;
     let service_id =
         arkret_identifiers::DidCoreId::new(state.service_id().clone()).map_err(|error| {
             AppError::internal(format!("configured service_id is invalid: {error}"))

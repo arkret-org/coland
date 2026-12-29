@@ -78,8 +78,7 @@ async fn reconcile_founding_projection(
     }
     repair_needed |= state
         .projections()
-        .snapshot()
-        .realm_ordinary_writes_blocked(realm_id.as_str());
+        .read(|projection| projection.realm_ordinary_writes_blocked(realm_id.as_str()));
     match state
         .persistence()
         .hydrate_realm_directory_entry(realm_id)

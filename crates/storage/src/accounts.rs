@@ -4,9 +4,18 @@ use super::{
     AccountDataCasResult, AccountDataChangeRecord, AccountDataRecord, AccountLifecycleRecord,
     AccountLocalpartRecord, AccountPk, AccountRecord, PersistenceResult, async_trait,
 };
-/// Trait for account storage operations.
+/// Aggregated counts from one database snapshot.
+pub struct StationCounts {
+    pub accounts: u64,
+    pub active: u64,
+    pub devices: u64,
+    pub blobs: u64,
+    pub blob_bytes: u64,
+}
+
 #[async_trait]
 pub trait AccountStore: Send + Sync {
+    async fn station_counts(&self) -> PersistenceResult<StationCounts>;
     /// Reuse the native full-Account private-write gate. A storage writer
     /// holds its actual external resource separately through real IO/drain.
     async fn require_private_owner(&self, account_id: &AccountId) -> PersistenceResult<()>;

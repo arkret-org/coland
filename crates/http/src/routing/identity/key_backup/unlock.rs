@@ -484,7 +484,7 @@ pub(super) async fn issue_key_backup_unlock_challenge(
         .await
         .map_err(|error| match error.conflict_code() {
             Some(coland_storage::ConflictCode::DuplicateConflict) => {
-                AppError::conflict("unlock challenge cannot be reissued")
+                crate::app_error!(DuplicateConflict, "unlock challenge cannot be reissued")
             }
             Some(coland_storage::ConflictCode::RateLimited) => {
                 crate::app_error!(RateLimited, "backup unlock rate limit")
@@ -497,7 +497,7 @@ pub(super) async fn issue_key_backup_unlock_challenge(
 pub(super) fn history_unlock_error(error: coland_services::ServiceError) -> AppError {
     match error.conflict_code() {
         Some(coland_storage::ConflictCode::DuplicateConflict) => {
-            AppError::conflict("unlock challenge cannot be reissued")
+            crate::app_error!(DuplicateConflict, "unlock challenge cannot be reissued")
         }
         _ if error.to_string().contains("rate_limited") => {
             crate::app_error!(RateLimited, "backup unlock rate limit")

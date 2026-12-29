@@ -977,6 +977,12 @@ authorization_event_id:key_event.event_id.clone(),
             .expect("current effective endpoint has its own read interval");
         assert_eq!(material.visible_stream_heads.len(), 1);
         assert_eq!(material.visible_stream_heads[0].stream_ref, *stream);
+        let home = principal.history.events[0].require_realm_id().unwrap();
+        let initial_heads = store
+            .owner_sidecar_visible_heads(&reader, &home, &controller.station_id, &[])
+            .await
+            .unwrap();
+        assert_eq!(initial_heads, material.visible_stream_heads);
         assert_eq!(material.retention_and_history_floor.stream_floors.len(), 1);
         assert_eq!(
             material.retention_and_history_floor.stream_floors[0].oldest_position,
@@ -1034,6 +1040,13 @@ authorization_event_id:key_event.event_id.clone(),
                 .await
                 .is_err()
         );
+        assert!(
+            store
+                .owner_sidecar_visible_heads(&missing_scope, &home, &controller.station_id, &[])
+                .await
+                .is_err(),
+            "empty discovery cannot replace reader qualification"
+        );
         let leave = project_agent_change(
             &pool,
             &policy.authority_commit,
@@ -1048,6 +1061,20 @@ authorization_event_id:key_event.event_id.clone(),
                 .owner_sidecar_history_material(&reader, stream, &controller.station_id)
                 .await
                 .is_err()
+        );
+        assert!(
+            store
+                .owner_sidecar_visible_heads(&reader, &home, &controller.station_id, &[])
+                .await
+                .expect("a revoked enrollment must not look like a storage outage")
+                .is_empty()
+        );
+        assert!(
+            store
+                .owner_sidecar_visible_heads(&reader, &home, &controller.station_id, &initial_heads)
+                .await
+                .is_err(),
+            "a departed Agent cannot resume its old private checkpoint"
         );
         let rejoin = project_agent_change(
             &pool,
@@ -1068,6 +1095,20 @@ authorization_event_id:key_event.event_id.clone(),
                 .await
                 .is_err(),
             "enrolling again requires a fresh effective endpoint and floor"
+        );
+        assert!(
+            store
+                .owner_sidecar_visible_heads(&reader, &home, &controller.station_id, &[])
+                .await
+                .unwrap()
+                .is_empty(),
+            "rejoining without a new consumed Welcome cannot restore visibility"
+        );
+        assert!(
+            store
+                .owner_sidecar_visible_heads(&reader, &home, &controller.station_id, &initial_heads)
+                .await
+                .is_err()
         );
         return;
     }

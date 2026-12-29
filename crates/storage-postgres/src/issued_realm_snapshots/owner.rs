@@ -823,6 +823,13 @@ pub(crate) async fn visible_heads(
         qualify(conn, reader, realm, issuer).await?;
         let rows = crate::self_current_reads::list_private_streams(conn, reader).await?;
         if rows.is_empty() {
+            // Discovery already filtered by the qualified Agent's current
+            // enrollment. Losing the last visible stream is a valid empty
+            // result, just like losing one of several. Never confirm a
+            // previously delivered prefix from that empty result.
+            if reader.agent_credentials().is_some() && minimum.is_empty() {
+                return Ok(Vec::new());
+            }
             return Err(undisclosable("owner stream discovery is unavailable").into());
         };
         let mut heads = Vec::new();

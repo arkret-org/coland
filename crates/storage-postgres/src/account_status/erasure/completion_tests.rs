@@ -341,6 +341,60 @@ async fn intent_with_pcr(
     pending
 }
 
+// These accounts have an active recovery policy but no initialized keybag.
+// A Station-owned inbox is real private data independent of holder key coverage.
+fn private_invite_inbox(account: &AccountId) -> AccountDataRecord {
+    use arkret_models_kernel::governance::invite_addressing::InviteDelivery;
+
+    let now = arkret_canonical::Timestamp::now();
+    let inbox = InviteDelivery::new(now, Vec::new());
+    inbox.validate().unwrap();
+    AccountDataRecord {
+        actor: ActorId::account(account.clone()).to_string(),
+        account_data_key: arkret_wire::AccountDataKey::ACCOUNT_INVITE_DELIVERY.into(),
+        payload: serde_json::to_value(inbox).unwrap(),
+        revision: 1,
+        tombstone: false,
+        updated_at: now,
+    }
+}
+
+async fn assert_unbacked_preference_rejected(
+    persistence: &crate::PgPersistenceStore,
+    account: &AccountId,
+) {
+    let actor = ActorId::account(account.clone());
+    let key = arkret_wire::AccountDataKey::READ_RECEIPT_PREFERENCE;
+    let encrypted = arkret_crypto::account_data_crypto::seal_account_data_value(
+        &[7; 32],
+        &actor,
+        key,
+        &serde_json::json!({"default": {"send": false, "display": true}}),
+    )
+    .unwrap();
+    let data = AccountDataRecord {
+        actor: actor.to_string(),
+        account_data_key: key.into(),
+        payload: serde_json::to_value(encrypted).unwrap(),
+        revision: 1,
+        tombstone: false,
+        updated_at: arkret_canonical::Timestamp::now(),
+    };
+    assert!(matches!(
+        persistence.account_data().compare_and_set(&data, 0).await,
+        Err(coland_storage::PersistenceError::Conflict(reason))
+            if reason == arkret_wire::ReasonCode::ACCOUNT_DATA_KEY_NOT_BACKED_UP
+    ));
+    assert!(
+        persistence
+            .account_data()
+            .get(&data.actor, key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_original_signed_bytes() {
     let fixture = Box::pin(OriginFixture::new()).await;
@@ -357,15 +411,8 @@ async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_origina
         created_at: arkret_canonical::Timestamp::now(),
     };
     persistence.accounts().put(&profile).await.unwrap();
-    let actor = ActorId::account(account.clone()).to_string();
-    let data = AccountDataRecord {
-        actor: actor.clone(),
-        account_data_key: "ak.read_receipt.preference".into(),
-        payload: serde_json::json!({"private":"must roll back"}),
-        revision: 1,
-        tombstone: false,
-        updated_at: arkret_canonical::Timestamp::now(),
-    };
+    assert_unbacked_preference_rejected(&persistence, &account).await;
+    let data = private_invite_inbox(&account);
     assert!(matches!(
         persistence
             .account_data()
@@ -394,7 +441,7 @@ async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_origina
         assert!(complete(&fixture.pool, &pending, &sign).await.is_err());
         assert_eq!(signed.load(Ordering::SeqCst), 1);
         uploads.assert_ledger(false).await;
-        assert_eq!(persistence.account_data().get(&actor,&data.account_data_key)
+        assert_eq!(persistence.account_data().get(&data.actor,&data.account_data_key)
             .await.unwrap().unwrap().payload,data.payload);
         let mut conn=fixture.pool.get().await.unwrap();
         let private=sql_query("SELECT COUNT(*) AS value FROM invite_new_source_hmac_keys h JOIN accounts a ON a.pk=h.account_pk WHERE a.principal_id=$1 AND a.station_id=$2")
@@ -420,7 +467,7 @@ async fn physical_completion_failure_rolls_back_then_cold_reopen_replays_origina
     assert!(
         persistence
             .account_data()
-            .get(&actor, &data.account_data_key)
+            .get(&data.actor, &data.account_data_key)
             .await
             .unwrap()
             .is_none()

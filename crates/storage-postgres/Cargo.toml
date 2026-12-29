@@ -90,7 +90,7 @@ coland-http = { workspace = true, features = ["test-support"] }
 arkret-schema-conformance.workspace = true
 rand_chacha = "0.10.0"
 rand_core = "0.10.1"
-arkret-crypto = { workspace = true, features = ["hpke", "content-history", "backup", "identity-root", "blob-aead"] }
+arkret-crypto = { workspace = true, features = ["hpke", "content-history", "backup", "identity-root", "blob-aead", "account-data"] }
 arkret-signatures = { workspace = true, features = ["signer"] }
 ed25519-dalek.workspace = true
 arkret-mls = { workspace = true, features = ["test-utils", "roster-authority"] }

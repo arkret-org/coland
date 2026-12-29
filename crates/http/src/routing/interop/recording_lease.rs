@@ -83,7 +83,7 @@ async fn serve(state: &AppState, job: Request) -> anyhow::Result<()> {
     let issue = |room: String, until: arkret_canonical::Timestamp| {
         let now = arkret_canonical::Timestamp::now().as_second();
         let expiry = until.as_second();
-        if expiry <= now || expiry > now + 30 {
+        if expiry <= now || expiry > now + 45 {
             return Vec::new();
         }
         let participant = uuid::Uuid::new_v4().to_string();

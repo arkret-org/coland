@@ -865,7 +865,12 @@ pub(crate) async fn recording_lease(
         retention(policy, policy, arkret_canonical::Timestamp::now())?;
         let start_rule = arkret_wire::ProtocolTimeToleranceScenario::CaptureStart;
         let max_lifetime = start_rule.rule().max_lifetime_ms.expect("capture delivery lifetime");
-        let mut until = accepted.commit.committed_at + jiff::SignedDuration::from_millis(max_lifetime);
+        // The Start delivery window limits admission. The subscriber lease
+        // also covers connection, a full segment and native shutdown.
+        let opened = accepted.commit.committed_at;
+        let delivery_end = opened + jiff::SignedDuration::from_millis(max_lifetime);
+        let mut until = (opened + jiff::SignedDuration::from_secs(45))
+            .min(Timestamp::now() + jiff::SignedDuration::from_secs(45));
         if let Some(bound) = policy.retention_expires_at {
             until = until.min(bound);
         }
@@ -879,11 +884,11 @@ pub(crate) async fn recording_lease(
             if let Some(ms) = constraint.max_duration_ms {
                 until = until.min(
                     accepted.commit.committed_at
-                        + jiff::SignedDuration::from_millis(ms.min(max_lifetime as u64) as i64),
+                        + jiff::SignedDuration::from_millis(ms.min(45_000) as i64),
                 );
             }
         }
-        if !start_rule.accepts_window(accepted.commit.committed_at,until,Timestamp::now()) {
+        if !start_rule.accepts_window(opened, delivery_end.min(until), Timestamp::now()) {
             return Err(denied().into());
         }
         let room = coland_storage::livekit_room_name(realm.as_str(), call.as_str(), focus);

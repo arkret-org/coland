@@ -577,6 +577,14 @@ enum Delivery {
     DiscardSignal,
 }
 
+fn delivery_failure_code(error: crate::error::AppError) -> ErrorCode {
+    if error.http_status().is_server_error() {
+        ErrorCode::TemporarilyUnavailable
+    } else {
+        ErrorCode::CapabilityDenied
+    }
+}
+
 async fn current_delivery(
     state: &AppState,
     credential: &Credential,
@@ -799,7 +807,7 @@ async fn current_delivery(
                     account,
                 )
                 .await
-                .map_err(|_| ErrorCode::CapabilityDenied)?
+                .map_err(delivery_failure_code)?
                 else {
                     return Err(ErrorCode::CapabilityDenied);
                 };
@@ -823,7 +831,7 @@ async fn current_delivery(
                 ))
                 .await
                 .map(Delivery::Admit)
-                .map_err(|_| ErrorCode::CapabilityDenied);
+                .map_err(delivery_failure_code);
             }
             if let Some(realms) = &account_frame.realms_page {
                 for (id, detail) in &realms.entries {
@@ -900,7 +908,7 @@ async fn current_delivery(
         let task = tokio::spawn(Box::pin(async move {
             Box::pin(super::content_delivery_guard(&state, &session, &input))
                 .await
-                .map_err(|_| ErrorCode::CapabilityDenied)
+                .map_err(delivery_failure_code)
         }));
         let _cancel = CancelDeliveryAcquisition(task.abort_handle());
         task.await
@@ -1562,8 +1570,13 @@ async fn connection_inner(
                         Err(error)=>{
                             if error==ErrorCode::Unauthenticated{return WebSocketCloseCode::PolicyViolation;}
                             channels.remove(&channel_key);schedule.retain(|id|id!=&channel_key);
+                            let reason = if error == ErrorCode::TemporarilyUnavailable {
+                                WebSocketClosedReason::Error
+                            } else {
+                                WebSocketClosedReason::Unauthorized
+                            };
                             if let Err(code)=send(socket,&mut outgoing,&channel_error(&channel_key,error)).await{return code;}
-                            if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason:WebSocketClosedReason::Unauthorized}).await{return code;}
+                            if let Err(code)=send(socket,&mut outgoing,&WebSocketServerFrame::Closed {channel_key,reason}).await{return code;}
                             ready.notify_one();continue;
                         }
                     };
@@ -1862,6 +1875,31 @@ pub(crate) async fn upgrade(depot: &mut Depot, req: &mut Request, res: &mut Resp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_window_storage_failures_interrupt_without_reclassifying_denials() {
+        use coland_services::ServiceError;
+        for error in [
+            ServiceError::Database("lock timeout".into()),
+            ServiceError::Conflict("temporarily_unavailable: authority busy".into()),
+        ] {
+            let failure = super::super::private_window_failure(error);
+            assert_eq!(failure.wire_code(), "temporarily_unavailable");
+            assert_eq!(
+                delivery_failure_code(failure),
+                ErrorCode::TemporarilyUnavailable
+            );
+        }
+        for error in [
+            ServiceError::NotFound("missing qualified reader".into()),
+            ServiceError::Conflict("capability_denied: removed".into()),
+            ServiceError::SchemaViolation("inconsistent frozen window".into()),
+        ] {
+            let failure = super::super::private_window_failure(error);
+            assert_eq!(failure.wire_code(), "capability_denied");
+            assert_eq!(delivery_failure_code(failure), ErrorCode::CapabilityDenied);
+        }
+    }
 
     #[test]
     fn published_confirmation_material_is_refused_after_proof_verification() {

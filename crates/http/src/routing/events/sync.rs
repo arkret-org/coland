@@ -251,9 +251,7 @@ async fn content_delivery_guard_inner(
                 _ => "other",
             };
             tracing::warn!(diagnostic, "current content delivery guard refused");
-            if let coland_services::ServiceError::Conflict(detail) = &error
-                && coland_storage::ConflictCode::from_detail(detail)
-                    == Some(coland_storage::ConflictCode::TemporarilyUnavailable)
+            if delivery_storage_unavailable(&error)
             {
                 return crate::app_error!(
                     TemporarilyUnavailable,
@@ -457,6 +455,24 @@ pub(crate) async fn native_message_reply_preparation_guard(
         .map_err(|_| denied())
 }
 
+// A failed read cannot authorize a frame. Keep temporary storage failures
+// distinct from a proven revocation so the client can open a fresh channel.
+fn delivery_storage_unavailable(error: &coland_services::ServiceError) -> bool {
+    matches!(error, coland_services::ServiceError::Database(_))
+        || error.conflict_code() == Some(coland_storage::ConflictCode::TemporarilyUnavailable)
+}
+
+fn private_window_failure(error: coland_services::ServiceError) -> crate::error::AppError {
+    if delivery_storage_unavailable(&error) {
+        tracing::warn!("private window delivery check temporarily unavailable");
+        return crate::app_error!(
+            TemporarilyUnavailable,
+            "private window cannot be checked at present"
+        );
+    }
+    crate::error::AppError::capability_denied("private window is no longer readable")
+}
+
 async fn account_frame_delivery_guard(
     state: &AppState,
     session: &SessionIdentityState,
@@ -502,7 +518,7 @@ async fn account_frame_delivery_guard(
             .guard_owner_sidecar_frame(frozen, &reader, &pcr, &state.service_core_id(), &detail)
             .await
             .map(Some)
-            .map_err(|_| denied());
+            .map_err(private_window_failure);
     }
     let input = account_frame_input(session, frame)?;
     content_delivery_guard(state, session, &input).await

@@ -432,6 +432,10 @@ pub(super) async fn account_response(
         if initial_has_delta {
             let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &response,publication.as_ref())).await {
                 Ok(guard) => guard,
+                Err(error) if error.http_status().is_server_error() => {
+                    yield Err(std::io::Error::other("account window delivery check unavailable"));
+                    return;
+                }
                 Err(_) => {
                     yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                     return;
@@ -531,6 +535,10 @@ pub(super) async fn account_response(
                     } else {
                         let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &final_snapshot,publication.as_ref())).await {
                             Ok(guard) => guard,
+                            Err(error) if error.http_status().is_server_error() => {
+                                yield Err(std::io::Error::other("account window delivery check unavailable"));
+                                return;
+                            }
                             Err(_) => {
                                 yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                                 return;
@@ -648,6 +656,10 @@ pub(super) async fn account_response(
                         }
                         let mut delivery = match Box::pin(super::account_frame_delivery_guard(&state, &session, &delta,publication.as_ref())).await {
                             Ok(guard) => guard,
+                            Err(error) if error.http_status().is_server_error() => {
+                                yield Err(std::io::Error::other("account window delivery check unavailable"));
+                                return;
+                            }
                             Err(_) => {
                                 yield Ok::<Bytes,std::io::Error>(ndjson_line(&account_unauthorized_frame()));
                                 return;

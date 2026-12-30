@@ -191,12 +191,29 @@ pub type ErasureSealSigner<'a> = &'a (
             + Sync
     );
 
+/// Supplied only for a verified foreign terminal publication. Called inside
+/// admission after the fence and all local inventory checks, never on replay.
+pub type EmptyErasureSigner<'a> = &'a (
+        dyn Fn(arkret_canonical::Timestamp) -> PersistenceResult<crate::IdempotencyRecord>
+            + Send
+            + Sync
+    );
+
 #[async_trait]
 pub trait AccountStatusReplicaStore: Send + Sync {
     async fn append(
         &self,
         record: &AccountStatusRecord,
         receipt: &AccountStatusReceipt,
+    ) -> PersistenceResult<AccountStatusReplicaAppend> {
+        self.append_with_clearance(record, receipt, None).await
+    }
+
+    async fn append_with_clearance(
+        &self,
+        record: &AccountStatusRecord,
+        receipt: &AccountStatusReceipt,
+        sign_empty: Option<EmptyErasureSigner<'_>>,
     ) -> PersistenceResult<AccountStatusReplicaAppend>;
 
     async fn current(

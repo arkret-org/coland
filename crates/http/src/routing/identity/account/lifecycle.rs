@@ -704,7 +704,7 @@ fn build_erasure_receipt_package(
     let issuer = arkret_identifiers::DidCoreId::new(state.service_id().clone())
         .map_err(|error| AppError::internal(format!("service DID is invalid: {error}")))?;
     let completed_at = arkret_canonical::normalize_timestamp_canonical(completed_at);
-    let mut receipt = ErasureReceipt {
+    let receipt = ErasureReceipt {
         receipt_id,
         trigger: ErasureTrigger::AccountStatusRecord {
             account_status_record_id: triggering_status_record_id.clone(),
@@ -723,6 +723,71 @@ fn build_erasure_receipt_package(
         issued_at: Some(completed_at),
         proofs: Vec::new(),
     };
+    sign_erasure_receipt(state, receipt)
+}
+
+/// Storage calls this only under the accepted terminal record's fence. The
+/// resource id is minted once; all delivery attempts read the sealed lookup.
+pub(crate) fn empty_account_erasure_lookup(
+    state: &AppState,
+    record: &arkret_models_kernel::account_status::AccountStatusRecord,
+    completed_at: arkret_canonical::Timestamp,
+) -> Result<coland_storage::IdempotencyRecord, AppError> {
+    use arkret_models_kernel::governance::erasure::{
+        ErasureReceiptAcceptance, ErasureReceiptAcceptanceStatus,
+    };
+    let issuer_id = state.service_core_id();
+    if issuer_id == record.account_authority_id
+        || issuer_id == record.account_id.station_id
+        || record.account_authority_id != record.account_id.station_id
+        || record.status
+            != arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+    {
+        return Err(AppError::capability_denied(
+            "empty receipt requires an affected peer",
+        ));
+    }
+    let receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
+    let package = sign_erasure_receipt(
+        state,
+        ErasureReceipt {
+            receipt_id: receipt_id.clone(),
+            trigger: ErasureTrigger::AccountStatusRecord {
+                account_status_record_id: record.account_status_record_id.clone(),
+            },
+            schema: ErasureReceipt::SCHEMA.to_owned(),
+            issuer_id,
+            subject: ErasureSubject {
+                kind: ErasureSubjectKind::Principal,
+                subject_ref: record.account_id.principal_id.to_string(),
+            },
+            applicable_storage_boundaries: Vec::new(),
+            supersedes_receipt_id: None,
+            scope: None,
+            outcome: ErasureAttemptOutcome::NoApplicableBoundaries,
+            erased_classes: None,
+            verification_linkage: None,
+            legal_hold_ref: None,
+            completed_at,
+            issued_at: Some(completed_at),
+            proofs: Vec::new(),
+        },
+    )?;
+    crate::routing::federation::erasure_receipts::lookup_record(
+        state,
+        &package,
+        ErasureReceiptAcceptance {
+            status: ErasureReceiptAcceptanceStatus::Accepted,
+            receipt_id,
+        },
+        Some(record.account_authority_id.clone()),
+    )
+}
+
+fn sign_erasure_receipt(
+    state: &AppState,
+    mut receipt: ErasureReceipt,
+) -> Result<ErasureReceiptPackage, AppError> {
     let proof_payload = receipt
         .canonical_proof_input()
         .map_err(|error| AppError::internal(format!("erasure receipt proof input: {error}")))?;

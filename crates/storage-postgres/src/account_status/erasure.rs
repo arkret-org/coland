@@ -12,6 +12,8 @@ use coland_storage::{
 use super::*;
 use crate::AsyncPgConnection;
 
+mod clearance;
+mod inventory;
 mod private_rows;
 
 #[cfg(test)]
@@ -53,7 +55,8 @@ pub(super) async fn retain_reject_only_account_projection(
     conn: &mut AsyncPgConnection,
     terminal: &AccountStatusRecord,
     receipt: &AccountStatusReceipt,
-) -> PersistenceResult<()> {
+    sign_empty: Option<coland_storage::EmptyErasureSigner<'_>>,
+) -> Result<(), PgTransactionError> {
     crate::pcr_private_authority::lock_account_private_tuple_for_erasure(
         conn,
         &terminal.account_id,
@@ -64,16 +67,14 @@ pub(super) async fn retain_reject_only_account_projection(
         .bind::<Text,_>(terminal.account_id.station_id.as_str())
         .bind::<Timestamptz,_>(terminal.issued_at)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-    let pending = AccountErasureExecution {
-        receiver_id: receipt.receiver_id.clone(),
-        account_authority_id: terminal.account_authority_id.clone(),
-        account_id: terminal.account_id.clone(),
-        principal_id: terminal.account_id.principal_id.clone(),
-        triggering_status_record_id: terminal.account_status_record_id.clone(),
-        storage_boundary: ErasureStorageBoundary::AccountPrivateStore,
-        state: AccountErasureExecutionState::Pending,
-        package: None,
-    };
+    if let Some(sign) = sign_empty
+        && receipt.receiver_id != terminal.account_id.station_id
+        && receipt.receiver_id != terminal.account_authority_id
+        && inventory::is_empty(conn, terminal).await?
+    {
+        return clearance::seal(conn, terminal, receipt, sign).await;
+    }
+    let pending = private_intent(terminal, receipt);
     let intent = IdempotencyRecord {
         authenticated_actor: arkret_wire::ActorId::service(receipt.receiver_id.clone()),
         operation: coland_storage::INTERNAL_IDEMPOTENCY_OPERATION.into(),
@@ -86,6 +87,39 @@ pub(super) async fn retain_reject_only_account_projection(
     };
     crate::idempotency::record_exact_idempotency_in_connection(conn, &intent).await?;
     Ok(())
+}
+
+fn private_intent(
+    terminal: &AccountStatusRecord,
+    receipt: &AccountStatusReceipt,
+) -> AccountErasureExecution {
+    AccountErasureExecution {
+        receiver_id: receipt.receiver_id.clone(),
+        account_authority_id: terminal.account_authority_id.clone(),
+        account_id: terminal.account_id.clone(),
+        principal_id: terminal.account_id.principal_id.clone(),
+        triggering_status_record_id: terminal.account_status_record_id.clone(),
+        storage_boundary: ErasureStorageBoundary::AccountPrivateStore,
+        state: AccountErasureExecutionState::Pending,
+        package: None,
+    }
+}
+
+pub(super) async fn verify_retained(
+    conn: &mut AsyncPgConnection,
+    terminal: &AccountStatusRecord,
+    receipt: &AccountStatusReceipt,
+) -> Result<(), PgTransactionError> {
+    let pending = private_intent(terminal, receipt);
+    if let Some(row) = execution_row(conn, &pending, AccountErasureExecutionState::Pending).await? {
+        let original: AccountErasureExecution =
+            serde_json::from_value(row.response_body).map_err(PersistenceError::database)?;
+        if original != pending || row.request_hash != pending.request_hash()? {
+            return Err(refused("erasure intent differs from accepted record").into());
+        }
+        return Ok(());
+    }
+    clearance::verify(conn, terminal, receipt).await
 }
 
 fn validate_pending(pending: &AccountErasureExecution) -> PersistenceResult<()> {

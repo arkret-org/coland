@@ -9,11 +9,12 @@ impl AccountLifecycle<'_> {
         &self,
         record: &arkret_models_kernel::account_status::AccountStatusRecord,
         receipt: &arkret_models_kernel::account_status::AccountStatusReceipt,
+        sign_empty: Option<coland_storage::EmptyErasureSigner<'_>>,
     ) -> crate::ServiceResult<coland_storage::AccountStatusReplicaAppend> {
         Ok(self
             .persistence
             .account_status_replicas()
-            .append(record, receipt)
+            .append_with_clearance(record, receipt, sign_empty)
             .await?)
     }
 

@@ -351,17 +351,7 @@ async fn admit_status(
             });
         }
     };
-    if record.status == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
-    {
-        crate::account_erasure_worker::ensure_intent(
-            state,
-            record.account_authority_id.as_str(),
-            &record.account_id,
-            &record.account_id.principal_id,
-            &record.account_status_record_id,
-        )
-        .await?;
-    }
+    // The append transaction verified the execution intent or sealed empty proof.
     let seal = if let Some(home) = home {
         Some(home_admission::seal(state, record, &receipt, home).await?)
     } else {
@@ -397,9 +387,22 @@ async fn append_validated_account_status_record(
     record: &arkret_models_kernel::account_status::AccountStatusRecord,
 ) -> Result<coland_storage::AccountStatusReplicaAppend, AppError> {
     let candidate_receipt = sign_account_status_receipt(state, record)?;
+    let sign = |at| {
+        crate::routing::identity::account::lifecycle::empty_account_erasure_lookup(
+            state, record, at,
+        )
+        .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
+    };
+    let foreign_terminal = record.account_id.station_id != state.service_core_id()
+        && record.status
+            == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending;
     state
         .account_lifecycle()
-        .append_account_status_record(record, &candidate_receipt)
+        .append_account_status_record(
+            record,
+            &candidate_receipt,
+            foreign_terminal.then_some(&sign as coland_storage::EmptyErasureSigner<'_>),
+        )
         .await
         .map_err(|_| AppError::internal("account-status replica unavailable"))
 }
@@ -512,18 +515,6 @@ async fn refresh_current_account_status_inner(
                     ));
                 }
             };
-            if record.status
-                == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
-            {
-                crate::account_erasure_worker::ensure_intent(
-                    state,
-                    authority.as_str(),
-                    account,
-                    &account.principal_id,
-                    &record.account_status_record_id,
-                )
-                .await?;
-            }
             // A refresh may install the barrier ahead of the private admission.
             // Only the latter can supply the retention horizon and freeze fanout.
             if record.status
@@ -1069,7 +1060,10 @@ async fn require_affected_account_status_receiver(
                 "foreign account-status head differs",
             ));
         }
-        if terminal && head.status_sequence.saturating_add(1) < record.status_sequence {
+        // A previous nonterminal head alone cannot establish membership in
+        // the frozen erasure audience. Verify E even without a sequence gap.
+        // Exact replays use only the stored, previously verified admission.
+        if terminal && head.status_sequence < record.status_sequence {
             return recover_erasure_gap(state, record, head.status_sequence + 1).await;
         }
         return Ok(());

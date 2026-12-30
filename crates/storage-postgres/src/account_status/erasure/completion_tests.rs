@@ -22,6 +22,7 @@ use futures_util::FutureExt as _;
 
 use super::*;
 
+mod clearance;
 mod remote_endpoint;
 mod signal_sender;
 mod uploads;

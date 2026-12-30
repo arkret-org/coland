@@ -622,7 +622,7 @@ fn receipt_key(issuer: &DidCoreId, id: &str) -> String {
     format!("erasure-receipt:lookup:{issuer}:{id}")
 }
 
-fn lookup_record(
+pub(crate) fn lookup_record(
     state: &AppState,
     package: &ErasureReceiptPackage,
     acceptance: ErasureReceiptAcceptance,

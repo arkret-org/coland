@@ -289,10 +289,11 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         erasure::complete(&self.pool, pending, sign).await
     }
 
-    async fn append(
+    async fn append_with_clearance(
         &self,
         record: &AccountStatusRecord,
         receipt: &AccountStatusReceipt,
+        sign_empty: Option<coland_storage::EmptyErasureSigner<'_>>,
     ) -> PersistenceResult<AccountStatusReplicaAppend> {
         receipt.validate_for_record(record).map_err(|error| {
             PersistenceError::SchemaViolation(format!(
@@ -329,6 +330,11 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
             .transpose()?;
 
             if let Some(outcome) = classify_account_status_replica_append(&record, head.as_ref()) {
+                if let AccountStatusReplicaAppend::Duplicate(original) = &outcome
+                    && record.status == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
+                {
+                    erasure::verify_retained(conn, &record, original).await?;
+                }
                 return Ok(outcome);
             }
 
@@ -374,7 +380,7 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
             if record.status
                 == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
             {
-                erasure::retain_reject_only_account_projection(conn, &record, &receipt).await?;
+                erasure::retain_reject_only_account_projection(conn, &record, &receipt, sign_empty).await?;
             }
             Ok(AccountStatusReplicaAppend::Accepted(receipt))
         })
@@ -520,6 +526,18 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
                  AND (r.receipt->>'receiver_id' <> r.account_id->>'station_id'
                       OR EXISTS (SELECT 1 FROM erasure_home_seals s
                                  WHERE s.account_status_record_id=r.record_id))
+                 AND NOT EXISTS (
+                     SELECT 1 FROM idempotency_keys i
+                     WHERE i.authenticated_actor = jsonb_build_object('kind','service','service_id',r.receipt->'receiver_id')
+                       AND i.operation = $2
+                       AND i.response_body#>>'{package,subject,kind}'='principal'
+                       AND i.response_body#>'{package,trigger}'=jsonb_build_object('kind','account_status_record','account_status_record_id',r.record_id)
+                       AND i.response_body#>>'{package,subject,subject_ref}'=r.account_id->>'principal_id'
+                       AND i.response_body#>'{package,issuer_id}'=r.receipt->'receiver_id'
+                       AND i.response_body#>>'{package,outcome}'='no_applicable_boundaries'
+                       AND i.response_body->>'authorized_requester_id'=r.account_authority_id
+                       AND i.idempotency_key='erasure-receipt:lookup:' || (r.receipt->>'receiver_id') || ':' || (i.response_body#>>'{package,receipt_id}')
+                 )
                  AND NOT EXISTS (
                      SELECT 1 FROM idempotency_keys i
                      WHERE i.actor_key = '{"kind":"service","service_id":' || (r.receipt->'receiver_id')::text || '}'

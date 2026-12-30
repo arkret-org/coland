@@ -1145,11 +1145,25 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
         let session_revocation_ref = session_revocation_ref.map(str::to_owned);
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_, PgTransactionError, _>(async move |conn| {
-            if candidate.desired_state
+            let requires_original = if candidate.desired_state
                 == arkret_push::PushRegistrationHandoffState::Active
             {
                 ensure_active_account_in_transaction(conn, &candidate.local_route.account_id).await?;
-            }
+                false
+            } else {
+                // A first revoke also stores private route and device metadata.
+                // Fence even an absent Account before taking device/route locks.
+                // The owner predicate requires a fresh snapshot after any wait.
+                let owner = &candidate.local_route.account_id;
+                crate::pcr_private_authority::lock_optional_account_private_tuple(conn, owner).await?;
+                !crate::pcr_private_authority::is_active_human_account(conn, owner).await?
+                    && sql_query("SELECT EXISTS(SELECT 1 FROM accounts a JOIN account_lifecycle l ON l.account_pk=a.pk
+                        WHERE a.principal_id=$1 AND a.station_id=$2 AND l.state='erasure_pending') AS present")
+                        .bind::<Text, _>(&owner.principal_id)
+                        .bind::<Text, _>(&owner.station_id)
+                        .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
+                        .await?.present
+            };
             crate::device_revocations::lock_artifact_devices_in_transaction(
                 conn,
                 &[&candidate.device_authorization],
@@ -1212,6 +1226,14 @@ impl PushRegistrationHandoffStore for PgPushRegistrationHandoffStore {
                     .into());
                 }
                 return Ok(outcome);
+            }
+
+            // The exact installation above may still advance to its terminal
+            // tombstone or replay it. A different handle cannot stand in for it.
+            if requires_original {
+                return Err(PersistenceError::Conflict(
+                    "account_erased: a new push revocation requires an existing installation".to_owned(),
+                ).into());
             }
 
             if let Some(stored) = load_local_route_intent(
@@ -2665,6 +2687,211 @@ mod tests {
             .unwrap();
         assert_eq!(replay.created_at, record.created_at);
         assert!(replay.auth_side_confirmed && replay.completed_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn erasure_blocks_new_push_revocations_but_preserves_installed_route_cleanup() {
+        let database = crate::test_database::TestDatabase::lease().await;
+        let pool = database.pool();
+        let source = DidCoreId::new("ak:did_core:web:source.example").unwrap();
+        let gateway = DidCoreId::new("ak:did_core:web:gateway.example").unwrap();
+        let (route, authorization) = accepted_local_route(&pool, &source, &gateway).await;
+        let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
+        let active = active_request();
+        let at = arkret_canonical::Timestamp::now();
+        install_public_route(
+            &store,
+            &source,
+            &route,
+            &authorization,
+            &active,
+            &client_input_digest('1'),
+            at,
+        )
+        .await;
+
+        // A terminal projection for the same principal at another Station
+        // cannot suppress the local Station's first intent.
+        let mut other = route.account_id.clone();
+        other.station_id = DidCoreId::new("ak:did_core:web:other.example").unwrap();
+        seed_account(&pool, &other).await;
+        let mut conn = pg_conn(&pool).await.unwrap();
+        let terminal = "INSERT INTO account_lifecycle(account_pk,state,changed_at)
+            SELECT pk,'erasure_pending',NOW() FROM accounts WHERE principal_id=$1 AND station_id=$2";
+        assert_eq!(
+            sql_query(terminal)
+                .bind::<Text, _>(&other.principal_id)
+                .bind::<Text, _>(&other.station_id)
+                .execute(&mut *conn)
+                .await
+                .unwrap(),
+            1
+        );
+        let mut separate = route.clone();
+        separate.push_route = "com.example.other".into();
+        let revoke = |handle: &str| PushRegistrationHandoffRequestBody::Revoked {
+            push_registration_handle: PushRegistrationId::new(handle).unwrap(),
+            push_target_id: active.push_target_id().clone(),
+        };
+        let allowed = revoke("registration_bbbbbbbbbbbbbbbb");
+        assert!(matches!(
+            store
+                .ensure_desired_intent(
+                    &source,
+                    &separate,
+                    &authorization,
+                    &client_input_digest('2'),
+                    &allowed,
+                    None,
+                    at
+                )
+                .await
+                .unwrap(),
+            PushRegistrationHandoffIntentWrite::Created(_)
+        ));
+
+        assert_eq!(
+            sql_query(terminal)
+                .bind::<Text, _>(&route.account_id.principal_id)
+                .bind::<Text, _>(&source)
+                .execute(&mut *conn)
+                .await
+                .unwrap(),
+            1
+        );
+        drop(conn);
+        let late = revoke("registration_cccccccccccccccc");
+        // The same route and digest with a different handle must not take
+        // the pending route's replay path after the Account terminal.
+        let denied = store
+            .ensure_desired_intent(
+                &source,
+                &separate,
+                &authorization,
+                &client_input_digest('2'),
+                &late,
+                None,
+                at,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.conflict_code(),
+            Some(coland_storage::ConflictCode::AccountErased)
+        );
+        assert!(
+            store
+                .get_intent(&source, late.push_registration_handle())
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let now = at + jiff::SignedDuration::from_secs(1);
+        store
+            .begin_public_push_account_deactivation(&route.account_id, now)
+            .await
+            .unwrap();
+        assert!(stored_push_route(&pool, &route).await.is_none());
+        let original = store
+            .get_intent(&source, active.push_registration_handle())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            original.desired_state,
+            PushRegistrationHandoffState::Revoked
+        );
+        let replay = store
+            .ensure_desired_intent(
+                &source,
+                &route,
+                &authorization,
+                &original.client_input_digest,
+                &original.request().unwrap(),
+                None,
+                now,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            replay,
+            PushRegistrationHandoffIntentWrite::ExactReplay(original)
+        );
+    }
+
+    #[tokio::test]
+    async fn first_push_revocation_waits_for_the_exact_account_erasure_fence() {
+        use crate::account_content_delivery::DeliveryGuard;
+        let database = crate::test_database::TestDatabase::lease().await;
+        let pool = database.pool();
+        let source = DidCoreId::new("ak:did_core:web:source.example").unwrap();
+        let gateway = DidCoreId::new("ak:did_core:web:gateway.example").unwrap();
+        let (route, authorization) = accepted_local_route(&pool, &source, &gateway).await;
+        let store = PgPushRegistrationHandoffStore { pool: pool.clone() };
+        let active = active_request();
+        let revoke = PushRegistrationHandoffRequestBody::Revoked {
+            push_registration_handle: active.push_registration_handle().clone(),
+            push_target_id: active.push_target_id().clone(),
+        };
+        let mut terminal = DeliveryGuard::begin(&pool).await.unwrap();
+        crate::pcr_private_authority::lock_account_private_tuple_for_erasure(
+            terminal.connection(),
+            &route.account_id,
+        )
+        .await
+        .unwrap();
+        // Do not lock the Account row until the competing writer really
+        // waits on the tuple fence. Its next statement must see our commit.
+        let commit = async {
+            let waiting = async {
+                loop {
+                    let blocked = sql_query(
+                        "SELECT EXISTS(SELECT 1 FROM pg_locks
+                        WHERE locktype='advisory' AND NOT granted
+                        AND pg_backend_pid()=ANY(pg_blocking_pids(pid))) AS present",
+                    )
+                    .get_result::<crate::query_rows::ExistsRow>(terminal.connection())
+                    .await
+                    .unwrap();
+                    if blocked.present {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+                .await
+                .expect("first revoke must serialize with account erasure");
+            assert_eq!(sql_query("INSERT INTO account_lifecycle(account_pk,state,changed_at)
+                    SELECT pk,'erasure_pending',NOW() FROM accounts WHERE principal_id=$1 AND station_id=$2")
+                .bind::<Text,_>(&route.account_id.principal_id)
+                .bind::<Text,_>(&source)
+                .execute(terminal.connection()).await.unwrap(), 1);
+            terminal.commit().await.unwrap();
+        };
+        let digest = client_input_digest('3');
+        let write = store.ensure_desired_intent(
+            &source,
+            &route,
+            &authorization,
+            &digest,
+            &revoke,
+            None,
+            arkret_canonical::Timestamp::now(),
+        );
+        let (attempt, ()) = tokio::join!(write, commit);
+        assert_eq!(
+            attempt.unwrap_err().conflict_code(),
+            Some(coland_storage::ConflictCode::AccountErased)
+        );
+        assert!(
+            store
+                .get_intent(&source, revoke.push_registration_handle())
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

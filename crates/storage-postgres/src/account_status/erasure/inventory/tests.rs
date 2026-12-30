@@ -92,6 +92,33 @@ async fn bare_quota_principal_is_unresolved_and_an_exact_held_blob_blocks_cleara
 }
 
 #[tokio::test]
+async fn only_a_committed_resumable_blob_resolves_the_exact_station() {
+    let db = TestDatabase::lease().await;
+    let mut conn = db.pool().get().await.unwrap();
+    let owner = subject("owner");
+    let other = subject("other");
+    conn.transaction::<_,PgTransactionError,_>(async |conn|{
+        fence(conn,&owner).await;
+        fence(conn,&other).await;
+        sql_query("INSERT INTO blobs(id,sha256,media_type,uploaded_by,size_bytes,storage_backend,storage_key,legal_hold)
+            VALUES('finished',repeat('b',64),'application/octet-stream',$1,2,'local','address',TRUE)")
+            .bind::<Text,_>(owner.principal_id.as_str()).execute(&mut *conn).await?;
+        sql_query("INSERT INTO blob_creation_keys(key_hash,actor_id,intent) VALUES('upload',$1,'confirmed-intent')")
+            .bind::<Text,_>(ActorId::account(owner.clone()).to_string()).execute(&mut *conn).await?;
+        assert!(inspect(conn,&owner,&pcr()).await?.is_empty().is_err());
+        assert!(inspect(conn,&other,&pcr()).await?.is_empty().is_err());
+        sql_query("INSERT INTO resumable_blob_completions(upload_id,outcome,expires_at)
+            VALUES ('upload',jsonb_build_object('blob_ref','finished'),NOW()+INTERVAL '1 hour')")
+            .execute(&mut *conn).await?;
+        let actual=inspect(conn,&owner,&pcr()).await?;
+        assert!(!actual.is_empty()?);
+        assert!(actual.blob_store && actual.held_blobs==["finished"]);
+        assert!(inspect(conn,&other,&pcr()).await?.is_empty()?);
+        Ok(())
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn independent_copies_are_counted_even_without_an_account_profile() {
     use ErasureStorageBoundary::*;
     let db = TestDatabase::lease().await;

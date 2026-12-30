@@ -12,7 +12,12 @@ WITH originals AS (
        OR envelope#>'{payload,invitee_account_id}'=$1
        OR envelope#>'{payload,target_actor_id}'=$2
 ), uploads AS (
+    -- A tus reservation has no object. Only its committed completion
+    -- connects the Blob to the authenticated creator of the upload.
     SELECT outcome->>'blob_ref' AS ref FROM blob_creation_keys WHERE actor_id=$4
+    UNION ALL SELECT c.outcome->>'blob_ref' FROM blob_creation_keys k
+        JOIN resumable_blob_completions c ON c.upload_id=k.key_hash
+        WHERE k.actor_id=$4
 ), blob_refs AS (
     SELECT ref FROM uploads
     UNION ALL SELECT d.blob_ref FROM originals o
@@ -203,7 +208,9 @@ SELECT
     -- Station. A retained upload ledger identifies the actual creator.
     EXISTS(SELECT 1 FROM blobs b WHERE b.uploaded_by=$5
         AND NOT EXISTS(SELECT 1 FROM owned_blobs o WHERE o.id=b.id)
-        AND NOT EXISTS(SELECT 1 FROM blob_creation_keys k WHERE k.outcome->>'blob_ref'=b.id
+        AND NOT EXISTS(SELECT 1 FROM blob_creation_keys k
+            LEFT JOIN resumable_blob_completions c ON c.upload_id=k.key_hash
+            WHERE (k.outcome->>'blob_ref'=b.id OR c.outcome->>'blob_ref'=b.id)
             AND k.actor_id::jsonb#>>'{account_id,principal_id}'=$5
             AND k.actor_id::jsonb#>>'{account_id,station_id}'<>$6))
     OR EXISTS(SELECT 1 FROM deliveries WHERE recipient=$5 AND

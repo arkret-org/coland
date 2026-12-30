@@ -364,7 +364,7 @@ pub(super) async fn erase_superseded_series(
             "series is not a superseded secret storage series",
         ));
     }
-    let rows = sql_query("SELECT payload FROM key_backups WHERE actor_id=$1 AND series_id=$2 AND backup_kind='secret_storage' FOR UPDATE")
+    let rows = sql_query("SELECT payload FROM key_backups WHERE actor_id=$1 AND series_id=$2 AND backup_kind='secret_storage' ORDER BY id FOR UPDATE")
         .bind::<Text,_>(actor.to_string()).bind::<Text,_>(write.series.as_str()).load::<crate::JsonPayloadRow>(&mut *conn).await?;
     for row in &rows {
         let packet: arkret_models_crypto::KeyBackup =
@@ -378,8 +378,7 @@ pub(super) async fn erase_superseded_series(
                 "inconsistent old series",
             ));
         }
-        crate::key_backup::core_keys::guard_delete(conn, &packet).await?;
-        crate::content_dependencies::guard_delete_in_connection(conn, &packet).await?;
+        crate::key_backup::guard_delete_in_connection(conn, &packet).await?;
     }
     let count = sql_query("DELETE FROM key_backups WHERE actor_id=$1 AND series_id=$2 AND backup_kind='secret_storage'")
         .bind::<Text,_>(actor.to_string()).bind::<Text,_>(write.series.as_str()).execute(&mut *conn).await?;

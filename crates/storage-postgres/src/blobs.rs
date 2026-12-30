@@ -716,7 +716,10 @@ impl BlobStore for PgBlobStore {
         let payload = metadata(record)?;
         conn.transaction::<_,crate::PgTransactionError,_>(async |conn| {
             // Serialize with profile admission, then read the current avatar
-            // reference in the next statement's snapshot.
+            // reference in the next statement's snapshot. Also enforce the
+            // hold on the conflict row: a concurrent insert may win after a
+            // miss here. Ordinary writes can only replay held metadata or
+            // strengthen its redaction, never release the hold.
             sql_query("SELECT '{}'::jsonb AS payload FROM blobs WHERE id=$1 FOR UPDATE")
                 .bind::<Text,_>(blob_ref)
                 .get_result::<crate::JsonPayloadRow>(&mut *conn)
@@ -736,12 +739,15 @@ impl BlobStore for PgBlobStore {
                  storage_backend = EXCLUDED.storage_backend, \
                  storage_key = EXCLUDED.storage_key, \
                  payload = blobs.payload, \
-                 legal_hold = EXCLUDED.legal_hold, \
+                 legal_hold = blobs.legal_hold OR EXCLUDED.legal_hold, \
                  redacted = blobs.redacted OR EXCLUDED.redacted, \
                  visibility = EXCLUDED.visibility, \
                  created_at = EXCLUDED.created_at \
                  WHERE blobs.payload - 'confirmed_uploaders' = EXCLUDED.payload AND blobs.storage_backend NOT IN ('recovery_inventory','capture')
-                 AND (NOT (blobs.payload ? 'confirmed_uploaders') OR
+                 AND (NOT blobs.legal_hold OR
+                      (EXCLUDED.legal_hold AND (blobs.filename, blobs.realm_id, blobs.created_at)
+                       IS NOT DISTINCT FROM (EXCLUDED.filename, EXCLUDED.realm_id, EXCLUDED.created_at)))
+                 AND ((NOT blobs.legal_hold AND NOT (blobs.payload ? 'confirmed_uploaders')) OR
                       (blobs.sha256, blobs.size_bytes, blobs.media_type, blobs.uploaded_by, blobs.visibility, blobs.storage_backend, blobs.storage_key)
                       IS NOT DISTINCT FROM
                       (EXCLUDED.sha256, EXCLUDED.size_bytes, EXCLUDED.media_type, EXCLUDED.uploaded_by, EXCLUDED.visibility, EXCLUDED.storage_backend, EXCLUDED.storage_key))
@@ -783,15 +789,30 @@ impl BlobStore for PgBlobStore {
     }
 
     async fn delete(&self, blob_ref: &str) -> PersistenceResult<()> {
+        #[derive(QueryableByName)]
+        struct ProtectedBlob {
+            #[diesel(sql_type = Text)]
+            storage_backend: String,
+            #[diesel(sql_type = Bool)]
+            legal_hold: bool,
+        }
         let mut conn = pg_conn(&self.pool).await?;
         conn.transaction::<_,crate::PgTransactionError,_>(async |conn| {
-            let live = sql_query("SELECT to_jsonb(storage_backend) AS payload FROM blobs WHERE id=$1 FOR UPDATE")
-                .bind::<Text,_>(blob_ref).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?;
+            let live = sql_query("SELECT storage_backend,legal_hold FROM blobs WHERE id=$1 FOR UPDATE")
+                .bind::<Text,_>(blob_ref).get_result::<ProtectedBlob>(&mut *conn).await.optional()?;
             let Some(live)=live else {return Ok(())};
-            if live.payload.as_str()==Some("recovery_inventory") {
+            if live.legal_hold {
+                return Err(PersistenceError::Conflict("failed_precondition: Blob is protected by legal hold".into()).into());
+            }
+            if live.storage_backend=="recovery_inventory" {
                 return Err(PersistenceError::Conflict("failed_precondition: Blob is required by a prepared recovery".into()).into());
             }
-            let referenced = sql_query("SELECT '{}'::jsonb AS payload WHERE EXISTS(SELECT 1 FROM content_original_blobs WHERE blob_ref=$1) OR EXISTS(SELECT 1 FROM actor_profile_current_states WHERE value->>'avatar_blob_ref'=$1)")
+            // The immutable capture lock is independent of the local hold.
+            // Read associations after a wait on the capture writer's row.
+            let referenced = sql_query("SELECT '{}'::jsonb AS payload WHERE
+                EXISTS(SELECT 1 FROM content_original_blobs WHERE blob_ref=$1)
+                OR EXISTS(SELECT 1 FROM actor_profile_current_states WHERE value->>'avatar_blob_ref'=$1)
+                OR EXISTS(SELECT 1 FROM capture_blob_commits WHERE blob_ref=$1 AND artifact#>>'{retention,audit_locked}'='true')")
                 .bind::<Text,_>(blob_ref).get_result::<crate::JsonPayloadRow>(&mut *conn).await.optional()?;
             if referenced.is_some() {
                 return Err(PersistenceError::Conflict("failed_precondition: Blob is required by retained original content".into()).into());
@@ -1069,6 +1090,8 @@ async fn private_access(
 }
 
 #[cfg(test)]
+mod hold_tests;
+#[cfg(test)]
 pub(crate) mod tests {
     use arkret_models_collaboration::objects::blob::BlobVisibility;
 
@@ -1315,9 +1338,16 @@ pub(crate) mod tests {
                 .unwrap()
         );
         protected.legal_hold = false;
-        store.put(reference.as_str(), &protected).await.unwrap();
-        assert!(
+        assert_eq!(
             store
+                .put(reference.as_str(), &protected)
+                .await
+                .unwrap_err()
+                .conflict_code(),
+            Some(coland_storage::ConflictCode::FailedPrecondition)
+        );
+        assert!(
+            !store
                 .confirmed_blob_uploader(&reference, &second)
                 .await
                 .unwrap()

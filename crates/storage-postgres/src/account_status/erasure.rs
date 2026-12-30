@@ -238,6 +238,10 @@ pub(super) async fn complete(
             .execute(&mut *conn).await?;
         let actor = arkret_wire::ActorId::account(pending.account_id.clone());
         crate::key_backup::lock_backup_series_in_connection(conn, &actor).await?;
+        // Freeze every backup before removing any of its access material.
+        // A retained envelope vetoes the whole private purge, including any
+        // changes to the profile earlier in this transaction.
+        crate::key_backup::ensure_actor_backups_releasable(conn, &actor).await?;
         let actor_key = actor.to_string();
         let account_key = pending.account_id.to_string();
         // Derived private rows are removed before their immutable signed

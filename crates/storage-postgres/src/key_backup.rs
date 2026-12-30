@@ -93,6 +93,50 @@ pub(crate) async fn lock_backup_series_in_connection(
     Ok(())
 }
 
+fn check_retention(held: bool) -> PersistenceResult<()> {
+    if held {
+        return Err(PersistenceError::Conflict(format!(
+            "{}: key backup is under legal hold",
+            coland_storage::ConflictCode::FailedPrecondition
+        )));
+    }
+    Ok(())
+}
+
+/// Under the actor's series lock, pin every envelope before removing any
+/// dependent material. Read the generated retention projection, never secrets.
+pub(crate) async fn ensure_actor_backups_releasable(
+    conn: &mut crate::AsyncPgConnection,
+    actor: &arkret_wire::ActorId,
+) -> PersistenceResult<()> {
+    #[derive(QueryableByName)]
+    struct Retention {
+        #[diesel(sql_type = sql_types::Bool)]
+        held: bool,
+    }
+    let retention = sql_query(
+        "SELECT COALESCE(bool_or(flag <> 'false'::jsonb), false) AS held
+         FROM (SELECT metadata#>'{retention,legal_hold_active}' AS flag
+               FROM key_backups WHERE actor_id=$1 ORDER BY id FOR UPDATE) AS locked",
+    )
+    .bind::<Text, _>(actor.to_string())
+    .get_result::<Retention>(&mut *conn)
+    .await
+    .map_err(PersistenceError::database)?;
+    check_retention(retention.held)
+}
+
+/// The packet must be the locked series member or the exact payload used in
+/// the DELETE predicate. An authorization proof never lifts a retention hold.
+pub(crate) async fn guard_delete_in_connection(
+    conn: &mut crate::AsyncPgConnection,
+    packet: &arkret_models_crypto::KeyBackup,
+) -> Result<(), crate::PgTransactionError> {
+    check_retention(packet.retention.as_ref().and_then(|r| r.legal_hold) == Some(true))?;
+    core_keys::guard_delete(conn, packet).await?;
+    crate::content_dependencies::guard_delete_in_connection(conn, packet).await
+}
+
 #[derive(QueryableByName)]
 struct BackupIdentityRow {
     #[diesel(sql_type = Text)]
@@ -926,8 +970,7 @@ impl KeyBackupStore for PgKeyBackupStore {
                 )
                 .into());
             }
-            core_keys::guard_delete(conn, &typed).await?;
-            crate::content_dependencies::guard_delete_in_connection(conn, &typed).await?;
+            guard_delete_in_connection(conn, &typed).await?;
             let deleted = sql_query("DELETE FROM key_backups WHERE id=$1 AND payload=$2")
                 .bind::<sql_types::Uuid, _>(uuid)
                 .bind::<Jsonb, _>(&packet.payload)
@@ -1277,8 +1320,7 @@ impl KeyBackupStore for PgKeyBackupStore {
                 }
             }
 
-            core_keys::guard_delete(conn, &typed).await?;
-            crate::content_dependencies::guard_delete_in_connection(conn, &typed).await?;
+            guard_delete_in_connection(conn, &typed).await?;
 
             // Under the shared series lock, verify the target envelope is still
             // the live series tail before consuming the single-use challenge.
@@ -1435,3 +1477,6 @@ impl KeyBackupStore for PgKeyBackupStore {
 #[cfg(test)]
 #[path = "key_backup/root_index_tests.rs"]
 mod root_index_tests;
+
+#[cfg(test)]
+pub(crate) mod retention_tests;

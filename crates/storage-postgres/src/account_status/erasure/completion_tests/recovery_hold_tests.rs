@@ -197,3 +197,55 @@ async fn unheld_completion_removes_both_private_blobs_only_at_the_accepted_stati
         .unwrap();
     assert_eq!(replay, result);
 }
+
+#[tokio::test]
+async fn signed_backup_hold_preserves_unlock_dependencies_and_vetoes_completion_on_reopen() {
+    let fixture = Box::pin(crate::key_backup::retention_tests::seed_held_backup()).await;
+    let account = &fixture.controller.history.account;
+    let actor = ActorId::account(account.clone());
+    let other = AccountId::new(
+        account.principal_id.clone(),
+        DidCoreId::new("ak:did_core:web:other.example").unwrap(),
+    );
+    let unrelated = intent(&fixture, &other, &fixture.station).await;
+    let sign = |at| completion(&unrelated, &fixture, at);
+    complete(&fixture.pool, &unrelated, &sign).await.unwrap();
+    let pending = intent(&fixture, account, &fixture.station).await;
+    {
+        let mut conn = fixture.pool.get().await.unwrap();
+        sql_query("WITH authority AS (
+            INSERT INTO key_backup_unlock_authorities(authority_id,identity_key,account_id,device_id,kind,challenge,expires_at,remaining_bytes,verified_at,rate_per_minute)
+            VALUES ('held','held',$1,'device','current_device','{}',NOW()+INTERVAL '1 hour',1,NOW(),1)
+            RETURNING authority_id
+        ) INSERT INTO key_backup_unlock_entries(authority_id,backup_id,object_digest,charge)
+          SELECT authority_id,'ak:backup:'||b.id::text,i.envelope_digest,1 FROM authority CROSS JOIN key_backups b
+          JOIN key_backup_identities i USING(id) WHERE b.actor_id=$2")
+            .bind::<Text,_>(account.to_string())
+            .bind::<Text,_>(actor.to_string())
+            .execute(&mut *conn).await.unwrap();
+    }
+    for _ in 0..2 {
+        let cold = PgAccountStatusReplicaStore {
+            pool: fixture.pool.clone(),
+        };
+        let result = cold.complete_erasure(&pending, &never_sign).await;
+        assert!(
+            matches!(result,Err(PersistenceError::Conflict(reason)) if reason.contains("legal hold"))
+        );
+        assert_pending(&fixture, &pending).await;
+        let mut conn = fixture.pool.get().await.unwrap();
+        let intact = sql_query("SELECT EXISTS (
+            SELECT 1 FROM key_backup_unlock_authorities a
+            JOIN key_backup_unlock_entries e USING(authority_id)
+            JOIN key_backups b ON e.backup_id='ak:backup:'||b.id::text
+            JOIN key_backup_identities i ON i.id=b.id AND i.envelope_digest=e.object_digest
+            JOIN key_backup_tail_revisions t ON t.actor_id=b.actor_id AND t.series_id=b.series_id
+            WHERE a.account_id=$1 AND b.actor_id=$2 AND b.metadata#>'{retention,legal_hold_active}'='true'::jsonb
+              AND i.deleted_at IS NULL
+        ) AS value")
+            .bind::<Text,_>(account.to_string())
+            .bind::<Text,_>(actor.to_string())
+            .get_result::<Present>(&mut *conn).await.unwrap();
+        assert!(intact.value);
+    }
+}

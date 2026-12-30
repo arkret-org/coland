@@ -9,7 +9,7 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use super::*;
 
 #[path = "../../tests/support/native_backup_series.rs"]
-mod native_backup_series;
+pub(super) mod native_backup_series;
 use native_backup_series::{active_holder_fixture, author, private_packet};
 
 #[derive(QueryableByName)]

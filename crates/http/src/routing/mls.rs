@@ -1567,7 +1567,7 @@ async fn claim_keypackage_at_destination_with_room(
         record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
         return Err(peer_claim_failed());
     }
-    if let (Some(_), Some(realm), Some(target_account), Some(join)) = (
+    if let (Some(allocation), Some(realm), Some(target_account), Some(join)) = (
         post_join.as_ref(),
         ordinary_realm,
         body.target_account_id.as_ref(),
@@ -1607,8 +1607,17 @@ async fn claim_keypackage_at_destination_with_room(
                     "claim evidence unavailable"
                 ));
             }
-            record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
-            return Err(peer_claim_failed());
+            // Replication may have installed the winning grant between the
+            // initial lookup and the membership read. Never allocate from a
+            // submitted grant alone or freeze a failure for that exact winner.
+            let Ok(winner) = state.mls_admission().join_grant(join).await else {
+                store_pending_reservation().await?;
+                return Err(claim_pending());
+            };
+            if winner.is_none() || winner != allocation.grant {
+                record_peer_claim_failed(state, body, &source_id, &request_digest).await?;
+                return Err(peer_claim_failed());
+            }
         }
         if awaiting_leaf_history {
             if rep_state == coland_storage::OrdinaryHumanJoinReplicationState::LocalGovernor {

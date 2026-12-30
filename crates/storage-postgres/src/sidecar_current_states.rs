@@ -781,6 +781,7 @@ pub(crate) async fn control(
         .bind::<Jsonb,_>(json!(stream)).get_result::<SourceValue>(&mut *conn).await?;
     let previous: StreamCommit =
         serde_json::from_value(head.value).map_err(PersistenceError::database)?;
+    crate::authority_commit::require_unoccupied_commit_position(&previous, c)?;
     c.validate_successor_of(&previous)
         .map_err(|_| conflict(ConflictCode::CasConflict, "private stream advanced"))?;
     if c.authority_ref != previous.authority_ref {

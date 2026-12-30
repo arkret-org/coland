@@ -581,6 +581,25 @@ pub(crate) fn verify_snapshot_content_id(
     Ok(())
 }
 
+/// The Station assigns positions (authority-commit-log.md §2/§4). A writer
+/// that lost this slot under the stream lock may retry the exact Event.
+/// The caller must still validate the predecessor and any application CAS.
+pub(crate) fn require_unoccupied_commit_position(
+    previous: &arkret_wire::StreamCommit,
+    candidate: &arkret_wire::StreamCommit,
+) -> PersistenceResult<()> {
+    if previous.stream_ref == candidate.stream_ref
+        && previous.stream_position >= candidate.stream_position
+    {
+        return Err(PersistenceError::Conflict(format!(
+            "{}: stream head advanced to position {} before this StreamCommit",
+            coland_storage::ConflictCode::TemporarilyUnavailable.as_str(),
+            previous.stream_position
+        )));
+    }
+    Ok(())
+}
+
 fn require_exact_commit_replay(
     existing_commit: &Value,
     candidate_commit: &Value,
@@ -2446,20 +2465,7 @@ async fn commit_transaction_with_device_guard_inner(
         Some(previous) => {
             let previous_commit: arkret_wire::StreamCommit =
                 decode_json(previous.commit_json, "previous StreamCommit")?;
-            // The Station assigns the order (authority-commit-log.md §2/§4):
-            // another Commit won this stream after the candidate was built on
-            // an older head. Nothing is committed and the exact Event may be
-            // retried, so this is `retryable_unavailable`, never a schema fault.
-            if previous_commit.stream_ref == transaction.commit.stream_ref
-                && previous_commit.stream_position >= transaction.commit.stream_position
-            {
-                return Err(PersistenceError::Conflict(format!(
-                    "{}: stream head advanced to position {} before this StreamCommit",
-                    coland_storage::ConflictCode::TemporarilyUnavailable.as_str(),
-                    previous_commit.stream_position
-                ))
-                .into());
-            }
+            require_unoccupied_commit_position(&previous_commit, &transaction.commit)?;
             transaction
                 .commit
                 .validate_successor_of(&previous_commit)
@@ -3384,6 +3390,23 @@ mod tests {
             require_atomic_admission_outcome(AuthorityCommitWriteOutcome::Duplicate),
             Ok(AuthorityCommitWriteOutcome::Duplicate)
         ));
+    }
+
+    #[test]
+    fn occupied_commit_position_is_retryable_only_on_the_same_stream() {
+        let unit = crate::test_fixtures::ordinary_realm::bootstrap_unit("position-race");
+        let other = crate::test_fixtures::ordinary_realm::bootstrap_unit("other-stream");
+        let first = &unit.transactions[0].commit;
+        let second = &unit.transactions[1].commit;
+        for candidate in [first, second] {
+            assert!(matches!(
+                require_unoccupied_commit_position(second, candidate),
+                Err(PersistenceError::Conflict(reason))
+                    if reason.starts_with("temporarily_unavailable:")
+            ));
+        }
+        assert!(require_unoccupied_commit_position(first, second).is_ok());
+        assert!(require_unoccupied_commit_position(second, &other.transactions[0].commit).is_ok());
     }
 
     #[test]

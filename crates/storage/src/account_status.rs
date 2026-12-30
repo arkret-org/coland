@@ -99,7 +99,14 @@ pub enum AccountStatusReplicaAppend {
     },
 }
 
-/// Process-local execution phases for the one accepted Account erasure intent.
+/// One runnable boundary and the issuer manifest frozen at admission.
+pub struct AccountErasureWork {
+    pub record: AccountStatusRecord,
+    pub pending: AccountErasureExecution,
+    pub boundaries: Vec<arkret_models_kernel::governance::erasure::ErasureStorageBoundary>,
+}
+
+/// Process-local execution phases for one accepted Account erasure intent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountErasureExecutionState {
@@ -128,17 +135,6 @@ impl AccountErasureExecution {
         Self::boundary_key(
             &self.triggering_status_record_id,
             self.storage_boundary,
-            state,
-        )
-    }
-
-    pub fn key_for(
-        record_id: &arkret_wire::AccountStatusRecordId,
-        state: AccountErasureExecutionState,
-    ) -> String {
-        Self::boundary_key(
-            record_id,
-            arkret_models_kernel::governance::erasure::ErasureStorageBoundary::AccountPrivateStore,
             state,
         )
     }
@@ -294,7 +290,7 @@ pub trait AccountStatusReplicaStore: Send + Sync {
         id: &arkret_wire::AccountStatusRecordId,
     ) -> PersistenceResult<Option<AccountStatusRecord>>;
 
-    async fn erasure_pending(&self, limit: u16) -> PersistenceResult<Vec<AccountStatusRecord>>;
+    async fn erasure_pending(&self, limit: u16) -> PersistenceResult<Vec<AccountErasureWork>>;
 
     /// Complete only this already accepted terminal intent. Physical private
     /// state and the first signed completion commit or roll back together.

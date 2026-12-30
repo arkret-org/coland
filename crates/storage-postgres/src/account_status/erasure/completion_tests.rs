@@ -225,6 +225,15 @@ fn completion(
     fixture: &OriginFixture,
     at: arkret_canonical::Timestamp,
 ) -> PersistenceResult<ErasureReceiptPackage> {
+    completion_with_manifest(pending, fixture, at, vec![pending.storage_boundary])
+}
+
+fn completion_with_manifest(
+    pending: &AccountErasureExecution,
+    fixture: &OriginFixture,
+    at: arkret_canonical::Timestamp,
+    boundaries: Vec<ErasureStorageBoundary>,
+) -> PersistenceResult<ErasureReceiptPackage> {
     let receipt_id = arkret_models_kernel::governance::erasure::account_erasure_receipt_id(
         &pending.receiver_id,
         &pending.triggering_status_record_id,
@@ -250,16 +259,22 @@ fn completion(
         schema: ErasureReceipt::SCHEMA.into(),
         issuer_id: pending.receiver_id.clone(),
         subject,
-        applicable_storage_boundaries: vec![scope.storage_boundary],
+        applicable_storage_boundaries: boundaries,
         supersedes_receipt_id: None,
         scope: Some(scope),
         outcome: ErasureAttemptOutcome::Completed,
-        erased_classes: Some(vec![
-            ErasedClass::AccountPrivateState,
-            ErasedClass::PushRoutes,
-            ErasedClass::DeviceSecrets,
-            ErasedClass::ProjectionRows,
-        ]),
+        erased_classes: Some(
+            if pending.storage_boundary == ErasureStorageBoundary::SearchIndex {
+                vec![ErasedClass::SearchIndexEntries]
+            } else {
+                vec![
+                    ErasedClass::AccountPrivateState,
+                    ErasedClass::PushRoutes,
+                    ErasedClass::DeviceSecrets,
+                    ErasedClass::ProjectionRows,
+                ]
+            },
+        ),
         verification_linkage: None,
         legal_hold_ref: None,
         completed_at: at,

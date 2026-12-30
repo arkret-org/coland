@@ -383,7 +383,8 @@ async fn home_backup_hold_precedes_private_purge_and_waits_for_sealed_delivery()
             .erasure_pending(10)
             .await
             .unwrap()
-            .contains(&terminal)
+            .iter()
+            .any(|work| work.record == terminal)
     );
     let mut conn = home.pool.get().await.unwrap();
     let delivered = sql_query(
@@ -400,4 +401,134 @@ async fn home_backup_hold_precedes_private_purge_and_waits_for_sealed_delivery()
     .await
     .unwrap();
     assert_eq!(delivered.value, 1);
+}
+
+#[tokio::test]
+async fn retained_blob_allows_only_the_exact_unheld_search_manifest_to_finish() {
+    use ErasureStorageBoundary::{BlobStore, ProjectionStore, SearchIndex};
+    let home = Box::pin(mimi_tuple_tests::source_fixture()).await;
+    let peer = Box::pin(OriginFixture::new()).await;
+    let store = PgAccountStatusReplicaStore {
+        pool: peer.pool.clone(),
+    };
+    let account = &home.controller.history.account;
+    let pcr = home.controller.history.events[0]
+        .require_realm_id()
+        .unwrap();
+    let active = signed_status(&home, account, None, AccountStatus::Active, &pcr);
+    append(&store, &peer, &active, &peer.station).await;
+    let terminal = signed_status(
+        &home,
+        account,
+        Some(&active),
+        AccountStatus::ErasurePending,
+        &pcr,
+    );
+    let ack = signed_receipt(&peer, &terminal, &peer.station);
+    let actor = ActorId::account(account.clone()).to_string();
+    let other = ActorId::account(AccountId::new(
+        account.principal_id.clone(),
+        peer.station.clone(),
+    ))
+    .to_string();
+    let key = format!("event:{}{}", inventory::search_prefix(), "A".repeat(43));
+    let mut conn = peer.pool.get().await.unwrap();
+    sql_query("INSERT INTO blobs(id,sha256,media_type,uploaded_by,size_bytes,storage_backend,storage_key,legal_hold)
+        VALUES('kept',repeat('a',64),'application/octet-stream',$1,2,'local','address',TRUE)")
+        .bind::<Text,_>(&actor).execute(&mut *conn).await.unwrap();
+    // The only local search copy is a historical event projection. A
+    // station with the same principal and an adjacent key must survive.
+    sql_query("INSERT INTO account_global_versions(actor_key,channel,item_key,channel_position,revision,valid_until,payload)
+        VALUES($1,'account_data_events',$3,1,1,2,'{}'),($2,'account_data_events',$3,1,1,NULL,'{}'),
+        ($1,'account_data_events','event:other',2,2,NULL,'{}')")
+        .bind::<Text,_>(&actor).bind::<Text,_>(&other).bind::<Text,_>(&key)
+        .execute(&mut *conn).await.unwrap();
+    drop(conn);
+    let sign = |at, block| admission_lookup(&peer, &terminal, at, block);
+    assert_eq!(
+        Box::pin(store.append_with_clearance(&terminal, &ack, Some(&sign)))
+            .await
+            .unwrap(),
+        AccountStatusReplicaAppend::Accepted(ack.clone())
+    );
+    let mut jobs = store.erasure_pending(1).await.unwrap();
+    assert_eq!(jobs.len(), 1);
+    let job = jobs.pop().unwrap();
+    assert_eq!(job.record, terminal);
+    assert_eq!(job.boundaries, [BlobStore, ProjectionStore, SearchIndex]);
+    let pending = &job.pending;
+    assert_eq!(pending.storage_boundary, SearchIndex);
+    // A valid signature over a truncated manifest cannot commit any delete.
+    let truncated = |at| completion(pending, &peer, at);
+    assert!(
+        matches!(Box::pin(complete(&peer.pool,pending,&truncated)).await,Err(PersistenceError::Conflict(message)) if message.contains("signed completion"))
+    );
+    let mut conn = peer.pool.get().await.unwrap();
+    let before =
+        sql_query("SELECT COUNT(*) AS value FROM account_global_versions WHERE item_key=$1")
+            .bind::<Text, _>(&key)
+            .get_result::<Count>(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(before.value, 2);
+    drop(conn);
+    let signed = |at| completion_with_manifest(pending, &peer, at, job.boundaries.clone());
+    let done = Box::pin(complete(&peer.pool, pending, &signed))
+        .await
+        .unwrap();
+    let receipt = &done.package.as_ref().unwrap().receipt;
+    assert_eq!(receipt.applicable_storage_boundaries, job.boundaries);
+    assert_eq!(
+        receipt.erased_classes.as_deref(),
+        Some([ErasedClass::SearchIndexEntries].as_slice())
+    );
+    let reopened = PgAccountStatusReplicaStore {
+        pool: peer.pool.clone(),
+    };
+    let again = reopened.erasure_pending(1).await.unwrap().pop().unwrap();
+    assert_eq!(again.pending, *pending);
+    let never =
+        |_| -> PersistenceResult<ErasureReceiptPackage> { panic!("resigned a completed boundary") };
+    assert_eq!(
+        Box::pin(complete(&reopened.pool, &again.pending, &never))
+            .await
+            .unwrap(),
+        done
+    );
+    assert_eq!(
+        Box::pin(reopened.append_with_clearance(
+            &terminal,
+            &ack,
+            Some(&|_, _| panic!("resigned hold"))
+        ))
+        .await
+        .unwrap(),
+        AccountStatusReplicaAppend::Duplicate(ack.clone())
+    );
+    let mut conn = peer.pool.get().await.unwrap();
+    let intact=sql_query("SELECT EXISTS(SELECT 1 FROM blobs WHERE id='kept' AND legal_hold)
+        AND NOT EXISTS(SELECT 1 FROM account_global_versions WHERE actor_key=$1 AND item_key=$3)
+        AND EXISTS(SELECT 1 FROM account_global_versions WHERE actor_key=$2 AND item_key=$3)
+        AND EXISTS(SELECT 1 FROM account_global_versions WHERE actor_key=$1 AND item_key='event:other')
+        AND (SELECT count(*) FROM federation_outbox WHERE endpoint='/_arkret/peer/erasure-receipts')=1 AS value")
+        .bind::<Text,_>(&actor).bind::<Text,_>(&other).bind::<Text,_>(&key)
+        .get_result::<Present>(&mut *conn).await.unwrap();
+    assert!(intact.value);
+    let mut delivered = done;
+    delivered.state = AccountErasureExecutionState::FanoutEnqueued;
+    let row = IdempotencyRecord {
+        authenticated_actor: ActorId::service(peer.station.clone()),
+        operation: coland_storage::INTERNAL_IDEMPOTENCY_OPERATION.into(),
+        idempotency_key: delivered.key(delivered.state),
+        request_hash: delivered.request_hash().unwrap(),
+        response_status: 200,
+        response_body: serde_json::to_value(&delivered).unwrap(),
+        created_at: ack.accepted_at,
+        expires_at: ack.accepted_at + jiff::SignedDuration::from_hours(24),
+    };
+    crate::idempotency::record_exact_idempotency_in_connection(&mut conn, &row)
+        .await
+        .unwrap();
+    drop(conn);
+    assert!(reopened.erasure_pending(1).await.unwrap().is_empty());
 }

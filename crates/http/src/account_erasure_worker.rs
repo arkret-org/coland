@@ -3,6 +3,7 @@
 //! parallel peer API.
 
 use arkret_models_kernel::governance::erasure::ErasureStorageBoundary;
+#[cfg(test)]
 use arkret_wire::AccountStatusRecordId;
 use coland_storage::{AccountErasureExecution, AccountErasureExecutionState as ExecutionState};
 
@@ -15,10 +16,6 @@ fn execution_principal_id(state: &AppState) -> arkret_wire::DidCoreId {
     state.service_core_id()
 }
 
-fn execution_key(record_id: &AccountStatusRecordId, state: ExecutionState) -> String {
-    AccountErasureExecution::key_for(record_id, state)
-}
-
 fn execution_hash(execution: &AccountErasureExecution) -> Result<String, AppError> {
     execution
         .request_hash()
@@ -28,30 +25,19 @@ fn execution_hash(execution: &AccountErasureExecution) -> Result<String, AppErro
 /// Verify the original execution intent atomically retained by terminal
 /// replica admission before the receiver acknowledges. This path never creates
 /// a second intent or repairs a hand-seeded, incomplete admission.
-pub async fn ensure_intent(
+async fn ensure_intent(
     state: &AppState,
-    account_authority_id: &str,
-    account_id: &arkret_wire::AccountId,
-    principal_id: &arkret_wire::DidCoreId,
-    record_id: &AccountStatusRecordId,
+    execution: &AccountErasureExecution,
 ) -> Result<(), AppError> {
     let principal_idempotency_id = execution_principal_id(state);
-    let key = execution_key(record_id, ExecutionState::Pending);
-    let execution = AccountErasureExecution {
-        receiver_id: arkret_wire::DidCoreId::new(state.service_id().to_owned())
-            .map_err(|error| AppError::internal(format!("service DID invalid: {error}")))?,
-        account_authority_id: arkret_wire::DidCoreId::new(account_authority_id.to_owned())
-            .map_err(|error| {
-                AppError::internal(format!("Account Authority DID invalid: {error}"))
-            })?,
-        account_id: account_id.clone(),
-        principal_id: principal_id.clone(),
-        triggering_status_record_id: record_id.clone(),
-        storage_boundary: ErasureStorageBoundary::AccountPrivateStore,
-        state: ExecutionState::Pending,
-        package: None,
-    };
-    let request_hash = execution_hash(&execution)?;
+    if execution.receiver_id != principal_idempotency_id
+        || execution.state != ExecutionState::Pending
+        || execution.package.is_some()
+    {
+        return Err(AppError::conflict("invalid pending erasure coordinates"));
+    }
+    let key = execution.key(ExecutionState::Pending);
+    let request_hash = execution_hash(execution)?;
     if let Some(existing) = state
         .jobs()
         .idempotency_record(&principal_idempotency_id, &key)
@@ -61,7 +47,7 @@ pub async fn ensure_intent(
         let original: AccountErasureExecution = serde_json::from_value(existing.response_body)
             .map_err(|error| AppError::internal(format!("erasure intent decode: {error}")))?;
         if existing.request_hash != request_hash
-            || original != execution
+            || &original != execution
             || existing.response_status != 202
         {
             return Err(AppError::conflict(
@@ -85,7 +71,7 @@ async fn store_execution(
         .store_idempotency_record(coland_services::jobs::IdempotencyState {
             authenticated_actor: arkret_wire::ActorId::service(execution_principal_id(state)),
             operation: coland_services::jobs::INTERNAL_IDEMPOTENCY_OPERATION.to_owned(),
-            idempotency_key: execution_key(&execution.triggering_status_record_id, execution.state),
+            idempotency_key: execution.key(execution.state),
             request_hash: execution_hash(execution)?,
             response_status: if execution.state == ExecutionState::Pending {
                 202
@@ -104,19 +90,10 @@ async fn store_execution(
 
 async fn run_execution(
     state: &AppState,
-    account_id: &arkret_wire::AccountId,
-    principal_id: &arkret_wire::DidCoreId,
-    record_id: &AccountStatusRecordId,
-    account_authority_id: &arkret_wire::DidCoreId,
+    work: &coland_storage::AccountErasureWork,
 ) -> Result<(), AppError> {
-    ensure_intent(
-        state,
-        account_authority_id.as_str(),
-        account_id,
-        principal_id,
-        record_id,
-    )
-    .await?;
+    let pending = &work.pending;
+    ensure_intent(state, pending).await?;
     let principal_idempotency_id = execution_principal_id(state);
     let mut stored = None;
     for phase in [
@@ -126,34 +103,49 @@ async fn run_execution(
     ] {
         if let Some(record) = state
             .jobs()
-            .idempotency_record(&principal_idempotency_id, &execution_key(record_id, phase))
+            .idempotency_record(&principal_idempotency_id, &pending.key(phase))
             .await
             .map_err(|error| AppError::internal(format!("erasure execution lookup: {error}")))?
         {
-            stored = Some(record);
+            stored = Some((phase, record));
             break;
         }
     }
-    let stored = stored
+    let (phase, stored) = stored
         .ok_or_else(|| AppError::internal("erasure execution disappeared after intent store"))?;
     let mut execution: AccountErasureExecution = serde_json::from_value(stored.response_body)
         .map_err(|error| AppError::internal(format!("erasure execution decode: {error}")))?;
-    if execution_hash(&execution)? != stored.request_hash {
+    if execution_hash(&execution)? != stored.request_hash
+        || stored.request_hash != execution_hash(pending)?
+        || execution.state != phase
+        || execution.package.as_ref().is_some_and(|package| {
+            package.receipt.applicable_storage_boundaries != work.boundaries
+                || package
+                    .receipt
+                    .scope
+                    .as_ref()
+                    .is_none_or(|scope| scope.storage_boundary != pending.storage_boundary)
+        })
+    {
         return Err(AppError::conflict(
             "stored erasure execution coordinates do not match their digest",
         ));
     }
     if execution.state == ExecutionState::Pending {
-        crate::routing::identity::account::lifecycle::prepare_account_status_erasure(
-            state,
-            &execution.account_id,
-        )
-        .await?;
+        if execution.storage_boundary == ErasureStorageBoundary::AccountPrivateStore {
+            crate::routing::identity::account::lifecycle::prepare_account_status_erasure(
+                state,
+                &execution.account_id,
+            )
+            .await?;
+        }
         let sign = |completed_at| {
             crate::routing::identity::account::lifecycle::account_status_erasure_package(
                 state,
                 &execution.account_id,
                 &execution.triggering_status_record_id,
+                execution.storage_boundary,
+                &work.boundaries,
                 completed_at,
             )
             .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
@@ -192,9 +184,9 @@ async fn run_execution(
 pub async fn run_once(state: &AppState) -> Result<usize, AppError> {
     let mut processed = 0_usize;
     let mut first_error = None;
-    for record in state
+    for work in state
         .account_lifecycle()
-        .erasure_pending_account_status_records(256)
+        .pending_account_erasures(256)
         .await
         .map_err(|error| AppError::internal(format!("erasure record scan: {error}")))?
     {
@@ -204,24 +196,18 @@ pub async fn run_once(state: &AppState) -> Result<usize, AppError> {
         // Keep failed intents pending without starving other Accounts in
         // the same scan. Report the first error once all eligible rows ran.
         let result = async {
+            let record = &work.record;
             if record.account_id.station_id == state.service_core_id()
                 && state
                     .account_lifecycle()
-                    .erasure_home_seal(&record)
+                    .erasure_home_seal(record)
                     .await
                     .map_err(|error| AppError::internal(format!("home seal lookup: {error}")))?
                     .is_none()
             {
                 return Ok(false);
             }
-            run_execution(
-                state,
-                &record.account_id,
-                &record.account_id.principal_id,
-                &record.account_status_record_id,
-                &record.account_authority_id,
-            )
-            .await?;
+            run_execution(state, &work).await?;
             Ok(true)
         }
         .await;
@@ -302,25 +288,26 @@ mod tests {
             execution_hash(&completed).unwrap()
         );
         assert_ne!(
-            execution_key(
-                &pending.triggering_status_record_id,
-                ExecutionState::Pending
-            ),
-            execution_key(
-                &pending.triggering_status_record_id,
-                ExecutionState::Completed
-            )
+            pending.key(ExecutionState::Pending),
+            pending.key(ExecutionState::Completed)
         );
         assert_ne!(
-            execution_key(
-                &pending.triggering_status_record_id,
-                ExecutionState::Completed
-            ),
-            execution_key(
-                &pending.triggering_status_record_id,
-                ExecutionState::FanoutEnqueued
-            )
+            pending.key(ExecutionState::Completed),
+            pending.key(ExecutionState::FanoutEnqueued)
         );
+        let mut search = pending.clone();
+        search.storage_boundary = ErasureStorageBoundary::SearchIndex;
+        assert_ne!(
+            execution_hash(&pending).unwrap(),
+            execution_hash(&search).unwrap()
+        );
+        for phase in [
+            ExecutionState::Pending,
+            ExecutionState::Completed,
+            ExecutionState::FanoutEnqueued,
+        ] {
+            assert_ne!(pending.key(phase), search.key(phase));
+        }
     }
 
     #[test]

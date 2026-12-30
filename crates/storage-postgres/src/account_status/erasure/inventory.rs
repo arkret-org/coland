@@ -22,7 +22,7 @@ pub(super) struct Inventory {
     #[diesel(sql_type = Bool)]
     account_private_store: bool,
     #[diesel(sql_type = Bool)]
-    search_index: bool,
+    pub(super) search_index: bool,
     #[diesel(sql_type = Bool)]
     push_routes: bool,
     #[diesel(sql_type = Bool)]
@@ -39,6 +39,10 @@ pub(super) struct Inventory {
     held_backups: Vec<String>,
     #[diesel(sql_type = Bool)]
     unresolved: bool,
+}
+
+pub(super) fn search_prefix() -> String {
+    format!("{}.", AccountDataKey::SEARCH_INDEX_MANIFEST)
 }
 
 impl Inventory {
@@ -107,7 +111,7 @@ async fn inspect(
         .bind::<Text, _>(account.principal_id.as_str())
         .bind::<Text, _>(account.station_id.as_str())
         .bind::<Text, _>(pcr.as_str())
-        .bind::<Text, _>(format!("{}.", AccountDataKey::SEARCH_INDEX_MANIFEST))
+        .bind::<Text, _>(search_prefix())
         .get_result::<Inventory>(&mut *conn)
         .await?;
     // These two stores index by principal only. Resolve candidates against

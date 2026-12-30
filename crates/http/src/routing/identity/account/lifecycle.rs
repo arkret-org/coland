@@ -508,35 +508,56 @@ pub(crate) fn account_status_erasure_package(
     state: &AppState,
     account_id: &arkret_wire::AccountId,
     triggering_status_record_id: &arkret_wire::AccountStatusRecordId,
+    boundary: ErasureStorageBoundary,
+    boundaries: &[ErasureStorageBoundary],
     completed_at: arkret_canonical::Timestamp,
 ) -> Result<ErasureReceiptPackage, AppError> {
-    let actor = account_id.principal_id.as_str();
-    let package = build_erasure_receipt_package(
-        state,
-        deterministic_erasure_receipt_id(
-            &state.service_core_id(),
-            triggering_status_record_id,
-            ErasureStorageBoundary::AccountPrivateStore,
-        ),
-        triggering_status_record_id,
-        ErasureSubject {
-            kind: ErasureSubjectKind::Principal,
-            subject_ref: actor.to_owned(),
-        },
-        ErasureScope {
-            storage_boundary: ErasureStorageBoundary::AccountPrivateStore,
-            realm_id: None,
-            target_refs: None,
-            retention_policy_id: None,
-            service_scope: Some("account_status.erasure_execution".to_owned()),
-        },
-        vec![
+    let erased_classes = match boundary {
+        ErasureStorageBoundary::AccountPrivateStore if boundaries == [boundary] => vec![
             ErasedClass::AccountPrivateState,
             ErasedClass::PushRoutes,
             ErasedClass::DeviceSecrets,
             ErasedClass::ProjectionRows,
         ],
-        completed_at,
+        ErasureStorageBoundary::SearchIndex if boundaries.contains(&boundary) => {
+            vec![ErasedClass::SearchIndexEntries]
+        }
+        _ => return Err(AppError::internal("unsupported erasure execution manifest")),
+    };
+    let package = sign_erasure_receipt(
+        state,
+        ErasureReceipt {
+            receipt_id: deterministic_erasure_receipt_id(
+                &state.service_core_id(),
+                triggering_status_record_id,
+                boundary,
+            ),
+            trigger: ErasureTrigger::AccountStatusRecord {
+                account_status_record_id: triggering_status_record_id.clone(),
+            },
+            schema: ErasureReceipt::SCHEMA.to_owned(),
+            issuer_id: state.service_core_id(),
+            subject: ErasureSubject {
+                kind: ErasureSubjectKind::Principal,
+                subject_ref: account_id.principal_id.to_string(),
+            },
+            applicable_storage_boundaries: boundaries.to_vec(),
+            supersedes_receipt_id: None,
+            scope: Some(ErasureScope {
+                storage_boundary: boundary,
+                realm_id: None,
+                target_refs: None,
+                retention_policy_id: None,
+                service_scope: Some("account_status.erasure_execution".to_owned()),
+            }),
+            outcome: ErasureAttemptOutcome::Completed,
+            erased_classes: Some(erased_classes),
+            verification_linkage: None,
+            legal_hold_ref: None,
+            completed_at,
+            issued_at: Some(completed_at),
+            proofs: Vec::new(),
+        },
     )?;
     package
         .validate_bindings()
@@ -690,40 +711,6 @@ async fn enqueue_erasure_receipt_to_targets(
         .map_err(|error| AppError::internal(error.to_string()))?;
     }
     Ok(())
-}
-
-fn build_erasure_receipt_package(
-    state: &AppState,
-    receipt_id: String,
-    triggering_status_record_id: &arkret_wire::AccountStatusRecordId,
-    subject: ErasureSubject,
-    scope: ErasureScope,
-    erased_classes: Vec<ErasedClass>,
-    completed_at: arkret_canonical::Timestamp,
-) -> Result<ErasureReceiptPackage, AppError> {
-    let issuer = arkret_identifiers::DidCoreId::new(state.service_id().clone())
-        .map_err(|error| AppError::internal(format!("service DID is invalid: {error}")))?;
-    let completed_at = arkret_canonical::normalize_timestamp_canonical(completed_at);
-    let receipt = ErasureReceipt {
-        receipt_id,
-        trigger: ErasureTrigger::AccountStatusRecord {
-            account_status_record_id: triggering_status_record_id.clone(),
-        },
-        schema: ErasureReceipt::SCHEMA.to_owned(),
-        issuer_id: issuer,
-        subject,
-        applicable_storage_boundaries: vec![scope.storage_boundary],
-        supersedes_receipt_id: None,
-        scope: Some(scope),
-        outcome: ErasureAttemptOutcome::Completed,
-        erased_classes: Some(erased_classes),
-        verification_linkage: None,
-        legal_hold_ref: None,
-        completed_at,
-        issued_at: Some(completed_at),
-        proofs: Vec::new(),
-    };
-    sign_erasure_receipt(state, receipt)
 }
 
 /// Storage calls this only under the accepted terminal record's fence. The

@@ -120,10 +120,10 @@ impl AccountLifecycle<'_> {
             .await
     }
 
-    pub async fn erasure_pending_account_status_records(
+    pub async fn pending_account_erasures(
         &self,
         limit: u16,
-    ) -> crate::ServiceResult<Vec<arkret_models_kernel::account_status::AccountStatusRecord>> {
+    ) -> crate::ServiceResult<Vec<coland_storage::AccountErasureWork>> {
         Ok(self
             .persistence
             .account_status_replicas()

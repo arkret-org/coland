@@ -15,7 +15,7 @@ use super::*;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Snapshot {
+pub(in crate::account_status) struct Snapshot {
     receiver_id: DidCoreId,
     account_id: AccountId,
     record_id: AccountStatusRecordId,
@@ -35,6 +35,14 @@ struct Observation {
 }
 
 impl Snapshot {
+    pub(super) fn permits(&self, boundary: ErasureStorageBoundary) -> bool {
+        self.boundaries.contains(&boundary)
+            && !self.holds.iter().any(|obs| obs.boundary == boundary)
+    }
+    pub(super) fn boundaries(&self) -> &[ErasureStorageBoundary] {
+        &self.boundaries
+    }
+
     fn block(&self, obs: &Observation) -> PersistenceResult<AccountErasureBlock> {
         let legal_hold_ref = arkret_canonical::canonical_sha256(&(
             &self.receiver_id,
@@ -255,9 +263,9 @@ pub(in crate::account_status) async fn verify(
     terminal: &AccountStatusRecord,
     receipt: &AccountStatusReceipt,
     targets: &[DidCoreId],
-) -> Result<bool, PgTransactionError> {
+) -> Result<Option<Snapshot>, PgTransactionError> {
     let Some(snap) = snapshot(conn, terminal, &receipt.receiver_id).await? else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut pending = private_intent(terminal, receipt);
     for boundary in &snap.boundaries {
@@ -287,5 +295,5 @@ pub(in crate::account_status) async fn verify(
         )?;
         deliver(conn, &package, targets).await?;
     }
-    Ok(true)
+    Ok(Some(snap))
 }

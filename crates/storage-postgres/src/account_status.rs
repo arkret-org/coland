@@ -516,58 +516,11 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         .transpose()
     }
 
-    async fn erasure_pending(&self, limit: u16) -> PersistenceResult<Vec<AccountStatusRecord>> {
-        let mut conn = crate::pg_db(&self.pool);
-        // Apply the dispatch window to runnable intents, never to the
-        // immutable ledger. A completed purge awaiting fanout must still run.
-        let rows = sql_query(
-            r#"SELECT r.record, r.receipt FROM account_status_replica_records r
-               WHERE r.record->>'status' = 'erasure_pending'
-                 AND NOT EXISTS (
-                     SELECT 1 FROM idempotency_keys h
-                     WHERE h.authenticated_actor=jsonb_build_object('kind','service','service_id',r.receipt->'receiver_id')
-                       AND h.operation=$2 AND h.idempotency_key=r.record_id || ':legal_holds'
-                       AND h.response_status=200 AND h.response_body->'account_id'=r.account_id
-                       AND h.response_body->'receiver_id'=r.receipt->'receiver_id'
-                       AND h.response_body->>'record_id'=r.record_id
-                 )
-                 AND (r.receipt->>'receiver_id' <> r.account_id->>'station_id'
-                      OR EXISTS (SELECT 1 FROM erasure_home_seals s
-                                 WHERE s.account_status_record_id=r.record_id))
-                 AND NOT EXISTS (
-                     SELECT 1 FROM idempotency_keys i
-                     WHERE i.authenticated_actor = jsonb_build_object('kind','service','service_id',r.receipt->'receiver_id')
-                       AND i.operation = $2
-                       AND i.response_body#>>'{package,subject,kind}'='principal'
-                       AND i.response_body#>'{package,trigger}'=jsonb_build_object('kind','account_status_record','account_status_record_id',r.record_id)
-                       AND i.response_body#>>'{package,subject,subject_ref}'=r.account_id->>'principal_id'
-                       AND i.response_body#>'{package,issuer_id}'=r.receipt->'receiver_id'
-                       AND i.response_body#>>'{package,outcome}'='no_applicable_boundaries'
-                       AND i.response_body->>'authorized_requester_id'=r.account_authority_id
-                       AND i.idempotency_key='erasure-receipt:lookup:' || (r.receipt->>'receiver_id') || ':' || (i.response_body#>>'{package,receipt_id}')
-                 )
-                 AND NOT EXISTS (
-                     SELECT 1 FROM idempotency_keys i
-                     WHERE i.actor_key = '{"kind":"service","service_id":' || (r.receipt->'receiver_id')::text || '}'
-                       AND i.operation = $2
-                       AND i.idempotency_key = r.record_id || ':account_private_store:fanout_enqueued'
-                       AND i.authenticated_actor = jsonb_build_object('kind','service','service_id',r.receipt->'receiver_id')
-                       AND i.response_status=200
-                       AND i.response_body->>'state'='fanout_enqueued'
-                       AND i.response_body->>'storage_boundary'='account_private_store'
-                       AND i.response_body->'receiver_id'=r.receipt->'receiver_id'
-                       AND i.response_body->>'account_authority_id'=r.account_authority_id
-                       AND i.response_body->'account_id'=r.account_id
-                       AND i.response_body->>'triggering_status_record_id'=r.record_id
-                 )
-               ORDER BY r.accepted_at, r.account_authority_id, r.account_id, r.status_sequence LIMIT $1"#,
-        )
-        .bind::<BigInt, _>(i64::from(limit))
-        .bind::<Text, _>(coland_storage::INTERNAL_IDEMPOTENCY_OPERATION)
-        .load::<RecordRow>(&mut conn)
-        .await
-        .map_err(PersistenceError::database)?;
-        rows.into_iter().map(|row| decode_record(&row)).collect()
+    async fn erasure_pending(
+        &self,
+        limit: u16,
+    ) -> PersistenceResult<Vec<coland_storage::AccountErasureWork>> {
+        erasure::dispatch::pending(&self.pool, limit).await
     }
 
     async fn receipt(
@@ -1317,7 +1270,8 @@ mod tests {
                 .erasure_pending(u16::MAX)
                 .await
                 .unwrap()
-                .contains(&terminal)
+                .iter()
+                .any(|work| work.record == terminal)
         );
         // Simulate interruption between terminal acceptance and sealing.
         for destination in [&receiver, &"ak:did_core:web:late.example".parse().unwrap()] {
@@ -1402,7 +1356,8 @@ mod tests {
                 .erasure_pending(u16::MAX)
                 .await
                 .unwrap()
-                .contains(&terminal)
+                .iter()
+                .any(|work| work.record == terminal)
         );
         assert_eq!(seal.peers.len(), 1);
         assert_eq!(seal.peers[0].service_id, receiver);

@@ -144,7 +144,9 @@ SELECT
     -- are ordinary Blob uploads, not a separate local plaintext search table.
     EXISTS(SELECT 1 FROM account_datas WHERE actor_id=$4 AND starts_with(account_data_key,$8))
     OR EXISTS(SELECT 1 FROM account_data_changes WHERE actor_id=$4 AND starts_with(account_data_key,$8))
-    OR EXISTS(SELECT 1 FROM account_global_versions WHERE actor_key=$4 AND starts_with(item_key,$8))
+    OR EXISTS(SELECT 1 FROM account_global_versions WHERE actor_key=$4 AND
+        ((channel='station_cas' AND starts_with(item_key,$8))
+        OR (channel='account_data_events' AND starts_with(item_key,'event:' || $8))))
     OR EXISTS(SELECT 1 FROM private_events WHERE starts_with(envelope#>>'{payload,account_data_key}',$8))
     AS search_index,
 

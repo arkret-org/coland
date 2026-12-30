@@ -3,7 +3,7 @@
 //! of the barrier itself. None is an Account data copy.
 
 use arkret_wire::{AccountDataKey, AccountId, ActorId, RealmId};
-use diesel::sql_types::Bool;
+use diesel::sql_types::{Array, Bool};
 
 use super::*;
 
@@ -12,7 +12,7 @@ mod query;
 mod tests;
 
 #[derive(Debug, QueryableByName)]
-struct Inventory {
+pub(super) struct Inventory {
     #[diesel(sql_type = Bool)]
     canonical_log_minimization: bool,
     #[diesel(sql_type = Bool)]
@@ -31,14 +31,29 @@ struct Inventory {
     media_derivatives: bool,
     #[diesel(sql_type = Bool)]
     service_defined: bool,
-    #[diesel(sql_type = Bool)]
-    legal_hold: bool,
+    #[diesel(sql_type = Array<Text>)]
+    held_blobs: Vec<String>,
+    #[diesel(sql_type = Array<Text>)]
+    held_media: Vec<String>,
+    #[diesel(sql_type = Array<Text>)]
+    held_backups: Vec<String>,
     #[diesel(sql_type = Bool)]
     unresolved: bool,
 }
 
 impl Inventory {
-    fn boundaries(&self) -> impl Iterator<Item = ErasureStorageBoundary> {
+    pub(super) fn holds(&self) -> impl Iterator<Item = (ErasureStorageBoundary, &[String])> {
+        use ErasureStorageBoundary::*;
+        [
+            (BlobStore, self.held_blobs.as_slice()),
+            (DeviceSecretStore, self.held_backups.as_slice()),
+            (MediaDerivatives, self.held_media.as_slice()),
+        ]
+        .into_iter()
+        .filter(|(_, items)| !items.is_empty())
+    }
+
+    pub(super) fn boundaries(&self) -> impl Iterator<Item = ErasureStorageBoundary> {
         use ErasureStorageBoundary::*;
         [
             (AccountPrivateStore, self.account_private_store),
@@ -55,29 +70,25 @@ impl Inventory {
         .filter_map(|(boundary, present)| present.then_some(boundary))
     }
 
-    fn is_empty(&self) -> Result<bool, PgTransactionError> {
+    pub(super) fn is_empty(&self) -> Result<bool, PgTransactionError> {
         if self.unresolved {
             return Err(refused("Account inventory has an unproved local owner").into());
         }
-        if self.legal_hold {
-            return Err(refused("Account inventory requires legal hold processing").into());
-        }
-        Ok(self.boundaries().next().is_none())
+        Ok(self.boundaries().next().is_none() && self.holds().next().is_none())
     }
 }
 
 /// The caller has authenticated the affected receiver, locked the full private
 /// tuple and installed its permanent barrier in this same transaction.
-pub(super) async fn is_empty(
+pub(super) async fn under_fence(
     conn: &mut AsyncPgConnection,
     record: &AccountStatusRecord,
-) -> Result<bool, PgTransactionError> {
+) -> Result<Inventory, PgTransactionError> {
     if record.status != arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
     {
         return Err(refused("Account inventory requires a terminal record").into());
     }
-    let inventory = inspect(conn, &record.account_id, &record.principal_control_realm_id).await?;
-    inventory.is_empty()
+    inspect(conn, &record.account_id, &record.principal_control_realm_id).await
 }
 
 async fn inspect(

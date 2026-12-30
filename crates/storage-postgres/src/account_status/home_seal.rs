@@ -204,6 +204,8 @@ pub(super) async fn freeze(
             .bind::<Jsonb,_>(serde_json::to_value(&seal).map_err(|_|inconsistent())?)
             .bind::<Nullable<Timestamptz>,_>(retention).execute(&mut *conn).await?;
         enqueue_terminal(conn,record,&seal,propagation_deadline).await?;
+        let targets=seal.peers.iter().map(|p|p.service_id.clone()).collect::<Vec<_>>();
+        super::erasure::holds::verify(conn,record,receipt,&targets).await?;
         Ok(seal)
     }).await.map_err(PgTransactionError::into_persistence)
 }

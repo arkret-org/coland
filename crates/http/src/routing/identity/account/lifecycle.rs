@@ -728,26 +728,54 @@ fn build_erasure_receipt_package(
 
 /// Storage calls this only under the accepted terminal record's fence. The
 /// resource id is minted once; all delivery attempts read the sealed lookup.
-pub(crate) fn empty_account_erasure_lookup(
+pub(crate) fn admission_erasure_lookup(
     state: &AppState,
     record: &arkret_models_kernel::account_status::AccountStatusRecord,
     completed_at: arkret_canonical::Timestamp,
+    block: Option<coland_storage::AccountErasureBlock>,
 ) -> Result<coland_storage::IdempotencyRecord, AppError> {
     use arkret_models_kernel::governance::erasure::{
         ErasureReceiptAcceptance, ErasureReceiptAcceptanceStatus,
     };
     let issuer_id = state.service_core_id();
-    if issuer_id == record.account_authority_id
-        || issuer_id == record.account_id.station_id
+    if (block.is_none() && issuer_id == record.account_id.station_id)
         || record.account_authority_id != record.account_id.station_id
         || record.status
             != arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
     {
         return Err(AppError::capability_denied(
-            "empty receipt requires an affected peer",
+            "invalid terminal erasure admission",
         ));
     }
-    let receipt_id = format!("ak:receipt:{}", uuid::Uuid::now_v7());
+    let (receipt_id, applicable_storage_boundaries, scope, outcome, erased_classes, legal_hold_ref) =
+        match block {
+            Some(block) => (
+                deterministic_erasure_receipt_id(
+                    &issuer_id,
+                    &record.account_status_record_id,
+                    block.boundary,
+                ),
+                block.boundaries,
+                Some(ErasureScope {
+                    storage_boundary: block.boundary,
+                    realm_id: None,
+                    target_refs: None,
+                    retention_policy_id: None,
+                    service_scope: Some("account_status.erasure_execution".to_owned()),
+                }),
+                ErasureAttemptOutcome::BlockedByLegalHold,
+                Some(Vec::new()),
+                Some(block.legal_hold_ref),
+            ),
+            None => (
+                format!("ak:receipt:{}", uuid::Uuid::now_v7()),
+                Vec::new(),
+                None,
+                ErasureAttemptOutcome::NoApplicableBoundaries,
+                None,
+                None,
+            ),
+        };
     let package = sign_erasure_receipt(
         state,
         ErasureReceipt {
@@ -761,13 +789,13 @@ pub(crate) fn empty_account_erasure_lookup(
                 kind: ErasureSubjectKind::Principal,
                 subject_ref: record.account_id.principal_id.to_string(),
             },
-            applicable_storage_boundaries: Vec::new(),
+            applicable_storage_boundaries,
             supersedes_receipt_id: None,
-            scope: None,
-            outcome: ErasureAttemptOutcome::NoApplicableBoundaries,
-            erased_classes: None,
+            scope,
+            outcome,
+            erased_classes,
             verification_linkage: None,
-            legal_hold_ref: None,
+            legal_hold_ref,
             completed_at,
             issued_at: Some(completed_at),
             proofs: Vec::new(),

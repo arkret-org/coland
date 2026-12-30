@@ -1,7 +1,7 @@
 //! One statement snapshot. $1/$2 are the exact Account/Actor objects, $3/$4
 //! their SDK canonical keys, $5/$6 the full relational key, $7 the signed
 //! Account PCR, and $8 the registered scoped search manifest key prefix.
-pub(super) const INVENTORY: &str = r"
+pub(super) const INVENTORY: &str = r#"
 WITH originals AS (
     SELECT pk, envelope FROM canonical_events
     WHERE actor_id=$4 OR envelope->'actor_id'=$2 OR envelope->'executed_by'=$2
@@ -27,11 +27,15 @@ WITH originals AS (
     UNION ALL SELECT c.blob_ref FROM capture_blob_commits c
         JOIN originals o ON o.envelope->>'event_id'=c.start_event_id
 ), owned_blobs AS (
-    SELECT b.id,b.legal_hold,b.storage_backend FROM blobs b
+    SELECT b.id,b.legal_hold,b.storage_backend,
+           EXISTS(SELECT 1 FROM capture_blob_commits c WHERE c.blob_ref=b.id
+                AND c.artifact#>'{retention,audit_locked}'='true'::jsonb) AS permanent
+    FROM blobs b
     WHERE b.uploaded_by IN ($3,$4) OR b.payload->'confirmed_uploaders'->$5::text=$2
        OR b.id IN (SELECT ref FROM blob_refs)
 ), backups AS (
-    SELECT b.metadata FROM key_backups b LEFT JOIN accounts owner ON owner.pk=b.account_pk
+    SELECT b.metadata, i.envelope_digest FROM key_backups b LEFT JOIN accounts owner ON owner.pk=b.account_pk
+    JOIN key_backup_identities i ON i.id=b.id
     WHERE b.actor_id=$4 OR b.payload->'actor_id'=$2
        OR (owner.principal_id=$5 AND owner.station_id=$6)
 ), deliveries AS (
@@ -189,9 +193,11 @@ SELECT
     OR EXISTS(SELECT 1 FROM audit_logs WHERE actor_id=$4)
     AS service_defined,
 
-    EXISTS(SELECT 1 FROM owned_blobs WHERE legal_hold)
-    OR EXISTS(SELECT 1 FROM backups WHERE metadata#>'{retention,legal_hold_active}'='true'::jsonb)
-    AS legal_hold,
+    ARRAY(SELECT id FROM owned_blobs WHERE legal_hold OR permanent ORDER BY id COLLATE "C") AS held_blobs,
+    ARRAY(SELECT id FROM owned_blobs WHERE (legal_hold OR permanent) AND storage_backend='capture'
+          ORDER BY id COLLATE "C") AS held_media,
+    ARRAY(SELECT envelope_digest FROM backups WHERE metadata#>'{retention,legal_hold_active}'='true'::jsonb
+          ORDER BY envelope_digest COLLATE "C") AS held_backups,
 
     -- Bare quota principals cannot distinguish the same DID at another
     -- Station. A retained upload ledger identifies the actual creator.
@@ -206,4 +212,4 @@ SELECT
 FROM accounts a JOIN account_lifecycle l ON l.account_pk=a.pk
 WHERE a.principal_id=$5 AND a.station_id=$6 AND a.disabled_at IS NOT NULL
     AND l.state='erasure_pending' AND l.reason='account_status_erasure'
-";
+"#;

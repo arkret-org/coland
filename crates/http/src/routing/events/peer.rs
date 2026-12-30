@@ -387,21 +387,20 @@ async fn append_validated_account_status_record(
     record: &arkret_models_kernel::account_status::AccountStatusRecord,
 ) -> Result<coland_storage::AccountStatusReplicaAppend, AppError> {
     let candidate_receipt = sign_account_status_receipt(state, record)?;
-    let sign = |at| {
-        crate::routing::identity::account::lifecycle::empty_account_erasure_lookup(
-            state, record, at,
+    let sign = |at, block| {
+        crate::routing::identity::account::lifecycle::admission_erasure_lookup(
+            state, record, at, block,
         )
         .map_err(|error| coland_storage::PersistenceError::Internal(error.to_string()))
     };
-    let foreign_terminal = record.account_id.station_id != state.service_core_id()
-        && record.status
-            == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending;
+    let terminal = record.status
+        == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending;
     state
         .account_lifecycle()
         .append_account_status_record(
             record,
             &candidate_receipt,
-            foreign_terminal.then_some(&sign as coland_storage::EmptyErasureSigner<'_>),
+            terminal.then_some(&sign as coland_storage::AdmissionErasureSigner<'_>),
         )
         .await
         .map_err(|_| AppError::internal("account-status replica unavailable"))

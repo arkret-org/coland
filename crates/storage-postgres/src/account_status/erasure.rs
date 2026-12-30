@@ -13,6 +13,7 @@ use super::*;
 use crate::AsyncPgConnection;
 
 mod clearance;
+pub(super) mod holds;
 mod inventory;
 mod private_rows;
 
@@ -55,7 +56,7 @@ pub(super) async fn retain_reject_only_account_projection(
     conn: &mut AsyncPgConnection,
     terminal: &AccountStatusRecord,
     receipt: &AccountStatusReceipt,
-    sign_empty: Option<coland_storage::EmptyErasureSigner<'_>>,
+    sign_admission: Option<coland_storage::AdmissionErasureSigner<'_>>,
 ) -> Result<(), PgTransactionError> {
     crate::pcr_private_authority::lock_account_private_tuple_for_erasure(
         conn,
@@ -67,14 +68,27 @@ pub(super) async fn retain_reject_only_account_projection(
         .bind::<Text,_>(terminal.account_id.station_id.as_str())
         .bind::<Timestamptz,_>(terminal.issued_at)
         .execute(&mut *conn).await.map_err(PersistenceError::database)?;
-    if let Some(sign) = sign_empty
-        && receipt.receiver_id != terminal.account_id.station_id
-        && receipt.receiver_id != terminal.account_authority_id
-        && inventory::is_empty(conn, terminal).await?
-    {
-        return clearance::seal(conn, terminal, receipt, sign).await;
+    if let Some(sign) = sign_admission {
+        let inventory = inventory::under_fence(conn, terminal).await?;
+        let empty = inventory.is_empty()?;
+        if empty
+            && receipt.receiver_id != terminal.account_id.station_id
+            && receipt.receiver_id != terminal.account_authority_id
+        {
+            return clearance::seal(conn, terminal, receipt, sign).await;
+        }
+        if inventory.holds().next().is_some() {
+            return holds::freeze(conn, terminal, receipt, inventory, sign).await;
+        }
     }
-    let pending = private_intent(terminal, receipt);
+    retain_intent(conn, &private_intent(terminal, receipt), receipt).await
+}
+
+async fn retain_intent(
+    conn: &mut AsyncPgConnection,
+    pending: &AccountErasureExecution,
+    receipt: &AccountStatusReceipt,
+) -> Result<(), PgTransactionError> {
     let intent = IdempotencyRecord {
         authenticated_actor: arkret_wire::ActorId::service(receipt.receiver_id.clone()),
         operation: coland_storage::INTERNAL_IDEMPOTENCY_OPERATION.into(),
@@ -110,6 +124,9 @@ pub(super) async fn verify_retained(
     terminal: &AccountStatusRecord,
     receipt: &AccountStatusReceipt,
 ) -> Result<(), PgTransactionError> {
+    if holds::verify(conn, terminal, receipt, &[]).await? {
+        return Ok(());
+    }
     let pending = private_intent(terminal, receipt);
     if let Some(row) = execution_row(conn, &pending, AccountErasureExecutionState::Pending).await? {
         let original: AccountErasureExecution =
@@ -194,7 +211,10 @@ pub(super) async fn complete(
     validate_pending(pending)?;
     let mut conn = pg_conn(pool).await?;
     conn.transaction::<_, PgTransactionError, _>(async |conn| {
-        let (_terminal,intent,expected_hash)=accepted_intent(conn,pending).await?;
+        let (terminal,intent,expected_hash)=accepted_intent(conn,pending).await?;
+        if holds::snapshot(conn,&terminal,&pending.receiver_id).await?.is_some() {
+            return Err(refused("Account erasure has a frozen legal hold manifest").into());
+        }
         if let Some(original) = execution_row(conn, pending, AccountErasureExecutionState::Completed).await? {
             let completed: AccountErasureExecution = serde_json::from_value(original.response_body)
                 .map_err(PersistenceError::database)?;

@@ -125,11 +125,27 @@ pub struct AccountErasureExecution {
 
 impl AccountErasureExecution {
     pub fn key(&self, state: AccountErasureExecutionState) -> String {
-        Self::key_for(&self.triggering_status_record_id, state)
+        Self::boundary_key(
+            &self.triggering_status_record_id,
+            self.storage_boundary,
+            state,
+        )
     }
 
     pub fn key_for(
         record_id: &arkret_wire::AccountStatusRecordId,
+        state: AccountErasureExecutionState,
+    ) -> String {
+        Self::boundary_key(
+            record_id,
+            arkret_models_kernel::governance::erasure::ErasureStorageBoundary::AccountPrivateStore,
+            state,
+        )
+    }
+
+    fn boundary_key(
+        record_id: &arkret_wire::AccountStatusRecordId,
+        boundary: arkret_models_kernel::governance::erasure::ErasureStorageBoundary,
         state: AccountErasureExecutionState,
     ) -> String {
         let phase = match state {
@@ -137,7 +153,7 @@ impl AccountErasureExecution {
             AccountErasureExecutionState::Completed => "completed",
             AccountErasureExecutionState::FanoutEnqueued => "fanout_enqueued",
         };
-        format!("{record_id}:account_private_store:{phase}")
+        format!("{record_id}:{}:{phase}", boundary.as_str())
     }
 
     pub fn request_hash(&self) -> PersistenceResult<String> {
@@ -191,10 +207,21 @@ pub type ErasureSealSigner<'a> = &'a (
             + Sync
     );
 
-/// Supplied only for a verified foreign terminal publication. Called inside
-/// admission after the fence and all local inventory checks, never on replay.
-pub type EmptyErasureSigner<'a> = &'a (
-        dyn Fn(arkret_canonical::Timestamp) -> PersistenceResult<crate::IdempotencyRecord>
+/// Storage fixes the scope and the local evidence reference under the
+/// terminal barrier. The signing callback cannot authorize a release.
+#[derive(Clone, Debug)]
+pub struct AccountErasureBlock {
+    pub boundaries: Vec<arkret_models_kernel::governance::erasure::ErasureStorageBoundary>,
+    pub boundary: arkret_models_kernel::governance::erasure::ErasureStorageBoundary,
+    pub legal_hold_ref: String,
+}
+
+/// None is reserved for verified foreign zero-obligation clearance.
+pub type AdmissionErasureSigner<'a> = &'a (
+        dyn Fn(
+    arkret_canonical::Timestamp,
+    Option<AccountErasureBlock>,
+) -> PersistenceResult<crate::IdempotencyRecord>
             + Send
             + Sync
     );
@@ -213,7 +240,7 @@ pub trait AccountStatusReplicaStore: Send + Sync {
         &self,
         record: &AccountStatusRecord,
         receipt: &AccountStatusReceipt,
-        sign_empty: Option<EmptyErasureSigner<'_>>,
+        sign_admission: Option<AdmissionErasureSigner<'_>>,
     ) -> PersistenceResult<AccountStatusReplicaAppend>;
 
     async fn current(

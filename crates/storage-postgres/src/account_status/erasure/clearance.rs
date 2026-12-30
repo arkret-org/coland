@@ -2,7 +2,9 @@
 //! job. Publish the exact original to the verified origin in the same commit.
 
 use arkret_models_kernel::governance::erasure::ErasureReceiptPackage;
-use coland_storage::{EmptyErasureSigner, FederationOutboxRecord, INTERNAL_IDEMPOTENCY_OPERATION};
+use coland_storage::{
+    AdmissionErasureSigner, FederationOutboxRecord, INTERNAL_IDEMPOTENCY_OPERATION,
+};
 
 use super::*;
 
@@ -56,13 +58,13 @@ pub(super) async fn seal(
     conn: &mut AsyncPgConnection,
     terminal: &AccountStatusRecord,
     receipt: &AccountStatusReceipt,
-    sign: EmptyErasureSigner<'_>,
+    sign: AdmissionErasureSigner<'_>,
 ) -> Result<(), PgTransactionError> {
     let cut = sql_query("SELECT transaction_timestamp() AS at")
         .get_result::<Cut>(&mut *conn)
         .await?;
     let at = arkret_canonical::normalize_timestamp_canonical(cut.at);
-    let original = sign(at)?;
+    let original = sign(at, None)?;
     let package = validate_original(
         terminal,
         &receipt.receiver_id,

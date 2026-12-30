@@ -85,8 +85,8 @@ async fn bare_quota_principal_is_unresolved_and_an_exact_held_blob_blocks_cleara
         fence(conn,&other).await;
         assert!(inspect(conn,&target,&pcr()).await?.is_empty()?);
         let inventory=inspect(conn,&other,&pcr()).await?;
-        assert!(inventory.blob_store && inventory.legal_hold);
-        assert!(inventory.is_empty().is_err());
+        assert!(inventory.blob_store && inventory.held_blobs == ["held"]);
+        assert!(!inventory.is_empty()?);
         Ok(())
     }).await.unwrap();
 }

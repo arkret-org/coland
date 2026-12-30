@@ -293,7 +293,7 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         &self,
         record: &AccountStatusRecord,
         receipt: &AccountStatusReceipt,
-        sign_empty: Option<coland_storage::EmptyErasureSigner<'_>>,
+        sign_admission: Option<coland_storage::AdmissionErasureSigner<'_>>,
     ) -> PersistenceResult<AccountStatusReplicaAppend> {
         receipt.validate_for_record(record).map_err(|error| {
             PersistenceError::SchemaViolation(format!(
@@ -380,7 +380,7 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
             if record.status
                 == arkret_models_kernel::objects::account_status::AccountStatus::ErasurePending
             {
-                erasure::retain_reject_only_account_projection(conn, &record, &receipt, sign_empty).await?;
+                erasure::retain_reject_only_account_projection(conn, &record, &receipt, sign_admission).await?;
             }
             Ok(AccountStatusReplicaAppend::Accepted(receipt))
         })
@@ -523,6 +523,14 @@ impl AccountStatusReplicaStore for PgAccountStatusReplicaStore {
         let rows = sql_query(
             r#"SELECT r.record, r.receipt FROM account_status_replica_records r
                WHERE r.record->>'status' = 'erasure_pending'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM idempotency_keys h
+                     WHERE h.authenticated_actor=jsonb_build_object('kind','service','service_id',r.receipt->'receiver_id')
+                       AND h.operation=$2 AND h.idempotency_key=r.record_id || ':legal_holds'
+                       AND h.response_status=200 AND h.response_body->'account_id'=r.account_id
+                       AND h.response_body->'receiver_id'=r.receipt->'receiver_id'
+                       AND h.response_body->>'record_id'=r.record_id
+                 )
                  AND (r.receipt->>'receiver_id' <> r.account_id->>'station_id'
                       OR EXISTS (SELECT 1 FROM erasure_home_seals s
                                  WHERE s.account_status_record_id=r.record_id))

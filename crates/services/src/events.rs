@@ -100,7 +100,6 @@ impl RealmDirectoryEntry {
             evaluated_at: arkret_canonical::Timestamp::from_millisecond(
                 arkret_canonical::Timestamp::now().as_millisecond(),
             )
-            .ok()
             .expect("current time is representable at millisecond precision"),
             source_refs: provenance.source_refs(),
             policy_revision: "local".to_owned(),

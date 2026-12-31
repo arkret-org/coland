@@ -13,10 +13,6 @@ use tokio::signal;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-pub(crate) mod bootstrap;
-pub(crate) mod object_storage;
-pub(crate) mod otel;
-pub(crate) mod runtime;
 mod workers;
 
 fn federation_service_document(
@@ -189,11 +185,11 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
         .await?;
         let report = if raw_args[2] == "inspect-consent" {
             serde_json::to_value(
-                crate::bootstrap::organization_hosting::inspect_consent(&config, db, &raw_args[3])
+                coland::bootstrap::organization_hosting::inspect_consent(&config, db, &raw_args[3])
                     .await?,
             )?
         } else {
-            crate::bootstrap::organization_hosting::accept(&config, db, &raw_args[3]).await?
+            coland::bootstrap::organization_hosting::accept(&config, db, &raw_args[3]).await?
         };
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
@@ -213,12 +209,12 @@ async fn run(raw_args: Vec<String>) -> anyhow::Result<()> {
             Default::default(),
         )
         .await?;
-        let report = crate::bootstrap::public_base::migrate(
+        let report = coland::bootstrap::public_base::migrate(
             &config,
             &db,
             &from,
             &to,
-            crate::bootstrap::public_base::MigrationOptions {
+            coland::bootstrap::public_base::MigrationOptions {
                 preflight: raw_args.iter().any(|arg| arg == "--preflight"),
                 preserve_did_host: raw_args.iter().any(|arg| arg == "--preserve-did-host"),
             },
@@ -350,8 +346,8 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         .await?
         .context("cannot initialize COLAND_RESUMABLE_UPLOAD_DIR shared volume marker")?;
     db.bind_tus_staging_volume(volume_id).await?;
-    let bootstrap = crate::bootstrap::resolve_and_build_persistence(&config, &db).await?;
-    crate::bootstrap::bind_introspection_key(&mut config, &bootstrap).await?;
+    let bootstrap = coland::bootstrap::resolve_and_build_persistence(&config, &db).await?;
+    coland::bootstrap::bind_introspection_key(&mut config, &bootstrap).await?;
     let _service_id = bootstrap
         .state
         .identity()
@@ -374,7 +370,7 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
         .resolution_commitment
         .clone()
         .ok_or_else(|| anyhow::anyhow!("serving service identity has no resolution commitment"))?;
-    let (mut state, pg_relay_tasks) = crate::runtime::build_app_state_with_workers(
+    let (mut state, pg_relay_tasks) = coland::runtime::build_app_state_with_workers(
         config.clone(),
         db,
         bootstrap.persistence,
@@ -607,7 +603,7 @@ async fn prepare_server(raw_args: Vec<String>) -> anyhow::Result<ServingFuture> 
 /// (typical pattern: bind to `_guard` in `main`).
 struct TracingGuards {
     _file_guard: Option<tracing_appender::non_blocking::WorkerGuard>,
-    _otel_guard: crate::otel::OtelGuard,
+    _otel_guard: coland::otel::OtelGuard,
 }
 
 fn init_tracing(config: &AppConfig) -> anyhow::Result<TracingGuards> {
@@ -677,7 +673,7 @@ fn init_tracing(config: &AppConfig) -> anyhow::Result<TracingGuards> {
         None
     };
 
-    let (otel_guard, otel_layer) = crate::otel::init_layer(&config.otel, "coland")?;
+    let (otel_guard, otel_layer) = coland::otel::init_layer(&config.otel, "coland")?;
     if let Some(layer) = otel_layer {
         layers.push(layer);
     }

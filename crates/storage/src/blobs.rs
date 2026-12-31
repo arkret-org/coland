@@ -87,6 +87,10 @@ pub trait BlobStore: Send + Sync {
         actor: &arkret_wire::ActorId,
         identity: &str,
     ) -> PersistenceResult<()>;
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the upload limits and ownership checks explicit across the storage and service ports."
+    )]
     async fn reserve_resumable_upload(
         &self,
         id: &str,
@@ -103,6 +107,10 @@ pub trait BlobStore: Send + Sync {
         actor: &arkret_wire::ActorId,
         unpublished: bool,
     ) -> PersistenceResult<()>;
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the upload limits and ownership checks explicit across the storage and service ports."
+    )]
     async fn complete_resumable_blob_upload(
         &self,
         upload_id: &str,

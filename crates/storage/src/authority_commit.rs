@@ -2480,10 +2480,10 @@ pub fn disclosed_member_roster(
                     return None;
                 }
             }
-            CurrentSelector::MemberIdentityUpdates { member_id, .. } => {
-                if identities.insert(member_id, revision).is_some() {
-                    return None;
-                }
+            CurrentSelector::MemberIdentityUpdates { member_id, .. }
+                if identities.insert(member_id, revision).is_some() =>
+            {
+                return None;
             }
             _ => {}
         }

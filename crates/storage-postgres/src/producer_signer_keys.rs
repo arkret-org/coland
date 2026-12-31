@@ -1893,10 +1893,6 @@ pub(crate) async fn prepare_admitted_own_pcr_in_connection(
     .await
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Agent Genesis admission binds the controller, signer, Event and preverified evidence on one connection."
-)]
 pub(crate) async fn prepare_agent_genesis_outcome_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,

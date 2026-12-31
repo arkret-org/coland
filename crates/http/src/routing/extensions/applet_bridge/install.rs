@@ -418,7 +418,7 @@ pub(super) async fn register_package_install(
                     response_status: i32::from(StatusCode::OK.as_u16()),
                     response_body: response_body.clone(),
                     created_at: now,
-                    expires_at: now + jiff::SignedDuration::from_hours((1) * 24),
+                    expires_at: now + jiff::SignedDuration::from_hours(24),
                 },
                 response_body,
             })

@@ -98,7 +98,7 @@ pub(crate) fn accepted_agent_keys(
                 agent_key_id,
             } if agent_id.as_str() == subject => {
                 let entries =
-                    arkret_models_identity::agent_key_witnesses(&value).ok_or_else(|| {
+                    arkret_models_identity::agent_key_witnesses(value).ok_or_else(|| {
                         agent_failed_precondition("accepted Agent key set is invalid")
                     })?;
                 for entry in entries {

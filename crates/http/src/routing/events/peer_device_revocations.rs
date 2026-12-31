@@ -179,7 +179,7 @@ fn returning_issue_authorization_ref(
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub(super) enum PrivateCurrentAuthorityCheckRequest {
-    Device(CurrentDeviceCheckRequest),
+    Device(Box<CurrentDeviceCheckRequest>),
     AccountEndpointBundle {
         account_id: AccountId,
         requested_at: Timestamp,
@@ -307,7 +307,7 @@ pub(super) async fn check_private_current_device(
                 Box::new(bundle),
             ));
         }
-        PrivateCurrentAuthorityCheckRequest::Device(request) => request,
+        PrivateCurrentAuthorityCheckRequest::Device(request) => *request,
     };
     require_account_authority_request(&request)?;
 

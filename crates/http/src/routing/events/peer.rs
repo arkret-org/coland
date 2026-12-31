@@ -1378,7 +1378,6 @@ async fn peer_events_submit(depot: &mut Depot, req: &mut Request, res: &mut Resp
                     }),
                 }
                     }
-                    _ => None,
                 }
             }
             _ => None,

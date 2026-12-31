@@ -587,6 +587,10 @@ pub(crate) enum DeliveryRequirement<'a> {
     Pending(&'a arkret_wire::ReadableFloor),
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The endpoint delivery check needs the full participant and MLS context."
+)]
 pub(crate) async fn endpoint_delivery_in_connection(
     conn: &mut crate::AsyncPgConnection,
     scope: &ScopeRef,

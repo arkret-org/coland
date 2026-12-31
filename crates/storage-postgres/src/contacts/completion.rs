@@ -432,7 +432,7 @@ async fn install_evidence(
         } => (
             ContactOperationEvidence::Response {
                 signed_event: event.clone(),
-                response_receipt: normal_response_acceptance_receipt.clone(),
+                response_receipt: normal_response_acceptance_receipt.as_ref().clone(),
             },
             Some(current_proof),
         ),

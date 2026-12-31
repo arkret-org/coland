@@ -358,7 +358,7 @@ async fn load_redactions(
     .map(|previous| serde_json::from_value::<ObjectRedactionCurrentValue>(previous.value))
     .transpose()
     .map_err(PersistenceError::database)?
-    .unwrap_or_else(|| ObjectRedactionCurrentValue::default());
+    .unwrap_or_else(ObjectRedactionCurrentValue::default);
     Ok(value)
 }
 

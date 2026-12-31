@@ -395,7 +395,7 @@ pub(crate) async fn retained_project_history_candidate(
     .map_err(PersistenceError::database)?;
     let Some(row) = row else { return Ok(None) };
     let snapshot: arkret_wire::RealmStateSnapshot =
-        crate::issued_realm_snapshots::load_pages(&mut *conn, row.snapshot_json)
+        crate::issued_realm_snapshots::load_pages(&mut conn, row.snapshot_json)
             .await
             .map_err(PersistenceError::database)?;
     snapshot
@@ -830,7 +830,7 @@ pub(crate) fn require_observed_cut(
     let projected_current = project(current);
     let (minimum, current) = (&projected_minimum, &projected_current);
 
-    if &minimum.realm_id != &snapshot.realm_id
+    if minimum.realm_id != snapshot.realm_id
         || minimum.governance_generation != snapshot.governance_generation
     {
         return Err(undisclosable("the request's known Realm or tenure changed"));
@@ -1955,7 +1955,7 @@ pub(crate) async fn issued_snapshot_stream(
         return Ok(None);
     };
     let snapshot: arkret_wire::RealmStateSnapshot =
-        crate::issued_realm_snapshots::load_pages(&mut *conn, row.snapshot_json)
+        crate::issued_realm_snapshots::load_pages(&mut conn, row.snapshot_json)
             .await
             .map_err(PersistenceError::database)?;
     if snapshot.snapshot_id != *snapshot_id || derived_snapshot_id(&snapshot)? != *snapshot_id {

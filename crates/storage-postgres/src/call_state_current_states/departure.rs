@@ -165,8 +165,7 @@ pub(super) async fn lost(
                     )
                     .await
                     .map_err(crate::PgTransactionError::into_persistence)?
-            {
-                if matches!(
+                && (matches!(
                     status.lifecycle,
                     Lifecycle::Revoked | Lifecycle::GenerationFenced | Lifecycle::Expired
                 ) || status
@@ -175,10 +174,9 @@ pub(super) async fn lost(
                     .as_ref()
                     .is_some_and(|current| {
                         current.event_id != source.key.authorization_ref.event_id
-                    })
-                {
-                    return Ok(true);
-                }
+                    }))
+            {
+                return Ok(true);
             }
             let revoked=sql_query("SELECT to_jsonb(true) AS payload FROM device_revocation_targets
                 WHERE selector=$1 AND committed_at<=$2 LIMIT 1")

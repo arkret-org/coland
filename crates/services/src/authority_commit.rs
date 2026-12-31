@@ -238,7 +238,7 @@ fn ensure_commit_time_admits_event(event: &Event, committed_at: Timestamp) -> Se
     let Some(descriptor) = event.kind.descriptor() else {
         return Ok(());
     };
-    if !requires_commit_time_expiry_window(&descriptor) {
+    if !requires_commit_time_expiry_window(descriptor) {
         return Ok(());
     }
     let expires_at_raw = event
@@ -685,6 +685,10 @@ impl AuthorityCommitApplication {
     /// anything. The HTTP authority adapter must first verify every producer
     /// proof and authorization at one authority cut, then pass this exact unit
     /// to `admit_ordinary_realm_bootstrap_unit` for atomic persistence.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep signing inputs separate from the submitted bootstrap material."
+    )]
     pub async fn prepare_ordinary_realm_bootstrap_unit(
         &self,
         submission: OrdinaryRealmBootstrapUnitSubmission,
@@ -773,7 +777,6 @@ impl AuthorityCommitApplication {
 
     /// Sign the two PCR recovery Commits without publishing them. The caller
     /// passes this closed pair to `SecurityTransactionStore::commit_recovery_unit`;
-
     /// that one storage transaction rechecks the predecessor and installs both.
     pub fn prepare_recovery_unit_commits(
         &self,

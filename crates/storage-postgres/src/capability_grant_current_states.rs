@@ -82,17 +82,6 @@ pub(crate) struct RealmAuthorityRootCurrent {
     pub(crate) authority_event_ref: EventId,
 }
 
-impl RealmAuthorityRootCurrent {
-    fn value(&self) -> arkret_wire::RealmAuthorityRootValue {
-        arkret_wire::RealmAuthorityRootValue {
-            controller_actor_id: self.controller_actor_id.clone(),
-            controller_epoch: self.controller_epoch,
-            authority_generation: self.authority_generation,
-            authority_event_ref: self.authority_event_ref.clone(),
-        }
-    }
-}
-
 fn corrupt(detail: impl Into<String>) -> PersistenceError {
     PersistenceError::Database(detail.into())
 }
@@ -868,7 +857,7 @@ fn materialized_grant(
         subject: body.subject,
         actions: body.actions,
         resources: body.resources,
-        constraints: body.constraints.into(),
+        constraints: body.constraints,
         issuer_authority_refs: body.issuer_authority_refs,
         authority_depth,
         authority_root_ref,

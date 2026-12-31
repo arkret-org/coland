@@ -611,7 +611,7 @@ impl Cut {
                     subject: b.subject,
                     actions: b.actions,
                     resources: b.resources,
-                    constraints: b.constraints.into(),
+                    constraints: b.constraints,
                     issuer_authority_refs: b.issuer_authority_refs,
                     authority_depth: depth,
                     authority_root_ref,

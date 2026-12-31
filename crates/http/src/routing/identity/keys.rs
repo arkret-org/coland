@@ -354,9 +354,9 @@ fn device_endpoint_matches<'a>(
         && algorithms.eq(expected.iter().map(|alg| alg.as_str()))
 }
 
-async fn device_dictionary<'a>(
+async fn device_dictionary(
     state: &AppState,
-    ids: std::collections::BTreeSet<&'a arkret_wire::EndpointBundleRef>,
+    ids: std::collections::BTreeSet<&arkret_wire::EndpointBundleRef>,
 ) -> Result<Vec<arkret_wire::EndpointAuthBundleEntry>, AppError> {
     let mut rows = Vec::new();
     for id in ids {

@@ -522,10 +522,10 @@ async fn exact_governor(
         .current_authority(realm)
         .await
         .map_err(|error| error.to_string())?;
-    if let Some(current) = &observed {
-        if current.service_id == state.service_core_id() {
-            return Ok((current.clone(), None));
-        }
+    if let Some(current) = &observed
+        && current.service_id == state.service_core_id()
+    {
+        return Ok((current.clone(), None));
     }
     let hints = observed
         .as_ref()

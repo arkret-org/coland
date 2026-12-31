@@ -646,7 +646,7 @@ pub(crate) async fn assemble_state_in_connection(
     let arkret_wire::CurrentState::Value {
         value: key_value, ..
     } = &key_result;
-    let entries = arkret_models_identity::agent_key_witnesses(&key_value)
+    let entries = arkret_models_identity::agent_key_witnesses(key_value)
         .ok_or_else(|| invalid("Agent key current authorizations missing"))?;
     let matching = entries
         .iter()

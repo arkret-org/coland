@@ -2005,10 +2005,9 @@ fn require_scanned_snapshot_target(
     };
     for item in &page.committed_events {
         let commit = item.commit();
-        if commit.stream_position == target.stream_position {
-            if commit.commit_id != target.commit_id {
-                return Err("the peer scan conflicts with the signed Snapshot head".into());
-            }
+        if commit.stream_position == target.stream_position && commit.commit_id != target.commit_id
+        {
+            return Err("the peer scan conflicts with the signed Snapshot head".into());
         }
     }
     Ok(())

@@ -159,7 +159,7 @@ async fn consume_approval(
     let commit = &write.commit.commit;
     let basis = serde_json::json!({
         "verification_method": core.verification_method,
-        "public_key": arkret_canonical::base64url::base64url_encode(&verified.verification_key)
+        "public_key": arkret_canonical::base64url::base64url_encode(verified.verification_key)
     });
     let inserted = sql_query("INSERT INTO event_approval_private_audit \
         (approval_context,approver_did,nonce,event_id,event_digest,realm_id,accepted_commit_id,evidence,accepted_basis,accepted_at) \

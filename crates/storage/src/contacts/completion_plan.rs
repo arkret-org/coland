@@ -64,7 +64,7 @@ impl ContactCompletionIntent {
                 ..
             } => PeerContactSubmitRequestBody::Response {
                 signed_event,
-                response_receipt: normal_response_acceptance_receipt.clone(),
+                response_receipt: normal_response_acceptance_receipt.as_ref().clone(),
                 contact_address,
                 current_proof: Some(current_proof.clone()),
             },
@@ -310,8 +310,7 @@ impl ContactCompletionIntent {
         }
         if let ContactCompletionAction::Response { request_receipt }
         | ContactCompletionAction::Reject { request_receipt } = &self.plan.action
-        {
-            if pre_state.is_none_or(|record| {
+            && pre_state.is_none_or(|record| {
                 record.status != "pending"
                     || record.request_event_ref.as_ref()
                         != Some(&request_receipt.core.request_event_ref)
@@ -320,11 +319,11 @@ impl ContactCompletionIntent {
                         &owner,
                         &request_receipt.core.request_event_ref,
                     )
-            }) {
-                return Err(invalid(
-                    "Contact response requires the exact current request",
-                ));
-            }
+            })
+        {
+            return Err(invalid(
+                "Contact response requires the exact current request",
+            ));
         }
         Ok(())
     }

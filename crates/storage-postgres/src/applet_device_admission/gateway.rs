@@ -11,7 +11,7 @@ use arkret_models_kernel::governance::grant_constraint::{
 use arkret_wire::{ActorId, AppletId, DidCoreId, Event, EventId, GrantId, RealmId, ScopeRef};
 use coland_storage::{AppletManagedDeviceAuthority, PersistenceError, PersistenceResult};
 use diesel::sql_query;
-use diesel::sql_types::{Jsonb, Text};
+use diesel::sql_types::Text;
 use diesel_async::AsyncPgConnection;
 use horme::RunQueryDsl;
 use serde_json::json;

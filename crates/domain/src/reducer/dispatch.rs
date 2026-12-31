@@ -62,7 +62,6 @@ fn projection_received_at(op: &Operation) -> arkret_canonical::Timestamp {
         .get("event_received_at")
         .and_then(Value::as_str)
         .and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
-        .map(|value| value)
         .unwrap_or(op.created_at)
 }
 

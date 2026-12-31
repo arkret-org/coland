@@ -151,7 +151,7 @@ pub async fn assert_device_message_snapshot_guard_contract(
     let stale_snapshot = snapshot().await;
     let request_key = format!("repair:{namespace}");
     let request_digest = format!("sha256:{namespace}");
-    let expires_at = now + jiff::SignedDuration::from_hours((1) * 24);
+    let expires_at = now + jiff::SignedDuration::from_hours(24);
     let mut batch = DeviceMessageBatchRecord {
         request_key: request_key.clone(),
         request_digest: request_digest.clone(),
@@ -329,7 +329,6 @@ fn database_timestamp_now() -> arkret_canonical::Timestamp {
     arkret_canonical::Timestamp::from_microsecond(
         arkret_canonical::Timestamp::now().as_microsecond(),
     )
-    .ok()
     .expect("current timestamp is representable")
 }
 

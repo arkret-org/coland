@@ -68,13 +68,12 @@ impl IssuerClock {
 
     pub fn refresh(&self, current: &Self) {
         let newer = current.0.lock().ok().and_then(|guard| *guard);
-        if let Ok(mut clock) = self.0.lock() {
-            if newer
+        if let Ok(mut clock) = self.0.lock()
+            && newer
                 .zip(*clock)
                 .is_none_or(|(n, c)| n.received >= c.received)
-            {
-                *clock = newer;
-            }
+        {
+            *clock = newer;
         }
     }
 

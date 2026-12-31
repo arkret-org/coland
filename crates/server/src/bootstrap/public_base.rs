@@ -152,7 +152,7 @@ pub(super) async fn migrate_with_storage(
         reconcile_pending_local_rotation(persistence, config, Some(keys), stored).await?
     };
     validate_stored_service_identity(persistence, config, Some(keys), &stored).await?;
-    if &stored.identity.public_base_url == &to {
+    if stored.identity.public_base_url == to {
         if !preflight {
             ensure_identity_bundle(persistence, backend, &stored).await?;
         }
@@ -161,7 +161,7 @@ pub(super) async fn migrate_with_storage(
             "public_base_url":to,"method_history_head":stored.identity.log_head_digest,"version_id":stored.identity.version_id}),
         );
     }
-    if &stored.identity.public_base_url != &from {
+    if stored.identity.public_base_url != from {
         anyhow::bail!("migration source differs from the accepted current registration key")
     }
     if let Some(backend) = backend {

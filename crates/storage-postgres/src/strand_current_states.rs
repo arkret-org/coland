@@ -1149,15 +1149,14 @@ pub(crate) async fn commit_strand_tracks_update_current_state_in_connection(
 fn validate_calendar_profile(
     strand: &arkret_models_collaboration::objects::strand::Strand,
 ) -> PersistenceResult<()> {
-    if let Some(refs) = strand.schema_refs.as_ref() {
-        if refs.is_empty()
+    if let Some(refs) = strand.schema_refs.as_ref()
+        && (refs.is_empty()
             || refs.iter().collect::<std::collections::BTreeSet<_>>().len() != refs.len()
-            || refs.iter().any(|id| id == arkret_wire::SchemaId::STRAND_V1)
-        {
-            return Err(PersistenceError::SchemaViolation(
-                "Strand schema_refs contains an unregistered or duplicate profile".to_owned(),
-            ));
-        }
+            || refs.iter().any(|id| id == arkret_wire::SchemaId::STRAND_V1))
+    {
+        return Err(PersistenceError::SchemaViolation(
+            "Strand schema_refs contains an unregistered or duplicate profile".to_owned(),
+        ));
     }
     if strand.metadata.is_some() && strand.encrypted_metadata.is_some() {
         return Err(PersistenceError::SchemaViolation(

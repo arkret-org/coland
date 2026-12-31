@@ -15,7 +15,7 @@
 
 use std::collections::BTreeSet;
 
-use arkret_identifiers::{Hash, PolicyId, RealmId, RecoverySessionId, TrustDomainId};
+use arkret_identifiers::{Hash, PolicyId, RecoverySessionId, TrustDomainId};
 use arkret_models_crypto::{
     DidRootRecoveryTranscript, GenericRecoveryTranscript, PublicationAuthorityContext,
     RecoveryIdentityModel, RecoveryPolicy, RecoveryPolicyRef, RecoveryPolicyStatusView,

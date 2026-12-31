@@ -20,7 +20,7 @@ pub(crate) async fn preflight(
         .effective_scope
         .require_realm_id()
         .map_err(rejected)?;
-    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, &realm).await?;
+    crate::realm_authorization_cut::lock_realm_authorization_cut(conn, realm).await?;
     decide(conn, request, key).await
 }
 
@@ -119,12 +119,12 @@ pub(super) async fn decide(
     let actor = &basis.install_actor_id;
     let actor_key = actor.canonical_key().map_err(rejected)?;
     let realm = basis.effective_scope.require_realm_id().map_err(rejected)?;
-    let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, &realm, actor)
+    let cut = crate::realm_authorization_cut::RealmAuthorizationCut::read(conn, realm, actor)
         .await
         .map_err(|_| unavailable())?;
     cut.require_open_lifecycle(&basis.registration_event)?;
     let now = arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
-    require_admin(&cut, &realm, now)?;
+    require_admin(&cut, realm, now)?;
     let digest = arkret_canonical::canonical_sha256(request).map_err(rejected)?;
     let same = sql_query(
         "SELECT to_jsonb(request_hash) AS value FROM idempotency_keys

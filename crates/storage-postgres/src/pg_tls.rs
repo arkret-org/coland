@@ -641,7 +641,7 @@ where
             ))),
             Self::Connect(inner) => Pin::new(inner.as_mut())
                 .poll(cx)
-                .map_ok(PgTlsStream::Rustls),
+                .map_ok(|stream| PgTlsStream::Rustls(Box::new(stream))),
             Self::InvalidHostname(error) => Poll::Ready(Err(error
                 .take()
                 .expect("PgTlsFuture polled after completion"))),
@@ -701,7 +701,7 @@ where
 
 pub enum PgTlsStream<S> {
     Plain(NoTlsStream),
-    Rustls(RustlsClientStream<S>),
+    Rustls(Box<RustlsClientStream<S>>),
 }
 
 impl<S> AsyncRead for PgTlsStream<S>

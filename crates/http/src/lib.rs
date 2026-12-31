@@ -195,7 +195,7 @@ pub async fn test_fresh_producer_forward_request(
 > {
     use arkret_models_collaboration::authority_commit::*;
     use arkret_models_kernel::authority_commit::*;
-    let mut producer_service_resolution = None;
+    let producer_service_resolution = None;
     let mut request = PeerAuthoritySubmitRequestBody::AuthorityForwardEvent(
         PeerAuthorityForwardEventRequestBody {
             session_anchor_at: None,

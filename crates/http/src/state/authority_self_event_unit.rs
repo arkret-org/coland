@@ -28,7 +28,7 @@ use super::AppState;
 pub(super) enum AdmittedProducer {
     /// Same-Station producer; the guard is rechecked in the unit.
     Local(Box<SelfProducerCommitGuard>),
-    Applet(coland_storage::AppletEventProducerGuard),
+    Applet(Box<coland_storage::AppletEventProducerGuard>),
     /// Cross-Station human device; the verified evidence is retained with
     /// the Event's first Commit.
     Forwarded(Box<coland_storage::ForwardedProducerDeviceEvidence>),
@@ -943,7 +943,7 @@ async fn prepare_self_event_unit(
         AdmittedProducer::Local(guard) => (Some(*guard), None, None, None),
         AdmittedProducer::Forwarded(evidence) => (None, Some(*evidence), None, None),
         AdmittedProducer::ForwardedAgent(evidence) => (None, None, Some(*evidence), None),
-        AdmittedProducer::Applet(guard) => (None, None, None, Some(guard)),
+        AdmittedProducer::Applet(guard) => (None, None, None, Some(*guard)),
     };
     let agent_grant_scope_evidence = crate::boxed_future(|| {
         super::authority_agent_grant::prepare_agent_grant_scope(
@@ -1280,11 +1280,11 @@ pub(crate) async fn submit_applet_event(
     commit_event_unit(
         state,
         &submission,
-        AdmittedProducer::Applet(coland_storage::AppletEventProducerGuard {
+        AdmittedProducer::Applet(Box::new(coland_storage::AppletEventProducerGuard {
             replay: Some(cursor.clone()),
             capture_host: None,
             service_did_document,
-        }),
+        })),
         SelfEventUnitEffects::default(),
     )
     .await
@@ -1353,11 +1353,11 @@ pub(crate) async fn submit_applet_ghost_creation(
     commit_event_unit(
         state,
         submission,
-        AdmittedProducer::Applet(coland_storage::AppletEventProducerGuard {
+        AdmittedProducer::Applet(Box::new(coland_storage::AppletEventProducerGuard {
             replay: None,
             capture_host: None,
             service_did_document,
-        }),
+        })),
         SelfEventUnitEffects::default(),
     )
     .await

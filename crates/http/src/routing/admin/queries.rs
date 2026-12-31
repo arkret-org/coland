@@ -352,8 +352,7 @@ fn audit_entry_from_record(record: &Value) -> Option<AdminAuditEntry> {
         outcome: field("outcome"),
         payload: record.get("payload").filter(|p| !p.is_null()).cloned(),
         created_at: field("created_at")
-            .and_then(|raw| raw.parse::<arkret_canonical::Timestamp>().ok())
-            .map(|ts| ts),
+            .and_then(|raw| raw.parse::<arkret_canonical::Timestamp>().ok()),
     })
 }
 
@@ -369,7 +368,6 @@ fn audit_matches_kind(entry: &AdminAuditEntry, kind: &str) -> bool {
 
 fn parse_time_bound(raw: &str, name: &str) -> Result<arkret_canonical::Timestamp, AppError> {
     raw.parse::<arkret_canonical::Timestamp>()
-        .map(|ts| ts)
         .map_err(|_| AppError::param_invalid(format!("{name} must be an RFC3339 timestamp")))
 }
 

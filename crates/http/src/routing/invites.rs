@@ -732,7 +732,7 @@ async fn self_invites_dispatch(
         response_status: 202,
         response_body: Value::Null,
         created_at: timestamp,
-        expires_at: timestamp + jiff::SignedDuration::from_hours((1) * 24),
+        expires_at: timestamp + jiff::SignedDuration::from_hours(24),
     };
     let pending = match store
         .scoped_idempotency_record(&session_actor, op, &key)

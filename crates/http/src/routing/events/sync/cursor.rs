@@ -1114,7 +1114,8 @@ pub(crate) fn cursor_revoke_error(error: SyncCursorError) -> coland_http::error:
         }
         SyncCursorError::Invalid(message) => crate::app_error!(InvalidRequest, message)
             .with_reason_code(arkret_wire::ReasonCode::CURSOR_INVALID),
-        SyncCursorError::Mismatch(_) | SyncCursorError::Integrity(_) => {
+        SyncCursorError::Mismatch(reason) | SyncCursorError::Integrity(reason) => {
+            tracing::debug!(reason, "sync cursor integrity check failed");
             crate::app_error!(StreamResyncRequired, "cursor integrity check failed")
                 .with_reason_code(arkret_wire::ReasonCode::CURSOR_INTEGRITY_INVALID)
         }

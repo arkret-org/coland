@@ -68,12 +68,6 @@ pub(in crate::routing) enum SubmitOneError {
     },
 }
 
-#[derive(Debug)]
-pub(in crate::routing) struct SubmittedEventOutcome {
-    pub event_id: String,
-    pub duplicate: bool,
-}
-
 #[cfg(test)]
 pub(super) fn map_event_hash_collision(
     event_id: impl Into<String>,

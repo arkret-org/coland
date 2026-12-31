@@ -53,7 +53,6 @@ use events::strand::{
     discussion_track_for_projection_event, strand_id_for_projection_event, strand_id_from_realm_id,
     strand_projection_for_realm,
 };
-use events::sync::SyncCursorError;
 use identity::auth::{auth_or_render, authenticated_session};
 #[cfg(test)]
 use spaces::space::realm_allows_plaintext_service_for_data_class;

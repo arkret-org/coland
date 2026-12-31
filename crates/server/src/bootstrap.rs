@@ -250,7 +250,7 @@ async fn resolve_service_identity(
 
 /// Pin the assertion key from the final, verified Station document, including
 /// when discovery was needed on first provisioning or after a restart.
-pub(crate) async fn bind_introspection_key(
+pub async fn bind_introspection_key(
     config: &mut AppConfig,
     bootstrap: &ServiceIdentityBootstrap,
 ) -> anyhow::Result<()> {

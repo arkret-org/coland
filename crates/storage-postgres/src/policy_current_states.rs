@@ -713,7 +713,7 @@ pub(crate) enum ManagementPolicyCurrentRead {
     Present {
         source: StreamRef,
         revision: CurrentRevision,
-        payload: PolicySetStatePayload,
+        payload: Box<PolicySetStatePayload>,
         head: Box<arkret_wire::CommitStreamHead>,
     },
 }
@@ -871,7 +871,7 @@ pub(crate) async fn read_management_policy_exact_in_connection(
         }),
         source,
         revision: policy_revision(leaf)?,
-        payload,
+        payload: Box::new(payload),
     })
 }
 

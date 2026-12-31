@@ -322,13 +322,12 @@ pub(crate) async fn realm_stream_subscription_cut(
             .get_result::<HistoryBindingRow>(&mut *conn)
             .await
             .optional()?;
-            if let Some(policy) = realm_policy {
-                if streams.iter().all(|row|row.stream_ref(realm_id).realm_id()==Some(realm_id)){
+            if let Some(policy) = realm_policy
+                && streams.iter().all(|row|row.stream_ref(realm_id).realm_id()==Some(realm_id)){
                     let bindings=vec![policy.value];
                     let bytes = arkret_canonical::canonical_json_bytes(&(realm_id, caller, bindings)).map_err(PersistenceError::database)?;
                     history_digest = Some(arkret_canonical::base64url_encode(arkret_canonical::sha256_bytes(&bytes)));
                 }
-            }
             if history_digest.is_none() { listing = AccountRealmStreamList::Unproved("subscription policy provenance is not proved at this cut"); }
         }
         Ok(coland_storage::AccountRealmStreamAuthorizationCut { listing, history_digest })
@@ -361,14 +360,14 @@ pub(crate) async fn list_streams_in_connection(
                 "a per-member join or history floor is not proved at this cut",
             ));
         };
-        return Ok(AccountRealmStreamList::Listed(vec![RealmStreamView {
+        Ok(AccountRealmStreamList::Listed(vec![RealmStreamView {
             stream_kind: arkret_wire::RealmStreamKind::Realm,
             head_commit_ref: head.commit_id,
             next_position: head.stream_position.checked_add(1).ok_or_else(|| {
                 PersistenceError::Internal("Realm stream position overflows".to_owned())
             })?,
             readable_floor: Some(floor),
-        }]));
+        }]))
     }
 }
 
@@ -1026,7 +1025,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
             unreachable!("handled before requiring membership")
         }
         ExactCurrentStateSelector::AppletPublicBotSurface(selector) => {
-            return Ok(Box::pin(crate::applet_public_bot_surface::exact(
+            return Box::pin(crate::applet_public_bot_surface::exact(
                 conn,
                 &request_realm_id,
                 &caller,
@@ -1034,7 +1033,7 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                 generation,
                 head,
             ))
-            .await?);
+            .await;
         }
         ExactCurrentStateSelector::Sidecar(_) => return Ok(SelfExactCurrentRead::NotFound),
         ExactCurrentStateSelector::AppletRegistration(selector) => {
@@ -1064,17 +1063,15 @@ pub(crate) async fn exact_current_state_for_actor_in_connection(
                     account,
                 )
                 .await?
-            {
-                if !crate::realm_authorization_cut::owned_agent_current_read_allowed(
+                && !crate::realm_authorization_cut::owned_agent_current_read_allowed(
                     conn,
                     &caller,
                     arkret_wire::CapabilityActionId::RealmAdmin,
                     &arkret_wire::WireResourceSelector::realm(request_realm_id.clone()),
                 )
                 .await?
-                {
-                    return Ok(SelfExactCurrentRead::NotFound);
-                }
+            {
+                return Ok(SelfExactCurrentRead::NotFound);
             }
             #[derive(QueryableByName)]
             struct RegistrationRow {

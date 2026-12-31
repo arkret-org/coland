@@ -76,7 +76,7 @@ pub struct InviteTransportAttempt<'a> {
     pub request_digest: &'a arkret_wire::Hash,
 }
 pub enum IssuedLocator {
-    Available(InviteLocatorRecord, String),
+    Available(Box<InviteLocatorRecord>, String),
     Unavailable,
     Conflict,
     ActiveLimitReached,

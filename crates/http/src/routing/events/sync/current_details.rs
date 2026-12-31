@@ -642,7 +642,7 @@ pub(super) async fn frame(
             }
 
             let delivered = prior.map_or_else(Vec::new, |p| p.stream_heads.clone());
-            let Ok(Freeze::Window(mut detail, mut progress, Some(publication))) = freeze(
+            let Ok(Freeze::Window(mut detail, progress, Some(publication))) = freeze(
                 state,
                 Some(&reader),
                 account,

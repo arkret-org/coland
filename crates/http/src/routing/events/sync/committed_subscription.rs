@@ -183,7 +183,7 @@ async fn streams(
         };
         let cut = state
             .authority_commits()
-            .realm_stream_subscription_cut(&realm, account, &state.service_core_id())
+            .realm_stream_subscription_cut(realm, account, &state.service_core_id())
             .await
             .map_err(|error| unavailable(error.to_string()))?;
         match cut.listing {

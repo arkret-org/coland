@@ -98,19 +98,6 @@ pub(in crate::routing) struct VerifiedPeerKeyDigest {
     pub method: [u8; 32],
 }
 
-/// Only a successful signature and policy check can install this identity.
-#[derive(Clone)]
-struct VerifiedPeerSource(arkret_identifiers::DidCoreId);
-
-pub(in crate::routing) fn verified_peer_source(
-    req: &Request,
-) -> Result<&arkret_identifiers::DidCoreId, AppError> {
-    req.extensions()
-        .get::<VerifiedPeerSource>()
-        .map(|source| &source.0)
-        .ok_or_else(|| AppError::unauthenticated("verified service identity required"))
-}
-
 /// Verify the inbound RFC 9421 HTTP Message Signature for a spec-canonical
 /// `/_arkret/peer/*` request and enforce the local peer deny policy.
 ///
@@ -142,8 +129,7 @@ pub(in crate::routing) async fn verify_inbound_peer_http_signature(
     if outcome.is_err() {
         apply_federation_auth_failure_delay(started_at).await;
     }
-    let (source, digest) = outcome?;
-    req.extensions_mut().insert(source);
+    let digest = outcome?;
     req.extensions_mut().insert(digest);
     Ok(())
 }
@@ -156,7 +142,7 @@ async fn verify_inbound_peer_http_signature_inner(
     state: &AppState,
     req: &Request,
     body_bytes: Option<&[u8]>,
-) -> Result<(VerifiedPeerSource, VerifiedPeerKeyDigest), AppError> {
+) -> Result<VerifiedPeerKeyDigest, AppError> {
     if !req.headers().contains_key("signature") || !req.headers().contains_key("signature-input") {
         return Err(signature_error_with_code(
             "missing transport signature",
@@ -180,7 +166,7 @@ async fn verify_inbound_peer_http_signature_inner(
     validate_destination_authority(state, &authority)?;
     let signature_input = http_signature::parse_signature_input_header(req)
         .map_err(|error| federation_verification_error(error, "outer", closed_peer_submit))?;
-    let controller = validate_signature_input(&signature_input, &source_id, "outer")?;
+    validate_signature_input(&signature_input, &source_id, "outer")?;
     let operation = ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path());
     let scenario = peer_scenario(operation);
     let mimi_claim = operation == Some(ServiceOperationId::PeerMimiKeyMaterialExchangeRequestV1);
@@ -260,7 +246,7 @@ async fn verify_inbound_peer_http_signature_inner(
         state.discard_federation_peer_verification_keys(&source_id, &signature_input.key_id);
         state.dids().discard_cached_document(&source_did);
         state.invalidate_did_bindings(&source_did);
-        return Err(current_peer_key_error(error, closed_peer_submit));
+        return Err(signature_error(error));
     }
     http_signature::claim_transport_nonce(state, &source_id, &signature_input).await?;
     state.install_federation_peer_verifying_key(None, &source_id, source_verifying_key);
@@ -274,13 +260,10 @@ async fn verify_inbound_peer_http_signature_inner(
         return Err(signature_error("peer is denied by local federation policy"));
     }
 
-    Ok((
-        VerifiedPeerSource(controller),
-        VerifiedPeerKeyDigest {
-            document: key_state_digest,
-            method: arkret_canonical::sha256_bytes(signature_input.key_id.as_bytes()),
-        },
-    ))
+    Ok(VerifiedPeerKeyDigest {
+        document: key_state_digest,
+        method: arkret_canonical::sha256_bytes(signature_input.key_id.as_bytes()),
+    })
 }
 
 /// federation.md §3.2 line 105-106: verify the signed `@authority` host matches
@@ -360,7 +343,7 @@ fn federation_verification_error(
         HttpMessageVerificationError::Signature(SignatureError::SignatureInvalid)
             if closed_peer_submit =>
         {
-            current_peer_key_error(format!("{label} signature verification failed"), true)
+            signature_error(format!("{label} signature verification failed"))
         }
         HttpMessageVerificationError::Signature(
             SignatureError::MissingSignatureInputParameter("created" | "expires"),
@@ -412,10 +395,7 @@ async fn verifying_key_and_current_state_for_service_id(
         // delegated by its verified, durable DID history. A request-supplied
         // key or the equality of Source-Service-ID alone is never authority.
         let stored = state.stored_service_identity().await.map_err(|error| {
-            current_peer_key_error(
-                format!("local service identity unavailable: {error}"),
-                closed_peer_submit,
-            )
+            signature_error(format!("local service identity unavailable: {error}"))
         })?;
         let document = &stored.did_document;
         let method = document
@@ -427,36 +407,22 @@ async fn verifying_key_and_current_state_for_service_id(
                     && document.assertion_method.contains(&method.id)
             })
             .ok_or_else(|| {
-                current_peer_key_error(
-                    "local service signature method is not an active assertion key",
-                    closed_peer_submit,
-                )
+                signature_error("local service signature method is not an active assertion key")
             })?;
         let bytes =
             arkret_canonical::multibase::decode_ed25519_multibase(&method.public_key_multibase)
                 .map_err(|error| {
-                    current_peer_key_error(
-                        format!("local assertion key is invalid: {error}"),
-                        closed_peer_submit,
-                    )
+                    signature_error(format!("local assertion key is invalid: {error}"))
                 })?;
-        let key = arkret_signatures::native_ed25519_key(&bytes).map_err(|error| {
-            current_peer_key_error(
-                format!("local assertion key is invalid: {error}"),
-                closed_peer_submit,
-            )
-        })?;
+        let key = arkret_signatures::native_ed25519_key(&bytes)
+            .map_err(|error| signature_error(format!("local assertion key is invalid: {error}")))?;
         return Ok((key, verified_document_digest(document)?));
     }
     // Cached peer keys are historical verification material, not current
     // transport authority. Resolve the service's current method state on every
     // request, including an exact retry, before any inner admission is reached.
-    let did = arkret_identity::verification_method_did(verification_method).map_err(|_| {
-        current_peer_key_error(
-            "source verification method is not a DID URL",
-            closed_peer_submit,
-        )
-    })?;
+    let did = arkret_identity::verification_method_did(verification_method)
+        .map_err(|_| signature_error("source verification method is not a DID URL"))?;
     let current = match state.dids().resolve_current_service_did(&did).await {
         Ok(current) => current,
         Err(error) => {
@@ -475,7 +441,7 @@ async fn verifying_key_and_current_state_for_service_id(
         Ok(key) => Ok((key, verified_document_digest(&current.document)?)),
         Err(error) => {
             state.discard_federation_peer_verification_keys(service_id, verification_method);
-            Err(current_peer_key_error(error, closed_peer_submit))
+            Err(signature_error(error))
         }
     }
 }
@@ -558,15 +524,6 @@ fn public_base_url_authority(state: &AppState) -> Option<String> {
 
 fn signature_error(message: impl Into<String>) -> AppError {
     signature_error_with_code(message, ErrorCode::SignatureInvalid)
-}
-
-fn current_peer_key_error(message: impl Into<String>, closed_peer_submit: bool) -> AppError {
-    let code = if closed_peer_submit {
-        ErrorCode::SignatureInvalid
-    } else {
-        ErrorCode::SignatureInvalid
-    };
-    signature_error_with_code(message, code)
 }
 
 fn signature_error_with_code(message: impl Into<String>, code: ErrorCode) -> AppError {
@@ -656,17 +613,13 @@ mod tests {
     }
 
     #[test]
-    fn only_closed_peer_submit_classifies_current_key_failure_as_signature_invalid() {
+    fn invalid_current_keys_and_signatures_share_the_public_error() {
         assert!(is_closed_peer_submit("POST", "/_arkret/peer/events"));
         assert!(!is_closed_peer_submit("GET", "/_arkret/peer/events"));
         assert!(!is_closed_peer_submit("POST", "/_arkret/peer/events/scan"));
         for closed in [false, true] {
-            let expected = if closed {
-                ErrorCode::SignatureInvalid
-            } else {
-                ErrorCode::SignatureInvalid
-            };
-            let current_key = current_peer_key_error("private key-state reason", closed);
+            let expected = ErrorCode::SignatureInvalid;
+            let current_key = signature_error("private key-state reason");
             let invalid_signature = federation_verification_error(
                 HttpMessageVerificationError::Signature(SignatureError::SignatureInvalid),
                 "outer",

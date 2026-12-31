@@ -373,8 +373,7 @@ pub(crate) async fn put_key_backup_in_connection(
             if retired.payload == true {
                 return Err(PersistenceError::Conflict(
                     "failed_precondition: series has been superseded".into(),
-                )
-                .into());
+                ));
             }
         }
     }

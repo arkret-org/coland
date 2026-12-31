@@ -89,13 +89,6 @@ impl AuthorityCommitApplication {
             .await?)
     }
 
-    /// Admit one `accepted_device` authorization relayed by this Station's
-    /// Account Authority through the registered accepted-device unit.
-    ///
-    /// An exact retry of an accepted Event returns its stored Commit before
-    /// any authority read; the unit itself rechecks the approving device,
-    /// generation, target history and every signature at the locked PCR cut.
-
     pub async fn read_realm_actor_material(
         &self,
         request: &arkret_models_applet::RealmActorMaterialRequestBody,

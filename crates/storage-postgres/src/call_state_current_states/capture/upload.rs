@@ -210,7 +210,7 @@ async fn lock_budget(
     let realm = scope
         .require_realm_id()
         .map_err(PersistenceError::wire_validation)?;
-    if !media_capture_permitted(conn, &realm, i.source, arkret_canonical::Timestamp::now()).await? {
+    if !media_capture_permitted(conn, realm, i.source, arkret_canonical::Timestamp::now()).await? {
         return Err(denied());
     }
     let mismatch=sql_query("SELECT EXISTS(SELECT 1 FROM capture_blob_attempts WHERE source_service_id=$1 AND idempotency_key=$2 AND intent_hash<>$3) AS present")

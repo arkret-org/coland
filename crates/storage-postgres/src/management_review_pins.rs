@@ -61,36 +61,6 @@ pub(crate) struct AuthorityRootPin {
     current_stream_position: i64,
 }
 
-#[derive(QueryableByName, Serialize)]
-pub(crate) struct ActorCurrentPin {
-    #[diesel(sql_type = Text)]
-    realm_id: String,
-    #[diesel(sql_type = Jsonb)]
-    actor_id: Value,
-    #[diesel(sql_type = Jsonb)]
-    selector: Value,
-    #[diesel(sql_type = Jsonb)]
-    source_stream_ref: Value,
-    #[diesel(sql_type = Text)]
-    current_commit_id: String,
-    #[diesel(sql_type = BigInt)]
-    current_stream_position: i64,
-    #[diesel(sql_type = Jsonb)]
-    value: Value,
-}
-
-#[derive(QueryableByName, Serialize)]
-pub(crate) struct PolicyBundlePin {
-    #[diesel(sql_type = Text)]
-    realm_id: String,
-    #[diesel(sql_type = Text)]
-    current_commit_id: String,
-    #[diesel(sql_type = BigInt)]
-    current_stream_position: i64,
-    #[diesel(sql_type = Jsonb)]
-    value: Value,
-}
-
 pub(crate) async fn policy_revisions(
     conn: &mut AsyncPgConnection,
     policies: &[Policy],

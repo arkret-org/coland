@@ -177,7 +177,7 @@ impl InviteLocatorStore for PgInviteLocatorStore {
                 struct Ciphertext{#[diesel(sql_type=Text)] token_ciphertext:String}
                 let cipher=sql_query("SELECT token_ciphertext FROM invite_locator_issues WHERE key_digest=$1 AND token_ciphertext IS NOT NULL")
                     .bind::<Text,_>(issue.key_digest).get_result::<Ciphertext>(&mut *conn).await.optional()?;
-                return Ok(match cipher {Some(replay)=>IssuedLocator::Available(held,replay.token_ciphertext),None=>IssuedLocator::Unavailable})
+                return Ok(match cipher {Some(replay)=>IssuedLocator::Available(Box::new(held),replay.token_ciphertext),None=>IssuedLocator::Unavailable})
             }
             let mut issued=record.clone();
             if let Some((previous,rotate))=issue.replacement {
@@ -201,8 +201,8 @@ impl InviteLocatorStore for PgInviteLocatorStore {
                 .bind::<Bool,_>(issued.one_time_use).bind::<Jsonb,_>(payload(&issued)?).execute(&mut *conn).await?;
             sql_query("INSERT INTO invite_locator_issues(key_digest,request_hash,locator_id,token_ciphertext,forget_after) VALUES($1,$2,$3,$4,$5)")
                 .bind::<Text,_>(issue.key_digest).bind::<Text,_>(issue.request_hash).bind::<Text,_>(&issued.locator_id)
-                .bind::<Text,_>(issue.token_ciphertext).bind::<Timestamptz,_>(now+jiff::SignedDuration::from_hours((1) * 24)).execute(&mut *conn).await?;
-            Ok(IssuedLocator::Available(issued,issue.token_ciphertext.to_owned()))
+                .bind::<Text,_>(issue.token_ciphertext).bind::<Timestamptz,_>(now+jiff::SignedDuration::from_hours(24)).execute(&mut *conn).await?;
+            Ok(IssuedLocator::Available(Box::new(issued),issue.token_ciphertext.to_owned()))
         }).await.map_err(PgTransactionError::into_persistence)
     }
     async fn insert(

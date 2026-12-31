@@ -117,7 +117,6 @@ pub trait ReplicaPort: Send + Sync {
     /// Private write-recovery eligibility for an original accepted Human own
     /// leave. This grants no ordinary scan/get/historical-key read permission.
     /// Caller already verifies the original Gov/producer/Fact and held prefix;
-
     /// this read checks the same stored bound intent, effective terminal cut
     /// and the hosted member's original opening anchor in one read cut.
     async fn accepted_own_leave_bound_result(

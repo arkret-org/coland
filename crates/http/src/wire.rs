@@ -613,8 +613,7 @@ pub fn describe(
             blob_max_bytes: u64::try_from(crate::routing::MAX_BLOB_UPLOAD_BYTES).ok(),
             unreferenced_blob_ttl_ms: Some(3_600_000),
             resumable_upload_incomplete_ttl_ms: Some(
-                u64::try_from(resumable_upload_incomplete_ttl_seconds.max(3600))
-                    .unwrap_or(3600)
+                resumable_upload_incomplete_ttl_seconds.max(3600)
                     .saturating_mul(1000),
             ),
             resumable_upload_max_bytes: u64::try_from(crate::routing::MAX_BLOB_UPLOAD_BYTES).ok(),

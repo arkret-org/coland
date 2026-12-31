@@ -131,7 +131,7 @@ pub(in crate::routing) async fn request(
                     response_status: 202,
                     response_body: serde_json::to_value(accepted).map_err(invalid)?,
                     created_at: now,
-                    expires_at: now + jiff::SignedDuration::from_hours((1) * 24),
+                    expires_at: now + jiff::SignedDuration::from_hours(24),
                 })
                 .await
                 .map_err(unavailable)?;

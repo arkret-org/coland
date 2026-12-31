@@ -1197,13 +1197,11 @@ impl Ledger {
             .iter()
             .rev()
             .find(|g| g.subject.signing_key() == grant.subject.signing_key())
-        {
-            if !renewal
+            && (!renewal
                 || previous.suspended_at != Some(at)
-                || (previous.subject != grant.subject && !previous.same_runtime(&grant.subject))
-            {
-                return Err(invalid("duplicate key or endpoint"));
-            }
+                || (previous.subject != grant.subject && !previous.same_runtime(&grant.subject)))
+        {
+            return Err(invalid("duplicate key or endpoint"));
         }
         self.grants.push(grant);
         self.verified_entry(
@@ -2371,15 +2369,15 @@ async fn validate_frozen_approval(
     if required && rows.is_empty() {
         return Err(invalid("missing pending reconfirmation"));
     }
-    if let Some(row) = rows.as_slice().first() {
-        if row.candidate != serde_json::to_value(&pop_input).map_err(invalid)?
+    if let Some(row) = rows.as_slice().first()
+        && (row.candidate != serde_json::to_value(&pop_input).map_err(invalid)?
             || row.candidate_digest != candidate_pop_digest(&pop_input).map_err(invalid)?.as_str()
-            || row.candidate_pop_signature.as_deref() != Some(cert.candidate_pop_signature.as_str())
-        {
-            return Err(invalid(
-                "certificate does not match the confirmed frozen candidate",
-            ));
-        }
+            || row.candidate_pop_signature.as_deref()
+                != Some(cert.candidate_pop_signature.as_str()))
+    {
+        return Err(invalid(
+            "certificate does not match the confirmed frozen candidate",
+        ));
     }
     Ok(())
 }
@@ -2422,7 +2420,7 @@ async fn append_service_history(
         serde_json::from_value(row.original.clone()).map_err(invalid)?;
     arkret_identity::authenticated_service_document_at(&resolution, &id, at).map_err(invalid)?;
     root.service_resolutions.retain(|row| row.service_id != id);
-    root.service_resolutions.push(resolution.into());
+    root.service_resolutions.push(resolution);
     root.service_resolutions
         .sort_by(|a, b| a.service_id.as_str().cmp(b.service_id.as_str()));
     Ok(())

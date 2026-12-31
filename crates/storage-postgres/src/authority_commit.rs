@@ -2641,7 +2641,7 @@ pub(crate) async fn check_self_producer_guard_in_connection(
             .map_err(invalid)?;
         let envelope = arkret_signatures::EventProofBuilder::new()
             .envelope_bytes(event)
-            .map_err(|error| invalid(&error.to_string()))?;
+            .map_err(|error| invalid(error.to_string()))?;
         return arkret_signatures::verify_ed25519_event_proof_with_digest_suite(
             proof,
             &envelope,
@@ -2652,7 +2652,7 @@ pub(crate) async fn check_self_producer_guard_in_connection(
             suite,
         )
         .map(|_| ())
-        .map_err(|error| invalid(&error.to_string()));
+        .map_err(|error| invalid(error.to_string()));
     }
     if let SelfProducerCommitGuard::AppletManagedDevice(guard) = guard {
         let current =
@@ -3252,19 +3252,17 @@ impl PgAuthorityCommitStore {
         if matches!(
             outcome,
             Err(PersistenceError::Conflict(msg)) if msg.starts_with("fork_quarantine:")
-        ) {
-            if let Some(existing) = self
-                .equivocating_commit_at_coordinate(
-                    &commit.stream_ref,
-                    commit.governance_generation,
-                    commit.stream_position,
-                    &commit.commit_id,
-                )
-                .await?
-            {
-                replica::record_equivocation_quarantine_independent(&self.pool, &existing, commit)
-                    .await?;
-            }
+        ) && let Some(existing) = self
+            .equivocating_commit_at_coordinate(
+                &commit.stream_ref,
+                commit.governance_generation,
+                commit.stream_position,
+                &commit.commit_id,
+            )
+            .await?
+        {
+            replica::record_equivocation_quarantine_independent(&self.pool, &existing, commit)
+                .await?;
         }
         Ok(())
     }

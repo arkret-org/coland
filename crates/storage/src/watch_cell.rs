@@ -119,13 +119,12 @@ impl WatchCellRead {
         {
             return Err("watch-current response selector differs from request");
         }
-        if let Some(revision) = revision {
-            if revision.stream_position > head.stream_position
+        if let Some(revision) = revision
+            && (revision.stream_position > head.stream_position
                 || (revision.stream_position == head.stream_position
-                    && revision.commit_id != head.commit_id)
-            {
-                return Err("watch-current revision is not bounded by the confirmed stream head");
-            }
+                    && revision.commit_id != head.commit_id))
+        {
+            return Err("watch-current revision is not bounded by the confirmed stream head");
         }
         Ok(())
     }

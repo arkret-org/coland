@@ -34,7 +34,7 @@ fn verify_recovery_device_possession(
             .ok_or_else(invalid)?,
     )
     .map_err(|_| invalid())?;
-    let x = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(&public_key))
+    let x = arkret_wire::Base64UrlString::new(arkret_canonical::base64url_encode(public_key))
         .map_err(|_| invalid())?;
     let jkt = arkret_signatures::dpop_jwk_thumbprint(&arkret_signatures::JsonWebKey::ed25519(x))
         .map_err(|_| invalid())?;
@@ -1047,16 +1047,15 @@ pub(super) async fn recovery_session_create(
     };
     let active_policy: RecoveryPolicy = serde_json::from_value(active.raw_payload.clone())
         .map_err(|e| recovery_proof_authority_error(format!("accepted policy invalid: {e}")))?;
-    if let Some(proof) = &payload.recovery_proof {
-        if active_policy.cooldown_ms.unwrap_or_default() != 0
+    if let Some(proof) = &payload.recovery_proof
+        && (active_policy.cooldown_ms.unwrap_or_default() != 0
             || payload.expected_recovery_policy_ref.is_none()
             || session
                 .session_grant
                 .as_ref()
-                .is_none_or(|grant| proof.expires_at > grant.expires_at)
-        {
-            return Err(inline_policy_mismatch());
-        }
+                .is_none_or(|grant| proof.expires_at > grant.expires_at))
+    {
+        return Err(inline_policy_mismatch());
     }
     active_policy
         .validate_shape()
@@ -1771,7 +1770,6 @@ fn recovery_key_entry_authoritative_at(
             .get(key)
             .and_then(Value::as_str)
             .and_then(|value| value.parse::<arkret_canonical::Timestamp>().ok())
-            .map(|value| value)
     };
     let Some(not_before) = parse("not_before") else {
         return false;

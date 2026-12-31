@@ -1081,7 +1081,7 @@ pub(crate) async fn install_snapshot_at_heads_in_connection(
                 // A replica must not invent the private accepted install instance.
             }
             S::ActorProfile {..} => {
-                return Err(PersistenceError::Conflict("private profiles cannot enter Realm replicas".into()).into());
+                return Err(PersistenceError::Conflict("private profiles cannot enter Realm replicas".into()));
             }
             S::AgentInteraction { agent_account_id } => {
                 if *source_stream_ref
@@ -1673,8 +1673,7 @@ pub(crate) async fn advance_scanned_in_connection(
         arkret_wire::EventKind::ActorProfileCreate | arkret_wire::EventKind::ActorProfileUpdate => {
             return Err(PersistenceError::Conflict(
                 "private profiles cannot enter Realm replicas".into(),
-            )
-            .into());
+            ));
         }
         arkret_wire::EventKind::RealmTombstone | arkret_wire::EventKind::RealmLifecycleSet => {
             crate::realm_lifecycle_current_states::commit_in_connection(conn, event, commit)

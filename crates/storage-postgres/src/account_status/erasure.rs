@@ -97,7 +97,7 @@ async fn retain_intent(
         idempotency_key: pending.key(AccountErasureExecutionState::Pending),
         request_hash: pending.request_hash()?,
         response_status: 202,
-        response_body: serde_json::to_value(&pending).map_err(PersistenceError::database)?,
+        response_body: serde_json::to_value(pending).map_err(PersistenceError::database)?,
         created_at: receipt.accepted_at,
         expires_at: receipt.accepted_at + jiff::SignedDuration::from_hours((36_500) * 24),
     };

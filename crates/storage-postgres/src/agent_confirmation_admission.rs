@@ -67,8 +67,6 @@ struct TerminalRow {
     request_id: Option<String>,
     #[diesel(sql_type = Nullable<Jsonb>)]
     attestation: Option<serde_json::Value>,
-    #[diesel(sql_type = Jsonb)]
-    decision: serde_json::Value,
 }
 
 #[derive(QueryableByName)]
@@ -105,7 +103,7 @@ fn required(event: &Event) -> PersistenceError {
         .iter()
         .copied()
         .find(|action| action.as_str() == event.kind.as_str());
-    let action = direct.or_else(|| match actions.as_slice() {
+    let action = direct.or(match actions.as_slice() {
         [only] => Some(*only),
         _ => None,
     });
@@ -458,7 +456,7 @@ async fn load_terminal_for_update(
     request_event_id: &str,
 ) -> PersistenceResult<Option<TerminalRow>> {
     sql_query(
-        "SELECT decision_kind, approve_event_id, agent_id, request_id, attestation, decision \
+        "SELECT decision_kind, approve_event_id, agent_id, request_id, attestation \
          FROM agent_action_request_terminals \
          WHERE realm_id = $1 AND controller_actor_key = $2 AND request_event_id = $3 \
          FOR UPDATE",
@@ -1103,7 +1101,7 @@ async fn require_selected_confirmation(
                 continue;
             };
             let Some(terminal) = sql_query(
-                "SELECT decision_kind, approve_event_id, agent_id, request_id, attestation, decision \
+                "SELECT decision_kind, approve_event_id, agent_id, request_id, attestation \
                  FROM agent_action_request_terminals \
                  WHERE realm_id = $1 AND controller_actor_key = $2 AND request_event_id = $3 \
                  FOR SHARE",

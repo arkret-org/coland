@@ -116,7 +116,7 @@ impl OrganizationFixture {
                 governance["delegations"] = json!([{"service_id":executor,
                     "purposes":["principal_control_realm_bootstrap"],
                     "not_before":arkret_canonical::format_timestamp_canonical(at),
-                    "expires_at":arkret_canonical::format_timestamp_canonical(at+jiff::SignedDuration::from_hours((1) * 24))}]);
+                    "expires_at":arkret_canonical::format_timestamp_canonical(at+jiff::SignedDuration::from_hours(24))}]);
             }
             state["arkret_governance"] = governance;
             let successor =

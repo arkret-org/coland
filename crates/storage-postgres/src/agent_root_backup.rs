@@ -299,12 +299,12 @@ async fn current(
         if pointer.control_realm_id != endpoint.pcr_realm_id {
             return Err(denied());
         }
-        let series_id = pointer
+
+        pointer
             .secret_storage
             .series_id()
             .cloned()
-            .ok_or_else(denied)?;
-        series_id
+            .ok_or_else(denied)?
     };
     let row = crate::pcr_recovery_policy_unit::current_policy(conn, owner)
         .await

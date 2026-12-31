@@ -3,7 +3,6 @@ mod confirmed;
 use std::hash::{Hash as _, Hasher};
 use std::sync::{Arc, OnceLock};
 
-use arkret_identifiers::RealmId;
 use coland_services::ServiceError;
 pub(crate) use confirmed::{ConfirmedDeviceHistory, load_confirmed_device_history};
 
@@ -137,31 +136,4 @@ pub async fn active_device_revocation_gate_selector(
             stream_position: accepted.commit.stream_position,
         },
     })
-}
-
-/// Return the unique confirmed head. Pending competing commands cannot erase
-/// or rewind an already authenticated prefix.
-pub async fn accepted_device_generation_commit_head(
-    state: &AppState,
-    principal_id: &str,
-    realm_id: &RealmId,
-) -> Result<Option<arkret_wire::CommitStreamHead>, ServiceError> {
-    let principal = arkret_identifiers::DidCoreId::new(principal_id.to_owned())
-        .map_err(|error| ServiceError::SchemaViolation(error.to_string()))?;
-    let account = arkret_wire::AccountId::new(principal, state.service_core_id().clone());
-    let history = load_confirmed_device_history(state, &account)
-        .await
-        .map_err(|error| {
-            ServiceError::Conflict(format!("confirmed device history unavailable: {error}"))
-        })?;
-    history
-        .map(|history| {
-            if history.realm_id() != realm_id {
-                return Err(ServiceError::Conflict(
-                    "device history belongs to another PCR".to_owned(),
-                ));
-            }
-            Ok(history.confirmed_head().clone())
-        })
-        .transpose()
 }

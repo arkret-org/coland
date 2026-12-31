@@ -1104,7 +1104,7 @@ async fn insert_commit_row(
 }
 
 fn require_realm_stream(commit: &arkret_wire::StreamCommit) -> Result<(), PgTransactionError> {
-    if !matches!(&commit.stream_ref, arkret_wire::StreamRef::Realm { realm_id } if realm_id == &*commit.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?)
+    if !matches!(&commit.stream_ref, arkret_wire::StreamRef::Realm { realm_id } if realm_id == commit.require_realm_id().map_err(coland_storage::PersistenceError::wire_validation)?)
     {
         return Err(invalid("replica stream has no supported scope membership basis").into());
     }

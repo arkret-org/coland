@@ -855,10 +855,10 @@ async fn qualify(
             ));
         }
         let required_action = match request.management_operation {
-            ManagementOperation::Join if applet::native_event(&request) => {
+            ManagementOperation::Join if applet::native_event(request) => {
                 arkret_wire::CapabilityActionId::AppletJoin
             }
-            ManagementOperation::Publish if applet::native_event(&request) => {
+            ManagementOperation::Publish if applet::native_event(request) => {
                 arkret_wire::CapabilityActionId::AppletPublish
             }
             ManagementOperation::Join => arkret_wire::CapabilityActionId::AgentJoin,

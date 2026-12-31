@@ -1298,7 +1298,7 @@ fn plan_contact_commit<'a>(
     state: &'a AppState,
     command: &'a ContactCommand,
     event: &'a Event,
-    accepted_at: arkret_canonical::Timestamp,
+    _accepted_at: arkret_canonical::Timestamp,
 ) -> impl std::future::Future<Output = Result<ContactCommitPlan, AppError>> + Send + 'a {
     Box::pin(async move {
         use coland_storage::ContactCompletionAction;
@@ -1675,7 +1675,7 @@ async fn prepare_contact_completion_draft(
             });
     Ok(coland_storage::ContactCompletionDraft {
         event: event.clone(),
-        operation: command.operation.clone(),
+        operation: command.operation,
         holder: command.holder.clone(),
         action,
         response_binding,

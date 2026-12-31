@@ -149,6 +149,10 @@ pub trait ConsentCurrentStore: Send + Sync {
         self.native_command_with_retry(holder, context, command, acceptor, quota, prepared, None)
             .await
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The consent transaction needs the signed context, quota, invite delivery and retry records together."
+    )]
     async fn native_command_with_retry(
         &self,
         _holder: &AccountId,

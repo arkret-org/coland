@@ -183,16 +183,15 @@ pub(in crate::routing) async fn evaluate_authorization(
         return Err(unavailable());
     }
     let witnesses = arkret_models_identity::agent_key_witnesses(&value).ok_or_else(unavailable)?;
-    if let [witness] = witnesses {
-        if witness["tag_id"]
+    if let [witness] = witnesses
+        && (witness["tag_id"]
             .as_str()
             .and_then(|tag| tag.strip_suffix(":1"))
             != Some(source.event.event_id.as_str())
             || witness["value"]
-                != serde_json::to_value(&source.event.payload).map_err(|_| unavailable())?
-        {
-            return Err(unavailable());
-        }
+                != serde_json::to_value(&source.event.payload).map_err(|_| unavailable())?)
+    {
+        return Err(unavailable());
     }
     let revoked = source.event.kind == arkret_wire::EventKind::AgentKeyRevoke;
     if revoked {

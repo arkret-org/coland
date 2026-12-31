@@ -982,8 +982,8 @@ async fn submit_realm_actor_service(state: &AppState, req: &mut Request, res: &m
                 crate::approval_admission::check_changed_creation_votes(state, submission, votes)
                     .await?;
             }
-            let replay = replay?;
-            replay
+
+            replay?
         };
         let outcome = if let Some(outcome) = replay {
             outcome

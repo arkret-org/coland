@@ -232,18 +232,17 @@ pub(crate) async fn guard_pointer_activation(
     }
     let previous = mandatory_slots_in_series(conn, account, policy, prior).await?;
     let replacement = mandatory_slots_in_series(conn, account, policy, Some(next)).await?;
-    if let (Some(old), Some(new)) = (previous, replacement) {
-        if old.keys().any(|slot| !new.contains_key(slot))
+    if let (Some(old), Some(new)) = (previous, replacement)
+        && (old.keys().any(|slot| !new.contains_key(slot))
             || new.values().any(|packets| {
                 !packets
                     .first()
                     .is_some_and(|packet| live.is_subset(&core_refs(&packet.contents)))
-            })
-        {
-            return Err(conflict(
-                arkret_wire::ReasonCode::BACKUP_OMITS_IN_USE_SECRET,
-            ));
-        }
+            }))
+    {
+        return Err(conflict(
+            arkret_wire::ReasonCode::BACKUP_OMITS_IN_USE_SECRET,
+        ));
     }
     let packets = series_core_packets(conn, account, next).await?;
     if packets.is_empty() {

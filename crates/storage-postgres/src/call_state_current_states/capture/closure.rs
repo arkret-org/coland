@@ -115,8 +115,8 @@ pub(crate) async fn producer_revoked(
     {
         return Ok(true);
     }
-    if let CaptureProducer::MediaService { service_id } = &opening.capture_producer {
-        if !media_capture_permitted(conn, &realm, service_id, at).await?
+    if let CaptureProducer::MediaService { service_id } = &opening.capture_producer
+        && (!media_capture_permitted(conn, &realm, service_id, at).await?
             || media_in_connection(conn, &realm)
                 .await?
                 .is_none_or(|media| {
@@ -129,10 +129,9 @@ pub(crate) async fn producer_revoked(
                                 media.transcription_supported != Some(true)
                             }
                         }
-                })
-        {
-            return Ok(true);
-        }
+                }))
+    {
+        return Ok(true);
     }
     if let Some(reference) = &start.authorization_ref {
         let grant = GrantId::new(reference.as_str()).map_err(PersistenceError::database)?;

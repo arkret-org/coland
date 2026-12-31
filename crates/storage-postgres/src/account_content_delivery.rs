@@ -2835,12 +2835,7 @@ async fn acquire_with_native_reply(
                 .map(|(list, _)| &list.realm_id),
         )
         .chain(input.current_views.iter().map(|view| &view.realm_id))
-        .chain(
-            input
-                .snapshots
-                .iter()
-                .filter_map(|snapshot| Some(&snapshot.realm_id)),
-        )
+        .chain(input.snapshots.iter().map(|snapshot| &snapshot.realm_id))
         .chain(
             input
                 .future_materials

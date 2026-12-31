@@ -1255,7 +1255,7 @@ async fn require_capture_initiator(
             subject: cited.subject.clone(),
             actions: cited.actions.clone(),
             resources: cited.resources.clone(),
-            constraints: cited.constraints.clone().into(),
+            constraints: cited.constraints.clone(),
             issued_at: cited.issued_at,
             issuer_authority_refs: cited.issuer_authority_refs.clone(),
         };

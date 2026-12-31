@@ -199,7 +199,7 @@ async fn sign_outcome(
         .accepted_at()
         .map_err(|error| AppError::internal(error.to_string()))?;
     let event = &intent.plan.event;
-    let operation = intent.plan.operation.clone();
+    let operation = intent.plan.operation;
     let producer = intent.producer_signer.clone();
     let issuer = state.service_core_id();
     // Receipt signatures refer to the actual durable slot-acceptance instant.
@@ -291,7 +291,7 @@ async fn sign_outcome(
             .await?;
             ContactCompletionEvidence::Response {
                 operation,
-                normal_response_acceptance_receipt: receipt,
+                normal_response_acceptance_receipt: Box::new(receipt),
                 lineage,
                 current_proof,
             }

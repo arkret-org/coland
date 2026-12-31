@@ -1,5 +1,5 @@
 use arkret_models_crypto::RecoveryTransactionCreateRequestBody;
-use arkret_wire::{ActorId, DidCoreId, SchemaId};
+use arkret_wire::{ActorId, DidCoreId};
 use ed25519_dalek::Signer as _;
 
 use super::*;

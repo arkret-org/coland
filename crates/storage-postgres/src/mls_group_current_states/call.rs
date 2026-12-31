@@ -379,6 +379,10 @@ async fn require_call_repair(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The call roster and commit inputs must be installed together."
+)]
 async fn install(
     conn: &mut AsyncPgConnection,
     event: &Event,

@@ -185,7 +185,7 @@ impl AuthorityCommitApplication {
         {
             return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);
         }
-        return sign_page_with_cache(
+        sign_page_with_cache(
             request,
             issuer,
             verification_method,
@@ -193,7 +193,7 @@ impl AuthorityCommitApplication {
             now,
             facts,
             Some(&self.roster_read_cache),
-        );
+        )
     }
 }
 
@@ -591,7 +591,7 @@ fn sign_page_with_cache(
         {
             return Ok(MlsRosterAuthorityApplicationRead::CursorInvalid);
         }
-        if &cursor.authority_head_commit_event_ref != &facts.authority_head_commit_event_ref
+        if cursor.authority_head_commit_event_ref != facts.authority_head_commit_event_ref
             || cursor.records_digest != records_digest
         {
             return Ok(MlsRosterAuthorityApplicationRead::RevisionUnavailable);

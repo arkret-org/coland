@@ -157,134 +157,130 @@ pub(crate) async fn actor_is_active_for_applet(
 }
 
 /// Callers that write must already hold the parent Realm authority lock.
-pub(crate) fn current_in_connection<'a>(
-    conn: &'a mut AsyncPgConnection,
-    actor: &'a ActorId,
-    device: &'a DeviceId,
+pub(crate) async fn current_in_connection(
+    conn: &mut AsyncPgConnection,
+    actor: &ActorId,
+    device: &DeviceId,
     now: arkret_canonical::Timestamp,
-) -> impl std::future::Future<Output = Result<Option<AppletManagedDeviceAuthority>, PgTransactionError>>
-+ Send
-+ 'a {
-    async move {
-        let Some(subject) = actor.as_realm_actor_id() else {
-            return Ok(None);
-        };
-        let Some((value, source)) = crate::realm_actor_control::optional_current_source(
-            conn,
-            actor,
-            json!({"kind":"realm_actor_state","actor_id":actor}),
-        )
-        .await?
-        else {
-            return Ok(None);
-        };
-        let state: RealmActorStateValue = decode(value)?;
-        if state.owner_status != RealmActorStatusSetPayloadState::Active
-            || state.governance_status != RealmActorStatusSetPayloadState::Active
-        {
-            return Ok(None);
-        }
-        let Some(authorization) = state
-            .active_endpoint_keys
-            .iter()
-            .find(|key| &key.device_id == device)
-        else {
-            return Ok(None);
-        };
-        let (original, commit) = crate::realm_actor_control::original(conn, &source).await?;
-        arkret_models_applet::validate_realm_actor_current_writer(
-            &arkret_wire::CurrentSelector::RealmActorState {
-                actor_id: actor.clone(),
-            },
-            &original,
-        )
-        .map_err(invalid)?;
-        if now < commit.committed_at {
-            return Ok(None);
-        }
-        // Profile and status writes advance CAS but do not replace endpoint keys.
-        let row=sql_query("SELECT c.commit_json AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
-            WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position <= $3
-            AND ((e.kind='ak.realm.actor.create' AND e.envelope->>'event_id'=$4)
-             OR (e.kind='ak.realm.actor.update' AND e.envelope#>>'{payload,bot_id}'=$5))
-            AND jsonb_typeof(e.envelope#>'{payload,active_endpoint_keys}')='array'
-            ORDER BY c.stream_position DESC LIMIT 1")
-            .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(source.stream_ref))
-            .bind::<diesel::sql_types::BigInt,_>(i64::try_from(source.stream_position).map_err(invalid)?)
-            .bind::<Text,_>(subject.bot_id.event_id().as_str()).bind::<Text,_>(subject.bot_id.as_str())
-            .get_result::<JsonRow>(&mut *conn).await.optional()?.ok_or_else(||denied("Bot endpoint writer absent"))?;
-        let source = exact_ref(decode(row.value)?);
-        let (writer, commit) = crate::realm_actor_control::original(conn, &source).await?;
-        if writer.payload.get("active_endpoint_keys") != Some(&json!(state.active_endpoint_keys))
-            || writer.actor_id != ActorId::service(state.service_id.clone())
-        {
-            return Err(denied("Bot key roster differs from its accepted source"));
-        }
-        // Read-only callers operate on a repeatable snapshot. Accepting
-        // transactions additionally hold the registration through commit.
-        let read_only = diesel::select(diesel::dsl::sql::<diesel::sql_types::Bool>(
-            "current_setting('transaction_read_only')::boolean",
-        ))
-        .get_result::<bool>(&mut *conn)
-        .await?;
-        let registration = crate::managed_message_actor::registration_for_scope_read(
-            conn,
-            &subject.realm_id,
-            &state.applet_id,
-            &state.service_id,
-            !read_only,
-        )
-        .await?;
-        // The installed scope is only a ceiling. Business writes still require
-        // the specific live parent and child grant, checked at their write cut.
-        let mut actions: Vec<arkret_wire::CapabilityActionId> = registration
-            .requested_scopes
-            .into_iter()
-            .map(|action| decode(json!(action)))
-            .collect::<Result<_, _>>()?;
-        actions.sort_by_key(|action| action.as_str());
-        actions.dedup();
-        let scopes = AppletManagedDeviceScopes::new(vec![AppletManagedDeviceScope {
-            effective_scope: arkret_wire::ScopeRef::realm(subject.realm_id.clone()),
-            actions,
-        }])
-        .map_err(invalid)?;
-        crate::realm_management_archive::require_unfrozen(conn, &subject.realm_id).await?;
-        let current =
-            sql_query("SELECT to_jsonb(a) AS value FROM realm_authorities a WHERE realm_id=$1")
-                .bind::<Text, _>(subject.realm_id.as_str())
-                .get_result::<JsonRow>(&mut *conn)
-                .await?;
-        let key = authorization
-            .device_public_key_did
-            .strip_prefix("did:key:")
-            .ok_or_else(|| invalid("Realm Device has no did:key"))?;
-        let public_key = arkret_canonical::decode_ed25519_multibase(key).map_err(invalid)?;
-        Ok(Some(AppletManagedDeviceAuthority {
-            actor_id: actor.clone(),
-            device_id: device.clone(),
-            authorization_ref: source.clone(),
-            applet_id: state.applet_id,
-            source_service_id: state.service_id,
-            native_did: arkret_wire::Did::new(authorization.device_public_key_did.as_str())
-                .map_err(invalid)?,
-            realm_id: subject.realm_id.clone(),
-            current_device_generation: source
-                .stream_position
-                .checked_add(1)
-                .ok_or_else(|| invalid("Bot endpoint generation exhausted"))?,
-            public_key,
-            scopes,
-            not_before: commit.committed_at,
-            // A Realm Device has no scheduled expiry. The internal upper bound
-            // also participates in canonical management review evidence.
-            expires_at: arkret_canonical::normalize_timestamp_canonical(
-                arkret_canonical::Timestamp::MAX,
-            ),
-            governance_service_id: decode(current.value["service_id"].clone())?,
-            governance_generation: decode(current.value["generation"].clone())?,
-        }))
+) -> Result<Option<AppletManagedDeviceAuthority>, PgTransactionError> {
+    let Some(subject) = actor.as_realm_actor_id() else {
+        return Ok(None);
+    };
+    let Some((value, source)) = crate::realm_actor_control::optional_current_source(
+        conn,
+        actor,
+        json!({"kind":"realm_actor_state","actor_id":actor}),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let state: RealmActorStateValue = decode(value)?;
+    if state.owner_status != RealmActorStatusSetPayloadState::Active
+        || state.governance_status != RealmActorStatusSetPayloadState::Active
+    {
+        return Ok(None);
     }
+    let Some(authorization) = state
+        .active_endpoint_keys
+        .iter()
+        .find(|key| &key.device_id == device)
+    else {
+        return Ok(None);
+    };
+    let (original, commit) = crate::realm_actor_control::original(conn, &source).await?;
+    arkret_models_applet::validate_realm_actor_current_writer(
+        &arkret_wire::CurrentSelector::RealmActorState {
+            actor_id: actor.clone(),
+        },
+        &original,
+    )
+    .map_err(invalid)?;
+    if now < commit.committed_at {
+        return Ok(None);
+    }
+    // Profile and status writes advance CAS but do not replace endpoint keys.
+    let row=sql_query("SELECT c.commit_json AS value FROM stream_commits c JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed'
+        WHERE c.realm_id=$1 AND c.stream_ref=$2 AND c.stream_position <= $3
+        AND ((e.kind='ak.realm.actor.create' AND e.envelope->>'event_id'=$4)
+         OR (e.kind='ak.realm.actor.update' AND e.envelope#>>'{payload,bot_id}'=$5))
+        AND jsonb_typeof(e.envelope#>'{payload,active_endpoint_keys}')='array'
+        ORDER BY c.stream_position DESC LIMIT 1")
+        .bind::<Text,_>(subject.realm_id.as_str()).bind::<Jsonb,_>(json!(source.stream_ref))
+        .bind::<diesel::sql_types::BigInt,_>(i64::try_from(source.stream_position).map_err(invalid)?)
+        .bind::<Text,_>(subject.bot_id.event_id().as_str()).bind::<Text,_>(subject.bot_id.as_str())
+        .get_result::<JsonRow>(&mut *conn).await.optional()?.ok_or_else(||denied("Bot endpoint writer absent"))?;
+    let source = exact_ref(decode(row.value)?);
+    let (writer, commit) = crate::realm_actor_control::original(conn, &source).await?;
+    if writer.payload.get("active_endpoint_keys") != Some(&json!(state.active_endpoint_keys))
+        || writer.actor_id != ActorId::service(state.service_id.clone())
+    {
+        return Err(denied("Bot key roster differs from its accepted source"));
+    }
+    // Read-only callers operate on a repeatable snapshot. Accepting
+    // transactions additionally hold the registration through commit.
+    let read_only = diesel::select(diesel::dsl::sql::<diesel::sql_types::Bool>(
+        "current_setting('transaction_read_only')::boolean",
+    ))
+    .get_result::<bool>(&mut *conn)
+    .await?;
+    let registration = crate::managed_message_actor::registration_for_scope_read(
+        conn,
+        &subject.realm_id,
+        &state.applet_id,
+        &state.service_id,
+        !read_only,
+    )
+    .await?;
+    // The installed scope is only a ceiling. Business writes still require
+    // the specific live parent and child grant, checked at their write cut.
+    let mut actions: Vec<arkret_wire::CapabilityActionId> = registration
+        .requested_scopes
+        .into_iter()
+        .map(|action| decode(json!(action)))
+        .collect::<Result<_, _>>()?;
+    actions.sort_by_key(|action| action.as_str());
+    actions.dedup();
+    let scopes = AppletManagedDeviceScopes::new(vec![AppletManagedDeviceScope {
+        effective_scope: arkret_wire::ScopeRef::realm(subject.realm_id.clone()),
+        actions,
+    }])
+    .map_err(invalid)?;
+    crate::realm_management_archive::require_unfrozen(conn, &subject.realm_id).await?;
+    let current =
+        sql_query("SELECT to_jsonb(a) AS value FROM realm_authorities a WHERE realm_id=$1")
+            .bind::<Text, _>(subject.realm_id.as_str())
+            .get_result::<JsonRow>(&mut *conn)
+            .await?;
+    let key = authorization
+        .device_public_key_did
+        .strip_prefix("did:key:")
+        .ok_or_else(|| invalid("Realm Device has no did:key"))?;
+    let public_key = arkret_canonical::decode_ed25519_multibase(key).map_err(invalid)?;
+    Ok(Some(AppletManagedDeviceAuthority {
+        actor_id: actor.clone(),
+        device_id: device.clone(),
+        authorization_ref: source.clone(),
+        applet_id: state.applet_id,
+        source_service_id: state.service_id,
+        native_did: arkret_wire::Did::new(authorization.device_public_key_did.as_str())
+            .map_err(invalid)?,
+        realm_id: subject.realm_id.clone(),
+        current_device_generation: source
+            .stream_position
+            .checked_add(1)
+            .ok_or_else(|| invalid("Bot endpoint generation exhausted"))?,
+        public_key,
+        scopes,
+        not_before: commit.committed_at,
+        // A Realm Device has no scheduled expiry. The internal upper bound
+        // also participates in canonical management review evidence.
+        expires_at: arkret_canonical::normalize_timestamp_canonical(
+            arkret_canonical::Timestamp::MAX,
+        ),
+        governance_service_id: decode(current.value["service_id"].clone())?,
+        governance_generation: decode(current.value["generation"].clone())?,
+    }))
 }
 
 pub(crate) async fn recheck_current(

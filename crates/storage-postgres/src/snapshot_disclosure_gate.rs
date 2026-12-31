@@ -2201,7 +2201,7 @@ fn disclose_proved_rows(
                 Some(StreamRef::from_scope(scope_ref, None).map_err(PersistenceError::database)?)
             }
             CurrentSelector::ActorProfile { .. } => {
-                return Err(rejected("private profiles cannot enter Realm snapshots").into());
+                return Err(rejected("private profiles cannot enter Realm snapshots"));
             }
             CurrentSelector::Policy { policy_id } => {
                 crate::policy_current_states::management_policy_scope_target(
@@ -2758,7 +2758,7 @@ fn disclose_proved_rows(
                 }
             }
             CurrentSelector::ActorProfile { .. } => {
-                return Err(rejected("private profiles cannot enter Realm snapshots").into());
+                return Err(rejected("private profiles cannot enter Realm snapshots"));
             }
             CurrentSelector::Policy { policy_id } => {
                 crate::policy_current_states::validate_disclosed_shared_policy(

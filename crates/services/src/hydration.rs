@@ -776,7 +776,7 @@ async fn hydrate_managed_pcr_identity(
             ))
         })?;
         let operation = projection_adapter
-            .operation_from_canonical_record(&record)
+            .operation_from_canonical_record(record)
             .ok_or_else(|| {
                 coland_storage::PersistenceError::Internal(format!(
                     "Managed PCR Event {} cannot rebuild its projection operation",
@@ -944,7 +944,7 @@ async fn hydrate_canonical_realm_memberships(
         .collect::<Vec<_>>();
 
     for record in records {
-        let Some(operation) = projection_adapter.operation_from_canonical_record(&record) else {
+        let Some(operation) = projection_adapter.operation_from_canonical_record(record) else {
             return Err(coland_storage::PersistenceError::Internal(format!(
                 "Realm membership Event {} cannot rebuild its projection operation",
                 record.event_id
@@ -1943,10 +1943,8 @@ pub async fn hydrate_realm_create_event(
         .and_then(|object| object.get("purpose"))
         .and_then(Value::as_str)
         == Some("direct_conversation");
-    if create_seeds_membership {
-        if let Some(principal) = actor.signing_principal_id() {
-            entry.members.insert(principal.clone());
-        }
+    if create_seeds_membership && let Some(principal) = actor.signing_principal_id() {
+        entry.members.insert(principal.clone());
     }
     entry.evaluated_at = record.received_at;
     entry.policy_revision = preview_policy_digest
@@ -1988,38 +1986,32 @@ pub async fn hydrate_realm_policy_event(
     let Ok(event) = serde_json::from_value::<arkret_wire::Event>(record.envelope.clone()) else {
         return;
     };
-    match &event.kind {
-        arkret_wire::EventKind::RealmSettingsUpdate => {
-            let Ok(body) = event.typed_payload::<arkret_wire::event_spec::RealmSettingsUpdate>()
-            else {
-                return;
-            };
-            let Ok(payload) = serde_json::to_value(&body.settings) else {
-                return;
-            };
-            let Some(history) = payload["history_access"].as_str() else {
-                return;
-            };
-            meta.history_access = history.to_owned();
-            meta.preview_policy_digest = canonical_value_digest(&payload["preview_policy"]);
-            meta.preview_policy = Some(payload["preview_policy"].clone());
-            meta.asset_privacy_policy_digest =
-                canonical_value_digest(&payload["asset_privacy_policy"]);
-            meta.asset_privacy_policy = Some(payload["asset_privacy_policy"].clone());
-            meta.plaintext_visible_service_grants = body.settings.plaintext_visible_services;
-            meta.plaintext_visible_services.clear();
-            meta.plaintext_visible_service_classes.clear();
-            for (service, classes) in
-                plaintext_service_classes_from_value(&payload, record.received_at)
-            {
-                meta.plaintext_visible_services.insert(service.clone());
-                meta.plaintext_visible_service_classes
-                    .entry(service)
-                    .or_default()
-                    .extend(classes);
-            }
+    if event.kind == arkret_wire::EventKind::RealmSettingsUpdate {
+        let Ok(body) = event.typed_payload::<arkret_wire::event_spec::RealmSettingsUpdate>() else {
+            return;
+        };
+        let Ok(payload) = serde_json::to_value(&body.settings) else {
+            return;
+        };
+        let Some(history) = payload["history_access"].as_str() else {
+            return;
+        };
+        meta.history_access = history.to_owned();
+        meta.preview_policy_digest = canonical_value_digest(&payload["preview_policy"]);
+        meta.preview_policy = Some(payload["preview_policy"].clone());
+        meta.asset_privacy_policy_digest = canonical_value_digest(&payload["asset_privacy_policy"]);
+        meta.asset_privacy_policy = Some(payload["asset_privacy_policy"].clone());
+        meta.plaintext_visible_service_grants = body.settings.plaintext_visible_services;
+        meta.plaintext_visible_services.clear();
+        meta.plaintext_visible_service_classes.clear();
+        for (service, classes) in plaintext_service_classes_from_value(&payload, record.received_at)
+        {
+            meta.plaintext_visible_services.insert(service.clone());
+            meta.plaintext_visible_service_classes
+                .entry(service)
+                .or_default()
+                .extend(classes);
         }
-        _ => {}
     }
     meta.updated_at = record.received_at;
     if let Err(error) = persistence.realm_meta().put(&realm_id, &meta).await {

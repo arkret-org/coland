@@ -801,7 +801,7 @@ async fn current_delivery(
                 }) {
                     return Err(ErrorCode::StreamResyncRequired);
                 }
-                let Some((reader, realm)) = crate::routing::events::pcr_history::private_reader(
+                let Some((_reader, realm)) = crate::routing::events::pcr_history::private_reader(
                     state,
                     &credential.session,
                     account,

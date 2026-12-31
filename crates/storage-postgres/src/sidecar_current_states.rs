@@ -1,7 +1,6 @@
 //! Home-station private stream genesis, retries and versioned context updates.
 
 use arkret_event_draft::EventPayloadExt as _;
-use arkret_models_collaboration::sidecar::{Sidecar, SidecarParticipantAuthorityCut};
 use arkret_models_collaboration::sidecar_operations::{
     SidecarContextRef, SidecarEnsureJournalEntry,
 };
@@ -795,7 +794,7 @@ pub(crate) async fn control(
         EventKind::CallCreate | EventKind::CallState | EventKind::CallRecordingStart => {}
         EventKind::SidecarContextAttach => admit_context_attach(conn, event, c).await?,
         EventKind::SidecarExchangeControl => {
-            let (cut, checked_at) = crate::sidecar_authority_cut::locked_cut_with_time(
+            let (cut, _checked_at) = crate::sidecar_authority_cut::locked_cut_with_time(
                 conn,
                 &sidecar.source_realm_id,
                 sidecar_id,
@@ -876,7 +875,7 @@ pub(crate) async fn control(
                 .actor_id
                 .as_account_id()
                 .ok_or_else(|| denied("direct account required"))?;
-            let (cut, checked_at) = crate::sidecar_authority_cut::locked_cut_with_time(
+            let (cut, _checked_at) = crate::sidecar_authority_cut::locked_cut_with_time(
                 conn,
                 &sidecar.source_realm_id,
                 sidecar_id,
@@ -916,17 +915,16 @@ pub(crate) async fn control(
                 {
                     return Err(denied("private MLS epoch must be reconciled").into());
                 }
-                if let Some(fact) = position.fact.as_ref() {
-                    if !crate::sidecar_mls_readiness::controller_device_ready_in_connection(
+                if let Some(fact) = position.fact.as_ref()
+                    && !crate::sidecar_mls_readiness::controller_device_ready_in_connection(
                         conn,
                         &cut,
                         current,
                         &fact.device_id,
                     )
                     .await?
-                    {
-                        return Err(denied("private device is not effective").into());
-                    }
+                {
+                    return Err(denied("private device is not effective").into());
                 }
                 let current_envelope =
                     |context: &arkret_models_crypto::EncryptedEnvelopeEncryptionContext| {

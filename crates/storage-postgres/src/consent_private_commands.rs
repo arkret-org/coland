@@ -377,6 +377,10 @@ async fn apply_command(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep consent command inputs explicit across the storage port and its implementation."
+)]
 pub(crate) async fn execute_native(
     conn: &mut AsyncPgConnection,
     holder: &AccountId,

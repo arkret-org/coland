@@ -111,6 +111,10 @@ impl ConsentRequests<'_> {
             .await
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The consent transaction needs the signed context, quota, invite delivery and retry records together."
+    )]
     pub async fn consent_native_command(
         &self,
         holder: &arkret_wire::AccountId,

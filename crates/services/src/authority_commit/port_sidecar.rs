@@ -1,20 +1,21 @@
 use super::*;
 
+type SidecarOriginal<'a> = dyn Fn(&arkret_wire::StreamCommit) -> ServiceResult<coland_storage::IdempotencyRecord>
+    + Sync
+    + 'a;
+
 impl AuthorityCommitApplication {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The producer guard, MLS material and signing inputs belong to one atomic commit."
+    )]
     pub async fn commit_sidecar_control(
         &self,
         event: &Event,
         invitation: Option<arkret_models_collaboration::call_invitation::CallInvitationEnvelope>,
         mls_state: Option<coland_storage::MlsStateInstallation>,
         welcomes: Vec<coland_storage::VerifiedMlsWelcome>,
-        original: Option<
-            &(
-                 dyn Fn(
-                &arkret_wire::StreamCommit,
-            ) -> ServiceResult<coland_storage::IdempotencyRecord>
-                     + Sync
-             ),
-        >,
+        original: Option<&SidecarOriginal<'_>>,
         guard: coland_storage::SelfProducerCommitGuard,
         verification_method: DidUrl,
         signing_key: &SigningKey,

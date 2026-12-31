@@ -31,10 +31,8 @@ impl ProjectionState {
         realm: &str,
         target: &str,
         operation: &Operation,
-    ) -> Result<(), ProjectionEffect> {
-        let reject = || ProjectionEffect::Rejected {
-            reason: "invalid_moderation_transition".into(),
-        };
+    ) -> Result<(), &'static str> {
+        let reject = || "invalid_moderation_transition";
         let state = moderation_state(&Value::Array(self.moderation_entries(realm, target)))
             .ok_or_else(reject)?;
         let assertion = serde_json::from_value(operation.payload.clone()).map_err(|_| reject())?;
@@ -80,7 +78,9 @@ impl ProjectionState {
         if let Err(error) =
             self.project_moderation(&realm_id, review.target_ref.as_str(), operation)
         {
-            return error;
+            return ProjectionEffect::Rejected {
+                reason: error.into(),
+            };
         }
         ProjectionEffect::ModerationDecisionProjected {
             decision_id,
@@ -260,7 +260,9 @@ impl ProjectionState {
             };
         };
         if let Err(error) = self.project_moderation(&realm_id, &target_ref, operation) {
-            return error;
+            return ProjectionEffect::Rejected {
+                reason: error.into(),
+            };
         }
         self.moderation_decisions
             .insert(decision_id.clone(), decision);
@@ -309,7 +311,9 @@ impl ProjectionState {
         }
         let realm_id = operation_realm.to_string();
         if let Err(error) = self.project_moderation(&realm_id, &target_ref, operation) {
-            return error;
+            return ProjectionEffect::Rejected {
+                reason: error.into(),
+            };
         }
         ProjectionEffect::ModerationDecisionLifted {
             decision_id,

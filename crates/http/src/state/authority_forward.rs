@@ -278,13 +278,13 @@ pub(super) async fn resolve_service_producer(
         // Registration epoch, installation, grant, producer proof and source
         // fact are independently rechecked under the accepting transaction.
         return Ok(Some((
-            super::authority_self_event_unit::AdmittedProducer::Applet(
+            super::authority_self_event_unit::AdmittedProducer::Applet(Box::new(
                 coland_storage::AppletEventProducerGuard {
                     replay: None,
                     capture_host: None,
                     service_did_document: document,
                 },
-            ),
+            )),
             key,
         )));
     }
@@ -1341,7 +1341,7 @@ async fn forward_self_event_inner(
     if let Some(material) = &material {
         verify_mls_public_material(&submission.event, material)?;
     }
-    let mut producer_service_resolution = None;
+    let producer_service_resolution = None;
     let mut request = PeerAuthorityForwardEventRequestBody {
         session_anchor_at: session.and_then(crate::routing::session_budget::anchor),
         endpoint_auth_bundles: Vec::new(),
@@ -1512,7 +1512,7 @@ pub(super) async fn forward_self_mls(
         verify_mls_public_material(&submission.commit_event, &public)?;
         None
     };
-    let mut producer_service_resolution = None;
+    let producer_service_resolution = None;
     let mut request = PeerAuthorityForwardMlsRequestBody {
         session_anchor_at: crate::routing::session_budget::anchor(session),
         endpoint_auth_bundles: Vec::new(),

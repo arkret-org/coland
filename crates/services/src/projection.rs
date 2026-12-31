@@ -42,7 +42,6 @@ pub struct ServiceClock {
 }
 
 impl ServiceClock {
-    #[must_use]
     pub fn now(&self) -> arkret_wire::hlc_generator::Result<String> {
         self.inner.now()
     }

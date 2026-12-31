@@ -131,11 +131,9 @@ pub(super) async fn prepare(
         crate::boxed_future(|| super::mls_scope_read_proof(conn, endpoint, expiry, None)).await?;
     let mut resources = Vec::new();
     match outcome {
-        Outcome::MemberCleanupBasis { .. } | Outcome::AppletPublicBotSurface { .. } => {
-            return Err(refused(
-                "member cleanup and public Bot surface require an Account reader",
-            ));
-        }
+        Outcome::MemberCleanupBasis { .. } | Outcome::AppletPublicBotSurface { .. } => Err(
+            refused("member cleanup and public Bot surface require an Account reader"),
+        ),
         Outcome::Present {
             current_state: entry,
             ..

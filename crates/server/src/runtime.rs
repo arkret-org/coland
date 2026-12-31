@@ -97,6 +97,13 @@ pub fn build_operator_app_state(
     .map(|(state, _)| state)
 }
 
+type NotificationFactory = fn(
+    PgPool,
+    Option<String>,
+    usize,
+    tokio::sync::watch::Receiver<Option<ConnectionDrain>>,
+) -> (EventBroadcast, Vec<WorkerTask>);
+
 fn build_app_state_with_notifications(
     config: AppConfig,
     db: Db,
@@ -104,12 +111,7 @@ fn build_app_state_with_notifications(
     service_identity: arkret_identity::service_identity::DidCoreIdentityState,
     service_resolution_commitment: arkret_models_identity::ResolutionCommitment,
     resolved_signing_seed: [u8; 32],
-    notifications: fn(
-        PgPool,
-        Option<String>,
-        usize,
-        tokio::sync::watch::Receiver<Option<ConnectionDrain>>,
-    ) -> (EventBroadcast, Vec<WorkerTask>),
+    notifications: NotificationFactory,
 ) -> anyhow::Result<(AppState, Vec<WorkerTask>)> {
     let serving_identity = service_identity
         .identity()

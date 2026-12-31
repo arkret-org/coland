@@ -45,7 +45,6 @@ pub(super) fn event_target<'a>(request: &ManagementCandidate<'a>) -> Persistence
         return creation_target(request).map(|(event, _)| event);
     }
     let event = request.event;
-    let event = request.event;
     if !native_event(request)
         || !matches!(
             (

@@ -479,7 +479,7 @@ pub enum ContactCompletionEvidence {
     Response {
         #[serde(rename = "contact_operation")]
         operation: ServiceOperationId,
-        normal_response_acceptance_receipt: NormalResponseAcceptanceReceipt,
+        normal_response_acceptance_receipt: Box<NormalResponseAcceptanceReceipt>,
         lineage: ContactLineage,
         current_proof: ContactCurrentProof,
     },

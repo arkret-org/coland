@@ -58,6 +58,7 @@ pub(crate) fn events_subscribe_filter_digest(
     })))
 }
 
+#[cfg(test)]
 pub(crate) fn canonical_actor_selectors(
     actors: &[String],
 ) -> Result<BTreeSet<String>, coland_http::error::AppError> {

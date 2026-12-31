@@ -262,10 +262,7 @@ async fn blob_upload(depot: &mut Depot, req: &mut Request, res: &mut Response) {
         .and_then(arkret_wire::ScopeRef::as_realm_scope)
         .map(|id| id.as_str());
     let mut native_guard = if let Some(native) = native {
-        let Some(realm) = realm_id
-            .as_deref()
-            .and_then(|realm| RealmId::new(realm).ok())
-        else {
+        let Some(realm) = realm_id.and_then(|realm| RealmId::new(realm).ok()) else {
             render_error(
                 res,
                 StatusCode::NOT_FOUND,

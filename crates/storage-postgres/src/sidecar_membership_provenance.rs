@@ -376,9 +376,9 @@ pub(crate) async fn freeze_original(
     let row = original(conn, sidecar_id, &event.event_id).await?;
     let accepted = full(sidecar_id, &row)?;
     if serde_json::to_value(&accepted.event).map_err(invalid)?
-        != serde_json::to_value(&event).map_err(invalid)?
+        != serde_json::to_value(event).map_err(invalid)?
         || serde_json::to_value(&accepted.commit).map_err(invalid)?
-            != serde_json::to_value(&commit).map_err(invalid)?
+            != serde_json::to_value(commit).map_err(invalid)?
     {
         return Err(invalid(
             "fresh transition cannot rebind an accepted original membership basis",

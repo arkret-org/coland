@@ -1,7 +1,6 @@
 //! Shared forward-only source from independently verified native Device roots.
 
 use arkret_models_identity::AccountDeviceEventAuthorization;
-use arkret_models_kernel::events_payloads::device_identity::DeviceAuthorizePayload;
 use coland_storage::PreparedAccountDeviceForwardSource;
 
 use super::*;
@@ -17,7 +16,6 @@ fn denied(detail: &str) -> PersistenceError {
 pub(crate) struct PreparedForwardDeviceSource {
     pub account: arkret_wire::AccountId,
     pub device: arkret_wire::DeviceId,
-    pub payload: DeviceAuthorizePayload,
     pub endpoint_bundle: arkret_wire::EndpointAuthBundleEntry,
     pub min_chain_cert_expires_at: Option<arkret_canonical::Timestamp>,
     pub authorization_event_id: arkret_wire::EventId,
@@ -152,7 +150,6 @@ pub(crate) async fn prepare_context_in_connection(
     Ok(Some(PreparedForwardDeviceSource {
         account: producer.account_id,
         device: producer.device_id,
-        payload: payload.clone(),
         endpoint_bundle,
         min_chain_cert_expires_at,
         authorization_event_id: accepted.event_id.clone(),

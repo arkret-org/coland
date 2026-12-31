@@ -132,6 +132,10 @@ pub trait BlobPort: Send + Sync {
         actor: &arkret_wire::ActorId,
         identity: &str,
     ) -> ServiceResult<()>;
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the upload limits and ownership checks explicit across the storage and service ports."
+    )]
     async fn reserve_resumable_upload(
         &self,
         id: &str,
@@ -148,6 +152,10 @@ pub trait BlobPort: Send + Sync {
         actor: &arkret_wire::ActorId,
         unpublished: bool,
     ) -> ServiceResult<()>;
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the upload limits and ownership checks explicit across the storage and service ports."
+    )]
     async fn complete_resumable_blob_upload(
         &self,
         upload_id: &str,
@@ -615,6 +623,10 @@ impl DeliveryService {
             .confirm_resumable_upload(id, actor, identity)
             .await
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the upload limits and ownership checks explicit across the storage and service ports."
+    )]
     pub async fn reserve_resumable_upload(
         &self,
         id: &str,
@@ -625,10 +637,9 @@ impl DeliveryService {
         account_limit: u64,
         scope_limit: u64,
     ) -> ServiceResult<()> {
-        Ok(self
-            .blobs
+        self.blobs
             .reserve_resumable_upload(id, actor, realm, bytes, expires, account_limit, scope_limit)
-            .await?)
+            .await
     }
     pub async fn release_resumable_upload(
         &self,
@@ -636,11 +647,14 @@ impl DeliveryService {
         actor: &arkret_wire::ActorId,
         unpublished: bool,
     ) -> ServiceResult<()> {
-        Ok(self
-            .blobs
+        self.blobs
             .release_resumable_upload(id, actor, unpublished)
-            .await?)
+            .await
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the upload limits and ownership checks explicit across the storage and service ports."
+    )]
     pub async fn complete_resumable_blob_upload(
         &self,
         upload_id: &str,

@@ -49,7 +49,7 @@ enum CaptureForwardResult {
     Forwarded {
         event_id: arkret_wire::EventId,
         status: u16,
-        response: CaptureForwardReply,
+        response: Box<CaptureForwardReply>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         transient_attempts: Vec<TransientAttempt>,
     },
@@ -219,7 +219,7 @@ async fn forward(
     Ok(CaptureForwardResult::Forwarded {
         event_id: event.event_id,
         status: response.status,
-        response: reply,
+        response: Box::new(reply),
         transient_attempts,
     })
 }

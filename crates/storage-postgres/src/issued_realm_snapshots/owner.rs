@@ -1085,7 +1085,7 @@ pub(crate) async fn by_ref(
     issuer: &DidCoreId,
 ) -> PersistenceResult<coland_storage::OwnerSidecarSnapshotDelivery> {
     let mut held = crate::account_content_delivery::DeliveryGuard::begin(pool).await?;
-    let mut expiry = qualify_delivery(&mut held, reader, realm, issuer).await?;
+    let expiry = qualify_delivery(&mut held, reader, realm, issuer).await?;
     let private_realm = stream
         .require_realm_id()
         .map_err(PersistenceError::wire_validation)?;
@@ -1270,13 +1270,11 @@ pub(crate) async fn guard_frame(
                 return Err(rejected());
             }
         } else {
-            let rows=sql_query("SELECT s.snapshot_json FROM realm_state_snapshots s JOIN realm_state_snapshot_issuances i USING(snapshot_id) WHERE s.realm_id=$1 AND i.account_id=$2 AND s.snapshot_json->'visible_stream_heads' @> $3 ORDER BY i.issued_at DESC LIMIT $4")
+            let row=sql_query("SELECT s.snapshot_json FROM realm_state_snapshots s JOIN realm_state_snapshot_issuances i USING(snapshot_id) WHERE s.realm_id=$1 AND i.account_id=$2 AND s.snapshot_json->'visible_stream_heads' @> $3 ORDER BY i.issued_at DESC LIMIT 1")
             .bind::<Text,_>(private_realm.as_str()).bind::<Text,_>(account_key(reader.account())?)
             .bind::<Jsonb,_>(serde_json::to_value([&head]).map_err(PersistenceError::database)?)
-            .bind::<crate::BigInt,_>(coland_storage::MAX_ISSUED_SNAPSHOTS_PER_ACCOUNT_COVERAGE)
-            .load::<SnapshotJsonRow>(held.connection()).await.map_err(PersistenceError::database)?;
-            let mut found = false;
-            for row in rows {
+            .get_result::<SnapshotJsonRow>(held.connection()).await.optional().map_err(PersistenceError::database)?;
+            if let Some(row) = row {
                 let signed: RealmStateSnapshot =
                     crate::issued_realm_snapshots::load_pages(held.connection(), row.snapshot_json)
                         .await
@@ -1292,10 +1290,7 @@ pub(crate) async fn guard_frame(
                         entries.push(r);
                     }
                 }
-                found = true;
-                break;
-            }
-            if !found {
+            } else {
                 let active = crate::boxed_future(|| {
                     crate::snapshot_disclosure_gate::owner_history_material(
                         held.connection(),

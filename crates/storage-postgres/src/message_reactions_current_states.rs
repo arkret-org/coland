@@ -43,6 +43,8 @@ fn corrupt(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Internal(format!("stored message_reactions is invalid: {detail}"))
 }
 
+type ReactionRemoval = (arkret_wire::ActorId, arkret_wire::EventId);
+
 /// The complete typed payload of a reaction Event whose target is an
 /// `ak:message:` (section 9.8.2: every other target kind is an active
 /// `schema_violation` in v1 core).
@@ -51,7 +53,7 @@ fn reaction_payload(
 ) -> PersistenceResult<(
     ReactionPayload,
     arkret_wire::MessageId,
-    Option<(arkret_wire::ActorId, arkret_wire::EventId)>,
+    Option<ReactionRemoval>,
 )> {
     let (payload, removal) = if event.kind == arkret_wire::EventKind::ReactionRemove {
         let remove: arkret_models_collaboration::events_payloads::reaction::ReactionRemovePayload =
@@ -397,17 +399,17 @@ pub(crate) async fn commit_reaction_current_state_in_connection(
     };
     let mut entries = set.into_entries();
     let reaction_actor = removal.as_ref().map_or(&event.actor_id, |(actor, _)| actor);
-    if let Some((_, expected)) = &removal {
-        if !entries.iter().any(|entry| {
+    if let Some((_, expected)) = &removal
+        && !entries.iter().any(|entry| {
             &entry.actor_id == reaction_actor
                 && entry.key == payload.key
                 && &entry.source.event_id == expected
-        }) {
-            return Err(PersistenceError::Conflict(format!(
-                "{}: the exact active reaction author/key/source changed",
-                ConflictCode::RevisionStale
-            )));
-        }
+        })
+    {
+        return Err(PersistenceError::Conflict(format!(
+            "{}: the exact active reaction author/key/source changed",
+            ConflictCode::RevisionStale
+        )));
     }
     entries.retain(|entry| &entry.actor_id != reaction_actor || entry.key != payload.key);
     if event.kind == arkret_wire::EventKind::ReactionAdd {

@@ -234,10 +234,7 @@ impl InstallGrantProjection {
         match source {
             IssuerAuthorityRef::Grant { .. } => (),
             IssuerAuthorityRef::RealmRoot { realm_id, .. }
-                if !requires_admin && realm_id == realm =>
-            {
-                ()
-            }
+                if !requires_admin && realm_id == realm => {}
             _ => return Err("invalid installation authority for stored grant".into()),
         }
         let pair = (issued_at, source.clone());

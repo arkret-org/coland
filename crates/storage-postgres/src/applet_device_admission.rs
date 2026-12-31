@@ -725,7 +725,7 @@ async fn business_basis_source(
         subject: child.subject.clone(),
         actions: child.actions.clone(),
         resources: child.resources.clone(),
-        constraints: child.constraints.clone().into(),
+        constraints: child.constraints.clone(),
         issuer_authority_refs: child.issuer_authority_refs.clone(),
         issued_at: child.issued_at,
     };

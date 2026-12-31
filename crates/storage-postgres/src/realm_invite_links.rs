@@ -187,6 +187,10 @@ async fn usable(
 }
 
 /// Preview uses an independent purpose and never writes or consumes an allowance.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The preview binds the caller and invite evidence to a single database read."
+)]
 pub(crate) async fn preview_in_connection(
     conn: &mut AsyncPgConnection,
     realm: &RealmId,

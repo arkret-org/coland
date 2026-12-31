@@ -54,7 +54,7 @@ pub(super) fn relation_current_value_for_create(
         from_ref: payload.relation.from_ref,
         to_ref: payload.relation.to_ref,
         rank: payload.relation.rank,
-        fields: payload.relation.fields.into(),
+        fields: payload.relation.fields,
         encrypted_fields: payload.relation.encrypted_fields,
         state: Some(arkret_wire::RelationState::Active),
         state_changed_at: None,
@@ -343,7 +343,7 @@ pub(super) async fn store_relation_current(
             ));
         }
     };
-    let value_json = serde_json::to_value(&value).map_err(|error| {
+    let value_json = serde_json::to_value(value).map_err(|error| {
         PersistenceError::Internal(format!(
             "Relation current value serialization failed: {error}"
         ))

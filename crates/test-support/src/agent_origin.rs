@@ -364,9 +364,7 @@ impl OriginFixture {
         )
         .await
         .unwrap()
-        .expect("Agent status current state must exist") else {
-            unreachable!();
-        };
+        .expect("Agent status current state must exist");
         let at = parent.committed_at + SignedDuration::from_secs(1);
         let event = agent_control_event(
             &self.controller.history,

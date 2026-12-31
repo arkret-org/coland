@@ -231,14 +231,14 @@ pub(crate) async fn current_control_commit_id_optional(
 /// A conflicting attempt leaves only a private quarantine diagnostic. Return the
 /// protocol refusal after the transaction has committed that diagnostic.
 pub(crate) enum AgentControlDecision {
-    Accepted(AgentControlAdmissionOutcome),
+    Accepted(Box<AgentControlAdmissionOutcome>),
     Quarantined,
 }
 
 impl AgentControlDecision {
     pub(crate) fn outcome(self) -> Result<AgentControlAdmissionOutcome, PersistenceError> {
         match self {
-            Self::Accepted(outcome) => Ok(outcome),
+            Self::Accepted(outcome) => Ok(*outcome),
             Self::Quarantined => {
                 Err(precondition("same_authority_conflicting_binding").into_persistence())
             }
@@ -331,6 +331,10 @@ async fn installation_conflict(
     Ok(true)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Agent key authorization checks the signer, event and transaction against the same locked cut."
+)]
 async fn validate_agent_key_authorize_in_connection(
     conn: &mut AsyncPgConnection,
     event: &arkret_wire::Event,
@@ -660,9 +664,9 @@ async fn admit_agent_control_in_connection(
             ));
         };
         let stored: StreamCommit = serde_json::from_value(stored).map_err(corrupt)?;
-        return Ok(AgentControlDecision::Accepted(
+        return Ok(AgentControlDecision::Accepted(Box::new(
             AgentControlAdmissionOutcome::Duplicate(stored),
-        ));
+        )));
     }
 
     if transaction.expected_authority.service_id != agent.station_id
@@ -930,7 +934,7 @@ async fn admit_agent_control_in_connection(
             .map_err(corrupt)?
             .is_empty()
     {
-        let (owner_pcr, original, source) =
+        let (owner_pcr, original, _source) =
             crate::agent_provisioning::declared_agent_provision_in_connection(
                 conn,
                 &event
@@ -1093,7 +1097,7 @@ async fn admit_agent_control_in_connection(
     if write.agent_runtime_key_claim.is_some() {
         crate::security_transactions::retain_replacement(conn, event, commit).await?;
     }
-    Ok(AgentControlDecision::Accepted(
+    Ok(AgentControlDecision::Accepted(Box::new(
         AgentControlAdmissionOutcome::Committed(commit.clone()),
-    ))
+    )))
 }

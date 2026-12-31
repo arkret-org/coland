@@ -379,20 +379,6 @@ fn validate_contact_introduction_evidence_digest(
     Ok(())
 }
 
-fn contact_round_digest(contact_round: &ContactRound) -> Result<Hash, AppError> {
-    contact_round.validate_canonical_order().map_err(|error| {
-        super::super::events::peer::schema_violation(format!("Contact round order: {error}"))
-    })?;
-    Hash::new(
-        canonical::domain_prefixed_canonical_sha256(
-            arkret_wire::DomainSeparationId::CONTACT_ROUND_V1,
-            contact_round,
-        )
-        .map_err(|error| AppError::internal(format!("Contact round digest: {error}")))?,
-    )
-    .map_err(|error| AppError::internal(format!("Contact round digest: {error}")))
-}
-
 fn advance_contact_revision(
     record: &mut ContactRecord,
     expected_updated_at: arkret_canonical::Timestamp,
@@ -2139,10 +2125,10 @@ async fn apply_delivered_operation(
         .map(|d| d.head_operation.holder().clone())
     {
         let proof = Box::pin(sign_direction_proof(state, &record.current_state, &local)).await?;
-        if let PeerContactSubmitResponseBody::Event(result) = response {
-            if result.operation_kind != ContactOperationKind::Reject {
-                result.current_proof = Some(proof.clone());
-            }
+        if let PeerContactSubmitResponseBody::Event(result) = response
+            && result.operation_kind != ContactOperationKind::Reject
+        {
+            result.current_proof = Some(proof.clone());
         }
         replace_direction_proof(&mut record.current_state, proof)?;
     }
@@ -2240,16 +2226,13 @@ async fn peer_contacts_submit_inner(
     if address.delivery_station_id().as_str() != state.service_id() {
         return Err(contact_error("Contact carrier recipient Station differs"));
     }
-    match &delivery {
-        PeerContactSubmitRequestBody::CurrentRefresh { .. } => {
-            return json_ok(
-                Box::pin(handle_current_refresh(
-                    wire_key, state, &delivery, &source_id,
-                ))
-                .await?,
-            );
-        }
-        _ => {}
+    if let PeerContactSubmitRequestBody::CurrentRefresh { .. } = &delivery {
+        return json_ok(
+            Box::pin(handle_current_refresh(
+                wire_key, state, &delivery, &source_id,
+            ))
+            .await?,
+        );
     }
     let operation = operation_from_carrier(&delivery)?;
     if operation.holder().delivery_station_id().as_str() != source_id
@@ -2430,16 +2413,16 @@ async fn peer_contacts_submit_inner(
         &mut response,
     ))
     .await?;
-    if matches!(operation, ContactOperationEvidence::Request { .. }) {
-        if let PeerContactSubmitResponseBody::Event(result) = &response {
-            Box::pin(persist_request_mirror_receipt(
-                state,
-                &operation.holder().contact_actor_id(),
-                &operation.peer().contact_actor_id(),
-                &result.mirror_receipt,
-            ))
-            .await?;
-        }
+    if matches!(operation, ContactOperationEvidence::Request { .. })
+        && let PeerContactSubmitResponseBody::Event(result) = &response
+    {
+        Box::pin(persist_request_mirror_receipt(
+            state,
+            &operation.holder().contact_actor_id(),
+            &operation.peer().contact_actor_id(),
+            &result.mirror_receipt,
+        ))
+        .await?;
     }
     // Recovery of the opposite current is a separate bounded read. The
     // transport acknowledgement never fabricates a local holder operation.

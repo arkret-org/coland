@@ -513,6 +513,30 @@ pub(crate) fn current_contact(records: Vec<ContactRecord>) -> Option<ContactReco
     })
 }
 
+fn contact_proof_current(
+    issued: arkret_canonical::Timestamp,
+    expires: arkret_canonical::Timestamp,
+    cut: arkret_canonical::Timestamp,
+    local_head: bool,
+) -> bool {
+    let clock = arkret_wire::ProtocolTimeToleranceScenario::ContactCurrent;
+    // Only the issuing Station can use its own locked current head directly.
+    clock.accepts_at(issued, cut)
+        && clock.accepts_lifetime(issued, expires)
+        && (local_head || clock.before_expiry(cut, expires))
+}
+
+#[test]
+fn contact_founding_preserves_skew_and_strict_remote_expiry() {
+    let at = |ms| arkret_canonical::Timestamp::from_millisecond(ms).unwrap();
+    for local in [false, true] {
+        assert!(contact_proof_current(at(30_000), at(60_000), at(0), local));
+        assert!(!contact_proof_current(at(30_001), at(60_000), at(0), local));
+        assert!(!contact_proof_current(at(0), at(900_001), at(0), local));
+    }
+    assert!(!contact_proof_current(at(0), at(60_000), at(60_000), false));
+}
+
 /// Section 5.4 at the slot-commit linearization point: the pair's current
 /// accepted Contact round is the one the genesis names, both directional
 /// current heads reference it, grant `direct_message` and are fresh, and the
@@ -610,7 +634,17 @@ async fn verify_contact_round_founding_authority(
             .current_state
             .direction(&proof.holder)
             .ok_or_else(|| stale("current direction missing"))?;
-        if !arkret_wire::ProtocolTimeToleranceScenario::ContactCurrent.accepts_at(proof.issued_at,at) || !arkret_wire::ProtocolTimeToleranceScenario::ContactCurrent.accepts_lifetime(proof.issued_at,proof.cache_expires_at) || proof.contact_round_digest.as_ref()!=Some(&evidence.contact_round_digest) || proof.closed_round.as_ref().is_some_and(|c|c.contact_round_digest==evidence.contact_round_digest) || actual.head_operation.event().event_id!=proof.head_event_ref || actual.head_operation.revision()!=proof.revision || actual.scope_instances!=proof.scope_instances || !proof.scope_instances.iter().any(|i|i.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage) || ((incoming.is_some() || &proof.issuer_id!=local_station) && proof.cache_expires_at<=at) {return Err(stale("Contact current original head, exact scope instance, closure or freshness mismatch"));}
+        if !contact_proof_current(
+            proof.issued_at, proof.cache_expires_at, at, incoming.is_none() && &proof.issuer_id == local_station,
+        ) || proof.contact_round_digest.as_ref() != Some(&evidence.contact_round_digest)
+            || proof.closed_round.as_ref().is_some_and(|c| c.contact_round_digest == evidence.contact_round_digest)
+            || actual.head_operation.event().event_id != proof.head_event_ref
+            || actual.head_operation.revision() != proof.revision
+            || actual.scope_instances != proof.scope_instances
+            || !proof.scope_instances.iter().any(|i| i.contact_scope == arkret_models_collaboration::contact_operations::ContactScope::DirectMessage)
+        {
+            return Err(stale("Contact current original head, exact scope instance, closure or freshness mismatch"));
+        }
     }
     if contact.current_state.initial_identity.as_ref() != Some(&evidence.initial_identity) {
         return Err(stale("Contact immutable first identity mismatch"));
@@ -1236,10 +1270,9 @@ pub(crate) async fn materialize_peer_direct_conversation_founding_unit(
                 if account_station(&anchor)!=Some(&facts.governance_station_id) ||
                 !participants.contains(&facts.founder_id) || !participants.contains(&facts.peer_id) ||
                 round.current_proofs.len()!=2 || round.current_proofs.iter().any(|proof|
-                    proof.trust_domain_id!=facts.trust_domain_id || proof.issued_at>at ||
+                    proof.trust_domain_id!=facts.trust_domain_id || !contact_proof_current(proof.issued_at, proof.cache_expires_at, at, proof.issuer_id == facts.governance_station_id) ||
                     proof.contact_round_digest.as_ref()!=Some(round_digest) ||
                     proof.closed_round.as_ref().is_some_and(|close|&close.contact_round_digest==round_digest) ||
-                    (proof.issuer_id!=facts.governance_station_id && proof.cache_expires_at<=at) ||
                     !proof.scope_instances.iter().any(|instance|instance.contact_scope==arkret_models_collaboration::contact_operations::ContactScope::DirectMessage)){
                     return Err(conflict(ConflictCode::FailedPrecondition,"Contact proofs do not authorize both directions at source acceptance").into());
                 }

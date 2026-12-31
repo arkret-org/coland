@@ -16,17 +16,7 @@ fn denied(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("capability_denied: {detail}"))
 }
 
-#[derive(Clone)]
-pub(crate) struct EndpointWindow {
-    not_before: Option<arkret_canonical::Timestamp>,
-    expires_at: Option<arkret_canonical::Timestamp>,
-}
-impl EndpointWindow {
-    pub(crate) fn permits_at(&self, at: arkret_canonical::Timestamp) -> bool {
-        self.not_before.is_none_or(|start| at >= start)
-            && self.expires_at.is_none_or(|end| at < end)
-    }
-}
+pub(crate) use crate::endpoint_authority::EndpointWindow;
 enum Endpoint {
     RemoteDevice,
     RealmDevice {
@@ -322,10 +312,7 @@ pub(crate) async fn device(
             device: id.clone(),
             original: reference(&full),
         },
-        window: EndpointWindow {
-            not_before: Some(payload.not_before),
-            expires_at: payload.expires_at,
-        },
+        window: EndpointWindow::grant(payload.not_before, payload.expires_at),
     })
 }
 async fn realm_device(
@@ -359,10 +346,7 @@ async fn realm_device(
     }
     Ok(ClaimEndpoint {
         realm: authority.realm_id.clone(),
-        window: EndpointWindow {
-            not_before: Some(authority.not_before),
-            expires_at: Some(authority.expires_at),
-        },
+        window: EndpointWindow::grant(authority.not_before, Some(authority.expires_at)),
         endpoint: Endpoint::RealmDevice {
             authority: Box::new(authority),
         },
@@ -427,10 +411,7 @@ pub(crate) async fn agent(
             method: method.clone(),
             original: reference(&full),
         },
-        window: EndpointWindow {
-            not_before: Some(payload.issued_at),
-            expires_at: payload.expires_at,
-        },
+        window: EndpointWindow::grant(payload.issued_at, payload.expires_at),
     })
 }
 
@@ -886,21 +867,13 @@ pub(crate) fn remote_device_window_with_bundles(
     }
     arkret_mls::validate_keypackage_capability_binding(&bytes, &claim.capabilities)
         .map_err(denied)?;
-    let (not_before, expires_at) = if let Some(recovered) = recovered.as_ref() {
-        let auth_window = &recovered.projection.authorization_window;
-        (
-            auth_window.not_before.max(attestation.attested_at),
-            attestation
-                .expires_at
-                .min(auth_window.expires_at.unwrap_or(attestation.expires_at)),
-        )
-    } else {
-        (attestation.attested_at, attestation.expires_at)
-    };
-    let window = EndpointWindow {
-        not_before: Some(not_before),
-        expires_at: Some(expires_at),
-    };
+    let window = EndpointWindow::observed(
+        recovered
+            .as_ref()
+            .map(|value| &value.projection.authorization_window),
+        attestation,
+        arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation,
+    );
     if !window.permits_at(arkret_canonical::Timestamp::now()) {
         return Err(denied("remote claim device window ended"));
     }

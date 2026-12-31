@@ -283,9 +283,12 @@ async fn validate_control_source(
                 .owner_transfer_acceptance_intent_digest
                 .is_some()
                 || !covers(event.created_at)
-                || !covers(commit.committed_at)
-                || attestation.attested_at > commit.committed_at
-                || commit.committed_at >= attestation.expires_at
+                || !crate::endpoint_authority::EndpointWindow::observed(
+                    Some(&projection.authorization_window),
+                    attestation,
+                    arkret_wire::ProtocolTimeToleranceScenario::AgentLiveness,
+                )
+                .permits_at(commit.committed_at)
                 || recovered
                     .min_chain_cert_expires_at
                     .is_some_and(|cap| attestation.expires_at > cap)
@@ -862,10 +865,11 @@ pub(crate) async fn assemble_state_in_connection(
 
 #[cfg(test)]
 mod control_proof_tests {
-    use super::*;
     use arkret_signatures::{
         Ed25519DetachedJwsSigner, PublicKeyMaterial, verify_ed25519_raw_transcript_signature,
     };
+
+    use super::*;
 
     #[test]
     fn control_proof_distinguishes_substituted_keys_from_malformed_signatures() {

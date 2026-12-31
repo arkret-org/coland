@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use crate::{PgPool, pg_conn};
 
 mod remote_erasure;
+mod window;
+pub(crate) use window::EndpointWindow;
 
 #[cfg(test)]
 mod tests {

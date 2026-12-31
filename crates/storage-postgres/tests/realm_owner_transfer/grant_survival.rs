@@ -207,13 +207,22 @@ async fn third_grantees_accepted_authority_survives_owner_transfer_but_revocatio
 
         let mut issuance_permission = grant_payload(&native.realm, &root, &a, &d);
         issuance_permission["grant"]["actions"] = json!(["ak.capability.grant"]);
-        let can_issue = by(&pool, &joined, EventKind::CapabilityGrant, &a, issuance_permission).await;
+        let can_issue = by(
+            &pool,
+            &joined,
+            EventKind::CapabilityGrant,
+            &a,
+            issuance_permission,
+        )
+        .await;
         accept(&uow, &can_issue).await;
         let mut original_payload = grant_payload(&native.realm, &root, &a, &d);
-        original_payload["grant"]["constraints"].as_array_mut().unwrap().push(json!({
-            "constraint_kind":"authority_control","effect":"allow","max_authority_depth":1,
-            "authority_path_ids":[a.as_account_id().unwrap().principal_id,d.as_account_id().unwrap().principal_id]
-        }));
+        original_payload["grant"]["constraints"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "constraint_kind":"authority_control","effect":"allow","max_authority_depth":1
+            }));
         let original = by(
             &pool,
             &can_issue.authority_commit,
@@ -276,8 +285,16 @@ async fn third_grantees_accepted_authority_survives_owner_transfer_but_revocatio
         child["issuer_actor_id"] = json!(d);
         child["subject"] = json!(a);
         child["issuer_authority_refs"] = json!([{"kind":"grant","grant_id":grant_id}]);
-        child["constraints"][1] = json!({"constraint_kind":"authority_control","effect":"allow","max_authority_depth":0});
-        let delegation = by(&pool, &original.authority_commit, EventKind::CapabilityGrant, &d, delegated).await;
+        child["constraints"][1] =
+            json!({"constraint_kind":"authority_control","effect":"allow","max_authority_depth":0});
+        let delegation = by(
+            &pool,
+            &original.authority_commit,
+            EventKind::CapabilityGrant,
+            &d,
+            delegated,
+        )
+        .await;
         accept(&uow, &delegation).await;
         let first = by(
             &pool,
@@ -311,8 +328,17 @@ async fn third_grantees_accepted_authority_survives_owner_transfer_but_revocatio
             "transfer must not rewrite the already accepted Grant"
         );
 
-        let delegated_write = by(&pool, &transfer.request.authority_commit, EventKind::MessageCreate, &a,
-            ordinary_realm::message_payload(&strand, "Former controller uses the original A-D delegation path")).await;
+        let delegated_write = by(
+            &pool,
+            &transfer.request.authority_commit,
+            EventKind::MessageCreate,
+            &a,
+            ordinary_realm::message_payload(
+                &strand,
+                "Former controller uses the original A-D delegation path",
+            ),
+        )
+        .await;
         accept(&uow, &delegated_write).await;
         let surviving = by(
             &pool,

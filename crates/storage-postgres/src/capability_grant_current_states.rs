@@ -17,7 +17,6 @@ pub(crate) use owner_transfer::{
     candidate_realms as owner_transfer_candidate_realms,
     require_author_current as require_owner_transfer_author_current,
     require_creator as require_native_root_creator,
-    require_deadline as require_owner_transfer_deadline,
     require_source as require_owner_transfer_source, retain_source as retain_owner_transfer_source,
 };
 

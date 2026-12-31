@@ -97,7 +97,11 @@ async fn private_inventory_scenario() {
     let archive: Value = serde_json::from_slice(&bytes).unwrap();
     let inventory = archive["owner_transfer_acceptances"].as_array().unwrap();
     assert_eq!(inventory.len(), 1);
-    assert_eq!(inventory[0].as_object().unwrap().len(), 3);
+    assert_eq!(inventory[0].as_object().unwrap().len(), 4);
+    assert_eq!(
+        inventory[0]["endpoint_auth_bundle"]["endpoint_bundle_ref"],
+        json!(fixture.w1.endpoint_liveness_attestation.endpoint_bundle_ref)
+    );
     assert_eq!(inventory[0]["event_id"], json!(fixture.event().event_id));
     assert_eq!(inventory[0]["commit_id"], json!(fixture.commit().commit_id));
     assert_eq!(inventory[0]["successor_device_evidence"], original);
@@ -137,6 +141,23 @@ async fn private_inventory_scenario() {
     let mut changed = archive.clone();
     changed["owner_transfer_acceptances"][0]["successor_device_evidence"] =
         serde_json::to_value(&later).unwrap();
+    // A later observation may still be inside the clock tolerance. The
+    // original manifest must nevertheless bind the exact accepted bytes.
+    let replacement = arkret_canonical::canonical_json_bytes(&changed).unwrap();
+    assert!(
+        target
+            .import_management_private_state(&manifest, &replacement)
+            .await
+            .is_err()
+    );
+    let limit = fixture.commit().committed_at + jiff::SignedDuration::from_secs(30);
+    if let Ok(wait) = std::time::Duration::try_from(limit - native_owner::now()) {
+        tokio::time::sleep(wait + std::time::Duration::from_millis(2)).await;
+    }
+    let outside = ordinary_realm::case_future(|| fixture.fresh_witness()).await;
+    assert!(outside.endpoint_liveness_attestation.attested_at > limit);
+    changed["owner_transfer_acceptances"][0]["successor_device_evidence"] =
+        serde_json::to_value(&outside).unwrap();
     reject_changed_inventory(&target, &manifest, changed).await;
     assert_eq!(stored(&target_pool, &fixture).await, None);
 

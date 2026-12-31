@@ -58,8 +58,8 @@ fn fixture() -> (
     let attestation = arkret_signatures::device_projection::sign_endpoint_liveness_attestation(
         bundle_id.clone(),
         event.clone(),
-        at,
-        at + jiff::SignedDuration::from_secs(30),
+        at + jiff::SignedDuration::from_secs(5),
+        at + jiff::SignedDuration::from_secs(35),
         None,
         None,
         fixture.verification_method.clone(),
@@ -147,7 +147,15 @@ fn remote_device_delivery_requires_original_signature_generation_and_real_leaf()
     let accepted =
         remote_device_window_with_bundles(&claim, std::slice::from_ref(&evidence), bundles)
             .unwrap();
-    assert!(remote_device_window(&claim, std::slice::from_ref(&evidence)).is_ok());
+    let proof = &evidence.record.endpoint_liveness_attestation;
+    for window in [
+        &accepted,
+        &remote_device_window(&claim, std::slice::from_ref(&evidence)).unwrap(),
+    ] {
+        assert!(window.permits_at(proof.attested_at - jiff::SignedDuration::from_secs(30)));
+        assert!(!window.permits_at(proof.attested_at - jiff::SignedDuration::from_millis(30001)));
+        assert!(!window.permits_at(proof.expires_at));
+    }
     assert!(accepted.permits_at(arkret_canonical::Timestamp::now()));
     assert!(
         !accepted
@@ -206,8 +214,8 @@ fn remote_device_delivery_requires_original_signature_generation_and_real_leaf()
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             )
             .unwrap(),
-            created_at: evidence.record.endpoint_liveness_attestation.attested_at
-                - jiff::SignedDuration::from_hours(1),
+            // Keep the DID inception fixed when substituting the device key.
+            created_at: bundle.bundle.generation_entries[0].certificate.issued_at,
         },
     )
     .unwrap();

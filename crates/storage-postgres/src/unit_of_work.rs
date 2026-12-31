@@ -681,37 +681,29 @@ pub(crate) async fn commit_batch_in_connection(
         &mls_checks.claim_deadlines,
     )
     .await?;
-    let mut owner_author_windows = Vec::with_capacity(fresh_owner_sources.len());
+    let mut owner_windows = Vec::with_capacity(fresh_owner_sources.len());
     for (transaction, source, forwarded) in &fresh_owner_sources {
-        crate::capability_grant_current_states::require_owner_transfer_source(
+        let successor = crate::capability_grant_current_states::require_owner_transfer_source(
             conn,
             transaction,
             source,
         )
         .await?;
-        owner_author_windows.push(
-            crate::capability_grant_current_states::require_owner_transfer_author_current(
-                conn,
-                transaction,
-                forwarded.as_ref(),
-            )
-            .await?,
-        );
+        let author = crate::capability_grant_current_states::require_owner_transfer_author_current(
+            conn,
+            transaction,
+            forwarded.as_ref(),
+        )
+        .await?;
+        owner_windows.push((successor, author));
     }
     let final_now = arkret_canonical::Timestamp::now();
-    for (_, source, _) in &fresh_owner_sources {
-        crate::capability_grant_current_states::require_owner_transfer_deadline(source, final_now)?;
-    }
-    if owner_author_windows
-        .into_iter()
-        .any(|(not_before, expires_at)| {
-            final_now < not_before || expires_at.is_some_and(|expiry| final_now >= expiry)
-        })
-    {
-        return Err(conflict(
-            "temporarily_unavailable: root controller source expired after the last accepting wait",
-        )
-        .into());
+    for (successor, author) in owner_windows {
+        if !successor.permits_at(final_now) || !author.permits_at(final_now) {
+            return Err(conflict(
+                "temporarily_unavailable: owner transfer evidence outside its time window after the last accepting wait",
+            ).into());
+        }
     }
     if let Some(shortfall) = mls_checks.missing_approval {
         return Err(PgTransactionError::MlsApprovalShortfall(shortfall));

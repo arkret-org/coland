@@ -12,27 +12,13 @@ use diesel_async::AsyncPgConnection;
 use horme::{OptionalExtension as _, RunQueryDsl};
 use serde_json::Value;
 
+use crate::endpoint_authority::EndpointWindow;
+
 fn denied(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("capability_denied: {detail}"))
 }
 fn unavailable(detail: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::Conflict(format!("temporarily_unavailable: {detail}"))
-}
-
-pub(crate) fn require_deadline(
-    source: &OwnerTransferSuccessorSource,
-    at: arkret_canonical::Timestamp,
-) -> PersistenceResult<()> {
-    let attestation = &source.evidence().endpoint_liveness_attestation;
-    if at < attestation.attested_at
-        || at >= attestation.expires_at
-        || attestation.expires_at - attestation.attested_at > jiff::SignedDuration::from_secs(30)
-    {
-        return Err(unavailable(
-            "successor observation expired after the last accepting wait",
-        ));
-    }
-    Ok(())
 }
 
 #[derive(QueryableByName)]
@@ -162,10 +148,7 @@ pub(crate) async fn require_author_current(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
     forwarded: Option<&coland_storage::ForwardedProducerDeviceEvidence>,
-) -> PersistenceResult<(
-    arkret_canonical::Timestamp,
-    Option<arkret_canonical::Timestamp>,
-)> {
+) -> PersistenceResult<EndpointWindow> {
     let event = &transaction.event;
     let producer = event
         .account_device_producer()
@@ -200,7 +183,10 @@ pub(crate) async fn require_author_current(
                 "root controller native source changed before final acceptance",
             ));
         }
-        Ok((authorization.not_before, authorization.expires_at))
+        Ok(EndpointWindow::grant(
+            authorization.not_before,
+            authorization.expires_at,
+        ))
     } else {
         let forwarded = forwarded.ok_or_else(|| {
             unavailable("foreign root controller has no complete original forward source")
@@ -245,16 +231,10 @@ pub(crate) async fn require_author_current(
                 "foreign root controller source differs from its original signature",
             ));
         }
-        let window = &recovered.projection.authorization_window;
-        Ok((
-            window.not_before.max(attestation.attested_at),
-            Some(
-                attestation.expires_at.min(
-                    window
-                        .expires_at
-                        .unwrap_or(arkret_canonical::Timestamp::MAX),
-                ),
-            ),
+        Ok(EndpointWindow::observed(
+            Some(&recovered.projection.authorization_window),
+            attestation,
+            arkret_wire::ProtocolTimeToleranceScenario::EndpointAttestation,
         ))
     }
 }
@@ -320,7 +300,7 @@ pub(crate) async fn require_source(
     conn: &mut AsyncPgConnection,
     transaction: &AuthorityCommitTransaction,
     source: &OwnerTransferSuccessorSource,
-) -> PersistenceResult<()> {
+) -> PersistenceResult<EndpointWindow> {
     let event = &transaction.event;
     if event.kind != EventKind::RealmOwnerTransfer {
         return Err(PersistenceError::SchemaViolation(
@@ -437,7 +417,11 @@ pub(crate) async fn require_source(
             _ => denied(error),
         })?;
     }
-    Ok(())
+    Ok(EndpointWindow::observed(
+        Some(&projection.authorization_window),
+        attestation,
+        arkret_wire::ProtocolTimeToleranceScenario::OwnerTransfer,
+    ))
 }
 
 pub(crate) async fn retain_source(

@@ -2,6 +2,9 @@
 //!
 //! Helpers live in [`super::common`]; pull them in via `use`.
 
+use arkret_models_discovery::ServiceDescribe;
+use arkret_wire::{ErrorCode, Problem, ReasonCode};
+
 use super::common::*;
 
 #[test]
@@ -241,11 +244,15 @@ async fn server_describe_accepts_only_its_selected_role_body() {
         .send(&service)
         .await;
     assert_eq!(missing.status_code.unwrap().as_u16(), 400);
-    let missing_body: Value = missing.take_json().await.unwrap();
-    assert_eq!(problem_code(&missing_body), "param_missing");
+    let missing_body: Problem = missing.take_json().await.unwrap();
+    assert_eq!(missing_body.error_code(), Some(ErrorCode::InvalidRequest));
+    assert_eq!(
+        missing_body.extensions["reason_code"],
+        ReasonCode::ParamMissing.as_str()
+    );
 
     for expected_kind in ["station", "directory_service"] {
-        let selected: Value = TestClient::get(format!(
+        let selected: ServiceDescribe = TestClient::get(format!(
             "http://server/_arkret/describe?service_kind={expected_kind}"
         ))
         .send(&service)
@@ -253,7 +260,10 @@ async fn server_describe_accepts_only_its_selected_role_body() {
         .take_json()
         .await
         .unwrap();
-        assert_eq!(selected["service_kind"], expected_kind);
+        selected
+            .validate()
+            .expect("valid public service description");
+        assert_eq!(selected.service_kind.as_str(), expected_kind);
     }
 
     for rejected_kind in ["push_gateway", "media_service", "invalid_role"] {
@@ -263,8 +273,12 @@ async fn server_describe_accepts_only_its_selected_role_body() {
         .send(&service)
         .await;
         assert_eq!(rejected.status_code.unwrap().as_u16(), 400);
-        let rejected: Value = rejected.take_json().await.unwrap();
-        assert_eq!(problem_code(&rejected), "param_invalid");
+        let rejected: Problem = rejected.take_json().await.unwrap();
+        assert_eq!(rejected.error_code(), Some(ErrorCode::InvalidRequest));
+        assert_eq!(
+            rejected.extensions["reason_code"],
+            ReasonCode::ParamInvalid.as_str()
+        );
     }
 }
 
@@ -380,7 +394,8 @@ async fn describe_separates_claim_levels_body() {
         .await
         .unwrap();
 
-    assert_eq!(describe["development_mode"], true);
+    assert_eq!(describe["development_only"], true);
+    assert!(describe.get("development_mode").is_none());
 
     let verified = describe["verified_profiles"]
         .as_array()
@@ -415,19 +430,20 @@ async fn describe_separates_claim_levels_body() {
         interop.is_empty(),
         "Coland product-private routes are not interop surfaces"
     );
-    let _: arkret_models_discovery::ServiceDescribe = serde_json::from_value(describe)
+    let description: ServiceDescribe = serde_json::from_value(describe)
         .expect("server describe must deserialize with the SDK client model");
+    description.validate().expect("valid Station description");
 }
 
 #[test]
-fn describe_returns_development_mode_field() {
+fn describe_uses_public_development_only_field() {
     run_on_test_runtime(
-        "describe_returns_development_mode_field",
-        describe_returns_development_mode_field_body,
+        "describe_uses_public_development_only_field",
+        describe_uses_public_development_only_field_body,
     );
 }
 
-async fn describe_returns_development_mode_field_body() {
+async fn describe_uses_public_development_only_field_body() {
     // Default test config — `development_mode = true`, no admin allowlist.
     let dev_app = app();
 
@@ -447,7 +463,8 @@ async fn describe_returns_development_mode_field_body() {
         .take_json()
         .await
         .unwrap();
-    assert_eq!(describe["development_mode"], true);
+    assert_eq!(describe["development_only"], true);
+    assert!(describe.get("development_mode").is_none());
     assert!(describe.get("proof_verifier_mode").is_none());
     assert!(describe.get("admin_auth_mode").is_none());
 
@@ -492,8 +509,9 @@ async fn describe_returns_development_mode_field_body() {
             .take_json()
             .await
             .unwrap();
+    assert!(prod_describe.get("development_mode").is_none());
     assert_eq!(
-        prod_describe["development_mode"], false,
+        prod_describe["development_only"], false,
         "production describe: {prod_describe}"
     );
     assert!(prod_describe.get("proof_verifier_mode").is_none());

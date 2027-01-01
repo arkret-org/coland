@@ -5,8 +5,8 @@
 //! first and returns the original enqueue result, even after `expires_at`.
 //! Every other target whose `expires_at` is missing, already expired, not
 //! later than the materialized `sent_at` or beyond the 24 hour default enqueue
-//! TTL fails the whole request with top-level `param_invalid` and zero queue or
-//! idempotency writes. `unknown_devices` rows carry only `device_message_id`
+//! TTL fails the whole request with `invalid_request`, reason `param_invalid`,
+//! and zero queue or idempotency writes. `unknown_devices` rows carry only `device_message_id`
 //! and `status`.
 
 use coland_test_support::pcr_genesis::PcrGenesisFixture;
@@ -88,7 +88,19 @@ async fn queued_device_message_ids(sender: &Sender, device_id: &str) -> Vec<Stri
 
 fn assert_param_invalid(status: StatusCode, problem: &Value, case: &str) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {problem}");
-    assert_eq!(problem_code(problem), "param_invalid", "{case}: {problem}");
+    let problem: arkret_wire::Problem = serde_json::from_value(problem.clone())
+        .unwrap_or_else(|error| panic!("{case}: invalid problem: {error}: {problem}"));
+    assert_eq!(problem.status, status.as_u16(), "{case}");
+    assert_eq!(
+        problem.error_code(),
+        Some(arkret_wire::ErrorCode::InvalidRequest),
+        "{case}"
+    );
+    assert_eq!(
+        problem.diagnostic_code(),
+        arkret_wire::ReasonCode::ParamInvalid.as_str(),
+        "{case}"
+    );
 }
 
 #[test]

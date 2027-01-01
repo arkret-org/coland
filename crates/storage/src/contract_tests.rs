@@ -2666,7 +2666,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
         .await
         .expect("consume KeyPackage")
         .expect("claimed KeyPackage must be consumable");
-    store
+    let late_claim = store
         .try_claim(mls_claim(
             &late,
             MlsKeyPackageClaimTarget::Group(&group_id),
@@ -2675,24 +2675,54 @@ pub async fn assert_mls_keypackage_retirement_contract(
         .await
         .expect("claim KeyPackage for subsecond deadline check")
         .expect("ordinary KeyPackage must be claimable");
-    assert!(
-        store
-            .consume_claim(&late.id, &group_id, late.created_at * 1000 + 20_900, None)
-            .await
-            .expect("consume after fractional deadline")
-            .is_none(),
-        "a consume at 20.900s must not pass a 20.500s deadline"
-    );
-    let late = store
-        .get(&late.id)
-        .await
-        .expect("reload late KeyPackage")
-        .expect("late KeyPackage remains as terminal audit state");
+    // Expiry blocks first use. Without verified finality, the original
+    // allocation must survive for a delayed, already accepted Add.
+    let deadline = late.created_at * 1000 + 20_500;
+    assert_eq!(late_claim.claim_expires_at_unix_ms, Some(deadline));
     assert_eq!(
-        late.lifecycle()
-            .expect("valid late KeyPackage lifecycle")
-            .claim_state,
-        super::PersistedKeyPackageClaimState::Revoked
+        late_claim.claimed_by_mls_group_id.as_deref(),
+        Some(group_id.as_str())
+    );
+    assert!(late_claim.consumed_at.is_none());
+    for at in [deadline, deadline + 400] {
+        assert!(
+            store
+                .consume_claim(&late.id, &group_id, at, None)
+                .await
+                .expect("unproven consume at or after fractional deadline")
+                .is_none(),
+            "a consume at {at} must not pass deadline {deadline}"
+        );
+        assert_eq!(
+            store
+                .get(&late.id)
+                .await
+                .expect("reload late KeyPackage")
+                .as_ref(),
+            Some(&late_claim),
+            "a local timeout must not consume or revoke an unresolved claim"
+        );
+    }
+    let other_group = contract_mls_group_id(&format!("{namespace}:after-timeout"));
+    for target in [
+        MlsKeyPackageClaimTarget::Retire,
+        MlsKeyPackageClaimTarget::Group(&other_group),
+    ] {
+        assert!(
+            store
+                .try_claim(MlsKeyPackageClaim {
+                    claimed_at: late.created_at + 21,
+                    claim_expires_at_unix_ms: Some(deadline + 10_000),
+                    ..mls_claim(&late, target, device)
+                })
+                .await
+                .expect("attempt to release an unresolved claim")
+                .is_none()
+        );
+    }
+    assert_eq!(
+        store.get(&late.id).await.unwrap().as_ref(),
+        Some(&late_claim)
     );
     assert!(
         store
@@ -2736,7 +2766,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
             .iter()
             .map(|row| row.id.as_str())
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from([claimed.id.as_str(), consumed.id.as_str()])
+        BTreeSet::from([claimed.id.as_str(), consumed.id.as_str(), late.id.as_str()])
     );
     assert!(
         store

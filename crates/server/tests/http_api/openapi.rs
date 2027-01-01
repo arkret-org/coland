@@ -310,7 +310,9 @@ async fn framework_errors_use_problem_details_body() {
         .take_json()
         .await
         .unwrap();
-    assert_eq!(problem_code(&not_found), "unrecognized_endpoint");
+    assert_eq!(not_found["status"], 404);
+    assert_eq!(problem_code(&not_found), "not_found");
+    assert_eq!(not_found["reason_code"], "unrecognized_endpoint");
 
     let app = app();
     for path in ["/_arkret/describe", "/_coland/describe"] {
@@ -323,6 +325,8 @@ async fn framework_errors_use_problem_details_body() {
             "GET"
         );
         let problem: Value = response.take_json().await.unwrap();
-        assert_eq!(problem_code(&problem), "method_not_allowed");
+        assert_eq!(problem["status"], 405);
+        assert_eq!(problem_code(&problem), "invalid_request");
+        assert_eq!(problem["reason_code"], "method_not_allowed");
     }
 }

@@ -6,9 +6,23 @@
 //! members and schema-invalid values are `schema_violation`
 //! (`sync/service-http-binding.md` §6).
 
+use arkret_wire::{ErrorCode, Problem, ReasonCode};
 use serde_json::json;
 
 use super::common::*;
+
+fn assert_blob_problem(body: Value, status: u16, code: ErrorCode, reason: ReasonCode) {
+    let problem: Problem = serde_json::from_value(body).expect("valid Arkret problem details");
+    assert_eq!(problem.status, status);
+    assert_eq!(problem.error_code(), Some(code));
+    assert_eq!(
+        problem
+            .extensions
+            .get("reason_code")
+            .and_then(Value::as_str),
+        Some(reason.as_str())
+    );
+}
 
 #[test]
 fn storage_encryption_is_required_and_ciphertext_cannot_be_presigned() {
@@ -234,8 +248,12 @@ fn multipart_upload_requires_idempotency_key() {
             .send(&app_from_state(state.clone()))
             .await;
         assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
-        let problem: Value = response.take_json().await.unwrap();
-        assert_eq!(problem_code(&problem), "param_invalid");
+        assert_blob_problem(
+            response.take_json().await.unwrap(),
+            400,
+            ErrorCode::InvalidRequest,
+            ReasonCode::ParamInvalid,
+        );
         assert!(
             state
                 .test_persistence()
@@ -487,7 +505,7 @@ async fn canonical_upload_checks_declared_size_digest_and_realm_body() {
     };
     assert_eq!(outcome["blob_ref"], expected_blob_ref);
 
-    let wrong = format!("sha256:{}", hex::encode(Sha256::digest(b"other bytes")));
+    let wrong = arkret_canonical::digest_with_suite("sha256", b"other bytes").unwrap();
     let (status, body) = upload(
         &state,
         &token,
@@ -500,7 +518,12 @@ async fn canonical_upload_checks_declared_size_digest_and_realm_body() {
     )
     .await;
     assert_eq!(status, 422, "{body}");
-    assert_eq!(problem_code(&body), "blob_digest_mismatch");
+    assert_blob_problem(
+        body,
+        status,
+        ErrorCode::SchemaViolation,
+        ReasonCode::BlobDigestMismatch,
+    );
 
     let (status, body) = upload(
         &state,
@@ -513,7 +536,12 @@ async fn canonical_upload_checks_declared_size_digest_and_realm_body() {
     )
     .await;
     assert_eq!(status, 400, "{body}");
-    assert_eq!(problem_code(&body), "param_invalid");
+    assert_blob_problem(
+        body,
+        status,
+        ErrorCode::InvalidRequest,
+        ReasonCode::ParamInvalid,
+    );
 
     // A Realm binding requires the uploader to read that Realm.
     let (status, body) = upload(
@@ -531,7 +559,9 @@ async fn canonical_upload_checks_declared_size_digest_and_realm_body() {
     )
     .await;
     assert_eq!(status, 403, "{body}");
-    assert_eq!(problem_code(&body), "capability_denied");
+    let denied: Problem = serde_json::from_value(body).expect("valid Arkret problem details");
+    assert_eq!(denied.status, status);
+    assert_eq!(denied.error_code(), Some(ErrorCode::CapabilityDenied));
 }
 
 #[test]
@@ -790,7 +820,7 @@ async fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contr
         }
     }
 
-    // Invalid Range on valid metadata returns 400 param_invalid without leaking blob headers.
+    // Invalid Range returns invalid_request with param_invalid and no blob headers.
     state
         .test_persistence()
         .blobs()
@@ -813,6 +843,10 @@ async fn blob_get_head_and_range_handle_valid_private_and_corrupt_metadata_contr
     ] {
         assert!(!bad_range.headers().contains_key(header), "{header}");
     }
-    let bad_range_body: Value = bad_range.take_json().await.unwrap();
-    assert_eq!(problem_code(&bad_range_body), "param_invalid");
+    assert_blob_problem(
+        bad_range.take_json().await.unwrap(),
+        400,
+        ErrorCode::InvalidRequest,
+        ReasonCode::ParamInvalid,
+    );
 }

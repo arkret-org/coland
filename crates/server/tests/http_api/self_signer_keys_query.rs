@@ -21,8 +21,8 @@
 
 use arkret_canonical::DigestSuite;
 use arkret_models_identity::{
-    CurrentSignerKeyQuerySender, HistoricalSignerKeyQuerySender, SignerKeyQuerySelector,
-    SignerKeysQueryRequestBody,
+    CurrentSignerKeyQuerySender, HistoricalSignerKeyQuerySender, SignerKeyQueryResponseWire,
+    SignerKeyQuerySelector, SignerKeyResolution, SignerKeysQueryRequestBody,
 };
 use arkret_wire::{
     AccountId, ActorId, CommittedEventRef, DeviceId, DidUrl, EventId, RequestId, StreamCommitId,
@@ -121,7 +121,15 @@ fn request(
     realm_id: &RealmId,
     queries: Vec<SignerKeyQuerySelector>,
 ) -> Value {
-    serde_json::to_value(SignerKeysQueryRequestBody {
+    serde_json::to_value(typed_request(recipient_account_id, realm_id, queries)).unwrap()
+}
+
+fn typed_request(
+    recipient_account_id: AccountId,
+    realm_id: &RealmId,
+    queries: Vec<SignerKeyQuerySelector>,
+) -> SignerKeysQueryRequestBody {
+    SignerKeysQueryRequestBody {
         known_endpoint_bundle_refs: Vec::new(),
         request_id: RequestId::new(REQUEST_ID).unwrap(),
         stream_ref: arkret_wire::StreamRef::Realm {
@@ -130,8 +138,7 @@ fn request(
         recipient_account_id: Some(recipient_account_id),
         recipient_actor_id: None,
         queries,
-    })
-    .unwrap()
+    }
 }
 
 fn canonical_len(body: &Value) -> usize {
@@ -631,15 +638,24 @@ async fn budget_body() {
     // count: 64 selectors padded to exactly the limit are accepted, and one
     // more canonical byte is `payload_too_large`.
     let padded = |extra: usize| -> Value {
-        let base = canonical_len(&request(own.clone(), &realm_id, selectors(64)));
+        // Use unique cache references for bulk padding. A DID URL has its
+        // own 512-byte limit, independent of the canonical request budget.
+        let mut body = typed_request(own.clone(), &realm_id, selectors(64));
+        body.known_endpoint_bundle_refs = (0_u32..512)
+            .map(|index| arkret_wire::EndpointBundleRef::from_sha256_bytes(&index.to_be_bytes()))
+            .collect();
+        let base = arkret_canonical::canonical_json_bytes(&body).unwrap().len();
         let total = REQUEST_CANONICAL_LIMIT + extra - base;
-        let queries = (0..64)
+        body.queries = (0..64)
             .map(|index| {
                 let padding = total / 64 + usize::from(index < total % 64);
                 current_agent(&state, index, &format!("agent-key{}", "x".repeat(padding)))
             })
             .collect();
-        request(own.clone(), &realm_id, queries)
+        if extra == 0 {
+            body.validate().expect("legal SDK request at 64 KiB");
+        }
+        serde_json::to_value(body).unwrap()
     };
     let exact = padded(0);
     assert_eq!(canonical_len(&exact), REQUEST_CANONICAL_LIMIT);
@@ -697,24 +713,31 @@ async fn human_frozen_body() {
         *actor = ActorId::account(account);
     }
     let queries = vec![selector.clone(), foreign.clone()];
-    let body = request(
+    let request = typed_request(
         fixture.pcr.history.account.clone(),
         &target.event.require_realm_id().expect("Realm fixture"),
         queries,
     );
+    let body = serde_json::to_value(&request).unwrap();
     let (status, response) = send(&app, Some(&token), &body).await;
     assert_eq!(
         status,
         StatusCode::OK,
         "real accepted Human query must use ordinary HTTP resolution"
     );
-    assert_eq!(response["resolutions"][0], {
-        let mut result = serde_json::to_value(durable).unwrap();
-        result.as_object_mut().unwrap().remove("selector");
-        result
-    });
     assert_eq!(
         response["resolutions"][1],
         serde_json::json!({"status":"unavailable"})
+    );
+    let outcome = serde_json::from_value::<SignerKeyQueryResponseWire>(response)
+        .unwrap()
+        .bind(&request)
+        .expect("wire resolutions must bind to the authenticated request in order");
+    assert_eq!(
+        outcome.resolutions,
+        [
+            durable,
+            SignerKeyResolution::Unavailable { selector: foreign }
+        ]
     );
 }

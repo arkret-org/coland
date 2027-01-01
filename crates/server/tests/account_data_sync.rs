@@ -344,6 +344,23 @@ async fn sdk_lists_live_cas_only_and_encrypted_registers_without_disclosing_inte
 #[tokio::test]
 async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart() {
     use arkret_models_identity::account::AccountDataPage;
+
+    // client-sync §12.2: the wire cursor is live in all three cases.
+    // The binding or its frozen window is missing or no longer matches.
+    fn assert_cursor_mismatch(status: StatusCode, body: Value) {
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let problem: arkret_wire::Problem = serde_json::from_value(body).unwrap();
+        assert_eq!(problem.status, 400);
+        assert_eq!(
+            problem.error_code(),
+            Some(arkret_wire::ErrorCode::StreamResyncRequired)
+        );
+        assert_eq!(
+            problem.diagnostic_code(),
+            arkret_wire::ReasonCode::CURSOR_INTEGRITY_INVALID
+        );
+    }
+
     let fixture = did_root_holder(
         coland_test_support::fixture_service_identity(&test_config())
             .identity()
@@ -428,12 +445,7 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
     let (status, changed_query) = session
         .request_path("GET", &continuation("2"), operation, None)
         .await;
-    assert_ne!(status, StatusCode::OK);
-    let changed_query: arkret_wire::Problem = serde_json::from_value(changed_query).unwrap();
-    assert_eq!(
-        changed_query.error_code(),
-        Some(arkret_wire::ErrorCode::StreamResyncRequired)
-    );
+    assert_cursor_mismatch(status, changed_query);
     let (status, second) = session
         .request_path("GET", &continuation("1"), operation, None)
         .await;
@@ -467,24 +479,14 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
     let (status, missing_handle) = session
         .request_path("GET", &continuation("1"), operation, None)
         .await;
-    assert_ne!(status, StatusCode::OK);
-    let missing_handle: arkret_wire::Problem = serde_json::from_value(missing_handle).unwrap();
-    assert_eq!(
-        missing_handle.error_code(),
-        Some(arkret_wire::ErrorCode::StreamResyncRequired)
-    );
+    assert_cursor_mismatch(status, missing_handle);
 
     // Restore only the original binding to isolate loss of the underlying cut.
     store.upsert(&binding).await.unwrap();
     let (status, missing_cut) = session
         .request_path("GET", &continuation("1"), operation, None)
         .await;
-    assert_eq!(status, StatusCode::GONE, "{missing_cut}");
-    let missing_cut: arkret_wire::Problem = serde_json::from_value(missing_cut).unwrap();
-    assert_eq!(
-        missing_cut.error_code(),
-        Some(arkret_wire::ErrorCode::StreamResyncRequired)
-    );
+    assert_cursor_mismatch(status, missing_cut);
     let (status, restarted) = session
         .request_path("GET", "/_arkret/self/account-data?limit=1", operation, None)
         .await;
@@ -505,11 +507,15 @@ async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart(
             None,
         )
         .await;
-    assert_ne!(status, StatusCode::OK, "{forbidden_filter}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{forbidden_filter}");
     let forbidden_filter: arkret_wire::Problem = serde_json::from_value(forbidden_filter).unwrap();
     assert_eq!(
         forbidden_filter.error_code(),
         Some(arkret_wire::ErrorCode::InvalidRequest)
+    );
+    assert_eq!(
+        forbidden_filter.diagnostic_code(),
+        arkret_wire::ReasonCode::PARAM_INVALID
     );
 }
 
@@ -723,8 +729,7 @@ async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
 
 #[tokio::test]
 async fn account_projection_writes_use_only_the_internal_channel() {
-    let mut config = test_config();
-    let state = coland_test_support::app_state(config);
+    let state = coland_test_support::app_state(test_config());
     let fixture = PcrGenesisFixture::new(state.service_did());
     fixture
         .admit_into(coland_test_support::AppStateTestExt::test_persistence(&state).as_ref())

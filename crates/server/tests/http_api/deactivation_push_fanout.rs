@@ -46,7 +46,7 @@ fn deactivation_never_sends_principal_to_legacy_gateway() {
                 ),
                 (
                     "COLAND_STATION_SIGNING_KEY".to_owned(),
-                    arkret_canonical::base64url_encode(stable_station_seed),
+                    STANDARD.encode(stable_station_seed),
                 ),
                 (
                     "COLAND_DEACTIVATION_PUSH_GATEWAY_URL".to_owned(),
@@ -609,6 +609,28 @@ async fn opaque_deactivation_recovery_body() {
         &gateway_key,
     )));
     assert_eq!(cold.account_lifecycle_state(&account), "deactivated");
+    // Restart preserves the failed revoke's retry reservation. Advancing just
+    // this row's deadline leaves the signed request and retry count intact.
+    let make_retry_due = || async {
+        use diesel_async::RunQueryDsl;
+        let mut conn = pool.get().await.unwrap();
+        let changed = diesel::sql_query(
+            "UPDATE push_registration_handoff_intents SET retry_not_before = clock_timestamp()
+             WHERE source_station_id = $1 AND push_registration_handle = $2
+               AND desired_state = 'revoked' AND status = 'awaiting_receipt'
+               AND retry_not_before IS NOT NULL",
+        )
+        .bind::<diesel::sql_types::Text, _>(account.station_id.as_str())
+        .bind::<diesel::sql_types::Text, _>(push_registration_handle.as_str())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(changed, 1);
+    };
+    let before_retry = gateway.exchanges.lock().unwrap().len();
+    assert_eq!(Worker::new(cold.clone()).run_once().await, 0);
+    assert_eq!(gateway.exchanges.lock().unwrap().len(), before_retry);
+    make_retry_due().await;
     gateway.mode.store(2, Ordering::SeqCst);
     assert_eq!(Worker::new(cold.clone()).run_once().await, 0);
     assert!(
@@ -627,6 +649,8 @@ async fn opaque_deactivation_recovery_body() {
     );
     assert!(refused.receipt.is_none());
     assert_eq!(refused.canonical_request, original);
+    assert_eq!(gateway.exchanges.lock().unwrap().len(), before_retry + 1);
+    make_retry_due().await;
     gateway.mode.store(0, Ordering::SeqCst);
     assert_eq!(Worker::new(cold.clone()).run_once().await, 1);
     assert!(!cold.deactivation_push_partial(account.principal_id.as_str()));

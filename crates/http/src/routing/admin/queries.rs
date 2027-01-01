@@ -17,8 +17,8 @@
 //! grant id; devices: device id; audit: newest first, audit id as tiebreak).
 //! `next_cursor` is the last row id of the page; resume looks the id up
 //! again, so the cursor stays valid across inserts. A cursor that no longer
-//! resolves is rejected with `cursor-expired` (410) so clients reset to the
-//! first page instead of silently skipping rows.
+//! resolves is rejected with `409 stream_resync_required` and `cursor_expired` so clients reset to
+//! the first page instead of silently skipping rows.
 //!
 //! Authorization mirrors the rest of the operator surface: the admin tree's
 //! `RequireAdmin` hoop enforces the `admin.read` session-grant scope, and
@@ -52,7 +52,7 @@ fn clamp_limit(state: &AppState, limit: Option<usize>) -> usize {
 
 /// Resume-by-id keyset pagination over an already-filtered, already-sorted
 /// row set. Returns `(page, next_cursor, has_more)`. An unresolvable cursor
-/// is a hard `cursor-expired` (410): the row the client saw last is gone, so
+/// requires a resync (409): the row the client saw last is gone, so
 /// continuing would silently skip an unknown range.
 fn paginate_by_id<T>(
     mut rows: Vec<T>,
@@ -69,6 +69,7 @@ fn paginate_by_id<T>(
                     StreamResyncRequired,
                     "pagination cursor no longer resolves; restart from the first page".to_owned(),
                 )
+                .with_reason_code(arkret_wire::ReasonCode::CURSOR_EXPIRED)
             })?;
         rows.drain(..=position);
     }

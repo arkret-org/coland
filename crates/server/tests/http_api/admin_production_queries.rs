@@ -269,27 +269,26 @@ async fn admin_actors_query_applies_and_echoes_filters_body() {
 }
 
 #[test]
-fn admin_actors_query_rejects_expired_cursor_with_gone() {
+fn admin_actors_query_requires_resync_for_expired_cursor() {
     run_on_test_runtime(
-        "admin_actors_query_rejects_expired_cursor_with_gone",
-        admin_actors_query_rejects_expired_cursor_with_gone_body,
+        "admin_actors_query_requires_resync_for_expired_cursor",
+        admin_actors_query_requires_resync_for_expired_cursor_body,
     );
 }
 
-async fn admin_actors_query_rejects_expired_cursor_with_gone_body() {
+async fn admin_actors_query_requires_resync_for_expired_cursor_body() {
     let state = coland_test_support::app_state(test_config());
     let token = dev_token(state.clone()).await;
 
-    let response =
+    let mut response =
         TestClient::get("http://server/_coland/admin/actors?cursor=did:web:vanished.example")
             .add_header("authorization", format!("Bearer {token}"), true)
             .send(&app_from_state(state.clone()))
             .await;
-    assert_eq!(
-        response.status_code,
-        Some(StatusCode::GONE),
-        "unresolvable cursor must be cursor-expired"
-    );
+    assert_eq!(response.status_code, Some(StatusCode::CONFLICT));
+    let problem: Value = response.take_json().await.unwrap();
+    assert_eq!(problem_code(&problem), "stream_resync_required");
+    assert_eq!(problem["reason_code"], "cursor_expired");
 }
 
 #[test]
@@ -559,7 +558,7 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
             _ => "active",
         };
         let mut value = json!({"id":grant,"schema":arkret_wire::SchemaId::CAPABILITY_V1,
-            "realm_id":realm,"issuer_id":local,"subject":subject,
+            "realm_id":realm,"issuer_actor_id":local,"subject":subject,
             "actions":[arkret_wire::CapabilityActionId::MESSAGE_CREATE],
             "resources":[{"kind":"realm","realm_id":realm}],
             "issuer_authority_refs":[root],"authority_depth":1,"authority_root_ref":root,
@@ -568,6 +567,9 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
             value["revoked_at"] = json!("2026-10-14T00:01:00.000Z");
             value["revoked_by"] = json!(local);
         }
+        let grant_value: arkret_models_kernel::governance::grant_constraint::CapabilityGrant =
+            serde_json::from_value(value).unwrap();
+        let value = serde_json::to_value(grant_value).unwrap();
         diesel::sql_query("INSERT INTO capability_grant_current_states
             (realm_id,grant_id,status,current_event_id,current_commit_id,current_stream_ref,current_stream_position,value,updated_at)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
@@ -599,7 +601,7 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
         let row = &page.capabilities[0];
         assert_eq!(row.selector.grant_id, row.value.id);
         assert_eq!(row.revision, revision);
-        let _ = &realm;
+        assert_eq!(row.value.realm_id.as_ref(), Some(&realm));
         seen.push(serde_json::to_value(&row.value.subject).unwrap());
         if !page.has_more {
             assert!(page.next_cursor.is_none());

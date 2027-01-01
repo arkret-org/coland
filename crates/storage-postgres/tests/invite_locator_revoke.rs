@@ -397,7 +397,7 @@ async fn issuance_replays_only_while_the_exact_credential_is_live() {
         let IssuedLocator::Available(record, secret) = result else {
             panic!("unexpected rejection")
         };
-        assert_eq!(record, original);
+        assert_eq!(*record, original);
         assert_eq!(secret, "opaque-cipher-a");
     }
     assert!(matches!(

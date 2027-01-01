@@ -27,7 +27,11 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: >-
-      ${{ matrix.os == 'macos-latest' &&
+      ${{ matrix.os == 'windows-latest' &&
+          github.ref == 'refs/heads/main' &&
+          github.event_name == 'push' &&
+          vars.WINDOWS_AMD64_RUNNER ||
+          matrix.os == 'macos-latest' &&
           github.ref == 'refs/heads/main' &&
           github.event_name == 'push' &&
           vars.MACOS_ARM64_RUNNER || matrix.os }}

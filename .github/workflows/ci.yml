@@ -57,13 +57,19 @@ jobs:
       - name: Windows OpenSSL configuration regression tests
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/tests/configure-windows-openssl.tests.ps1
+        run: |
+          $root = Join-Path $env:ProgramFiles 'OpenSSL'
+          if (!(Test-Path -LiteralPath $root)) { $root = Join-Path $env:ProgramFiles 'OpenSSL-Win64' }
+          ./scripts/tests/configure-windows-openssl.tests.ps1 -OpenSSLRoot $root
         working-directory: arkret-org/coland
 
       - name: Configure Windows OpenSSL
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/configure-windows-openssl.ps1
+        run: |
+          $root = Join-Path $env:ProgramFiles 'OpenSSL'
+          if (!(Test-Path -LiteralPath $root)) { $root = Join-Path $env:ProgramFiles 'OpenSSL-Win64' }
+          ./scripts/configure-windows-openssl.ps1 -OpenSSLRoot $root
         working-directory: arkret-org/coland
 
       - name: Install Rust 1.100

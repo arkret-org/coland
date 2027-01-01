@@ -27,6 +27,7 @@ use coland_domain::reducer::{SpaceContainerLifecycleState, SpaceContainerProject
 use coland_http::error::AppError;
 use coland_http::result::{JsonResult, json_ok};
 use coland_services::events::RealmMetadata as RealmMetaRecord;
+use coland_services::federation::FederationOperationQuery;
 use coland_services::operation_semantics as kinds;
 use salvo::extract::{JsonBody, PathParam, QueryParam};
 use salvo::prelude::*;
@@ -58,6 +59,7 @@ pub(super) async fn admin_collection(
     limit: QueryParam<usize, false>,
     cursor: QueryParam<String, false>,
     search: QueryParam<String, false>,
+    operation_id: QueryParam<String, false>,
     depot: &mut Depot,
 ) -> JsonResult<AdminCollectionOutcome> {
     let state = depot.get_typed::<AppState>().expect("state injected");
@@ -82,7 +84,27 @@ pub(super) async fn admin_collection(
         .transpose()
         .map_err(|_| AppError::param_invalid("invalid cursor"))?
         .unwrap_or_default();
-    let (page, total) = if resource == "spaces" {
+    let operation_id = operation_id.into_inner();
+    if operation_id.is_some() && resource != "federation" {
+        return Err(AppError::param_invalid("operation_id requires the federation collection"));
+    }
+    let (page, total) = if resource == "federation" {
+        let search = search.into_inner().unwrap_or_default();
+        let query = if let Some(id) = operation_id {
+            if cursor.is_some() || !search.trim().is_empty() {
+                return Err(AppError::param_invalid("exact operation lookup excludes cursor and search"));
+            }
+            FederationOperationQuery::Exact(arkret_wire::LocalOperationId::new(id)
+                .map_err(|_| AppError::param_invalid("invalid operation_id"))?)
+        } else {
+            FederationOperationQuery::Page {
+                search: search.trim().to_owned(),
+                offset: start.try_into().map_err(|_| AppError::param_invalid("invalid cursor"))?,
+                limit: limit.try_into().map_err(|_| AppError::param_invalid("invalid limit"))?,
+            }
+        };
+        admin_federation_items(state, query).await?
+    } else if resource == "spaces" {
         let needle = search.into_inner().unwrap_or_default().trim().to_lowercase();
         let (rows, total) = state
             .projections()
@@ -95,7 +117,6 @@ pub(super) async fn admin_collection(
     } else {
         let mut items = match resource.as_str() {
             "realms" => admin_realm_items(state).await,
-            "federation" => admin_federation_items(state).await,
             "applets" => admin_applet_items(state),
             "invite-tokens" => admin_invite_items(state).await.into_iter().map(|item| json!(item)).collect(),
             "policy" => admin_policy_items(state).await,
@@ -419,22 +440,32 @@ fn space_health(state: SpaceContainerLifecycleState) -> SpaceHealth {
     }
 }
 
-async fn admin_federation_items(state: &AppState) -> Vec<Value> {
-    state
-        .federation()
-        .operations()
-        .await
-        .unwrap_or_default()
+async fn admin_federation_items(
+    state: &AppState,
+    query: FederationOperationQuery,
+) -> Result<(Vec<Value>, usize), AppError> {
+    let (operations, total) =
+        state
+            .federation()
+            .query_operations(query)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "federation operation lookup failed");
+                AppError::internal("federation operation lookup failed")
+            })?;
+    let page = operations
         .into_iter()
-        .filter_map(|operation| {
-            let realm_id = operation.require_realm_id().ok()?;
+        .map(|operation| {
+            let realm_id = operation
+                .require_realm_id()
+                .map_err(|_| AppError::internal("invalid federation operation scope"))?;
             let projected = projection_event_from_operation(&operation, None, &realm_id);
             let strand_id = strand_id_for_projection_event(&projected);
             let track = discussion_track_for_projection_event(&projected, strand_id.as_deref())
                 .and_then(|value| value.as_str().map(ToOwned::to_owned));
             let canonical_kind = kinds::canonical_kind(&operation);
             let digest = operation.operation_digest().ok();
-            Some(json!(AdminFederationOperation {
+            Ok(json!(AdminFederationOperation {
                 kind: "federation_operation".to_owned(),
                 operation_id: operation.operation_id,
                 realm_id,
@@ -446,7 +477,8 @@ async fn admin_federation_items(state: &AppState) -> Vec<Value> {
                 created_at: operation.created_at,
             }))
         })
-        .collect()
+        .collect::<Result<Vec<_>, AppError>>()?;
+    Ok((page, total))
 }
 
 /// Snapshot of the in-memory applet registry maintained

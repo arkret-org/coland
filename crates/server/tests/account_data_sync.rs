@@ -77,6 +77,26 @@ async fn account_session(state: &AppState, fixture: &PcrGenesisFixture) -> Strin
         .to_owned()
 }
 
+/// Exercise account-data CAS without a recovery-unlock slot. The founding
+/// policy is selected before signing the device generation and PCR.
+fn did_root_holder(station: arkret_wire::Did) -> PcrGenesisFixture {
+    use coland_storage_postgres::test_fixtures::device_authorization_history::{
+        DeviceHistoryFixture, DeviceHistoryFixtureOptions,
+    };
+    PcrGenesisFixture::from_history(DeviceHistoryFixture::new_with_policy(
+        station,
+        DeviceHistoryFixtureOptions {
+            local_id: format!("pcr-{}", uuid::Uuid::now_v7().simple()),
+            ..Default::default()
+        },
+        |policy| {
+            policy
+                .methods
+                .retain(|method| matches!(method, arkret_models_crypto::RecoveryMethod::DidRoot))
+        },
+    ))
+}
+
 fn signed_account_data_event(
     state: &AppState,
     fixture: &PcrGenesisFixture,
@@ -214,7 +234,7 @@ async fn sdk_lists_live_cas_only_and_encrypted_registers_without_disclosing_inte
         .unwrap()
         .did
         .clone();
-    let fixture = PcrGenesisFixture::new(service_did);
+    let fixture = did_root_holder(service_did);
     let session = account_grant_session_at(&fixture, Some(base.clone())).await;
     let persistence = session.state.test_persistence();
     let holder = arkret_wire::ActorId::account(fixture.history.account.clone()).to_string();
@@ -324,7 +344,7 @@ async fn sdk_lists_live_cas_only_and_encrypted_registers_without_disclosing_inte
 #[tokio::test]
 async fn account_data_pages_keep_the_frozen_cut_and_require_an_explicit_restart() {
     use arkret_models_identity::account::AccountDataPage;
-    let fixture = PcrGenesisFixture::new(
+    let fixture = did_root_holder(
         coland_test_support::fixture_service_identity(&test_config())
             .identity()
             .unwrap()
@@ -561,13 +581,56 @@ impl GrantSession {
 /// The resource handlers must preserve the exact retry, revision CAS and
 /// tombstone visibility rules over that accepted producer history.
 #[tokio::test]
+async fn recovery_unlock_rejects_uncovered_encrypted_writes_without_advancing_the_cursor() {
+    let station = coland_test_support::fixture_service_identity(&test_config())
+        .identity()
+        .unwrap()
+        .did
+        .clone();
+    let fixture = PcrGenesisFixture::new(station);
+    let session = account_grant_session(&fixture).await;
+    let persistence = session.state.test_persistence();
+    let holder = arkret_wire::ActorId::account(fixture.history.account.clone()).to_string();
+    let key = arkret_wire::AccountDataKey::PUSH_RULES;
+    let before = persistence
+        .account_data()
+        .latest_change_position(&holder)
+        .await
+        .unwrap();
+    let event = signed_account_data_event(&session.state, &fixture, key);
+    let body =
+        serde_json::to_value(arkret_wire::ActorPrivateEventSubmitRequestBody::new(event)).unwrap();
+    let (status, rejection) = session
+        .request("POST", PRIVATE_EVENT_OPERATION, Some(body))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{rejection}");
+    assert_eq!(rejection["reason_code"], "account_data_key_not_backed_up");
+    assert!(
+        persistence
+            .account_data()
+            .get(&holder, key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        persistence
+            .account_data()
+            .latest_change_position(&holder)
+            .await
+            .unwrap(),
+        before
+    );
+}
+
+#[tokio::test]
 async fn signed_account_data_round_trip_enforces_cas_and_tombstone() {
     let service_did = coland_test_support::fixture_service_identity(&test_config())
         .identity()
         .expect("fixture Station identity")
         .did
         .clone();
-    let fixture = PcrGenesisFixture::new(service_did);
+    let fixture = did_root_holder(service_did);
     let session = account_grant_session(&fixture).await;
     let key = arkret_wire::AccountDataKey::PUSH_RULES;
     let set = signed_account_data_event(&session.state, &fixture, key);

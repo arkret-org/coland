@@ -31,6 +31,8 @@
 | `admin::collection` | `AdminRealmItem` | local contract | Coland、Codmin | `GET /_coland/admin/{resource}`（realms）与 `/_coland/admin/realms/{realm_id}` 详情投影；字段复用 SDK 类型，整体未命中 spec wire 类型 |
 | `admin::collection` | `SpaceHealth` | local contract | Coland、Codmin | Space 容器生命周期封闭枚举；未命中 spec wire 类型 |
 | `admin::collection` | `AdminSpaceView` | local contract | Coland、Codmin | `/_coland/admin/spaces` 集合行投影；未命中 spec wire 类型 |
+| `admin::collection` | `SpaceHierarchy` | local contract | Coland、Codmin | 管理台的 Space 父子关系视图 |
+| `admin::collection` | `SpaceHierarchyNode` | local contract | Coland、Codmin | 层级视图内嵌的相邻 Space 摘要 |
 | `admin::collection` | `AdminFederationOperation` | local contract | Coland、Codmin | `/_coland/admin/federation` 联邦操作行投影；字段复用 SDK 类型，整体未命中 spec wire 类型 |
 | `admin::collection` | `AdminMediaView` | local contract | Coland、Codmin | `/_coland/admin/media` 集合行投影；未命中 spec wire 类型 |
 | `admin::media` | `AdminMediaBucket` | local contract | Coland、Codmin | `/_coland/admin/media/statistics` 聚合分桶；Codmin 经 `AdminMediaStatistics` 内嵌字段消费；未命中 spec wire 类型 |
@@ -44,6 +46,8 @@
 | `admin::policy` | `AdminPolicyDocument` | local contract | Coland、Codmin | `GET /_coland/self/policies` 文档投影；未命中 spec wire 类型 |
 | `admin::policy` | `AdminPolicyDocumentPage` | local contract | Coland、Codmin | `GET /_coland/self/policies` 分页 envelope；未命中 spec wire 类型 |
 | `admin::policy` | `UpsertPolicyDocumentRequestBody` | local contract | Coland、Codmin | `POST /_coland/self/policies` 部署本地管理命令；未命中 spec wire 类型 |
+| `admin::server` | `HealthReport` | local contract | Coland、Codmin | 部署健康检查结果，复用 SDK 的 `HardeningStatus` |
+| `admin::server` | `ColandRecoveryPoliciesOutcome` | local contract | Coland、Codmin | 管理端的恢复策略列表，条目复用 SDK 的 `RecoveryPolicySummary` |
 | `admin::server` | `AdminServerInfo` | local contract | Coland、Codmin | `GET /_coland/admin/server/info` 节点信息投影；未命中 spec wire 类型 |
 | `admin::server` | `AdminServerStats` | local contract | Coland、Codmin | `GET /_coland/admin/server/stats` 计数快照；未命中 spec wire 类型 |
 | `admin::server` | `AdminServerStatusCounts` | local contract | Coland、Codmin | Codmin 经 `AdminServerStatus.counts` 内嵌字段消费；未命中 spec wire 类型 |

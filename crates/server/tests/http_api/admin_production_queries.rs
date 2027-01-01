@@ -690,3 +690,82 @@ async fn admin_capabilities_accepted_rows_preserve_complete_subjects_and_revisio
     );
     assert!(entries.iter().all(|entry| entry.get("payload").is_none()));
 }
+
+#[test]
+fn federation_admin_lookup_distinguishes_missing_corrupt_and_unauthorized() {
+    run_on_test_runtime(
+        "federation_admin_lookup_distinguishes_missing_corrupt_and_unauthorized",
+        federation_admin_lookup_body,
+    );
+}
+
+async fn federation_admin_lookup_body() {
+    use arkret_wire::LocalOperationId;
+    use diesel_async::RunQueryDsl;
+
+    let (state, pool) = coland_test_support::app_state_with_pool(test_config());
+    let token = dev_token(state.clone()).await;
+    let base = "http://server/_coland/admin/federation";
+    let id = "0199a3a6-8000-7000-8000-000000005001";
+    let lookup = format!("{base}?operation_id={id}");
+    let unauthorized = TestClient::get(&lookup)
+        .send(&app_from_state(state.clone()))
+        .await;
+    assert_eq!(unauthorized.status_code, Some(StatusCode::UNAUTHORIZED));
+
+    let request = |url: &str| {
+        TestClient::get(url.to_string()).add_header(
+            "authorization",
+            format!("Bearer {token}"),
+            true,
+        )
+    };
+    let missing: Value = request(&lookup)
+        .send(&app_from_state(state.clone()))
+        .await
+        .take_json()
+        .await
+        .unwrap();
+    assert_eq!(missing["total"], 0);
+    assert_eq!(missing["data"], json!([]));
+    let operation = arkret_event_draft::test_support::raw_projected_operation(
+        LocalOperationId::new(id).unwrap(),
+        RealmId::new("ak:realm:AW2XhEBfjbMHqDBzRGwBXCaBZtSGUQTBe5CkC4pjU8O2").unwrap(),
+        "ak.message.create",
+        json!({}),
+    );
+    state
+        .test_persistence()
+        .federation_operations()
+        .append(operation)
+        .await
+        .unwrap();
+    for url in [&lookup, &format!("{base}?search=000000005001&limit=1")] {
+        let page: Value = request(url)
+            .send(&app_from_state(state.clone()))
+            .await
+            .take_json()
+            .await
+            .unwrap();
+        assert_eq!(page["total"], 1, "{page}");
+        assert_eq!(page["data"][0]["operation_id"], id);
+        assert!(page["next_cursor"].is_null());
+    }
+    for url in [
+        format!("{lookup}&cursor=0"),
+        format!("{lookup}&search=x"),
+        format!("{base}?operation_id=bad"),
+    ] {
+        let response = request(&url).send(&app_from_state(state.clone())).await;
+        assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
+    }
+    let mut conn = pool.get().await.unwrap();
+    diesel::sql_query("UPDATE federation_operations SET payload='{}'::jsonb WHERE id=$1::uuid")
+        .bind::<diesel::sql_types::Text, _>(id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    drop(conn);
+    let corrupt = request(&lookup).send(&app_from_state(state)).await;
+    assert_eq!(corrupt.status_code, Some(StatusCode::INTERNAL_SERVER_ERROR));
+}

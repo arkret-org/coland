@@ -24,28 +24,57 @@ use coland_storage_postgres::{
     PgMlsKeyPackageStore, PgPool, PgProjectionEventStore, PgRelationCurrentStateStore,
 };
 
+#[path = "support/native_backup_series.rs"]
+mod native_backup_series;
+
+async fn accepted_agent() -> (
+    Box<coland_test_support::agent_origin::OriginFixture>,
+    AgentPrincipalRecord,
+) {
+    use coland_test_support::agent_origin::OriginFixture;
+
+    let fixture = Box::new(Box::pin(OriginFixture::new()).await);
+    fixture
+        .controller
+        .register_private_owner(&coland_storage_postgres::PgPersistenceStore::new(
+            fixture.pool.clone(),
+        ))
+        .await
+        .unwrap();
+    let record = AgentPrincipalRecord::new(
+        fixture.agent.principal_id.to_string(),
+        fixture.controller.history.account.principal_id.to_string(),
+        fixture
+            .genesis
+            .event
+            .require_realm_id()
+            .unwrap()
+            .to_string(),
+        arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
+        fixture.provision.commit.committed_at,
+    );
+    fixture.stage(&fixture.provision).await;
+    fixture.admit_provision().await;
+    fixture.stage(&fixture.genesis).await;
+    fixture.admit_genesis().await.unwrap();
+    (fixture, record)
+}
+
 #[tokio::test]
 async fn postgres_agent_participation_cas_mismatch_has_zero_effect_and_serializes_replacement() {
     use coland_storage::AgentParticipationStore;
     use coland_storage_postgres::PgAgentParticipationStore;
-    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-    let pool = database.pool();
+    let (fixture, principal) = Box::pin(accepted_agent()).await;
+    let pool = fixture.pool.clone();
     let _guard = DB_GUARD.lock().await;
     let store = PgAgentParticipationStore { pool: pool.clone() };
     let realm = arkret_wire::RealmId::from_event_id(&arkret_wire::EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
         arkret_canonical::sha256_bytes(uuid::Uuid::now_v7().as_bytes()),
     ));
-    let scid = format!("z{}", uuid::Uuid::now_v7().simple());
-    let agent = format!("ak:did_core:key:{scid}");
+    let agent = principal.id.clone();
     PgAgentStore { pool: pool.clone() }
-        .put(AgentPrincipalRecord::new(
-            agent.clone(),
-            "ak:did_core:web:controller.example".to_owned(),
-            realm.to_string(),
-            arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
-            arkret_canonical::Timestamp::now(),
-        ))
+        .put(principal)
         .await
         .unwrap();
     let record = |version, allowed| {
@@ -220,7 +249,12 @@ async fn postgres_adapter_guards_repair_device_snapshots_atomically() {
 /// through its registered unit; the fixture's fresh WebVH local id gives every
 /// run its own principal (and so its own Account) in the shared contract
 /// database.
-async fn confirmed_contract_device(pool: &PgPool) -> coland_storage::DeviceRevocationGateSelector {
+async fn confirmed_contract_device(
+    pool: &PgPool,
+) -> (
+    coland_storage::DeviceRevocationGateSelector,
+    arkret_mls::ArkretMlsIdentity,
+) {
     use diesel::sql_types::Text;
     use diesel_async::RunQueryDsl;
     #[derive(diesel::QueryableByName)]
@@ -239,14 +273,34 @@ async fn confirmed_contract_device(pool: &PgPool) -> coland_storage::DeviceRevoc
             .await
             .unwrap();
     drop(conn);
-    pcr_genesis::PcrGenesisFixture::new(device_authorization_history::did_web_station(
-        &station.station_id.parse().unwrap(),
-    ))
-    .admit_founding_device(&coland_storage_postgres::PgPersistenceStore::new(
-        pool.clone(),
-    ))
+    let fixture = pcr_genesis::PcrGenesisFixture::new(
+        device_authorization_history::did_web_station(&station.station_id.parse().unwrap()),
+    );
+    let persistence = coland_storage_postgres::PgPersistenceStore::new(pool.clone());
+    let device = fixture
+        .admit_founding_device(&persistence)
+        .await
+        .expect("accepted PCR genesis");
+    let history = fixture.history;
+    let bundle = coland_storage::EndpointAuthorityStore::endpoint_auth_bundle(
+        &persistence,
+        &history.account,
+        &device.authorization_ref.event_id,
+        arkret_canonical::Timestamp::now(),
+    )
     .await
-    .expect("accepted PCR genesis")
+    .expect("accepted founding device authority");
+    let identity = arkret_mls::ArkretMlsIdentity::new_human_device(
+        arkret_wire::ActorId::account(history.account),
+        history.founding_device_id,
+        arkret_mls::ArkretMlsSigner::from_ed25519_signing_key(
+            ed25519_dalek::SigningKey::from_bytes(&history.founding_device_signing_seed),
+        ),
+    )
+    .unwrap()
+    .with_endpoint_auth_bundle(bundle)
+    .unwrap();
+    (device, identity)
 }
 
 #[tokio::test]
@@ -380,131 +434,114 @@ async fn postgres_key_backup_identity_and_series_round_trip() {
     use arkret_wire::{AccountId, ActorId, DidCoreId};
     use coland_storage::{KeyBackupStore, PersistenceError};
     use coland_storage_postgres::PgKeyBackupStore;
-    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-    let pool = database.pool();
-    let _db_guard = DB_GUARD.lock().await;
-    let principal = DidCoreId::new(format!(
-        "ak:did_core:web:backup-{}.example",
-        uuid::Uuid::now_v7().simple()
-    ))
-    .unwrap();
-    let actor = |station| {
-        ActorId::account(AccountId::new(
-            principal.clone(),
-            DidCoreId::new(station).unwrap(),
-        ))
+    let fixture = Box::new(Box::pin(native_backup_series::active_holder_fixture()).await);
+    let packet = native_backup_series::private_packet(&fixture);
+    let backup_id = packet.backup_id.to_string();
+    let payload = serde_json::to_value(&packet).unwrap();
+    let store = PgKeyBackupStore {
+        pool: fixture.pool.clone(),
     };
-    let actor_a = actor("ak:did_core:web:station-a.example");
-    let actor_b = actor("ak:did_core:web:station-b.example");
-    let series_id = format!("ak:backup_series:{}", uuid::Uuid::now_v7());
-    let mut records = Vec::new();
-    for actor_id in [&actor_a, &actor_b] {
-        let backup_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-        let payload = backup_page_envelope(&backup_id, actor_id, &series_id, 0, None);
-        PgKeyBackupStore { pool: pool.clone() }
-            .put(backup_id.clone(), payload.clone())
+    store.put(backup_id.clone(), payload.clone()).await.unwrap();
+    let reopened = PgKeyBackupStore {
+        pool: fixture.pool.clone(),
+    };
+    assert_eq!(
+        reopened.get(&backup_id).await.unwrap().as_ref(),
+        Some(&payload)
+    );
+    assert_eq!(
+        reopened
+            .list_for_actor(&packet.actor_id.to_string())
             .await
-            .unwrap();
-        records.push((backup_id, payload));
-    }
-    let reopened = PgKeyBackupStore { pool };
-    for ((backup_id, payload), actor_id) in records.iter().zip([&actor_a, &actor_b]) {
-        assert_eq!(
-            reopened.get(backup_id).await.unwrap().as_ref(),
-            Some(payload)
-        );
-        assert_eq!(
-            reopened
-                .list_for_actor(&actor_id.to_string())
-                .await
-                .unwrap(),
-            vec![payload.clone()]
-        );
-    }
+            .unwrap(),
+        vec![payload.clone()]
+    );
+
+    // A matching principal on a different Station has neither the accepted
+    // writer history nor access to the original Account's backup series.
+    let principal = &fixture.controller.history.account.principal_id;
+    let foreign = ActorId::account(AccountId::new(
+        principal.clone(),
+        DidCoreId::new("ak:did_core:web:station-b.example").unwrap(),
+    ));
+    let mut invalid = payload.clone();
+    invalid["actor_id"] = serde_json::json!(foreign);
+    assert!(reopened.put(backup_id.clone(), invalid).await.is_err());
+    assert!(
+        reopened
+            .list_for_actor(&foreign.to_string())
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let duplicate_id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-    let mut duplicate = records[0].1.clone();
+    let mut duplicate = payload.clone();
     duplicate["backup_id"] = duplicate_id.clone().into();
     assert!(matches!(
         reopened.put(duplicate_id, duplicate).await,
         Err(PersistenceError::Conflict(_))
     ));
-    let mut invalid = records[0].1.clone();
+    let mut invalid = payload.clone();
     invalid["actor_id"] = principal.to_string().into();
-    assert!(reopened.put(records[0].0.clone(), invalid).await.is_err());
+    assert!(reopened.put(backup_id.clone(), invalid).await.is_err());
     assert!(reopened.list_for_actor(principal.as_str()).await.is_err());
     assert_eq!(
-        reopened.get(&records[0].0).await.unwrap().as_ref(),
-        Some(&records[0].1)
+        reopened.get(&backup_id).await.unwrap().as_ref(),
+        Some(&payload)
     );
-}
-
-/// One stored backup page.
-///
-/// `supersedes` names the page this one replaces. A series genesis has none;
-/// every successor must name one, because the model refuses a successor that
-/// cannot be chained back to the page it replaces.
-fn backup_page_envelope(
-    id: &str,
-    actor: &arkret_wire::ActorId,
-    series: &str,
-    sequence: u64,
-    supersedes: Option<&str>,
-) -> serde_json::Value {
-    let mut page = serde_json::json!({
-        "backup_id":id, "actor_id":actor, "backup_version":"kb_1",
-        "created_at":"2026-09-09T00:00:00.000Z", "series_id":series, "series_sequence":sequence,
-        "encryption":{"recipient_kind":"secret_storage_key", "recipient_key_ref":"backup-key", "aead":{"name":"xchacha20_poly1305", "nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}},
-        "contents":[{"item_kind":"recovery_key_share", "secret_key":"share"}],
-        "ciphertext":"AAAA",
-        // A stored page names the device that signed it and the committed
-        // authorization that device held, so the page is attributable after
-        // the fact rather than anonymous bytes.
-        "signature_proof":{
-            "device_id":"ak:device:01904100-0000-7000-8000-000000000001",
-            "verification_method":"did:web:backup.example#device-signer",
-            "signature_algorithm":"Ed25519",
-            "signature":"AAAA",
-            "device_authorize_event_id":"ak:event:AcIMom-0qqAXx_hmDJfxxaUJb_oJ64S3ARW1-WKFDCoD"
-        }
-    });
-    if let Some(previous) = supersedes {
-        page["supersedes_id"] = serde_json::json!(previous);
-        page["supersedes_digest"] = serde_json::json!(
-            "sha256:709e80c88487a2411e1ee4dfb9f22a861492d20c4765150c0c794abd70f8147c"
-        );
-    }
-    page
 }
 
 #[tokio::test]
 async fn postgres_key_backup_pages_are_ordered_bounded_and_revisioned() {
+    use arkret_crypto::backup;
+    use arkret_models_crypto::{SecretStorageItemKind, SecretStorageSecret};
     use coland_storage::{KeyBackupListPosition, KeyBackupListQuery, KeyBackupStore};
     use coland_storage_postgres::PgKeyBackupStore;
-    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-    let pool = database.pool();
-    let _guard = DB_GUARD.lock().await;
-    let actor = arkret_wire::ActorId::account(arkret_wire::AccountId::new(
-        arkret_wire::DidCoreId::new(format!(
-            "ak:did_core:web:page-{}.example",
-            uuid::Uuid::now_v7().simple()
-        ))
-        .unwrap(),
-        arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
-    ));
-    let series = format!("ak:backup_series:{}", uuid::Uuid::now_v7());
+    use ed25519_dalek::{Signer as _, SigningKey};
+    let fixture = Box::new(Box::pin(native_backup_series::active_holder_fixture()).await);
+    let pool = fixture.pool.clone();
+    let key = SigningKey::from_bytes(&fixture.controller.history.founding_device_signing_seed);
+    let kek = backup::derive_vault_kek(b"storage-index-regression-passphrase").unwrap();
+    let mut packet = native_backup_series::private_packet(&fixture);
+    let actor = packet.actor_id.clone();
+    let series = packet.series_id.to_string();
     let store = PgKeyBackupStore { pool: pool.clone() };
-    let mut ids: Vec<String> = Vec::new();
-    for sequence in 0..5 {
-        let id = format!("ak:backup:{}", uuid::Uuid::now_v7());
-        let mut body = backup_page_envelope(
-            &id,
-            &actor,
-            &series,
-            sequence,
-            ids.last().map(String::as_str),
-        );
-        body["ciphertext"] = "A".repeat(100_000).into();
-        store.put(id.clone(), body).await.unwrap();
+    let mut ids = Vec::new();
+    // Accumulate real signed index rows beyond the 900,000 byte read bound.
+    // Neither a stored envelope nor a signed predecessor is mutable.
+    let items = (0..64)
+        .map(|index| SecretStorageSecret {
+            item_kind: SecretStorageItemKind::RecoveryKeyShare,
+            secret_key: format!("share_{index:03}_{}", "x".repeat(240)),
+            secret_base64url: arkret_wire::Base64UrlString::new(
+                arkret_canonical::base64url_encode([index; 32]),
+            )
+            .unwrap(),
+            secret_generation: Some(1),
+            extra: Default::default(),
+        })
+        .collect::<Vec<_>>();
+    const PAGES: usize = 60;
+    for sequence in 0..PAGES {
+        if sequence != 0 {
+            packet = backup::build_key_backup_successor_envelope(
+                arkret_wire::BackupId::new(format!("ak:backup:{}", uuid::Uuid::now_v7())).unwrap(),
+                &packet,
+                Some(fixture.controller.history.founding_device_id.clone()),
+                "kb_page",
+                &kek,
+                items.clone(),
+                &native_backup_series::author(&fixture),
+                &|bytes| Ok(key.sign(bytes).to_bytes().to_vec()),
+                None,
+            )
+            .unwrap();
+        }
+        let id = packet.backup_id.to_string();
+        store
+            .put(id.clone(), serde_json::to_value(&packet).unwrap())
+            .await
+            .unwrap();
         ids.push(id);
     }
     let mut query = KeyBackupListQuery {
@@ -515,7 +552,7 @@ async fn postgres_key_backup_pages_are_ordered_bounded_and_revisioned() {
         limit: 2,
     };
     let first = store.list_page(&query).await.unwrap();
-    assert_eq!(first.revision, 5);
+    assert_eq!(first.revision, PAGES as i64);
     assert_eq!(first.payloads.len(), 2);
     assert!(!first.byte_limited);
     assert_eq!(first.payloads[0]["series_sequence"], 0);
@@ -538,18 +575,21 @@ async fn postgres_key_backup_pages_are_ordered_bounded_and_revisioned() {
     assert_eq!(second.revision, first.revision);
     assert_eq!(second.payloads[0]["series_sequence"], 2);
     assert_eq!(second.payloads[1]["series_sequence"], 3);
-    reopened.delete(&ids[4]).await.unwrap();
-    assert_eq!(reopened.list_page(&query).await.unwrap().revision, 6);
-    let mut replacement = reopened.get(&ids[3]).await.unwrap().unwrap();
-    // Only the closed `backup_metadata` projection reaches a list row
-    // (the list schema keeps `contents` out of it), so the page grows through a
-    // listed member.
-    replacement["encryption"]["recipient_key_ref"] = "k".repeat(910_000).into();
-    reopened.put(ids[3].clone(), replacement).await.unwrap();
+    query.limit = 201;
     let bounded = reopened.list_page(&query).await.unwrap();
-    assert_eq!(bounded.revision, 7);
+    assert_eq!(bounded.revision, first.revision);
     assert!(bounded.byte_limited);
-    assert_eq!(bounded.payloads.len(), 1);
+    assert!(!bounded.payloads.is_empty() && bounded.payloads.len() < PAGES - 2);
+    for (index, page) in bounded.payloads.iter().enumerate() {
+        assert_eq!(page["series_sequence"], index + 2);
+    }
+    let tail = ids.last().unwrap();
+    assert!(reopened.delete(tail).await.unwrap());
+    assert_eq!(
+        reopened.list_page(&query).await.unwrap().revision,
+        first.revision + 1
+    );
+    assert!(reopened.get(tail).await.unwrap().is_none());
     query.limit = 202;
     assert!(reopened.list_page(&query).await.is_err());
 }
@@ -1396,40 +1436,23 @@ async fn postgres_queue_refuses_a_second_envelope_under_one_event_id() {
 
 #[tokio::test]
 async fn postgres_agent_store_accepts_spec_agent_binding() {
-    let database = coland_storage_postgres::test_database::TestDatabase::lease().await;
-    let pool = database.pool();
-    let _db_guard = DB_GUARD.lock().await;
-    let store = PgAgentStore { pool: pool.clone() };
-    let suffix = uuid::Uuid::now_v7().simple().to_string();
-    let scid = format!("zTest{suffix}");
-    let agent_id = format!("ak:did_core:key:{scid}");
-    let now = arkret_canonical::Timestamp::from_microsecond(
-        arkret_canonical::Timestamp::now().as_microsecond(),
-    )
-    .ok()
-    .expect("timestamp round-trip");
-    let record = AgentPrincipalRecord::new(
-        agent_id.clone(),
-        "ak:did_core:web:controller.example".to_owned(),
-        event_derived_realm_id(agent_id.as_bytes()),
-        arkret_models_collaboration::agent_operations::AgentLifecycleState::Active,
-        now,
-    );
-
+    let (fixture, record) = Box::pin(accepted_agent()).await;
+    let store = PgAgentStore {
+        pool: fixture.pool.clone(),
+    };
+    let agent_id = record.id.clone();
+    let mut unbound = record.clone();
+    unbound.principal_control_realm_id = event_derived_realm_id(agent_id.as_bytes());
+    assert!(store.put(unbound).await.is_err());
     store
         .put(record.clone())
         .await
-        .expect("spec-valid Agent binding must persist");
+        .expect("accepted Agent binding must persist");
     assert_eq!(store.get(&agent_id).await.unwrap(), Some(record));
-
-    use diesel::sql_types::Text;
-    use diesel_async::RunQueryDsl;
-    let mut conn = pool.get().await.unwrap();
-    diesel::sql_query("DELETE FROM agent_principals WHERE id = $1")
-        .bind::<Text, _>(&agent_id)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
+    assert_eq!(
+        store.controller_account(&agent_id).await.unwrap(),
+        Some(fixture.controller.history.account.clone())
+    );
 }
 
 #[tokio::test]
@@ -1800,11 +1823,14 @@ async fn postgres_adapter_satisfies_mls_keypackage_retirement_contract() {
     let namespace = format!("postgres-retirement-{}", uuid::Uuid::now_v7());
     let store = PgMlsKeyPackageStore { pool: pool.clone() };
     let accounts = coland_storage_postgres::PgAccountStore { pool: pool.clone() };
-    let device = confirmed_contract_device(&pool).await;
-    assert_mls_keypackage_retirement_contract(&store, &accounts, &namespace, &device).await;
+    let (device, identity) = confirmed_contract_device(&pool).await;
+    let retired_id =
+        assert_mls_keypackage_retirement_contract(&store, &accounts, &namespace, &device, || {
+            identity.key_package_record().unwrap()
+        })
+        .await;
 
     let restarted_store = PgMlsKeyPackageStore { pool };
-    let retired_id = format!("{namespace}-keypackage-published");
     let replayed = restarted_store
         .get(&retired_id)
         .await
@@ -1821,8 +1847,11 @@ async fn postgres_adapter_satisfies_last_resort_claim_ledger_contract() {
     let namespace = format!("postgres-last-resort-{}", uuid::Uuid::now_v7());
     let store = PgMlsKeyPackageStore { pool: pool.clone() };
     let accounts = coland_storage_postgres::PgAccountStore { pool: pool.clone() };
-    let device = confirmed_contract_device(&pool).await;
-    assert_last_resort_claim_ledger_contract(&store, &accounts, &namespace, &device).await;
+    let (device, identity) = confirmed_contract_device(&pool).await;
+    let package = identity.last_resort_key_package_record().unwrap();
+    let published_at = package.created_at.as_second();
+    let published_id = package.keypackage_id.clone();
+    assert_last_resort_claim_ledger_contract(&store, &accounts, &namespace, &device, package).await;
 
     let restarted_store = PgMlsKeyPackageStore { pool };
     let claim_request_token = format!("local-last-resort:{namespace}-01");
@@ -1902,10 +1931,10 @@ async fn postgres_adapter_satisfies_last_resort_claim_ledger_contract() {
         outcome: Some(serde_json::json!({"response": {"claims": ["concurrent"]}})),
         consume_receipt: None,
         terminal_receipt: None,
-        keypackage_id: Some(format!("{namespace}-keypackage-last-resort")),
-        claim_expires_at_unix_ms: Some(20_000),
+        keypackage_id: Some(published_id),
+        claim_expires_at_unix_ms: Some(published_at * 1000 + 20_000),
         expires_at: i64::MAX,
-        updated_at: 10,
+        updated_at: published_at + 10,
     };
     let first_writer = PgMlsKeyPackageStore {
         pool: restarted_store.pool.clone(),
@@ -1957,7 +1986,10 @@ async fn keypackage_revocation_closes_active_ledgers_atomically(
     active: &PeerKeyPackageClaimLedgerRecord,
 ) {
     use diesel_async::RunQueryDsl;
-    let id = format!("{namespace}-keypackage-last-resort");
+    let id = active
+        .keypackage_id
+        .clone()
+        .expect("active ledger publication");
     let original = store.get(&id).await.unwrap().unwrap();
     let consumed = store
         .get_peer_claim(
@@ -1987,7 +2019,7 @@ async fn keypackage_revocation_closes_active_ledgers_atomically(
         device_authorize_event_id: original.device_authorize_event_id.as_deref(),
         agent_key_authorize_event_id: None,
         device_revocation_gate: None,
-        claimed_at: 12,
+        claimed_at: original.created_at + 12,
         claim_expires_at_unix_ms: None,
     };
     let failed = store.try_claim(revoke()).await;
@@ -2054,7 +2086,7 @@ async fn keypackage_revocation_closes_active_ledgers_atomically(
                 &active.claim_request_token,
                 &active.request_digest,
                 &serde_json::json!({"receipt":"too-late"}),
-                13_000
+                original.created_at * 1000 + 13_000
             )
             .await
             .unwrap()
@@ -2143,4 +2175,73 @@ async fn postgres_adapter_satisfies_invite_new_source_ledger_contract() {
         .await
         .unwrap();
     assert_invite_new_source_ledger_contract(&ledger, &holder, &namespace).await;
+}
+
+#[tokio::test]
+async fn federation_admin_exact_and_filtered_queries_do_not_decode_unrelated_rows() {
+    use arkret_wire::{LocalOperationId, RealmId};
+    use coland_storage::{FederationOperationQuery, FederationOperationsStore};
+    use coland_storage_postgres::PgFederationOperationsStore;
+    use diesel::sql_types::{Jsonb, Text};
+    use diesel_async::RunQueryDsl;
+
+    let database = coland_storage_postgres::TestDatabase::lease().await;
+    let store = PgFederationOperationsStore {
+        pool: database.pool(),
+    };
+    let id = |n: usize| LocalOperationId::new(format!("0199a3a6-8000-7000-8000-{n:012}")).unwrap();
+    let realm = RealmId::new("ak:realm:AW2XhEBfjbMHqDBzRGwBXCaBZtSGUQTBe5CkC4pjU8O2").unwrap();
+    let operation = arkret_event_draft::test_support::raw_projected_operation(
+        id(1),
+        realm.clone(),
+        "ak.message.create",
+        serde_json::json!({}),
+    );
+    let mut conn = store.pool.get().await.unwrap();
+    diesel::sql_query(
+        "INSERT INTO federation_operations (id, realm_id, object_kind, operation_kind, payload)
+         SELECT key::uuid, $1, 'message', 'create',
+                CASE WHEN n = 4999 THEN '{}'::jsonb ELSE jsonb_set($2, '{operation_id}', to_jsonb(key)) END
+           FROM (SELECT n, '0199a3a6-8000-7000-8000-' || lpad(n::text, 12, '0') AS key
+                 FROM generate_series(1, 10000) n) series",
+    ).bind::<Text,_>(realm.as_str()).bind::<Jsonb,_>(serde_json::to_value(operation).unwrap())
+    .execute(&mut conn).await.unwrap();
+    drop(conn);
+    for position in [1, 5000, 5001, 10000] {
+        let (page, total) = store
+            .query_operations(FederationOperationQuery::Exact(id(position)))
+            .await
+            .unwrap();
+        assert_eq!((page.len(), total), (1, 1));
+        assert_eq!(page[0].operation_id, id(position));
+        assert_eq!(page[0].require_realm_id().unwrap(), realm);
+    }
+    assert!(
+        store
+            .query_operations(FederationOperationQuery::Exact(id(4999)))
+            .await
+            .is_err()
+    );
+    let (page, total) = store
+        .query_operations(FederationOperationQuery::Exact(id(10001)))
+        .await
+        .unwrap();
+    assert_eq!((page.len(), total), (0, 0));
+    let query = |search: &str, offset| FederationOperationQuery::Page {
+        search: search.into(),
+        offset,
+        limit: 1,
+    };
+    for (needle, offset, count) in [
+        ("", 5000, 10000),
+        ("aw2XhE", 5000, 10000),
+        ("000000005001", 0, 1),
+    ] {
+        let (page, total) = store.query_operations(query(needle, offset)).await.unwrap();
+        assert_eq!(total, count);
+        assert_eq!(page[0].operation_id, id(5001));
+    }
+    let (page, total) = store.query_operations(query("", 10000)).await.unwrap();
+    assert_eq!((page.len(), total), (0, 10000));
+    assert_eq!(store.query_operations(query("%", 0)).await.unwrap().1, 0);
 }

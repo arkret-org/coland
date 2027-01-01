@@ -353,9 +353,19 @@ pub struct FederationOutboxStateDepth {
 #[cfg(test)]
 mod tests;
 
-/// Replay log of federation operations the local service has accepted from
-/// peers (and emitted itself). Currently in-memory but the trait shape is
-/// what the durable Pg implementation will follow.
+/// The admin collection orders by the unique local operation ID. Search
+/// matches literal ASCII case-insensitive substrings before pagination.
+#[derive(Debug)]
+pub enum FederationOperationQuery {
+    Exact(arkret_wire::LocalOperationId),
+    Page {
+        search: String,
+        offset: i64,
+        limit: i64,
+    },
+}
+
+/// Replay log of accepted and emitted federation operations.
 #[async_trait]
 pub trait FederationOperationsStore: Send + Sync {
     async fn append(&self, operation: ProjectedEventOperation) -> PersistenceResult<()>;
@@ -364,7 +374,10 @@ pub trait FederationOperationsStore: Send + Sync {
         &self,
         realm_id: &str,
     ) -> PersistenceResult<Vec<ProjectedEventOperation>>;
-    async fn snapshot_all(&self) -> PersistenceResult<Vec<ProjectedEventOperation>>;
+    async fn query_operations(
+        &self,
+        query: FederationOperationQuery,
+    ) -> PersistenceResult<(Vec<ProjectedEventOperation>, usize)>;
     async fn record_signature_nonce(
         &self,
         source_service_id: &str,

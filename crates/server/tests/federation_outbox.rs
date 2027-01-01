@@ -5,14 +5,13 @@
 //! enqueues an outbox row directly, runs one dispatcher pass, then
 //! asserts:
 //!
-//!   1. The mock peer received exactly one POST with the spec-required `Idempotency-Key` +
-//!      `Content-Digest` headers (RFC 9530, and the deterministic key shape G3.S0 emits).
+//!   1. The mock peer received the unchanged item with a signed `Content-Digest`. Committed
+//!      replication keeps its delivery key local.
 //!   2. The outbox row was marked `delivered_at IS NOT NULL` and `last_status` records the mock's
 //!      2xx response.
 //!
-//! The dispatcher's background loop is NOT spawned here — we drive
-//! `FederationDispatcher::run_one_pass` directly so the test stays
-//! deterministic without sleeping for the 5s poll interval.
+//! Timer regressions drive the real dispatcher. Individual delivery and
+//! recovery cases use `FederationDispatcher::run_one_pass`.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -70,12 +69,16 @@ static RATE_LIMITED_PROBLEM: LazyLock<String> = LazyLock::new(|| {
 });
 
 fn committed_replication_payload() -> String {
+    replication_for_realm("federation-outbox")
+}
+
+fn replication_for_realm(label: &str) -> String {
     let created_at = "2026-09-03T00:00:00.000Z"
         .parse::<arkret_canonical::Timestamp>()
         .unwrap();
     let genesis = arkret_wire::EventId::from_digest(
         arkret_canonical::DigestSuite::Sha256,
-        arkret_canonical::sha256_bytes(b"federation-outbox-realm-genesis"),
+        arkret_canonical::sha256_bytes(format!("{label}-realm-genesis").as_bytes()),
     );
     let realm_id = arkret_wire::RealmId::from_event_id(&genesis);
     let author = DidCoreId::new("ak:did_core:web:author.outbox.internal").unwrap();
@@ -117,7 +120,7 @@ fn committed_replication_payload() -> String {
     let source_commit = arkret_wire::StreamCommit {
         producer_signer_fact_digest: None,
         commit_id: arkret_wire::StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
-            b"federation-outbox-commit-1",
+            format!("{label}-commit-1").as_bytes(),
         )),
 
         stream_ref: arkret_wire::StreamRef::Realm {
@@ -125,7 +128,7 @@ fn committed_replication_payload() -> String {
         },
         stream_position: 1,
         previous_commit_ref: Some(arkret_wire::StreamCommitId::from_digest(
-            arkret_canonical::sha256_bytes(b"federation-outbox-commit-0"),
+            arkret_canonical::sha256_bytes(format!("{label}-commit-0").as_bytes()),
         )),
         event_ref: event.event_id.clone(),
         governance_generation: 0,
@@ -427,15 +430,9 @@ fn outbox_test_config() -> AppConfig {
 async fn enqueue_then_dispatch_delivers_payload_with_spec_headers() {
     let captured = capture_signed_request().await;
 
-    // Header assertions — Idempotency-Key, Content-Digest, trust-domain
-    // binding, and RFC 9421 Signature headers are mandatory on every
-    // outbound POST per spec federation.md §3.2 + §8.5.
+    // api-conventions §6 forbids a wire Idempotency-Key for committed replication.
     let lower = captured.captured.to_ascii_lowercase();
-    assert!(
-        lower.contains("idempotency-key: ak:outbox:test-idem-key-0001"),
-        "captured request missing Idempotency-Key header; got: {}",
-        captured.captured
-    );
+    assert!(!parse_headers(&captured.captured).contains_key("idempotency-key"));
     assert!(
         lower.contains("content-digest: sha-256=:"),
         "captured request missing Content-Digest (RFC 9530) header; got: {}",
@@ -515,6 +512,7 @@ async fn enqueue_then_dispatch_delivers_payload_with_spec_headers() {
         "row should reach the delivered terminal state after a 2xx, got: {updated:?}"
     );
     assert!(updated.completed_at.is_some());
+    assert_eq!(updated.idempotency_key, IDEMPOTENCY_KEY);
     assert_eq!(
         updated.last_http_status,
         Some(200),
@@ -1164,6 +1162,370 @@ fn unique_key(prefix: &str) -> String {
 }
 
 #[tokio::test]
+async fn postgres_claim_skips_locked_accounts_and_never_exceeds_lane_capacity() {
+    use coland_storage::FederationOutboxClaim;
+    use diesel_async::SimpleAsyncConnection;
+
+    let database = coland_storage_postgres::TestDatabase::lease().await;
+    let state = pg_restart(&database, &[]).await;
+    let pool = database.pool();
+    let mut blocker = pool.get().await.unwrap();
+    blocker
+        .batch_execute(
+            "INSERT INTO federation_outbox (id, peer_id, endpoint, idempotency_key, payload_json,
+            coalescing_key, coalescing_position, next_attempt_at, created_at)
+         SELECT lane, 'ak:did_core:web:station.example', '/_arkret/peer/account-status',
+             lane, '{}', lane, 1, 1, 1 FROM unnest(ARRAY['a','b','c','d']) lane;
+         INSERT INTO federation_outbox (id, peer_id, endpoint, idempotency_key, payload_json,
+            coalescing_key, coalescing_position, next_attempt_at, created_at, state,
+            leased_from_state, lease_owner, lease_token, lease_expires_at)
+         SELECT 'extra-'||i,'ak:did_core:web:peer-'||i||'.example', '/_arkret/peer/account-status',
+            'extra-'||i, '{}', 'c', 1, 1, 1, 'leased', 'pending', 'peer', 'lease', 200
+         FROM generate_series(1,255) i;",
+        )
+        .await
+        .unwrap();
+    // Commit fixtures before taking transaction locks on this connection.
+    let hold_first_accounts = "BEGIN;
+         SELECT pg_advisory_xact_lock(hashtextextended('a',0));
+         SELECT pg_advisory_xact_lock(hashtextextended('b',0));";
+    blocker.batch_execute(hold_first_accounts).await.unwrap();
+    let persistence = state.test_persistence();
+    let outbox = persistence.federation_outbox();
+    let claim = FederationOutboxClaim {
+        now_unix_secs: 2,
+        limit: 1,
+        lease_owner: "probe".into(),
+        lease_token: "first".into(),
+        lease_duration_secs: 100,
+    };
+    let first = outbox.claim_due(&claim).await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].id, "c");
+    blocker.batch_execute("ROLLBACK").await.unwrap();
+    // More full accounts than the bounded advisory-lock probe window must
+    // not hide the free account. The prefix has one waiting row per account.
+    blocker
+        .batch_execute(
+            "INSERT INTO federation_outbox (id, peer_id, endpoint, idempotency_key, payload_json,
+              coalescing_key, coalescing_position, next_attempt_at, created_at)
+         VALUES ('waiting', 'ak:did_core:web:waiting.example', '/_arkret/peer/account-status',
+              'waiting', '{}', 'c', 1, 0, 0);
+         INSERT INTO federation_outbox (id, peer_id, endpoint, idempotency_key, payload_json,
+              coalescing_key, coalescing_position, next_attempt_at, created_at, state,
+              leased_from_state, lease_owner, lease_token, lease_expires_at)
+         SELECT 'full-'||lane||'-'||i, 'ak:did_core:web:full-'||i||'.example',
+              '/_arkret/peer/account-status', 'full-'||lane||'-'||i, '{}', 'full-'||lane,
+              1, 0, 0, CASE WHEN i=0 THEN 'pending' ELSE 'leased' END,
+              CASE WHEN i>0 THEN 'pending' END, CASE WHEN i>0 THEN 'owner' END,
+              CASE WHEN i>0 THEN 'token' END, CASE WHEN i>0 THEN 200 END
+         FROM generate_series(1,34) lane CROSS JOIN generate_series(0,256) i;",
+        )
+        .await
+        .unwrap();
+    // The first advisory lock is now free, but its only row is unavailable.
+    blocker
+        .batch_execute(
+            "BEGIN;
+         SELECT id FROM federation_outbox WHERE id='a' FOR UPDATE;
+         SELECT pg_advisory_xact_lock(hashtextextended('b',0));",
+        )
+        .await
+        .unwrap();
+    let second = outbox
+        .claim_due(&FederationOutboxClaim {
+            lease_token: "second".into(),
+            ..claim
+        })
+        .await
+        .unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].id, "d");
+    blocker.batch_execute("ROLLBACK").await.unwrap();
+}
+
+#[tokio::test]
+async fn empty_and_failing_dispatchers_back_off_between_claim_batches() {
+    use diesel::{QueryableByName, sql_query};
+    use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
+
+    #[derive(QueryableByName)]
+    struct Attempts {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        attempts: i64,
+    }
+
+    for mode in ["empty", "fail"] {
+        let database = coland_storage_postgres::TestDatabase::lease().await;
+        let state = pg_restart(&database, &[]).await;
+        let mut conn = database.pool().get().await.unwrap();
+        // Per-statement triggers fire for an empty UPDATE too. A sequence
+        // keeps the count even when the claim transaction is rolled back.
+        conn.batch_execute(&format!(
+            "CREATE SEQUENCE claim_count;
+             CREATE FUNCTION count_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               PERFORM nextval('claim_count');
+               IF TG_ARGV[0]='fail' THEN RAISE EXCEPTION 'claim unavailable'; END IF;
+               RETURN NULL;
+             END $$;
+             CREATE TRIGGER count_claim BEFORE UPDATE OF lease_owner ON federation_outbox
+                FOR EACH STATEMENT EXECUTE FUNCTION count_claim('{mode}');"
+        ))
+        .await
+        .unwrap();
+        let dispatcher = FederationDispatcher::new(state.clone()).spawn();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        state.begin_connection_drain(Duration::from_secs(1));
+        tokio::time::timeout(Duration::from_secs(3), dispatcher)
+            .await
+            .unwrap()
+            .unwrap();
+        let count = sql_query(
+            "SELECT CASE WHEN is_called THEN last_value ELSE 0 END AS attempts FROM claim_count",
+        )
+        .get_result::<Attempts>(&mut conn)
+        .await
+        .unwrap();
+        conn.batch_execute(
+            "DROP TRIGGER count_claim ON federation_outbox;
+             DROP FUNCTION count_claim();
+             DROP SEQUENCE claim_count;",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            count.attempts, 4,
+            "{mode} must only poll the initial four slots"
+        );
+    }
+}
+
+#[tokio::test]
+async fn drain_during_claim_releases_the_unattempted_lease() {
+    use diesel::{QueryableByName, sql_query};
+    use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
+
+    #[derive(QueryableByName)]
+    struct Barrier {
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        is_called: bool,
+    }
+
+    let database = coland_storage_postgres::TestDatabase::lease().await;
+    let state = pg_restart(&database, &[]).await;
+    let pending = enqueue_outbound(
+        &state,
+        "https://peer.example",
+        PEER_SERVICE_ID,
+        FEDERATION_ENDPOINT,
+        IDEMPOTENCY_KEY,
+        &PAYLOAD_JSON,
+    )
+    .await
+    .unwrap();
+    let mut blocker = database.pool().get().await.unwrap();
+    blocker
+        .batch_execute(
+            "CREATE SEQUENCE claim_started;
+         CREATE FUNCTION hold_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           PERFORM nextval('claim_started');
+           PERFORM pg_advisory_xact_lock(hashtextextended('hold_claim_for_drain',0));
+           RETURN NEW;
+         END $$;
+         CREATE TRIGGER hold_claim BEFORE UPDATE OF lease_owner ON federation_outbox
+            FOR EACH ROW WHEN (NEW.state='leased') EXECUTE FUNCTION hold_claim();",
+        )
+        .await
+        .unwrap();
+    blocker
+        .batch_execute(
+            "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('hold_claim_for_drain',0));",
+        )
+        .await
+        .unwrap();
+    let dispatcher = FederationDispatcher::new(state.clone()).spawn();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !sql_query("SELECT is_called FROM claim_started")
+            .get_result::<Barrier>(&mut blocker)
+            .await
+            .unwrap()
+            .is_called
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    state.begin_connection_drain(Duration::from_secs(1));
+    blocker.batch_execute("ROLLBACK").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), dispatcher)
+        .await
+        .unwrap()
+        .unwrap();
+    blocker
+        .batch_execute(
+            "DROP TRIGGER hold_claim ON federation_outbox;
+         DROP FUNCTION hold_claim();
+         DROP SEQUENCE claim_started;",
+        )
+        .await
+        .unwrap();
+    let row = outbox_row(&state, &pending.id).await;
+    assert_eq!(row.state, FederationOutboxState::Pending);
+    assert_eq!(row.attempts, 0);
+    assert!(row.lease_token.is_none());
+    assert!(row.lease_expires_at.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn policy_rechecks_do_not_occupy_delivery_slots() {
+    use diesel_async::SimpleAsyncConnection;
+    use tokio::sync::{Notify, Semaphore};
+
+    struct SlowChecks {
+        routes: FixtureVerifiedRouteFetcher,
+        blocked: Notify,
+        release: Semaphore,
+    }
+
+    #[async_trait]
+    impl ServiceRouteFetcher for SlowChecks {
+        async fn fetch_current(
+            &self,
+            service_id: &DidCoreId,
+            service_kind: &str,
+        ) -> ServiceResult<Option<VerifiedRouteCandidate>> {
+            if service_id.as_str() == DENIED_PEER_SERVICE_ID {
+                self.blocked.notify_one();
+                self.release.acquire().await.unwrap().forget();
+            }
+            Ok(self.routes.route(service_id, service_kind))
+        }
+    }
+
+    let database = coland_storage_postgres::TestDatabase::lease().await;
+    let state = pg_restart(&database, &[]).await;
+    let (peer_url, requests) = spawn_mock_peer();
+    let checks = Arc::new(SlowChecks {
+        routes: FixtureVerifiedRouteFetcher::new(&[standard_peer_route(&peer_url)]),
+        blocked: Notify::new(),
+        release: Semaphore::new(0),
+    });
+    state.test_install_service_route_fetcher(checks.clone());
+    let mut conn = database.pool().get().await.unwrap();
+    conn.batch_execute(
+        "INSERT INTO federation_outbox (id, peer_id, endpoint, idempotency_key, payload_json,
+             state, policy_version, next_attempt_at, created_at)
+         SELECT 'suppressed-'||i, 'ak:did_core:web:denied-peer.example', '/_arkret/peer/events',
+             'suppressed-'||i, '{}', 'policy_suppressed', 'stale', 1, 1
+         FROM generate_series(1,32) i;",
+    )
+    .await
+    .unwrap();
+    drop(conn);
+    let healthy = enqueue_outbound(
+        &state,
+        &peer_url,
+        PEER_SERVICE_ID,
+        FEDERATION_ENDPOINT,
+        IDEMPOTENCY_KEY,
+        &PAYLOAD_JSON,
+    )
+    .await
+    .unwrap();
+    let dispatcher = FederationDispatcher::new(state.clone()).spawn();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        checks.blocked.notified().await;
+        while outbox_row(&state, &healthy.id).await.state != FederationOutboxState::Delivered {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("healthy work should finish before the blocked rechecks");
+    state.begin_connection_drain(Duration::from_secs(1));
+    checks.release.add_permits(32);
+    tokio::time::timeout(Duration::from_secs(3), dispatcher)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(requests.try_iter().count(), 1);
+    assert_eq!(
+        outbox_row(&state, "suppressed-1").await.state,
+        FederationOutboxState::PolicySuppressed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn spawned_dispatcher_drains_ten_batches_without_idle_ticks_and_stops_on_drain() {
+    const ROWS: usize = 320;
+    let (peer_url, requests) =
+        spawn_mock_peer_responses(vec![
+            MockResponse::new("200 OK", STORED_OUTCOME.as_bytes());
+            ROWS
+        ]);
+    let state = coland_test_support::app_state(outbox_test_config());
+    install_verified_routes(&state, &[standard_peer_route(&peer_url)]);
+    let mut ids = Vec::new();
+    let mut expected = std::collections::BTreeSet::new();
+    for index in 0..ROWS {
+        let payload = replication_for_realm(&format!("drain-{index}"));
+        let row = enqueue_outbound(
+            &state,
+            &peer_url,
+            PEER_SERVICE_ID,
+            FEDERATION_ENDPOINT,
+            &unique_key("drain"),
+            &payload,
+        )
+        .await
+        .unwrap();
+        assert!(expected.insert(payload));
+        ids.push(row.id);
+    }
+    // Install the recorder before the first delivery. Run this test alone
+    // to obtain a histogram containing only the 320 deliveries below.
+    let _ = coland_http::metrics::render_metrics(&state).await;
+    let started = std::time::Instant::now();
+    let dispatcher = FederationDispatcher::new(state.clone()).spawn();
+    // Ten idle-paced batches require at least 45s even with a fast peer.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        for id in ids {
+            loop {
+                let row = outbox_row(&state, &id).await;
+                if row.state == FederationOutboxState::Delivered {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    })
+    .await
+    .expect("fast backlog should not wait for idle ticks");
+    eprintln!(
+        "delivered {ROWS} independent intents in {:?}",
+        started.elapsed()
+    );
+    state.begin_connection_drain(Duration::from_secs(1));
+    tokio::time::timeout(Duration::from_secs(3), dispatcher)
+        .await
+        .unwrap()
+        .unwrap();
+    for request in requests.try_iter() {
+        assert!(!parse_headers(&request).contains_key("idempotency-key"));
+        let (_, payload) = request.split_once("\r\n\r\n").unwrap();
+        assert!(expected.remove(payload), "unexpected or repeated item");
+    }
+    assert!(expected.is_empty(), "missing deliveries");
+    for sample in coland_http::metrics::render_metrics(&state).await.lines() {
+        if sample.starts_with("coland_federation_delivery_stage_seconds_bucket") {
+            eprintln!("{sample}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn postgres_pending_row_is_delivered_by_a_restarted_dispatcher() {
     let database = coland_storage_postgres::TestDatabase::lease().await;
     let state = pg_restart(&database, &[]).await;
@@ -1247,8 +1609,7 @@ async fn postgres_crash_before_recording_resends_the_same_transport_identity() {
     let database = coland_storage_postgres::TestDatabase::lease().await;
     let state = pg_restart(&database, &[]).await;
     // Model a peer that accepted the abandoned first transport: the restarted
-    // sender receives the formal duplicate outcome for the unchanged
-    // Idempotency-Key (`federation.md` §8.5).
+    // sender receives the original terminal outcome for the unchanged item.
     let (peer_url, request_rx) =
         spawn_mock_peer_with_status("200 OK", DUPLICATE_OUTCOME.as_bytes());
     let route = unique_peer_route("restart-inflight", &peer_url);
@@ -1289,16 +1650,14 @@ async fn postgres_crash_before_recording_resends_the_same_transport_identity() {
     let resent = request_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("the restarted dispatcher re-sends the abandoned row");
-    assert!(
-        resent
-            .to_ascii_lowercase()
-            .contains(&format!("idempotency-key: {}", key.to_ascii_lowercase())),
-        "a transport retry MUST reuse the original key so the peer can dedupe; got: {resent}"
-    );
+    assert!(!parse_headers(&resent).contains_key("idempotency-key"));
     assert_eq!(
-        outbox_row(&restarted, &row.id).await.state,
-        FederationOutboxState::Delivered
+        resent.split_once("\r\n\r\n").unwrap().1,
+        PAYLOAD_JSON.as_str()
     );
+    let delivered = outbox_row(&restarted, &row.id).await;
+    assert_eq!(delivered.idempotency_key, key);
+    assert_eq!(delivered.state, FederationOutboxState::Delivered);
 }
 
 #[tokio::test]

@@ -26,7 +26,9 @@ pub struct FederationDeliveryRecord {
 /// One outbox row with its full explicit lifecycle. Re-exported storage state
 /// so the dispatcher and the operator surfaces speak one vocabulary.
 use coland_storage::FederationOutboxState;
-pub use coland_storage::{RealmFanoutAuthorityWitness, RealmFanoutBinding};
+pub use coland_storage::{
+    FederationOperationQuery, RealmFanoutAuthorityWitness, RealmFanoutBinding,
+};
 
 #[derive(Clone, Debug)]
 pub struct PendingFederationDelivery {
@@ -235,7 +237,10 @@ pub trait FederationStatePort: Send + Sync {
     async fn append_operation(&self, operation: Operation) -> ServiceResult<()>;
     async fn has_operation(&self, operation_id: &str) -> ServiceResult<bool>;
     async fn operations_for_realm(&self, realm_id: &str) -> ServiceResult<Vec<Operation>>;
-    async fn operations(&self) -> ServiceResult<Vec<Operation>>;
+    async fn query_operations(
+        &self,
+        query: FederationOperationQuery,
+    ) -> ServiceResult<(Vec<Operation>, usize)>;
 }
 
 #[derive(Clone)]
@@ -373,8 +378,11 @@ impl FederationService {
     pub async fn operations_for_realm(&self, realm_id: &str) -> ServiceResult<Vec<Operation>> {
         self.state.operations_for_realm(realm_id).await
     }
-    pub async fn operations(&self) -> ServiceResult<Vec<Operation>> {
-        self.state.operations().await
+    pub async fn query_operations(
+        &self,
+        query: FederationOperationQuery,
+    ) -> ServiceResult<(Vec<Operation>, usize)> {
+        self.state.query_operations(query).await
     }
 }
 
@@ -402,8 +410,11 @@ mod tests {
         async fn operations_for_realm(&self, _realm_id: &str) -> ServiceResult<Vec<Operation>> {
             Ok(Vec::new())
         }
-        async fn operations(&self) -> ServiceResult<Vec<Operation>> {
-            Ok(Vec::new())
+        async fn query_operations(
+            &self,
+            _query: FederationOperationQuery,
+        ) -> ServiceResult<(Vec<Operation>, usize)> {
+            Ok((Vec::new(), 0))
         }
     }
 

@@ -168,36 +168,135 @@ mod tests {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct ClaimBatch<E> {
+    pub claimed: usize,
+    pub stop: ClaimStop<E>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SlotResult {
+    Advanced,
+    Empty,
+    Unsettled,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClaimStop<E> {
+    BudgetExhausted,
+    Empty,
+    Unsettled,
+    Failed(E),
+}
+
 /// One lease per available slot. On a claim error, drain in-flight deliveries
 /// before returning the error so their completion tokens are not stranded.
 pub async fn run_claim_slots<F, Fut, E>(
     slots: std::num::NonZeroUsize,
     budget: usize,
     mut run: F,
-) -> Result<(), E>
+) -> ClaimBatch<E>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<bool, E>>,
+    Fut: std::future::Future<Output = Result<SlotResult, E>>,
 {
     use futures_util::stream::{FuturesUnordered, StreamExt};
     let mut remaining = budget;
     let mut active = FuturesUnordered::new();
-    let mut result = Ok(());
+    let mut batch = ClaimBatch {
+        claimed: 0,
+        stop: ClaimStop::BudgetExhausted,
+    };
     loop {
         while active.len() < slots.get() && remaining != 0 {
             active.push(run());
             remaining -= 1;
         }
         match active.next().await {
-            Some(Ok(true)) => {}
-            Some(Ok(false)) => remaining = 0,
-            Some(Err(error)) => {
+            Some(Ok(SlotResult::Advanced)) => batch.claimed += 1,
+            Some(Ok(SlotResult::Unsettled)) => {
+                batch.claimed += 1;
                 remaining = 0;
-                if result.is_ok() {
-                    result = Err(error);
+                if !matches!(batch.stop, ClaimStop::Failed(_)) {
+                    batch.stop = ClaimStop::Unsettled;
                 }
             }
-            None => return result,
+            Some(Ok(SlotResult::Empty)) => {
+                remaining = 0;
+                if matches!(batch.stop, ClaimStop::BudgetExhausted) {
+                    batch.stop = ClaimStop::Empty;
+                }
+            }
+            Some(Err(error)) => {
+                remaining = 0;
+                if !matches!(batch.stop, ClaimStop::Failed(_)) {
+                    batch.stop = ClaimStop::Failed(error);
+                }
+            }
+            None => return batch,
         }
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use std::num::NonZeroUsize;
+
+    use super::{ClaimBatch, ClaimStop, SlotResult, run_claim_slots};
+
+    #[tokio::test]
+    async fn only_a_full_successful_batch_is_exhausted() {
+        let slots = NonZeroUsize::new(4).unwrap();
+        let full = run_claim_slots(slots, 32, || async { Ok::<_, ()>(SlotResult::Advanced) }).await;
+        assert_eq!(
+            full,
+            ClaimBatch {
+                claimed: 32,
+                stop: ClaimStop::BudgetExhausted
+            }
+        );
+        let empty = run_claim_slots(slots, 32, || async { Ok::<_, ()>(SlotResult::Empty) }).await;
+        assert_eq!(
+            empty,
+            ClaimBatch {
+                claimed: 0,
+                stop: ClaimStop::Empty
+            }
+        );
+
+        let stalled =
+            run_claim_slots(slots, 32, || async { Ok::<_, ()>(SlotResult::Unsettled) }).await;
+        assert_eq!(
+            stalled,
+            ClaimBatch {
+                claimed: slots.get(),
+                stop: ClaimStop::Unsettled
+            }
+        );
+
+        let mut started = 0;
+        let failed = run_claim_slots(slots, 32, || {
+            started += 1;
+            let slot = started;
+            async move {
+                match slot {
+                    1 => Ok(SlotResult::Empty),
+                    2 => Err("storage unavailable"),
+                    _ => {
+                        tokio::task::yield_now().await;
+                        Ok(SlotResult::Advanced)
+                    }
+                }
+            }
+        })
+        .await;
+        assert_eq!(started, slots.get());
+        assert_eq!(
+            failed,
+            ClaimBatch {
+                claimed: 2,
+                stop: ClaimStop::Failed("storage unavailable")
+            }
+        );
     }
 }

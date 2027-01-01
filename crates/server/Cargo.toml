@@ -38,7 +38,6 @@ zeroize = { workspace = true }
 getrandom.workspace = true
 anyhow = { workspace = true }
 arkret-canonical.workspace = true
-arkret-http-client.workspace = true
 arkret-identifiers.workspace = true
 arkret-identity = { workspace = true, features = ["extension-agent"] }
 arkret-keystore.workspace = true
@@ -88,6 +87,7 @@ url.workspace = true
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
 
 [dev-dependencies]
+arkret-http-client.workspace = true
 arkret-server.workspace = true
 # The server tests include the PostgreSQL Applet authoring fixtures by path.
 arkret-policy = { workspace = true, features = ["extension-agent", "extension-applet"] }

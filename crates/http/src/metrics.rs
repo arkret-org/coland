@@ -38,6 +38,10 @@ pub(crate) fn record_grant_cache(outcome: &'static str) {
     counter!(INTROSPECTION_CACHE, "outcome" => outcome).increment(1);
 }
 
+pub(crate) fn record_delivery_stage(stage: &'static str, duration: Duration) {
+    histogram!(DELIVERY_STAGE_DURATION, "stage" => stage).record(duration.as_secs_f64());
+}
+
 pub(crate) fn record_delivery(duration: Duration) {
     histogram!(DELIVERY_DURATION).record(duration.as_secs_f64());
 }
@@ -53,6 +57,7 @@ const REQUEST_COUNTER: &str = "coland_request_total";
 const REQUEST_DURATION: &str = "coland_request_duration_seconds";
 const INTROSPECTION_DURATION: &str = "coland_introspection_duration_seconds";
 const INTROSPECTION_CACHE: &str = "coland_introspection_cache_total";
+const DELIVERY_STAGE_DURATION: &str = "coland_federation_delivery_stage_seconds";
 const DELIVERY_DURATION: &str = "coland_federation_delivery_duration_seconds";
 const STREAM_SCAN_BYTES: &str = "coland_stream_scan_response_bytes_total";
 const AUDIT_APPEND_FAILURES: &str = "coland_audit_append_failures_total";
@@ -172,6 +177,8 @@ fn prometheus_handle() -> Result<&'static PrometheusHandle, String> {
             .map_err(|err| err.to_string())?
             .set_buckets_for_metric(Matcher::Full(INTROSPECTION_DURATION.to_owned()), &DURATION_BUCKETS)
             .map_err(|err| err.to_string())?
+            .set_buckets_for_metric(Matcher::Full(DELIVERY_STAGE_DURATION.to_owned()), &DURATION_BUCKETS)
+            .map_err(|err| err.to_string())?
             .set_buckets_for_metric(Matcher::Full(DELIVERY_DURATION.to_owned()), &DURATION_BUCKETS)
             .map_err(|err| err.to_string())?
             .set_buckets_for_metric(
@@ -186,6 +193,7 @@ fn prometheus_handle() -> Result<&'static PrometheusHandle, String> {
         describe_histogram!(REQUEST_DURATION, "HTTP request duration by operation.");
         describe_histogram!(INTROSPECTION_DURATION, "Authenticated Coauth request duration by result.");
         describe_counter!(INTROSPECTION_CACHE, "Grant cache reads and capacity evictions by outcome.");
+        describe_histogram!(DELIVERY_STAGE_DURATION, "Time from due to claim (whole seconds), claim to HTTP response headers, or headers to durable settlement.");
         describe_histogram!(DELIVERY_DURATION, "Federation delivery duration including lease transition.");
         describe_counter!(STREAM_SCAN_BYTES,"Successful caller-scoped stream scan JSON body bytes, excluding HTTP framing.");
         describe_counter!(

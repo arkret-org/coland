@@ -352,10 +352,15 @@ impl crate::federation::FederationStatePort for PersistenceFederationOutbox {
             .list_for_realm(realm_id)
             .await?)
     }
-    async fn operations(
+    async fn query_operations(
         &self,
-    ) -> crate::ServiceResult<Vec<arkret_event_draft::ProjectedEventOperation>> {
-        Ok(self.0.federation_operations().snapshot_all().await?)
+        query: coland_storage::FederationOperationQuery,
+    ) -> crate::ServiceResult<(Vec<arkret_event_draft::ProjectedEventOperation>, usize)> {
+        Ok(self
+            .0
+            .federation_operations()
+            .query_operations(query)
+            .await?)
     }
 }
 

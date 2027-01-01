@@ -2500,38 +2500,47 @@ async fn mls_keypackage_contract_account(
 }
 
 fn mls_keypackage_contract_row(
-    namespace: &str,
-    suffix: &str,
-    owner_account_id: arkret_wire::AccountId,
+    package: arkret_models_crypto::MlsKeyPackageRecord,
+    owner_account_id: &arkret_wire::AccountId,
     device: &DeviceRevocationGateSelector,
 ) -> MlsKeyPackageRow {
+    let bytes = arkret_canonical::base64url_decode(&package.keypackage).expect("RFC KeyPackage");
+    let digest = arkret_canonical::sha256_digest(&bytes);
+    assert_eq!(package.keypackage_ref.as_str(), digest);
+    assert_eq!(
+        package.actor_id,
+        arkret_wire::ActorId::account(owner_account_id.clone())
+    );
+    assert!(
+        matches!(&package.endpoint, arkret_models_crypto::MlsEndpointIdentity::HumanDevice {
+        principal_id, device_id,
+    } if principal_id == &device.principal_id && device_id.as_str() == device.device_id)
+    );
     MlsKeyPackageRow {
-        id: format!("{namespace}-keypackage-{suffix}"),
-        keypackage_ref: format!("ak:mls:keypackage:{namespace}-{suffix}"),
-        keypackage_digest:
-            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
-        owner_actor_id: arkret_wire::ActorId::account(owner_account_id),
+        id: package.keypackage_id,
+        keypackage_ref: package.keypackage_ref.to_string(),
+        keypackage_digest: digest,
+        owner_actor_id: package.actor_id,
         effective_scope: None,
         // The KeyPackage wire binds the cryptographic endpoint principal;
         // the exact Station Account is carried by owner_actor_id above.
         actor_id: device.principal_id.to_string(),
         device_id: Some(device.device_id.clone()),
         endpoint_verification_method: None,
-        key_package_bytes: vec![1, 2, 3],
-        capabilities: vec!["ak.mls.rfc9420".to_owned()],
-        capabilities_digest:
-            "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
-        last_resort: false,
+        key_package_bytes: bytes,
+        capabilities_digest: arkret_canonical::canonical_sha256(&package.capabilities).unwrap(),
+        capabilities: package.capabilities,
+        last_resort: package.last_resort,
         last_resort_realm_id: None,
-        lifetime_not_before: 1,
-        lifetime_not_after: 100,
+        lifetime_not_before: package.created_at.as_second(),
+        lifetime_not_after: package.expires_at.expect("KeyPackage expiry").as_second(),
         claimed_by_mls_group_id: None,
         device_authorize_event_id: Some(device.authorization_ref.event_id.to_string()),
         agent_key_authorize_event_id: None,
         claimed_at: None,
         claim_expires_at_unix_ms: None,
         consumed_at: None,
-        created_at: 1,
+        created_at: package.created_at.as_second(),
     }
 }
 
@@ -2555,20 +2564,20 @@ fn contract_mls_group_id(label: &str) -> String {
 /// The revocation gate compares the whole committed reference, so the claim
 /// carries the exact selector of the device that published the KeyPackage.
 fn mls_claim<'a>(
-    id: &'a str,
+    row: &'a MlsKeyPackageRow,
     target: MlsKeyPackageClaimTarget<'a>,
     device: &'a DeviceRevocationGateSelector,
 ) -> MlsKeyPackageClaim<'a> {
     MlsKeyPackageClaim {
         applet_device_scope_guard: None,
-        id,
+        id: &row.id,
         target,
         intended_realm_id: None,
         device_authorize_event_id: Some(device.authorization_ref.event_id.as_str()),
         agent_key_authorize_event_id: None,
         device_revocation_gate: Some(device.clone()),
-        claimed_at: 10,
-        claim_expires_at_unix_ms: Some(20_500),
+        claimed_at: row.created_at + 10,
+        claim_expires_at_unix_ms: Some(row.created_at * 1000 + 20_500),
     }
 }
 
@@ -2580,24 +2589,19 @@ pub async fn assert_mls_keypackage_retirement_contract(
     accounts: &dyn super::AccountStore,
     namespace: &str,
     device: &DeviceRevocationGateSelector,
-) {
+    generate: impl Fn() -> arkret_models_crypto::MlsKeyPackageRecord,
+) -> String {
     let owner_account_id = mls_keypackage_contract_account(accounts, device).await;
-    let published =
-        mls_keypackage_contract_row(namespace, "published", owner_account_id.clone(), device);
-    let claimed =
-        mls_keypackage_contract_row(namespace, "claimed", owner_account_id.clone(), device);
-    let consumed =
-        mls_keypackage_contract_row(namespace, "consumed", owner_account_id.clone(), device);
-    let late =
-        mls_keypackage_contract_row(namespace, "late-consume", owner_account_id.clone(), device);
-    let revoked = mls_keypackage_contract_row(namespace, "revoked", owner_account_id, device);
+    let [published, claimed, consumed, late, revoked] =
+        std::array::from_fn(|_| mls_keypackage_contract_row(generate(), &owner_account_id, device));
     for row in [&published, &claimed, &consumed, &late, &revoked] {
+        assert!(!row.last_resort);
         assert!(store.put(row).await.expect("publish KeyPackage"));
     }
 
     let retired = store
         .try_claim(mls_claim(
-            &published.id,
+            &published,
             MlsKeyPackageClaimTarget::Retire,
             device,
         ))
@@ -2612,7 +2616,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
     assert!(
         store
             .try_claim(mls_claim(
-                &published.id,
+                &published,
                 MlsKeyPackageClaimTarget::Group(&group_after_retirement),
                 device,
             ))
@@ -2624,7 +2628,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
     let group_id = contract_mls_group_id(namespace);
     store
         .try_claim(mls_claim(
-            &claimed.id,
+            &claimed,
             MlsKeyPackageClaimTarget::Group(&group_id),
             device,
         ))
@@ -2634,7 +2638,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
     assert!(
         store
             .try_claim(mls_claim(
-                &claimed.id,
+                &claimed,
                 MlsKeyPackageClaimTarget::Retire,
                 device
             ))
@@ -2645,7 +2649,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
 
     store
         .try_claim(mls_claim(
-            &consumed.id,
+            &consumed,
             MlsKeyPackageClaimTarget::Group(&group_id),
             device,
         ))
@@ -2653,13 +2657,18 @@ pub async fn assert_mls_keypackage_retirement_contract(
         .expect("claim KeyPackage before consume")
         .expect("ordinary KeyPackage must be claimable");
     store
-        .consume_claim(&consumed.id, &group_id, 15_000, None)
+        .consume_claim(
+            &consumed.id,
+            &group_id,
+            consumed.created_at * 1000 + 15_000,
+            None,
+        )
         .await
         .expect("consume KeyPackage")
         .expect("claimed KeyPackage must be consumable");
     store
         .try_claim(mls_claim(
-            &late.id,
+            &late,
             MlsKeyPackageClaimTarget::Group(&group_id),
             device,
         ))
@@ -2668,7 +2677,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
         .expect("ordinary KeyPackage must be claimable");
     assert!(
         store
-            .consume_claim(&late.id, &group_id, 20_900, None)
+            .consume_claim(&late.id, &group_id, late.created_at * 1000 + 20_900, None)
             .await
             .expect("consume after fractional deadline")
             .is_none(),
@@ -2688,7 +2697,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
     assert!(
         store
             .try_claim(mls_claim(
-                &consumed.id,
+                &consumed,
                 MlsKeyPackageClaimTarget::Retire,
                 device
             ))
@@ -2699,7 +2708,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
 
     store
         .try_claim(mls_claim(
-            &revoked.id,
+            &revoked,
             MlsKeyPackageClaimTarget::Revoke,
             device,
         ))
@@ -2709,7 +2718,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
     assert!(
         store
             .try_claim(mls_claim(
-                &revoked.id,
+                &revoked,
                 MlsKeyPackageClaimTarget::Retire,
                 device
             ))
@@ -2768,6 +2777,7 @@ pub async fn assert_mls_keypackage_retirement_contract(
             .claim_state,
         super::PersistedKeyPackageClaimState::Revoked
     );
+    published.id
 }
 
 /// `device` is a confirmed, unrevoked device authorization the adapter's
@@ -2777,13 +2787,19 @@ pub async fn assert_last_resort_claim_ledger_contract(
     accounts: &dyn super::AccountStore,
     namespace: &str,
     device: &DeviceRevocationGateSelector,
+    package: arkret_models_crypto::MlsKeyPackageRecord,
 ) {
     let owner_account_id = mls_keypackage_contract_account(accounts, device).await;
-    let mut keypackage =
-        mls_keypackage_contract_row(namespace, "last-resort", owner_account_id, device);
-    keypackage.last_resort = true;
+    let keypackage = mls_keypackage_contract_row(package, &owner_account_id, device);
+    assert!(keypackage.last_resort);
+    let at_ms = |offset: i64| keypackage.created_at * 1000 + offset;
     let realm_id = "ak:realm:Abeq9pC3fxOERl1X0ivHa5cJCBy41KfYu5LKvGfPFq5K";
-    keypackage.last_resort_realm_id = Some(realm_id.to_owned());
+    let group_id = arkret_wire::ScopeRef::Realm {
+        realm_id: arkret_identifiers::RealmId::new(realm_id).unwrap(),
+    }
+    .canonical_mls_group_id()
+    .unwrap()
+    .to_string();
     store
         .put(&keypackage)
         .await
@@ -2801,13 +2817,13 @@ pub async fn assert_last_resort_claim_ledger_contract(
             "keypackage_ref": keypackage.keypackage_ref,
             "keypackage_digest": keypackage.keypackage_digest,
             "claimant": format!("did:web:{namespace}.example"),
-            "recipient_principal_id": "ak:did_core:web:bob.example",
-            "recipient_device_id": "ak:device:01904100-0000-7000-8000-000000000002",
+            "recipient_principal_id": device.principal_id,
+            "recipient_device_id": device.device_id,
             "realm_id": realm_id,
-            "mls_group_id": format!("group-{namespace}"),
+            "mls_group_id": group_id,
             "strand_id": format!("strand-{namespace}"),
             "nonce": suffix,
-            "transaction_time": "2026-07-30T00:00:00Z",
+            "transaction_time": arkret_canonical::Timestamp::from_millisecond(at_ms(10_000)).unwrap(),
             "response": {
                 "claims": [{
                     "keypackage_ref": keypackage.keypackage_ref,
@@ -2818,35 +2834,92 @@ pub async fn assert_last_resort_claim_ledger_contract(
         consume_receipt: None,
         terminal_receipt: None,
         keypackage_id: Some(keypackage.id.clone()),
-        claim_expires_at_unix_ms: Some(20_500),
+        claim_expires_at_unix_ms: Some(at_ms(20_500)),
         expires_at: i64::MAX,
-        updated_at: 10,
+        updated_at: keypackage.created_at + 10,
     };
     let first = ledger("01", "welcome-01");
     let second = ledger("02", "welcome-02");
-    let group_id = format!("group-{namespace}");
+
+    // An unsigned ledger is never authority to allocate a peer claim. Test
+    // the guarded storage transition and durable audit replay independently.
+    let peer_attempt = || PeerKeyPackageClaimAttempt {
+        welcome_queue_capacity: 10_000,
+        admission: None,
+        applet_device_scope_guard: None,
+        keypackage_id: &keypackage.id,
+        mls_group_id: &group_id,
+        device_authorize_event_id: keypackage.device_authorize_event_id.as_deref(),
+        agent_key_authorize_event_id: None,
+        device_revocation_gate: Some(device.clone()),
+        claimed_at_unix_ms: at_ms(10_000),
+        claim_expires_at_unix_ms: at_ms(20_500),
+        ledger: &first,
+    };
+    let denied = store.try_claim_peer(peer_attempt()).await.unwrap_err();
+    assert!(
+        matches!(denied, PersistenceError::Conflict(ref reason)
+        if reason.contains("original signed command")),
+        "{denied:?}"
+    );
+    assert!(
+        store
+            .get_peer_claim(&first.source_id, &first.claim_request_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.get(&keypackage.id).await.unwrap().as_ref(),
+        Some(&keypackage)
+    );
 
     for claim in [&first, &second] {
-        assert!(matches!(
+        let reused = store
+            .try_claim(MlsKeyPackageClaim {
+                intended_realm_id: Some(realm_id),
+                ..mls_claim(
+                    &keypackage,
+                    MlsKeyPackageClaimTarget::Group(&group_id),
+                    device,
+                )
+            })
+            .await
+            .unwrap()
+            .expect("same Realm can reuse its last-resort KeyPackage");
+        assert_eq!(reused.last_resort_realm_id.as_deref(), Some(realm_id));
+        assert!(reused.claimed_by_mls_group_id.is_none());
+        assert_eq!(
+            store.record_peer_claim_terminal(claim).await.unwrap(),
+            PeerKeyPackageClaimLedgerWriteResult::Inserted
+        );
+        assert_eq!(
             store
                 .try_claim_peer(PeerKeyPackageClaimAttempt {
-                    welcome_queue_capacity: 10_000,
-                    admission: None,
-                    applet_device_scope_guard: None,
-                    keypackage_id: &keypackage.id,
-                    mls_group_id: &group_id,
-                    device_authorize_event_id: None,
-                    agent_key_authorize_event_id: None,
-                    device_revocation_gate: None,
-                    claimed_at_unix_ms: 10_000,
-                    claim_expires_at_unix_ms: 20_500,
                     ledger: claim,
+                    ..peer_attempt()
                 })
                 .await
-                .expect("claim reusable last-resort KeyPackage"),
-            PeerKeyPackageClaimAttemptResult::Claimed(..)
-        ));
+                .unwrap(),
+            PeerKeyPackageClaimAttemptResult::Existing(Box::new(claim.clone()))
+        );
     }
+    let other_realm = contract_realm_id(namespace);
+    assert!(
+        store
+            .try_claim(MlsKeyPackageClaim {
+                intended_realm_id: Some(&other_realm),
+                ..mls_claim(
+                    &keypackage,
+                    MlsKeyPackageClaimTarget::Group(&contract_mls_group_id(namespace)),
+                    device
+                )
+            })
+            .await
+            .unwrap()
+            .is_none(),
+        "a bound last-resort package must not cross Realms"
+    );
     assert_eq!(
         store
             .record_peer_claim_terminal(&first)
@@ -2875,14 +2948,14 @@ pub async fn assert_last_resort_claim_ledger_contract(
             &first.claim_request_token,
             &first.request_digest,
             &concurrent_receipt,
-            11_000,
+            at_ms(11_000),
         ),
         store.attach_peer_claim_consume_receipt(
             &first.source_id,
             &first.claim_request_token,
             &first.request_digest,
             &concurrent_receipt,
-            12_000,
+            at_ms(12_000),
         )
     );
     let attached = [
@@ -2904,7 +2977,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
                 &second.claim_request_token,
                 &second.request_digest,
                 &serde_json::json!({"receipt": "too-late"}),
-                20_900,
+                at_ms(20_900),
             )
             .await
             .expect("late last-resort consume is checked atomically")
@@ -2920,7 +2993,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
     assert!(expired.consume_receipt.is_none());
     assert!(
         store
-            .revoke_expired_peer_claims(20_900)
+            .revoke_expired_peer_claims(at_ms(20_900))
             .await
             .expect("run expired-claim maintenance after atomic expiry")
             .is_empty()
@@ -2950,7 +3023,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
     );
     assert!(
         store
-            .revoke_expired_peer_claims(20_900)
+            .revoke_expired_peer_claims(at_ms(20_900))
             .await
             .expect("expire delayed source mirror")
             .is_empty()
@@ -2964,7 +3037,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
             &delayed_source.request_digest,
             delayed_outcome,
             &delayed_receipt,
-            20_400,
+            at_ms(20_400),
         )
         .await
         .expect("recover delayed consumed query")
@@ -2982,7 +3055,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
                 &delayed_source.request_digest,
                 delayed_outcome,
                 &serde_json::json!({"receipt": "drift"}),
-                20_400,
+                at_ms(20_400),
             )
             .await
             .expect("replay source consumed transition")
@@ -3008,7 +3081,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
                 expected_outcome: &serde_json::json!({"response": {"claims": ["drift"]}}),
                 terminal_state: "revoked",
                 terminal_receipt: &serde_json::json!({"receipt": "terminal"}),
-                now_unix_ms: 19_000,
+                now_unix_ms: at_ms(19_000),
             },)
             .await
             .expect("reject terminal outcome drift")
@@ -3023,7 +3096,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
             expected_outcome: terminal_outcome,
             terminal_state: "revoked",
             terminal_receipt: &terminal_receipt,
-            now_unix_ms: 19_000,
+            now_unix_ms: at_ms(19_000),
         })
         .await
         .expect("transition source mirror terminally")
@@ -3042,7 +3115,7 @@ pub async fn assert_last_resort_claim_ledger_contract(
                 expected_outcome: terminal_outcome,
                 terminal_state: "revoked",
                 terminal_receipt: &terminal_receipt,
-                now_unix_ms: 19_500,
+                now_unix_ms: at_ms(19_500),
             },)
             .await
             .expect("replay terminal source transition")
@@ -3058,26 +3131,45 @@ pub async fn assert_last_resort_claim_ledger_contract(
         .expect("terminal source winner is durable");
     assert_eq!(terminal_winner, terminal);
 
-    let late_attempt = ledger("05", "welcome-05");
-    assert!(matches!(
+    // Storage claims use seconds for the start and milliseconds for expiry.
+    // The exact 20.900 vs 20.500 consume boundary is checked above.
+    assert!(
         store
-            .try_claim_peer(PeerKeyPackageClaimAttempt {
-                welcome_queue_capacity: 10_000,
-                admission: None,
-                applet_device_scope_guard: None,
-                keypackage_id: &keypackage.id,
-                mls_group_id: &group_id,
-                device_authorize_event_id: None,
-                agent_key_authorize_event_id: None,
-                device_revocation_gate: None,
-                claimed_at_unix_ms: 20_900,
-                claim_expires_at_unix_ms: 20_500,
-                ledger: &late_attempt,
+            .try_claim(MlsKeyPackageClaim {
+                intended_realm_id: Some(realm_id),
+                claimed_at: keypackage.created_at + 21,
+                ..mls_claim(
+                    &keypackage,
+                    MlsKeyPackageClaimTarget::Group(&group_id),
+                    device
+                )
             })
             .await
-            .expect("claim after fractional deadline"),
-        PeerKeyPackageClaimAttemptResult::KeyPackageUnavailable
-    ));
+            .unwrap()
+            .is_none(),
+        "an expired claim cannot reserve the reusable package"
+    );
+    let late_attempt = ledger("05", "welcome-05");
+    let denied = store
+        .try_claim_peer(PeerKeyPackageClaimAttempt {
+            ledger: &late_attempt,
+            claimed_at_unix_ms: at_ms(20_900),
+            ..peer_attempt()
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(denied, PersistenceError::Conflict(ref reason)
+        if reason.contains("original signed command")),
+        "{denied:?}"
+    );
+    assert!(
+        store
+            .get_peer_claim(&late_attempt.source_id, &late_attempt.claim_request_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 fn account_status_base_time() -> arkret_canonical::Timestamp {

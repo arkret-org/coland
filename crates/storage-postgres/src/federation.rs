@@ -454,7 +454,8 @@ impl FederationOutboxStore for PgFederationOutboxStore {
         let mut conn = pg_conn(&self.pool).await?;
         // Every destination of the same account shares the coalescing key.
         // Take the lane locks before counting leases so READ COMMITTED observes
-        // the previous dispatcher's commit. Busy accounts yield to the next poll.
+        // the previous dispatcher's commit. Bound the sorted probe window, then
+        // stop trying locks as soon as enough free lanes have been found.
         #[derive(QueryableByName)]
         struct Lane {
             #[diesel(sql_type=Text)]
@@ -462,25 +463,44 @@ impl FederationOutboxStore for PgFederationOutboxStore {
         }
         let rows=conn.transaction::<_,PgTransactionError,_>(async move |conn| {
             let lanes=sql_query(
-                "WITH due AS MATERIALIZED (
+                "WITH saturated AS MATERIALIZED (
+                    SELECT coalescing_key FROM federation_outbox
+                    WHERE endpoint='/_arkret/peer/account-status'
+                      AND state='leased' AND lease_expires_at > $1
+                    GROUP BY coalescing_key HAVING count(*) >= 256
+                 ), due AS MATERIALIZED (
                     SELECT coalescing_key AS lane FROM federation_outbox candidate
                     WHERE endpoint='/_arkret/peer/account-status' AND next_attempt_at <= $1
                       AND (state IN ('pending','pending_route')
                            OR (state='leased' AND COALESCE(lease_expires_at,0) <= $1))
+                      AND candidate.coalescing_key IS NOT NULL
+                      AND NOT EXISTS (
+                        SELECT 1 FROM saturated
+                        WHERE saturated.coalescing_key = candidate.coalescing_key
+                      )
                     GROUP BY coalescing_key
-                    HAVING NOT EXISTS (
-                        SELECT 1 FROM federation_outbox busy
-                        WHERE busy.endpoint='/_arkret/peer/account-status'
-                          AND busy.coalescing_key=candidate.coalescing_key
-                          AND busy.state='leased' AND busy.lease_expires_at > $1
-                        OFFSET 255
-                    )
                     ORDER BY min(next_attempt_at), coalescing_key
                     LIMIT $2
                  )
-                 SELECT lane FROM due WHERE pg_try_advisory_xact_lock(hashtextextended(lane, 0))"
+                 SELECT lane FROM due
+                 -- Another worker may have committed and released the lane
+                 -- during the sort. Recheck the row under lock before it
+                 -- spends a slot. The next statement recounts live leases.
+                 WHERE CASE WHEN pg_try_advisory_xact_lock(hashtextextended(lane, 0))
+                     THEN EXISTS (
+                         SELECT 1 FROM federation_outbox live
+                         WHERE live.coalescing_key=due.lane AND live.endpoint='/_arkret/peer/account-status'
+                           AND live.next_attempt_at <= $1
+                           AND (live.state IN ('pending','pending_route')
+                                OR (live.state='leased' AND COALESCE(live.lease_expires_at,0) <= $1))
+                         FOR UPDATE SKIP LOCKED
+                     )
+                     ELSE false
+                 END
+                 LIMIT $3"
             ).bind::<BigInt,_>(claim.now_unix_secs)
-             .bind::<BigInt,_>(i64::try_from(claim.limit).unwrap_or(i64::MAX).saturating_mul(2))
+             .bind::<BigInt,_>(i64::try_from(claim.limit).unwrap_or(i64::MAX).saturating_add(32))
+             .bind::<BigInt,_>(i64::try_from(claim.limit).unwrap_or(i64::MAX))
              .load::<Lane>(&mut *conn).await.map_err(PersistenceError::database)?
              .into_iter().map(|l|l.lane).collect::<Vec<_>>();
             let rows=sql_query(format!(
@@ -947,22 +967,77 @@ impl FederationOperationsStore for PgFederationOperationsStore {
             .collect()
     }
 
-    async fn snapshot_all(&self) -> PersistenceResult<Vec<ProjectedEventOperation>> {
+    async fn query_operations(
+        &self,
+        query: coland_storage::FederationOperationQuery,
+    ) -> PersistenceResult<(Vec<ProjectedEventOperation>, usize)> {
+        use coland_storage::FederationOperationQuery;
+
+        #[derive(QueryableByName)]
+        struct Row {
+            #[diesel(sql_type = BigInt)]
+            total: i64,
+            #[diesel(sql_type = Nullable<sql_types::Uuid>)]
+            id: Option<uuid::Uuid>,
+            #[diesel(sql_type = Nullable<Jsonb>)]
+            payload: Option<Value>,
+        }
+
         let mut conn = crate::pg_db(&self.pool);
-        let rows: Vec<JsonPayloadRow> = sql_query(
-            "SELECT payload FROM federation_operations \
-             ORDER BY created_at ASC, id ASC",
-        )
-        .load::<JsonPayloadRow>(&mut conn)
-        .await
+        let rows = match query {
+            FederationOperationQuery::Exact(id) => sql_query(
+                "SELECT 1::bigint AS total, id, payload FROM federation_operations WHERE id = $1",
+            )
+            .bind::<sql_types::Uuid, _>(ids::local_operation_uuid(id.as_str())?)
+            .load::<Row>(&mut conn)
+            .await,
+            FederationOperationQuery::Page {
+                search,
+                offset,
+                limit,
+            } => {
+                // One statement gives the page and count the same snapshot, including
+                // a count on an empty trailing page. Fetch payloads only for page IDs.
+                sql_query(
+                    r#"WITH matched AS NOT MATERIALIZED (
+                    SELECT id FROM federation_operations
+                     WHERE $1 = '' OR strpos(id::text, $1) > 0
+                        OR strpos(lower(realm_id COLLATE "C"), $1) > 0
+                ), page AS (SELECT id FROM matched ORDER BY id LIMIT $2 OFFSET $3)
+                SELECT counts.total, op.id, op.payload
+                  FROM (SELECT count(*) AS total FROM matched) counts
+                  LEFT JOIN page ON true
+                  LEFT JOIN federation_operations op ON op.id = page.id
+                 ORDER BY op.id"#,
+                )
+                .bind::<Text, _>(search.to_ascii_lowercase())
+                .bind::<BigInt, _>(limit)
+                .bind::<BigInt, _>(offset)
+                .load::<Row>(&mut conn)
+                .await
+            }
+        }
         .map_err(PersistenceError::database)?;
-        rows.into_iter()
-            .map(|row| {
-                serde_json::from_value::<ProjectedEventOperation>(row.payload).map_err(|error| {
+        let total = usize::try_from(rows.first().map_or(0, |row| row.total))
+            .map_err(|_| PersistenceError::Internal("federation count out of range".into()))?;
+        let mut operations = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(id) = row.id else { continue };
+            let operation: ProjectedEventOperation =
+                serde_json::from_value(row.payload.ok_or_else(|| {
+                    PersistenceError::Internal("missing federation payload".into())
+                })?)
+                .map_err(|error| {
                     PersistenceError::Internal(format!("federation operation deserialize: {error}"))
-                })
-            })
-            .collect()
+                })?;
+            if operation.operation_id.as_str() != id.to_string() {
+                return Err(PersistenceError::Internal(
+                    "federation operation ID mismatch".into(),
+                ));
+            }
+            operations.push(operation);
+        }
+        Ok((operations, total))
     }
 
     async fn record_signature_nonce(

@@ -6,8 +6,8 @@
 //!   sites that are not themselves inside an Event commit transaction. Every path that accepts an
 //!   Event builds its outbox rows *before* the commit and hands them to the storage unit-of-work
 //!   instead.
-//! - [`FederationDispatcher`] / [`spawn`] — background tokio task. Every [`POLL_INTERVAL`] it
-//!   claims up to [`POLL_BATCH_LIMIT`] due rows one at a time, POSTs each one to its peer with the
+//! - [`FederationDispatcher`] / [`spawn`] — background tokio task. While idle it polls every
+//!   [`POLL_INTERVAL`]. It drains full batches one lease per free slot, POSTs to each peer with the
 //!   spec-required headers, and applies the resulting terminal-or-retry transition under the same
 //!   lease token.
 //!
@@ -48,7 +48,9 @@ use coland_services::federation::{
     ClaimFederationDeliveriesCommand, FederationDeadLetter, FederationDeliveryOutcome,
     FederationDeliveryRecord, PendingFederationDelivery, RecordFederationAttemptCommand,
 };
+use coland_services::jobs::{ClaimBatch, ClaimStop, SlotResult};
 use coland_storage::FederationOutboxPolicyResolution;
+use futures_util::StreamExt as _;
 use rand::RngExt;
 use uuid::Uuid;
 
@@ -57,8 +59,7 @@ use crate::state::AppState;
 
 /// How often the dispatcher polls the outbox when idle.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(5);
-/// Maximum rows the dispatcher claims per poll. Keeps a backlog from
-/// monopolizing the tokio runtime; subsequent ticks drain the rest.
+/// Maximum leases in one batch. Yield between consecutive batches.
 pub const POLL_BATCH_LIMIT: usize = 32;
 /// How long a claimed row stays owned by one worker. Comfortably longer than
 /// [`REQUEST_TIMEOUT`] so a slow peer never causes a second worker to take the
@@ -1155,63 +1156,91 @@ impl FederationDispatcher {
         &self.worker_id
     }
 
-    /// Spawn the dispatcher loop on the current tokio runtime. Returns
-    /// a `JoinHandle` the caller can track and `abort()` at shutdown.
+    /// Keep housekeeping and bounded policy checks independent of delivery
+    /// slots. The parent owns all three futures, including on cancellation.
     pub fn spawn(self) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(POLL_INTERVAL);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut drain = self.state.subscribe_connection_drain();
-            loop {
-                tokio::select! {
-                    _ = ticker.tick() => {}
-                    changed = drain.changed() => {
-                        if changed.is_err() || drain.borrow().is_some() {
-                            break;
-                        }
-                        continue;
-                    }
-                }
-                if self.state.is_draining() {
-                    break;
-                }
-                if let Err(error) = self.run_one_pass().await {
-                    tracing::warn!(
-                        %error,
-                        worker = "federation_outbox",
-                        target = "federation_outbox",
-                        "federation outbox pass failed (will retry on next tick)"
-                    );
-                }
-            }
+            tokio::join!(
+                self.dispatch_loop(),
+                self.maintenance_loop(|| self.recover_completions()),
+                self.maintenance_loop(|| self.revalidate_policy_suppressed())
+            );
         })
     }
 
-    /// Run one dispatch pass. Pulled out of [`spawn`] so the
-    /// integration test can drive the loop deterministically.
-    pub async fn run_one_pass(&self) -> Result<(), String> {
-        if self.state.is_draining() {
-            return Ok(());
+    async fn maintenance_loop<F: Future<Output = ()>>(&self, scan: impl Fn() -> F) {
+        let mut drain = self.state.subscribe_connection_drain();
+        while !self.state.is_draining() {
+            scan().await;
+            tokio::select! {
+                _ = tokio::time::sleep(POLL_INTERVAL) => {}
+                _ = drain.changed() => break,
+            }
         }
+    }
+
+    async fn dispatch_loop(&self) {
+        let mut drain = self.state.subscribe_connection_drain();
+        let mut started = tokio::time::Instant::now();
+        while !self.state.is_draining() {
+            let batch = self.dispatch_batch().await;
+            let delay = match batch.stop {
+                ClaimStop::BudgetExhausted if batch.claimed > 0 => {
+                    // Bound continuous draining without imposing the idle
+                    // interval on a backlog. Never cancel in-flight leases.
+                    if started.elapsed() < POLL_INTERVAL {
+                        tokio::task::yield_now().await;
+                        continue;
+                    }
+                    Duration::from_millis(50)
+                }
+                ClaimStop::Failed(error) => {
+                    tracing::warn!(%error, claimed=batch.claimed, "federation outbox claim failed");
+                    POLL_INTERVAL
+                }
+                _ => POLL_INTERVAL,
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = drain.changed() => break,
+            }
+            started = tokio::time::Instant::now();
+        }
+    }
+
+    async fn recover_completions(&self) {
         if let Err(error) =
             crate::routing::identity::account::materialize_contact_completions(&self.state).await
         {
             tracing::warn!(error=%error, "Contact completion scan is unavailable");
         }
+        if !self.state.is_draining() {
+            self.recover_origin_feedback().await;
+        }
+    }
+
+    /// Run one deterministic recovery and delivery pass for manual callers.
+    pub async fn run_one_pass(&self) -> Result<(), String> {
         if self.state.is_draining() {
             return Ok(());
         }
-        self.recover_origin_feedback().await;
-        self.revalidate_policy_suppressed().await;
-        if self.state.is_draining() {
-            return Ok(());
+        self.recover_completions().await;
+        if !self.state.is_draining() {
+            self.revalidate_policy_suppressed().await;
         }
+        match self.dispatch_batch().await.stop {
+            ClaimStop::Failed(error) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    async fn dispatch_batch(&self) -> ClaimBatch<String> {
         coland_services::jobs::run_claim_slots(
             std::num::NonZeroUsize::new(4).unwrap(),
             POLL_BATCH_LIMIT,
             || async {
                 if self.state.is_draining() {
-                    return Ok(false);
+                    return Ok(SlotResult::Empty);
                 }
                 let mut rows = self
                     .state
@@ -1226,16 +1255,22 @@ impl FederationDispatcher {
                     .await
                     .map_err(|e| e.to_string())?;
                 let Some(row) = rows.pop() else {
-                    return Ok(false);
+                    return Ok(SlotResult::Empty);
                 };
                 if self.state.is_draining() {
                     self.release_unattempted_row(&row).await;
-                    return Ok(false);
+                    return Ok(SlotResult::Unsettled);
                 }
                 let started = std::time::Instant::now();
-                self.deliver_one(row).await;
+                let delay = now_unix_secs().saturating_sub(row.next_attempt_at).max(0);
+                crate::metrics::record_delivery_stage("queue", Duration::from_secs(delay as u64));
+                let settled = self.deliver_one(row).await;
                 crate::metrics::record_delivery(started.elapsed());
-                Ok(true)
+                Ok(if settled {
+                    SlotResult::Advanced
+                } else {
+                    SlotResult::Unsettled
+                })
             },
         )
         .await
@@ -1320,101 +1355,101 @@ impl FederationDispatcher {
                 return;
             }
         };
-        for row in rows {
-            if self.state.is_draining() {
-                break;
-            }
-            let defer = || async {
-                crate::metrics::record_federation_retry_state("policy_resolution_deferred");
-                if let Err(error) = self
-                    .state
-                    .federation()
-                    .resolve_policy_suppressed(
-                        &row.delivery.id,
-                        row.policy_version.as_deref(),
-                        FederationOutboxPolicyResolution::Defer,
-                    )
-                    .await
-                {
-                    tracing::warn!(%error, "failed to defer policy revalidation");
-                }
-            };
-            let peer_target = super::resolved_peer_target(
-                &self.state,
-                row.delivery.peer_id.as_str(),
-                "station",
-                false,
-            )
-            .await
-            .ok();
-            let Some(peer_target) = peer_target else {
-                defer().await;
-                continue;
-            };
-            let url = format!("{}{}", peer_target.base_url, row.delivery.endpoint);
-            // §8 is re-checked here for the same reason the URL gate is: a
-            // released row goes straight back to the wire, so a policy that
-            // still denies the peer must still deny it after a version bump.
-            let trust_domain_denied = crate::security::federation_outbound_trust_domain_denial(
-                row.delivery.peer_id.as_str(),
-                Some(&peer_target.trust_domain),
-            )
-            .is_some();
-            let egress_ok = if trust_domain_denied {
-                false
-            } else {
-                let development = self.state.config().development_mode;
-                match tokio::task::spawn_blocking(move || {
-                    crate::security::recheck_egress_policy(&url, development)
-                })
-                .await
-                {
-                    Ok(Some(allowed)) => allowed,
-                    _ => {
-                        defer().await;
-                        continue;
-                    }
-                }
-            };
-            let resolution = if egress_ok {
-                FederationOutboxPolicyResolution::Release {
-                    next_attempt_at: now_unix_secs(),
-                }
-            } else {
-                FederationOutboxPolicyResolution::Repin {
-                    policy_version: policy_version.clone(),
-                }
-            };
-            let released = matches!(resolution, FederationOutboxPolicyResolution::Release { .. });
-            match self
+        futures_util::stream::iter(rows)
+            .for_each_concurrent(4, |row| self.revalidate_policy_row(row, &policy_version))
+            .await;
+    }
+
+    async fn revalidate_policy_row(&self, row: PendingFederationDelivery, policy_version: &str) {
+        if self.state.is_draining() {
+            return;
+        }
+        let defer = || async {
+            crate::metrics::record_federation_retry_state("policy_resolution_deferred");
+            if let Err(error) = self
                 .state
                 .federation()
                 .resolve_policy_suppressed(
                     &row.delivery.id,
                     row.policy_version.as_deref(),
-                    resolution,
+                    FederationOutboxPolicyResolution::Defer,
                 )
                 .await
             {
-                Ok(true) if released => {
-                    crate::metrics::record_federation_retry_state("policy_suppressed_released");
-                    tracing::info!(
-                        target = "federation_outbox",
-                        worker = "federation_outbox",
-                        outbox_id = %row.delivery.id,
-                        peer_id = %row.delivery.peer_id,
-                        "federation outbox row revalidated under the new egress policy"
-                    );
+                tracing::warn!(%error, "failed to defer policy revalidation");
+            }
+        };
+        let peer_target = super::resolved_peer_target(
+            &self.state,
+            row.delivery.peer_id.as_str(),
+            "station",
+            false,
+        )
+        .await
+        .ok();
+        let Some(peer_target) = peer_target else {
+            defer().await;
+            return;
+        };
+        let url = format!("{}{}", peer_target.base_url, row.delivery.endpoint);
+        // §8 is re-checked here for the same reason the URL gate is: a
+        // released row goes straight back to the wire, so a policy that
+        // still denies the peer must still deny it after a version bump.
+        let trust_domain_denied = crate::security::federation_outbound_trust_domain_denial(
+            row.delivery.peer_id.as_str(),
+            Some(&peer_target.trust_domain),
+        )
+        .is_some();
+        let egress_ok = if trust_domain_denied {
+            false
+        } else {
+            let development = self.state.config().development_mode;
+            match tokio::task::spawn_blocking(move || {
+                crate::security::recheck_egress_policy(&url, development)
+            })
+            .await
+            {
+                Ok(Some(allowed)) => allowed,
+                _ => {
+                    defer().await;
+                    return;
                 }
-                Ok(_) => {}
-                Err(error) => tracing::warn!(
-                    %error,
+            }
+        };
+        let resolution = if egress_ok {
+            FederationOutboxPolicyResolution::Release {
+                next_attempt_at: now_unix_secs(),
+            }
+        } else {
+            FederationOutboxPolicyResolution::Repin {
+                policy_version: policy_version.to_owned(),
+            }
+        };
+        let released = matches!(resolution, FederationOutboxPolicyResolution::Release { .. });
+        match self
+            .state
+            .federation()
+            .resolve_policy_suppressed(&row.delivery.id, row.policy_version.as_deref(), resolution)
+            .await
+        {
+            Ok(true) if released => {
+                crate::metrics::record_federation_retry_state("policy_suppressed_released");
+                tracing::info!(
+                    target = "federation_outbox",
                     worker = "federation_outbox",
                     outbox_id = %row.delivery.id,
-                    target = "federation_outbox",
-                    "failed to resolve policy-suppressed federation outbox row"
-                ),
+                    peer_id = %row.delivery.peer_id,
+                    "federation outbox row revalidated under the new egress policy"
+                );
             }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                %error,
+                worker = "federation_outbox",
+                outbox_id = %row.delivery.id,
+                target = "federation_outbox",
+                "failed to resolve policy-suppressed federation outbox row"
+            ),
         }
     }
 
@@ -1561,7 +1596,8 @@ impl FederationDispatcher {
     }
 
     /// Deliver a single claimed row and apply its transition under the lease.
-    async fn deliver_one(&self, row: PendingFederationDelivery) {
+    async fn deliver_one(&self, row: PendingFederationDelivery) -> bool {
+        let claimed = std::time::Instant::now();
         let Some(lease_token) = row.lease_token.clone() else {
             tracing::error!(
                 target = "federation_outbox",
@@ -1569,7 +1605,7 @@ impl FederationDispatcher {
                 outbox_id = %row.delivery.id,
                 "claimed federation outbox row carries no lease token"
             );
-            return;
+            return false;
         };
         if !registered_peer_post(&row.delivery.endpoint) {
             let command = self.dead_letter(
@@ -1581,12 +1617,11 @@ impl FederationDispatcher {
                 "no registered peer POST binding".into(),
                 now_unix_secs(),
             );
-            self.commit(command).await;
-            return;
+            return self.commit(command).await;
         }
         if is_event_feedback(&row) {
             match Box::pin(self.rebase_feedback(&row, &lease_token)).await {
-                Ok(true) => return,
+                Ok(true) => return true,
                 Ok(false) => {}
                 Err(error) => {
                     let command = self.transport_retry(
@@ -1599,8 +1634,7 @@ impl FederationDispatcher {
                         None,
                         now_unix_secs(),
                     );
-                    self.commit(command).await;
-                    return;
+                    return self.commit(command).await;
                 }
             }
         }
@@ -1617,24 +1651,23 @@ impl FederationDispatcher {
                     None,
                     now_unix_secs(),
                 );
-                self.commit(command).await;
-                return;
+                return self.commit(command).await;
             }
         };
         if !owed {
-            self.commit(RecordFederationAttemptCommand {
-                id: row.delivery.id.clone(),
-                lease_token,
-                attempts: row.attempts,
-                semantic_attempts: row.semantic_attempts,
-                last_http_status: None,
-                last_error_code: Some("fanout_authority_lost".to_owned()),
-                last_response_excerpt: None,
-                observed_at: now_unix_secs(),
-                outcome: FederationDeliveryOutcome::CancelledAuthorityLost,
-            })
-            .await;
-            return;
+            return self
+                .commit(RecordFederationAttemptCommand {
+                    id: row.delivery.id.clone(),
+                    lease_token,
+                    attempts: row.attempts,
+                    semantic_attempts: row.semantic_attempts,
+                    last_http_status: None,
+                    last_error_code: Some("fanout_authority_lost".to_owned()),
+                    last_response_excerpt: None,
+                    observed_at: now_unix_secs(),
+                    outcome: FederationDeliveryOutcome::CancelledAuthorityLost,
+                })
+                .await;
         }
         let peer_target = super::resolved_peer_target(
             &self.state,
@@ -1706,8 +1739,7 @@ impl FederationDispatcher {
                         now,
                     )
                 };
-                self.commit(command).await;
-                return;
+                return self.commit(command).await;
             }
         };
         if let Some(binding) = row.delivery.realm_fanout.as_ref()
@@ -1737,8 +1769,7 @@ impl FederationDispatcher {
                 None,
                 now_unix_secs(),
             );
-            self.commit(command).await;
-            return;
+            return self.commit(command).await;
         }
         let url = format!("{}{}", peer_target.base_url, row.delivery.endpoint);
         // `sovereign-deployment.md` §8 — the target service_id's trust_domain
@@ -1792,8 +1823,7 @@ impl FederationDispatcher {
                     },
                 }
             };
-            self.commit(command).await;
-            return;
+            return self.commit(command).await;
         }
         let body_bytes = if row.delivery.endpoint == "/_arkret/peer/invites" {
             match super::super::invites::private_retry::delivery(
@@ -1805,17 +1835,17 @@ impl FederationDispatcher {
                 Ok(Some((_, clear))) => clear.to_vec(),
                 Ok(None) => row.delivery.payload_json.as_bytes().to_vec(),
                 Err(_) => {
-                    self.commit(self.dead_letter(
-                        &row,
-                        &lease_token,
-                        row.attempts,
-                        row.last_http_status,
-                        "invite_retry_unavailable",
-                        "private Invite retry expired or unavailable".into(),
-                        now_unix_secs(),
-                    ))
-                    .await;
-                    return;
+                    return self
+                        .commit(self.dead_letter(
+                            &row,
+                            &lease_token,
+                            row.attempts,
+                            row.last_http_status,
+                            "invite_retry_unavailable",
+                            "private Invite retry expired or unavailable".into(),
+                            now_unix_secs(),
+                        ))
+                        .await;
                 }
             }
         } else {
@@ -1876,8 +1906,7 @@ impl FederationDispatcher {
                             },
                         }
                     };
-                    self.commit(command).await;
-                    return;
+                    return self.commit(command).await;
                 }
             };
 
@@ -1929,13 +1958,13 @@ impl FederationDispatcher {
         {
             tracing::warn!(%error,"peer history registration refused outbound delivery");
             self.release_unattempted_row(&row).await;
-            return;
+            return false;
         }
         let headers = rfc9421_sign(&self.state, headers, "POST", &parsed_url);
 
         if !lease_covers_request(row.lease_expires_at, now_unix_secs()) {
             self.release_unattempted_row(&row).await;
-            return;
+            return false;
         }
         let response = client
             .post(parsed_url)
@@ -1947,6 +1976,20 @@ impl FederationDispatcher {
         let attempts = row.attempts.saturating_add(1);
         let received = arkret_canonical::Timestamp::now();
         let now = received.as_second();
+        let response_received = std::time::Instant::now();
+        let received_response = response.is_ok();
+        if received_response {
+            crate::metrics::record_delivery_stage("claim_to_response", claimed.elapsed());
+        }
+        let observe_settlement = |settled| {
+            if received_response && settled {
+                crate::metrics::record_delivery_stage(
+                    "response_to_commit",
+                    response_received.elapsed(),
+                );
+            }
+            settled
+        };
         let command = match response {
             Ok(resp) => {
                 let status = resp.status().as_u16() as i32;
@@ -1970,8 +2013,7 @@ impl FederationDispatcher {
                             None,
                             now,
                         );
-                        self.commit(command).await;
-                        return;
+                        return observe_settlement(self.commit(command).await);
                     }
                 };
                 if is_event_feedback(&row)
@@ -1981,7 +2023,7 @@ impl FederationDispatcher {
                         Ok(true)
                     )
                 {
-                    return;
+                    return observe_settlement(true);
                 }
                 let account_status_resubmission = if (200..300).contains(&status) {
                     self.account_status_resubmission(
@@ -2080,7 +2122,7 @@ impl FederationDispatcher {
                 )
             }
         };
-        self.commit(command).await;
+        observe_settlement(self.commit(command).await)
     }
 
     async fn capture_contact_outcome(
@@ -2857,7 +2899,7 @@ impl FederationDispatcher {
         }
     }
 
-    async fn commit(&self, command: RecordFederationAttemptCommand) {
+    async fn commit(&self, command: RecordFederationAttemptCommand) -> bool {
         let outbox_id = command.id.clone();
         match self
             .state
@@ -2865,7 +2907,7 @@ impl FederationDispatcher {
             .record_delivery_attempt(command)
             .await
         {
-            Ok(true) => {}
+            Ok(true) => return true,
             Ok(false) => {
                 crate::metrics::record_federation_outbox_lease_takeover();
                 tracing::warn!(
@@ -2883,6 +2925,7 @@ impl FederationDispatcher {
                 "failed to persist federation outbox transition after delivery attempt"
             ),
         }
+        false
     }
 }
 

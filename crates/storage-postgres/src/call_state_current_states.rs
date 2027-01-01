@@ -1,6 +1,7 @@
 //! Call genesis admission and registered current at the accepting Commit cut.
 use arkret_models_collaboration::events_payloads::call::*;
 use arkret_wire::{CallId, Event, EventKind, ScopeRef, StreamCommit, StreamRef};
+use coland_domain::call_media::{self, CallMls, ParentMls, Purpose};
 use coland_storage::{PersistenceError, PersistenceResult};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use diesel::{QueryableByName, sql_query};
@@ -530,11 +531,10 @@ async fn call_is_first_leg_bootstrap_eligible(
     caller_actor: &arkret_wire::ActorId,
     caller_endpoint: &arkret_wire::EndpointId,
     excluded_commit_id: Option<&arkret_wire::StreamCommitId>,
+    voluntary: bool,
 ) -> PersistenceResult<bool> {
-    if cut.lifecycle != CallLifecycleState::Ringing
-        || !cut.participants.is_empty()
-        || cut.roster_revision.is_some()
-    {
+    let never_admitted = cut.participants.is_empty() && cut.roster_revision.is_none();
+    if !never_admitted || !voluntary || cut.lifecycle != CallLifecycleState::Ringing {
         return Ok(false);
     }
     let prior_join = sql_query(
@@ -598,7 +598,13 @@ async fn call_is_first_leg_bootstrap_eligible(
         ),
         _ => return Ok(false),
     };
-    Ok(&origin_actor == caller_actor && &origin_endpoint == caller_endpoint)
+    Ok(call_media::first_leg(
+        cut.lifecycle,
+        never_admitted && !prior_join,
+        &origin_actor == caller_actor,
+        &origin_endpoint == caller_endpoint,
+        voluntary,
+    ))
 }
 
 async fn media_decryption_enabled(
@@ -638,6 +644,20 @@ async fn media_capture_permitted(
 ) -> PersistenceResult<bool> {
     Ok(media_decryption_enabled(conn, realm).await?
         && media_plaintext_service_authorized_in_connection(conn, realm, Some(service), at).await?)
+}
+
+fn refresh_leg<'a>(
+    cut: &'a coland_storage::CallCurrentCut,
+    request: &arkret_models_collaboration::objects::media::CallMediaTokenExchangeRequestBody,
+    participant_id: &str,
+) -> Option<&'a (CallParticipant, StreamCommit)> {
+    cut.participants.iter().find(|(p, _)| {
+        p.actor_id == request.actor_id
+            && p.endpoint == request.endpoint
+            && p.participant_id.as_deref() == Some(participant_id)
+            && p.focus_handle.as_deref() == Some(request.focus_handle.as_str())
+            && p.participant_binding.is_some()
+    })
 }
 
 /// Three-layer governance gate for media service decryption (`media-service-binding.md` §8.2):
@@ -680,128 +700,124 @@ pub(crate) async fn check_media_service_decryption_gate_in_connection(
             media_service_id,
         )));
     }
-    let stale_err = |detail: String| {
-        PersistenceError::Conflict(format!(
-            "{}: {detail}",
-            arkret_wire::ReasonCode::MLS_GOVERNANCE_BINDING_STALE,
-        ))
-    };
+    let conflict =
+        |code: &str, detail: &str| PersistenceError::Conflict(format!("{code}: {detail}"));
     let ScopeRef::Call {
         parent_scope,
         call_id,
     } = call_scope
     else {
-        return Err(stale_err(
-            "media decryption gate requires an explicit Call effective scope".to_owned(),
+        return Err(conflict(
+            arkret_wire::ReasonCode::MLS_GOVERNANCE_BINDING_STALE,
+            "media decryption gate requires an explicit Call effective scope",
         ));
     };
-
-    // Axis A: independent parent chat security domain check.
+    // A refresh cannot be promoted to a bootstrap request, even if the
+    // creator is still ringing and no group exists yet.
+    if let MediaDecryptionMlsContext::IssueToken { cut, request } = &mls_context
+        && let arkret_models_collaboration::call_invitation::CallMediaJoinContext::Refresh(context) =
+            &request.join_context
+    {
+        let leg = refresh_leg(cut, request, &context.participant_id);
+        let escalated = if let Some((participant, _)) = leg {
+            !request.invitation_media().is_subset_of(
+                &participant
+                    .signed_media()
+                    .map_err(|e| invalid(&e.to_string()))?,
+            )
+        } else {
+            false
+        };
+        call_media::token_preconditions(cut.lifecycle, Some((leg.is_some(), escalated))).map_err(
+            |code| {
+                conflict(
+                    code,
+                    "refresh requires the exact binding without media escalation",
+                )
+            },
+        )?;
+    }
+    // Both reads stay locked until the accepting transaction commits. Never
+    // infer permission from a missing projection alone.
     let parent_key = crate::mls_group_current_states::scope_key(parent_scope)?;
-    match crate::mls_group_current_states::locked_group(conn, &parent_key).await? {
-        Some(parent_group) => {
-            if parent_group.value.covered_key_access_revision
-                != parent_group.value.current_key_access_revision
-            {
-                return Err(stale_err(format!(
-                    "parent MLS group covered_key_access_revision {} lags current_key_access_revision {}",
-                    parent_group.value.covered_key_access_revision,
-                    parent_group.value.current_key_access_revision,
-                )));
-            }
+    let parent = match crate::mls_group_current_states::locked_group(conn, &parent_key).await? {
+        Some(g) if g.value.covered_key_access_revision == g.value.current_key_access_revision => {
+            ParentMls::Covered
         }
-        None => {
-            if !parent_scope_authoritatively_never_activated_mls(conn, realm, parent_scope).await? {
-                return Err(stale_err(
-                    "parent MLS group authority is missing or unconfirmed".to_owned(),
-                ));
-            }
+        Some(_) => ParentMls::Lagging,
+        None if parent_scope_authoritatively_never_activated_mls(conn, realm, parent_scope)
+            .await? =>
+        {
+            ParentMls::NeverActivatedPlaintextAllowed
         }
-    }
-
-    // Axis B: independent Call-dedicated MLS group check (`ScopeRef::Call`).
-    let call_scope_key = crate::mls_group_current_states::scope_key(call_scope)?;
-    match crate::mls_group_current_states::locked_group(conn, &call_scope_key).await? {
-        Some(call_group) => {
-            if call_group.value.covered_key_access_revision
-                != call_group.value.current_key_access_revision
-            {
-                return Err(stale_err(format!(
-                    "Call MLS group covered_key_access_revision {} lags current_key_access_revision {}",
-                    call_group.value.covered_key_access_revision,
-                    call_group.value.current_key_access_revision,
-                )));
-            }
+        None => ParentMls::Indeterminate,
+    };
+    call_media::check_parent(parent)
+        .map_err(|code| conflict(code, "parent MLS coverage is not confirmed"))?;
+    let call_key = crate::mls_group_current_states::scope_key(call_scope)?;
+    let call = match crate::mls_group_current_states::locked_group(conn, &call_key).await? {
+        Some(g) if g.value.covered_key_access_revision == g.value.current_key_access_revision => {
+            CallMls::Covered
         }
-        None => {
-            if scope_has_committed_mls_genesis(conn, realm, call_scope).await? {
-                return Err(stale_err(
-                    "Call MLS group Genesis is committed without a current covered state"
-                        .to_owned(),
-                ));
-            }
-            match mls_context {
-                MediaDecryptionMlsContext::RecordingStart => {
-                    return Err(PersistenceError::Conflict(format!(
-                        "{}: Call-dedicated MLS group has not been established",
-                        coland_storage::ConflictCode::FailedPrecondition,
-                    )));
-                }
-                MediaDecryptionMlsContext::LiveMediaRelease => {
-                    return Err(stale_err(
-                        "live media release requires an established Call-dedicated MLS group"
-                            .to_owned(),
-                    ));
-                }
-                MediaDecryptionMlsContext::IssueToken { cut, request } => {
-                    let is_voluntary = matches!(
-                        request.join_context,
-                        arkret_models_collaboration::call_invitation::CallMediaJoinContext::Voluntary(_)
-                    );
-                    if !is_voluntary
-                        || !call_is_first_leg_bootstrap_eligible(
-                            conn,
-                            realm,
-                            call_id,
-                            cut,
-                            &request.actor_id,
-                            &request.endpoint,
-                            None,
-                        )
-                        .await?
-                    {
-                        return Err(stale_err(
-                            "Call-dedicated MLS group is required outside first-leg creator bootstrap"
-                                .to_owned(),
-                        ));
-                    }
-                }
-                MediaDecryptionMlsContext::RosterJoin {
+        Some(_) => CallMls::Lagging,
+        None if scope_has_committed_mls_genesis(conn, realm, call_scope).await? => {
+            CallMls::Indeterminate
+        }
+        None => CallMls::Uncreated,
+    };
+    let purpose = match mls_context {
+        MediaDecryptionMlsContext::RecordingStart => Purpose::Capture,
+        MediaDecryptionMlsContext::LiveMediaRelease => Purpose::Release,
+        MediaDecryptionMlsContext::IssueToken { cut, request } => {
+            use arkret_models_collaboration::call_invitation::CallMediaJoinContext;
+            let first_leg = call == CallMls::Uncreated
+                && call_is_first_leg_bootstrap_eligible(
+                    conn,
+                    realm,
+                    call_id,
                     cut,
-                    participant,
-                    accepting_commit_id,
-                } => {
-                    if participant.answer_invitation.is_some()
-                        || !call_is_first_leg_bootstrap_eligible(
-                            conn,
-                            realm,
-                            call_id,
-                            cut,
-                            &participant.actor_id,
-                            &participant.endpoint,
-                            Some(accepting_commit_id),
-                        )
-                        .await?
-                    {
-                        return Err(stale_err(
-                            "Call-dedicated MLS group is required before non-bootstrap roster join"
-                                .to_owned(),
-                        ));
-                    }
-                }
-            }
+                    &request.actor_id,
+                    &request.endpoint,
+                    None,
+                    matches!(request.join_context, CallMediaJoinContext::Voluntary(_)),
+                )
+                .await?;
+            Purpose::Admission { first_leg }
         }
-    }
+        MediaDecryptionMlsContext::RosterJoin {
+            cut,
+            participant,
+            accepting_commit_id,
+        } => {
+            let first_leg = call == CallMls::Uncreated
+                && call_is_first_leg_bootstrap_eligible(
+                    conn,
+                    realm,
+                    call_id,
+                    cut,
+                    &participant.actor_id,
+                    &participant.endpoint,
+                    Some(accepting_commit_id),
+                    participant.answer_invitation.is_none(),
+                )
+                .await?;
+            Purpose::Admission { first_leg }
+        }
+    };
+    call_media::check_call(call, purpose).map_err(|code| {
+        conflict(
+            code,
+            match purpose {
+                Purpose::Release => {
+                    "live media release requires an established Call-dedicated MLS group"
+                }
+                Purpose::Capture => "recording requires a covered Call-dedicated MLS group",
+                Purpose::Admission { .. } => {
+                    "Call-dedicated MLS group is required outside first-leg creator bootstrap"
+                }
+            },
+        )
+    })?;
     Ok(())
 }
 
@@ -1861,13 +1877,7 @@ pub(crate) async fn release_in_connection(
         return Ok(false);
     };
     if livekit_join.is_some_and(|join| join.stream_ref != cut.head.stream_ref)
-        || matches!(
-            cut.lifecycle,
-            CallLifecycleState::Ended
-                | CallLifecycleState::Failed
-                | CallLifecycleState::Cancelled
-                | CallLifecycleState::Missed
-        )
+        || call_media::token_preconditions(cut.lifecycle, None).is_err()
     {
         return Ok(false);
     };
@@ -1937,12 +1947,8 @@ pub(crate) async fn release_in_connection(
     if let arkret_models_collaboration::call_invitation::CallMediaJoinContext::Refresh(context) =
         &request.join_context
     {
-        let Some((participant, joined)) = cut.participants.iter().find(|(p, _)| {
-            p.actor_id == request.actor_id
-                && p.endpoint == request.endpoint
-                && p.participant_id.as_deref() == Some(context.participant_id.as_str())
-                && p.focus_handle.as_deref() == Some(request.focus_handle.as_str())
-        }) else {
+        let Some((participant, joined)) = refresh_leg(&cut, request, &context.participant_id)
+        else {
             return Ok(false);
         };
         let original = if livekit_join.is_none() {
@@ -1978,13 +1984,11 @@ pub(crate) async fn release_in_connection(
         {
             return Ok(false);
         }
-        if participant.participant_binding.is_none()
-            || !request.invitation_media().is_subset_of(
-                &participant
-                    .signed_media()
-                    .map_err(|e| invalid(&e.to_string()))?,
-            )
-        {
+        if !request.invitation_media().is_subset_of(
+            &participant
+                .signed_media()
+                .map_err(|e| invalid(&e.to_string()))?,
+        ) {
             return Ok(false);
         }
     }

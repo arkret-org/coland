@@ -118,10 +118,13 @@ pub(super) async fn require_current(
     let group = crate::mls_group_current_states::locked_group(conn, &scope_key)
         .await?
         .ok_or_else(|| refused("has no accepted current MLS group"))?;
-    if group.value.effective_scope != scope || selected != group.value.current_mls_commit_event_ref
-    {
-        return Err(refused("is not this scope's exact accepted winning state"));
-    }
+    coland_domain::call_media::require_capture_key(
+        &scope,
+        &group.value.effective_scope,
+        &selected,
+        &group.value.current_mls_commit_event_ref,
+    )
+    .map_err(|_| refused("is not this scope's exact accepted winning state"))?;
     if group.value.current_key_access_revision != group.value.covered_key_access_revision {
         return Err(PersistenceError::Conflict(format!(
             "{}: Call MLS group covered_key_access_revision {} lags current_key_access_revision {}",

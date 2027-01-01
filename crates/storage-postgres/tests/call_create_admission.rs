@@ -1038,7 +1038,29 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
         before_missing_history,
         "missing native history must roll back the focus, issuer material and original Event/Commit together"
     );
-    uow.commit_event(joined.clone()).await.unwrap();
+    let joined = if plaintext {
+        // Two signed first-leg bindings compete from the same accepted head.
+        // Either may win, but only that exact binding can replay.
+        let other = join(&service.authority_commit, 2, 2).await;
+        let (a, b) = tokio::join!(
+            uow.commit_event(joined.clone()),
+            uow.commit_event(other.clone()),
+        );
+        assert_ne!(a.is_ok(), b.is_ok(), "expected one first leg");
+        let (winner, loser) = if a.is_ok() {
+            (joined, other)
+        } else {
+            (other, joined)
+        };
+        let accepted = footprint(&pool).await;
+        uow.commit_event(winner.clone()).await.unwrap();
+        assert!(uow.commit_event(loser).await.is_err());
+        assert_eq!(footprint(&pool).await, accepted);
+        winner
+    } else {
+        uow.commit_event(joined.clone()).await.unwrap();
+        joined
+    };
     let cut = store
         .call_current_cut(&discussion.realm_id(), &call_id, &founder)
         .await
@@ -1055,6 +1077,10 @@ coland_storage_postgres::test_fixtures::ordinary_realm::current_settings_update(
     let room =
         coland_storage::livekit_room_name(realm_id.as_str(), call_id.as_str(), "direct-actor");
     let original_identity = cut.participants[0].0.participant_id.clone().unwrap();
+    assert_eq!(
+        cut.participants[0].1.commit_id,
+        joined.authority_commit.commit.commit_id
+    );
     let publish = CallInvitationMedia {
         audio: true,
         video: false,

@@ -91,6 +91,20 @@ pub(super) async fn refresh(
             false
         };
         if !eligible {
+            // A replicated or already deferred Welcome may arrive after the
+            // authoritative transition. Do not let a proven terminal entry
+            // hold the parent Realm's subsequent deliveries behind it.
+            if let Some(welcome) = &welcome
+                && crate::mls_group_current_states::call::invalidate_ended_welcomes(
+                    conn,
+                    &welcome.effective_scope,
+                    Some(&row.welcome_id),
+                )
+                .await?
+                    != 0
+            {
+                continue;
+            }
             blocked.insert(realm);
             if row.state == "queued" {
                 sql_query("UPDATE mls_welcome_deliveries SET state='deferred' WHERE welcome_id=$1")

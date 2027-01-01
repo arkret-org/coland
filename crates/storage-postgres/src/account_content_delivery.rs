@@ -2730,9 +2730,12 @@ async fn check_welcome(
     let digest = welcome
         .durable_receipt_digest()
         .map_err(PersistenceError::database)?;
+    let call = matches!(welcome.effective_scope, arkret_wire::ScopeRef::Call { .. });
+    // The parent membership still has to cover the accepted Add. A Call
+    // claim's generation is checked against the current roster below.
     let member = sql_query(
-        "SELECT EXISTS(
-           SELECT 1 FROM member_state_current_states m
+        "SELECT CASE WHEN $8 THEN c->'claim_attestation' ELSE '{}'::jsonb END AS payload
+           FROM member_state_current_states m
            JOIN keypackage_claim_welcome_bindings b ON b.claim_id=$4 AND b.welcome_id=$5
              AND b.commit_event_ref=$6 AND b.welcome_digest=$7
            JOIN peer_keypackage_claims l USING(source_id,claim_request_token)
@@ -2741,11 +2744,10 @@ async fn check_welcome(
            WHERE m.realm_id=$1 AND m.member_id=$2 AND m.membership='join'
              AND member_join_eligible(m.realm_id,m.member_id,m.current_commit_id)
              AND m.current_stream_position<=$3 AND c->>'claim_id'=$4
-             AND (c#>>'{claim_attestation,target_membership_commit_id}' IS NULL
+             AND ($8 OR c#>>'{claim_attestation,target_membership_commit_id}' IS NULL
                OR c#>>'{claim_attestation,target_membership_commit_id}'=m.current_commit_id)
              AND NOT EXISTS(SELECT 1 FROM replica_stream_anchors a
-               WHERE a.realm_id=m.realm_id AND a.anchor_commit_id IS NULL)
-         ) AS present",
+               WHERE a.realm_id=m.realm_id AND a.anchor_commit_id IS NULL)",
     )
     .bind::<Text,_>(realm.as_str())
     .bind::<Text,_>(actor.to_string())
@@ -2754,10 +2756,30 @@ async fn check_welcome(
     .bind::<Text,_>(welcome.welcome_id.as_str())
     .bind::<Text,_>(welcome.commit_event_ref.as_str())
     .bind::<Text,_>(digest.to_string())
-    .get_result::<crate::query_rows::ExistsRow>(conn)
-    .await.map_err(PersistenceError::database)?;
-    if !member.present {
+    .bind::<diesel::sql_types::Bool,_>(call)
+    .get_result::<crate::query_rows::JsonPayloadRow>(conn)
+    .await.optional().map_err(PersistenceError::database)?;
+    let Some(member) = member else {
         return Ok(false);
+    };
+    if call {
+        let proof: arkret_wire::KeyPackageClaimAttestation =
+            serde_json::from_value(member.payload).map_err(PersistenceError::database)?;
+        if proof.actor_id != *actor
+            || proof.endpoint != welcome.recipient_endpoint
+            || proof.claim_id != welcome.keypackage_claim_ref
+        {
+            return Ok(false);
+        }
+        Box::pin(
+            crate::mls_group_current_states::call::require_current_claim(
+                conn,
+                &welcome.effective_scope,
+                &full.commit,
+                &proof,
+            ),
+        )
+        .await?;
     }
     let at = arkret_canonical::Timestamp::now();
     if !Box::pin(

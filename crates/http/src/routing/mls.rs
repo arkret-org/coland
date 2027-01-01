@@ -4263,6 +4263,16 @@ async fn consume_keypackages(
             .projections()
             .mark_key_package_consumed(&consumed.id, consumed_at_unix_ms.div_euclid(1000));
     }
+    // Wake both endpoints only once the winning recipient durably installed
+    // the Call group. A queued Welcome or an Add alone is not installation.
+    if let arkret_wire::ScopeRef::Call { parent_scope, .. } = &body.effective_scope
+        && let Some(realm) = parent_scope.as_realm_scope()
+    {
+        let _ = state.publish_event_notification(crate::state::EventNotification {
+            realm_id: realm.to_string(),
+            kind: crate::state::EventNotificationKind::CallLeaseRefresh,
+        });
+    }
     json_ok(build_keypackage_consume_response(
         &issuer_resolution,
         prepared_consume_receipt,

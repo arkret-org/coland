@@ -37,10 +37,86 @@ impl Roster {
             .find(|(p, _)| &p.actor_id == actor && &p.endpoint == endpoint)
             .map(|(_, c)| &c.commit_id)
     }
+
+    pub(crate) fn joined_at(&self, actor: &ActorId, endpoint: &EndpointId, position: u64) -> bool {
+        self.legs.iter().any(|(p, join)| {
+            &p.actor_id == actor && &p.endpoint == endpoint && join.stream_position <= position
+        })
+    }
+
+    fn matches_generation(
+        &self,
+        actor: &ActorId,
+        endpoint: &EndpointId,
+        generation: Option<&StreamCommitId>,
+    ) -> bool {
+        generation.is_some() && self.joined(actor, endpoint) == generation
+    }
 }
 
 fn stale() -> PersistenceError {
     failed_precondition("current call leg, scope or key access changed")
+}
+
+/// A Call Add and its durable receipt both refer to the winning roster leg.
+/// The parent member join cannot prove which device answered this Call.
+pub(crate) async fn require_current_claim(
+    conn: &mut AsyncPgConnection,
+    scope: &ScopeRef,
+    source: &StreamCommit,
+    proof: &arkret_wire::KeyPackageClaimAttestation,
+) -> PersistenceResult<()> {
+    if &proof.intended_scope != scope
+        || &source.stream_ref.scope_ref() != scope.authority_scope()
+        || scope.canonical_mls_group_id().map_err(binding_mismatch)? != proof.mls_group_id
+        || source.committed_at >= proof.expires_at
+    {
+        return Err(stale());
+    }
+    let active = roster(conn, scope).await?.ok_or_else(stale)?;
+    if !active.matches_generation(
+        &proof.actor_id,
+        &proof.endpoint,
+        proof.target_membership_commit_id.as_ref(),
+    ) || !leg_current(
+        conn,
+        scope,
+        &proof.actor_id,
+        &proof.endpoint,
+        &proof.authorization_event_ref,
+    )
+    .await?
+    {
+        return Err(stale());
+    }
+    // An Update may advance the epoch, but it must preserve this exact
+    // leaf origin. A removed or revoked leg cannot recover an old Add.
+    let present = sql_query(
+        "SELECT EXISTS(SELECT 1 FROM mls_endpoint_current_bindings b
+          JOIN mls_group_current_states g ON g.scope_key=b.scope_key
+            AND b.current_event_ref=g.value->>'current_mls_commit_event_id'
+          WHERE b.scope_key=$1 AND b.origin_event_ref=$2 AND b.origin_signature_key=$3
+            AND b.actor_id=$4 AND b.binding->'endpoint'=$5
+            AND b.binding->>'authorization_event_id'=$6
+            AND g.value->>'current_key_access_revision'=g.value->>'covered_key_access_revision'
+            AND NOT EXISTS (SELECT 1 FROM call_mls_leg_revocations r
+              WHERE r.scope_key=b.scope_key AND r.actor_id=b.actor_id
+                AND r.origin_event_ref=b.origin_event_ref)) AS present",
+    )
+    .bind::<Text, _>(scope_key(scope)?)
+    .bind::<Text, _>(source.event_ref.as_str())
+    .bind::<Text, _>(proof.leaf_signature_key_base64url.as_str())
+    .bind::<Jsonb, _>(json!(proof.actor_id))
+    .bind::<Jsonb, _>(json!(proof.endpoint))
+    .bind::<Text, _>(proof.authorization_event_ref.as_str())
+    .get_result::<crate::query_rows::ExistsRow>(conn)
+    .await
+    .map_err(PersistenceError::database)?
+    .present;
+    if !present {
+        return Err(stale());
+    }
+    Ok(())
 }
 
 pub(crate) async fn roster(
@@ -532,10 +608,11 @@ async fn install(
     for w in welcomes {
         let proof = &w.claim_source.as_ref().ok_or_else(stale)?.claim_attestation;
         let delivery = &w.delivery;
-        if proof.target_membership_commit_id.is_none()
-            || proof.target_membership_commit_id.as_ref()
-                != roster.joined(&proof.actor_id, &proof.endpoint)
-            || proof.intended_scope != *scope
+        if !roster.matches_generation(
+            &proof.actor_id,
+            &proof.endpoint,
+            proof.target_membership_commit_id.as_ref(),
+        ) || proof.intended_scope != *scope
             || proof.requester_actor_id != event.actor_id
             || proof.endpoint != delivery.recipient_endpoint
             || proof.actor_id != delivery.recipient_actor_id
@@ -577,6 +654,56 @@ async fn install(
         }
     }
     require_live_claim_deadlines(conn, &deadlines).await
+}
+
+/// End the queue obligation only on an accepted terminal Call, withdrawal
+/// of this leaf, or a newer Join for this exact endpoint. A missing cut or
+/// temporary inability to deliver never proves permanent invalidation.
+pub(crate) async fn invalidate_ended_welcomes(
+    conn: &mut AsyncPgConnection,
+    scope: &ScopeRef,
+    welcome: Option<&str>,
+) -> PersistenceResult<usize> {
+    let ScopeRef::Call {
+        parent_scope,
+        call_id,
+    } = scope
+    else {
+        return Ok(0);
+    };
+    let stream = arkret_wire::StreamRef::from_scope(parent_scope, None)
+        .map_err(PersistenceError::wire_validation)?;
+    sql_query(
+        "UPDATE mls_welcome_deliveries w SET state='invalidated'
+         FROM stream_commits c
+         WHERE w.commit_event_pk=c.event_pk AND c.stream_ref=$1
+           AND w.realm_id=($1->>'realm_id')
+           AND w.state IN ('queued','deferred') AND w.delivery_json->'effective_scope'=$2
+           AND ($3 IS NULL OR w.welcome_id=$3)
+           AND (EXISTS(SELECT 1 FROM call_state_current_states s
+                 WHERE s.source_stream_ref=$1 AND s.call_id=$4
+                   AND s.current_stream_position>c.stream_position
+                   AND s.value->>'to' IN ('ended','missed','cancelled','failed'))
+             OR EXISTS(SELECT 1 FROM call_mls_leg_revocations r
+                 WHERE r.scope_key=$5 AND r.actor_id=w.delivery_json->'recipient_actor_id'
+                   AND r.origin_event_ref=w.delivery_json->>'commit_event_id')
+             OR EXISTS(SELECT 1 FROM call_component_current_states a
+                 CROSS JOIN LATERAL jsonb_array_elements(a.value->'entries') e
+                 WHERE a.source_stream_ref=$1 AND a.call_id=$4
+                   AND a.selector->>'kind'='call_roster'
+                   AND e#>>'{value,operation}'='join'
+                   AND e#>'{value,participant,actor_id}'=w.delivery_json->'recipient_actor_id'
+                   AND e#>'{value,participant,endpoint}'=w.delivery_json->'recipient_endpoint'
+                   AND (e#>>'{source_commit,stream_position}')::bigint>c.stream_position))",
+    )
+    .bind::<Jsonb, _>(json!(stream))
+    .bind::<Jsonb, _>(json!(scope))
+    .bind::<Nullable<Text>, _>(welcome)
+    .bind::<Text, _>(call_id.as_str())
+    .bind::<Text, _>(scope_key(scope)?)
+    .execute(conn)
+    .await
+    .map_err(PersistenceError::database)
 }
 
 /// Serialize the loss of an admitted leg with its roster or moderation winner.
@@ -636,4 +763,59 @@ pub(crate) async fn axis_changed(
         write_group(conn, &key, &value, &group.public_state, commit).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn call_claim_generation_is_the_active_device_join_only() {
+        let leg: CallParticipant = serde_json::from_value(json!({
+            "actor_id":{"kind":"account","account_id":{
+                "principal_id":"ak:did_core:web:member.example",
+                "station_id":"ak:did_core:web:home.example"}},
+            "endpoint":{"kind":"device","device_id":"ak:device:01964137-0000-7000-8000-000000000001"},
+        })).unwrap();
+        let realm = arkret_wire::RealmId::from_event_id(&EventId::from_digest(
+            arkret_canonical::DigestSuite::Sha256,
+            [0x61; 32],
+        ));
+        let at = arkret_canonical::Timestamp::from_parts(1_800_000_000, 0).unwrap();
+        let event = arkret_wire::test_support::raw_event_for_actor_at(
+            "ak.call.state",
+            ScopeRef::Realm {
+                realm_id: realm.clone(),
+            },
+            leg.actor_id.clone(),
+            json!({}),
+            at,
+        )
+        .unwrap();
+        let join = arkret_wire::test_support::structural_stream_commit_at(
+            &event,
+            realm,
+            14,
+            arkret_wire::DidUrl::new("did:web:home.example#authority").unwrap(),
+            at,
+        );
+        let parent = StreamCommitId::from_digest([2; 32]);
+        let old = StreamCommitId::from_digest([8; 32]);
+        let current = join.commit_id.clone();
+        let roster = Roster {
+            creator: leg.actor_id.clone(),
+            legs: vec![(leg, join)],
+        };
+        let leg = &roster.legs[0].0;
+        assert!(roster.matches_generation(&leg.actor_id, &leg.endpoint, Some(&current)));
+        for stale in [None, Some(&parent), Some(&old)] {
+            assert!(!roster.matches_generation(&leg.actor_id, &leg.endpoint, stale));
+        }
+        let sibling = EndpointId::Device {
+            device_id: arkret_wire::DeviceId::new("ak:device:01964137-0000-7000-8000-000000000002")
+                .unwrap(),
+        };
+        assert!(!roster.matches_generation(&leg.actor_id, &sibling, Some(&current)));
+        assert!(!roster.matches_generation(&leg.actor_id, &sibling, None));
+    }
 }

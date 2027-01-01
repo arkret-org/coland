@@ -100,6 +100,55 @@ struct Leg<'a> {
     join: StreamCommit,
     participant: CallParticipant,
 }
+
+/// A periodic renewal can race ahead of the Welcome. For a local P2P
+/// answer, only the receipt for the exact answering leg proves installation.
+/// This is independent of the recipient's queue acknowledgement.
+async fn local_answer_installed(
+    conn: &mut AsyncPgConnection,
+    issuer: &str,
+    cut: &coland_storage::CallCurrentCut,
+    key: &str,
+) -> PersistenceResult<bool> {
+    if cut.lifecycle != CallLifecycleState::Connecting
+        || cut.participants.len() != 2
+        || cut
+            .focus
+            .as_ref()
+            .is_some_and(|focus| focus.mode != CallMode::P2p || focus.session_focus.is_some())
+    {
+        return Ok(true);
+    }
+    for (participant, join) in &cut.participants {
+        if participant.answer_invitation.is_none()
+            || participant
+                .actor_id
+                .fixed_route_service_id()
+                .is_none_or(|id| id.as_str() != issuer)
+        {
+            continue;
+        }
+        let installed = sql_query(
+            "SELECT EXISTS (SELECT 1 FROM mls_roster_add_claims a
+             JOIN keypackage_claim_welcome_bindings b USING (claim_id,commit_event_ref)
+             WHERE a.scope_key=$1 AND a.claim_attestation->>'target_membership_commit_id'=$2
+               AND a.claim_attestation->'actor_id'=$3 AND a.claim_attestation->'endpoint'=$4
+               AND b.consume_receipt IS NOT NULL) AS present",
+        )
+        .bind::<Text, _>(key)
+        .bind::<Text, _>(join.commit_id.as_str())
+        .bind::<Jsonb, _>(json!(participant.actor_id))
+        .bind::<Jsonb, _>(json!(participant.endpoint))
+        .get_result::<crate::query_rows::ExistsRow>(&mut *conn)
+        .await
+        .map_err(PersistenceError::database)?;
+        if !installed.present {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl Leg<'_> {
     async fn issue(
         &self,
@@ -257,6 +306,9 @@ impl Leg<'_> {
                                 && r.action == CallParticipantRemovalAction::Ban
                         })
                     {
+                        return Ok(None);
+                    }
+                    if !local_answer_installed(conn, self.issuer, &cut, &key).await? {
                         return Ok(None);
                     }
                     let auth =

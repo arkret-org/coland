@@ -1349,6 +1349,13 @@ async fn live_call_leases(
         .unwrap_or_default()
 }
 
+fn lease_wakeup(notification: &EventNotification, realms: &BTreeMap<String, u64>) -> bool {
+    matches!(
+        notification.kind,
+        crate::state::EventNotificationKind::CallLeaseRefresh
+    ) && realms.contains_key(&notification.realm_id)
+}
+
 pub(super) fn signal_candidates(
     state: AppState,
     session: SessionIdentityState,
@@ -1358,6 +1365,8 @@ pub(super) fn signal_candidates(
 ) -> impl futures_util::Stream<Item = SignalCandidate> + Send + 'static {
     let body_stream = async_stream::stream! {
         let mut drain = state.subscribe_connection_drain();
+        let mut lease_events = state.subscribe_event_notifications();
+        let mut listening = true;
         if let Some(notice) = state.connection_drain() {
             let frame = SignalStreamFrame::Drain {
                 reconnect_after_ms: Some(u64::from(notice.reconnect_after_ms)),
@@ -1412,6 +1421,18 @@ pub(super) fn signal_candidates(
                         if matches!(&frame,SignalStreamFrame::CallMediaLease{authority_valid_until,..} if *authority_valid_until>arkret_canonical::Timestamp::now()){
                             yield SignalCandidate::Control(frame);
                         }
+                    }
+                }
+                notice = lease_events.recv(), if listening => {
+                    // A new endpoint may just have missed a periodic tick.
+                    // Coalesce hints into the same session-checked renewal
+                    // path and keep the ordinary timer when the relay stops.
+                    match notice {
+                        Ok(notification) if lease_wakeup(&notification, &live_starts) => {
+                            lease_refresh.reset_immediately();
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => listening = false,
+                        _ => {}
                     }
                 }
                 _ = poll.tick() => {
@@ -1952,6 +1973,24 @@ mod tests {
     use salvo::http::StatusCode;
 
     use super::*;
+
+    #[test]
+    fn only_call_installations_on_a_subscribed_realm_wake_media_leases() {
+        let realms = BTreeMap::from([("parent".to_owned(), 7)]);
+        let mut wake = EventNotification {
+            realm_id: "parent".to_owned(),
+            kind: crate::state::EventNotificationKind::CallLeaseRefresh,
+        };
+        assert!(lease_wakeup(&wake, &realms));
+        wake.realm_id = "other".to_owned();
+        assert!(!lease_wakeup(&wake, &realms));
+        let ordinary = EventNotification::event(
+            "parent".to_owned(),
+            "event".to_owned(),
+            serde_json::json!({}),
+        );
+        assert!(!lease_wakeup(&ordinary, &realms));
+    }
 
     #[test]
     fn preflight_rejects_malformed_or_oversized_batches_before_dispatch() {

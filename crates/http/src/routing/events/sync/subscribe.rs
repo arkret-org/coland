@@ -852,6 +852,12 @@ pub(crate) async fn account_subscribe_notification_should_wake(
     notification: &crate::state::EventNotification,
     session: Option<&SessionIdentityState>,
 ) -> bool {
+    if matches!(
+        notification.kind,
+        crate::state::EventNotificationKind::CallLeaseRefresh
+    ) {
+        return false;
+    }
     if let crate::state::EventNotificationKind::Account {
         account_id,
         recipient_id,

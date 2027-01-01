@@ -1155,6 +1155,17 @@ pub(crate) async fn write_axes(
         ))
         .await?;
     }
+    if payload.roster_delta.is_some()
+        || payload.moderation_delta.is_some()
+        || payload.state_transition.is_some()
+    {
+        let scope = ScopeRef::call(event.scope_ref.clone(), call.clone())
+            .map_err(PersistenceError::wire_validation)?;
+        Box::pin(
+            crate::mls_group_current_states::call::invalidate_ended_welcomes(conn, &scope, None),
+        )
+        .await?;
+    }
     Ok(())
 }
 

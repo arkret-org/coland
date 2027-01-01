@@ -120,12 +120,15 @@ pub(super) async fn ordinary_winner(
     command: &arkret_models_crypto::RecipientMlsDurableReceipt,
 ) -> PersistenceResult<bool> {
     let receipt = command;
-    if matches!(
-        receipt.recipient_endpoint,
-        arkret_wire::EndpointId::Device { .. }
-    ) && crate::sidecar_authority_cut::private_id(conn, &receipt.effective_scope)
-        .await?
-        .is_some()
+    let call = matches!(receipt.effective_scope, arkret_wire::ScopeRef::Call { .. });
+    if !call
+        && matches!(
+            receipt.recipient_endpoint,
+            arkret_wire::EndpointId::Device { .. }
+        )
+        && crate::sidecar_authority_cut::private_id(conn, &receipt.effective_scope)
+            .await?
+            .is_some()
     {
         let row=sql_query("SELECT convert_from(w.delivery_canonical_json,'UTF8')::jsonb AS payload
             FROM mls_welcome_provenance w JOIN keypackage_claim_welcome_bindings b USING(welcome_id,claim_id,commit_event_ref)
@@ -163,7 +166,12 @@ pub(super) async fn ordinary_winner(
     .await
     .optional()
     .map_err(PersistenceError::database)?;
-    let Some(row) = row else { return Ok(false) };
+    let Some(row) = row else {
+        if call {
+            return Err(conflict("missing original Call Add"));
+        }
+        return Ok(false);
+    };
     let outcome: arkret_models_crypto::KeyPackagesClaimResponseBody =
         serde_json::from_value(row.payload["outcome"].clone())
             .map_err(PersistenceError::database)?;
@@ -178,8 +186,12 @@ pub(super) async fn ordinary_winner(
     let proof = &claim.claim_attestation;
     let source: arkret_wire::StreamCommit = serde_json::from_value(row.payload["commit"].clone())
         .map_err(PersistenceError::database)?;
-    if let Some(ref sidecar_id) =
-        crate::sidecar_authority_cut::private_id(conn, &source.stream_ref.scope_ref()).await?
+    if proof.intended_scope != receipt.effective_scope {
+        return Err(conflict("consume scope differs from the winning Add"));
+    }
+    if !call
+        && let Some(ref sidecar_id) =
+            crate::sidecar_authority_cut::private_id(conn, &source.stream_ref.scope_ref()).await?
     {
         // A private Add has no Realm membership terminal or late-consume
         // exception. Keep the normal live claim deadline on this stream.
@@ -197,6 +209,9 @@ pub(super) async fn ordinary_winner(
         return Ok(false);
     }
     let Some(generation) = &proof.target_membership_commit_id else {
+        if call {
+            return Err(conflict("missing Call roster join"));
+        }
         require_live_recipient(conn, &source, &proof.actor_id).await?;
         return Ok(false);
     };
@@ -214,7 +229,10 @@ pub(super) async fn ordinary_winner(
                 .canonical_mls_group_id()
                 .map_err(PersistenceError::database)?
         || proof.keypackage_ref != receipt.keypackage_ref
-        || !matches!(proof.intended_scope, arkret_wire::ScopeRef::Realm { .. })
+        || !matches!(
+            proof.intended_scope,
+            arkret_wire::ScopeRef::Realm { .. } | arkret_wire::ScopeRef::Call { .. }
+        )
     {
         return Err(conflict("consume does not bind a timely original Add"));
     }
@@ -239,6 +257,25 @@ pub(super) async fn ordinary_winner(
     require_live_recipient(conn, &source, &proof.actor_id).await?;
     for endpoint in endpoints {
         endpoint.require_current(conn).await?;
+    }
+    if call {
+        if proof.actor_id != receipt.recipient_actor_id
+            || proof.endpoint != receipt.recipient_endpoint
+            || proof.authorization_event_ref != receipt.authorization_event_id
+            || proof.claim_request_token != receipt.claim_request_token
+        {
+            return Err(conflict("consume differs from the winning Call leg"));
+        }
+        Box::pin(
+            crate::mls_group_current_states::call::require_current_claim(
+                conn,
+                &receipt.effective_scope,
+                &source,
+                proof,
+            ),
+        )
+        .await?;
+        return Ok(true);
     }
     crate::mls_keypackage_claim_admission::require_current_generation(
         conn,

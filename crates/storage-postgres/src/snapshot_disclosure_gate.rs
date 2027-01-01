@@ -2357,6 +2357,7 @@ fn disclose_proved_rows(
     let mut own_join = false;
     let mut redacted = std::collections::BTreeSet::new();
     let mut below_floor = std::collections::BTreeSet::new();
+    let mut hidden_call_groups = std::collections::BTreeSet::new();
     let mut space_families = std::collections::BTreeMap::new();
     let mut position_subjects = Vec::new();
     for row in &material.current_state_entries {
@@ -2793,7 +2794,6 @@ fn disclose_proved_rows(
                         serde_json::from_value(rows.next().ok_or_else(|| rejected("missing Call MLS roster"))?.clone())
                             .map_err(PersistenceError::database)?;
                     if rows.next().is_some()
-                        || actor.as_account_id().is_none()
                         || group.effective_scope != *scope_ref
                         || parent_scope.as_ref() != &realm_stream.scope_ref()
                         || source_stream_ref != &realm_stream
@@ -2801,6 +2801,13 @@ fn disclose_proved_rows(
                             .call_creations
                             .get(call_id)
                             .is_none_or(|fact| fact.stream != realm_stream)
+                    {
+                        return Err(rejected("the Call MLS roster does not prove visibility"));
+                    }
+                    // An invitee must read the parent Call state before joining.
+                    // Omit only the child MLS current; malformed evidence still
+                    // rejects the complete snapshot during row validation.
+                    if actor.as_account_id().is_none()
                         || !roster
                             .active_participants()
                             .map_err(PersistenceError::database)?
@@ -2811,7 +2818,7 @@ fn disclose_proved_rows(
                                     && join.stream_position >= realm_floor.oldest_position
                             })
                     {
-                        return Err(rejected("the Call MLS roster does not prove visibility"));
+                        hidden_call_groups.insert(call_id.clone());
                     }
                 } else if !matches!(scope_ref, arkret_wire::ScopeRef::Realm { realm_id }
                     if realm_id == &material.realm_id
@@ -2912,6 +2919,16 @@ fn disclose_proved_rows(
         })
         .collect::<std::collections::BTreeSet<_>>();
     material.current_state_entries.retain(|row| {
+        if let CurrentState::Value {
+            selector:
+                CurrentSelector::MlsGroup {
+                    scope_ref: arkret_wire::ScopeRef::Call { call_id, .. },
+                },
+            ..
+        } = row
+        {
+            return !hidden_call_groups.contains(call_id);
+        }
         if let CurrentState::Value {
             selector:
                 CurrentSelector::StrandWatch {
@@ -3427,6 +3444,114 @@ mod tests {
             undisclosed_family_row: false,
         };
         (bob_account, material, facts)
+    }
+
+    #[test]
+    fn call_mls_is_private_to_current_participants_without_hiding_the_parent_cut() {
+        use arkret_models_collaboration::events_payloads::call::{
+            CALL_ROSTER_WRITE_INDEX, CallLifecycleState, CallRosterCurrentValue, CallRosterSource,
+        };
+        use arkret_wire::{CallId, MlsGroupValue, ScopeRef, StreamCommit};
+
+        let (bob, mut material, mut facts) = joined_fixture();
+        let stream = material.visible_stream_heads[0].stream_ref.clone();
+        let call_id = CallId::from_event_id(&event_id(0x76));
+        let scope = ScopeRef::call(stream.scope_ref(), call_id.clone()).unwrap();
+        facts.call_creations.insert(
+            call_id.clone(),
+            CallCreationFact {
+                stream: stream.clone(),
+                initial_state: CallLifecycleState::Ringing,
+            },
+        );
+        let mut source = json!({
+            "stream_ref": stream, "stream_position": 15,
+            "previous_commit_id": StreamCommitId::from_digest([15; 32]),
+            "event_id": event_id(0x77), "governance_generation": "0",
+            "authority_ref": event_id(0x11), "committed_at": "2026-10-15T00:00:00.000Z"
+        });
+        source["commit_id"] = json!(StreamCommitId::from_digest(arkret_canonical::sha256_bytes(
+            arkret_canonical::canonical_json_bytes(&source).unwrap(),
+        )));
+        source["signature"] = json!({
+            "verification_method": "did:web:station.example#authority",
+            "created_at": "2026-10-15T00:00:00.000Z", "signature": "A".repeat(86)
+        });
+        let commit: StreamCommit = serde_json::from_value(source).unwrap();
+        let roster = |account| {
+            let source = CallRosterSource {
+                tag_id: format!("{}:{CALL_ROSTER_WRITE_INDEX}", commit.event_ref),
+                source_commit: commit.clone(),
+                value: serde_json::from_value(json!({"operation":"join", "participant":{
+                    "actor_id": ActorId::account(account),
+                    "endpoint":{"kind":"device","device_id":"ak:device:01964137-0000-7000-8000-000000000001"}
+                }})).unwrap(),
+            };
+            CurrentState::Value {
+                selector: CurrentSelector::CallRoster {
+                    call_id: call_id.clone(),
+                },
+                revision: CurrentRevision {
+                    commit_id: commit.commit_id.clone(),
+                    stream_position: commit.stream_position,
+                },
+                value: json!(CallRosterCurrentValue::apply_delta(None, source, None).unwrap()),
+            }
+        };
+        let state = row(
+            CurrentSelector::CallState {
+                call_id: call_id.clone(),
+            },
+            14,
+            json!({"from":null,"to":"ringing"}),
+        );
+        let group = row(
+            CurrentSelector::MlsGroup {
+                scope_ref: scope.clone(),
+            },
+            16,
+            json!(MlsGroupValue {
+                effective_scope: scope,
+                genesis_event_ref: event_id(0x78),
+                current_mls_commit_event_ref: event_id(0x78),
+                cipher_suite: arkret_wire::NonEmptyString::new(
+                    "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
+                )
+                .unwrap(),
+                epoch: 0,
+                current_key_access_revision: 0,
+                covered_key_access_revision: 0,
+                public_tree_ref: arkret_wire::BlobRef::new({
+                    let mut token = [0x94_u8; 33];
+                    token[0] = 1;
+                    arkret_identifiers::encode_digest_token("ak:blob:", token)
+                })
+                .unwrap(),
+            }),
+        );
+        material.visible_stream_heads[0].stream_position = 16;
+        material.visible_stream_heads[0].commit_id = StreamCommitId::from_digest([17; 32]);
+        material
+            .current_state_entries
+            .extend([state.clone(), group.clone()]);
+        assert!(disclose_to_account(material.clone(), &bob, &facts).is_err());
+        let alice = roster(account("alice"));
+        material.current_state_entries.push(alice.clone());
+        let disclosed = disclose_to_account(material.clone(), &bob, &facts).unwrap();
+        assert_eq!(
+            disclosed.visible_stream_heads,
+            material.visible_stream_heads
+        );
+        assert!(disclosed.current_state_entries.contains(&state));
+        assert!(disclosed.current_state_entries.contains(&alice));
+        assert!(!disclosed.current_state_entries.contains(&group));
+        material.current_state_entries.push(roster(bob.clone()));
+        assert!(disclose_to_account(material.clone(), &bob, &facts).is_err());
+        material
+            .current_state_entries
+            .retain(|entry| entry != &alice);
+        let joined = disclose_to_account(material, &bob, &facts).unwrap();
+        assert!(joined.current_state_entries.contains(&group));
     }
 
     #[test]

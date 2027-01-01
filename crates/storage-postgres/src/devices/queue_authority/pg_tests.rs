@@ -210,3 +210,71 @@ async fn controller_departure_and_agent_rotation_are_atomic_pause_is_reversible(
         ])
     );
 }
+
+#[tokio::test]
+async fn call_terminal_releases_only_its_own_unacknowledged_welcomes() {
+    use arkret_wire::{CallId, EventId, RealmId, ScopeRef};
+
+    use crate::mls_group_current_states::call::invalidate_ended_welcomes;
+    let db = crate::test_database::TestDatabase::lease().await;
+    let pool = db.pool();
+    seed(&pool).await;
+    let mut conn = pg_conn(&pool).await.unwrap();
+    let event = |tag| EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [tag; 32]);
+    let parent = ScopeRef::Realm {
+        realm_id: RealmId::from_event_id(&event(1)),
+    };
+    let id = CallId::from_event_id(&event(2));
+    let call = ScopeRef::call(parent.clone(), id.clone()).unwrap();
+    let sibling = ScopeRef::call(parent.clone(), CallId::from_event_id(&event(3))).unwrap();
+    let realm = parent.require_realm_id().unwrap().as_str();
+    sql_query("INSERT INTO stream_commits(commit_id,realm_id,stream_key,stream_ref,stream_position,event_pk,governance_generation,commit_json,committed_at)
+               SELECT 'add',$1,'parent',$2,0,commit_event_pk,0,'{}',now() FROM mls_welcome_deliveries WHERE position=1")
+        .bind::<Text,_>(realm).bind::<Jsonb,_>(serde_json::json!(parent)).execute(&mut *conn).await.unwrap();
+    sql_query("UPDATE mls_welcome_deliveries SET realm_id=$1,
+               delivery_json=delivery_json || jsonb_build_object('effective_scope', CASE position WHEN 3 THEN $2 WHEN 4 THEN $3 ELSE $4 END),
+               state=CASE position WHEN 1 THEN 'deferred' WHEN 5 THEN 'delivered' ELSE 'queued' END,
+               delivered_at=CASE WHEN position=5 THEN now() END")
+        .bind::<Text,_>(realm).bind::<Jsonb,_>(serde_json::json!(parent))
+        .bind::<Jsonb,_>(serde_json::json!(sibling)).bind::<Jsonb,_>(serde_json::json!(call))
+        .execute(&mut *conn).await.unwrap();
+    assert_eq!(
+        invalidate_ended_welcomes(&mut conn, &call, None)
+            .await
+            .unwrap(),
+        0
+    );
+    sql_query("INSERT INTO call_state_current_states VALUES($1,$2,'create',$3,'end',1,'{\"to\":\"ended\"}',now())")
+        .bind::<Text,_>(realm).bind::<Text,_>(id.as_str()).bind::<Jsonb,_>(serde_json::json!(parent))
+        .execute(&mut *conn).await.unwrap();
+    assert_eq!(
+        invalidate_ended_welcomes(&mut conn, &call, Some("w1"))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        invalidate_ended_welcomes(&mut conn, &call, None)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        invalidate_ended_welcomes(&mut conn, &call, None)
+            .await
+            .unwrap(),
+        0
+    );
+    drop(conn);
+    assert_eq!(
+        states(&pool).await,
+        serde_json::json!([
+            "invalidated",
+            "invalidated",
+            "queued",
+            "queued",
+            "delivered",
+            "invalidated"
+        ])
+    );
+}

@@ -67,6 +67,9 @@ pub enum EventNotificationKind {
     Signal {
         signal_class: arkret_wire::SignalClass,
     },
+    /// An endpoint consumed its Call Welcome. Only the Signal rail uses this
+    /// body-free wakeup to re-read current grants. It confers no authority.
+    CallLeaseRefresh,
     /// Durable account-private projection changed. The IDs are server-derived
     /// account context, never caller-supplied wire data.
     Account {

@@ -630,7 +630,7 @@ async fn response(
                     break;
                 }
                 result = rx.recv() => match result {
-                    Ok(notification) if !matches!(notification.kind,crate::state::EventNotificationKind::Signal { .. }) => {
+                    Ok(notification) if !matches!(notification.kind,crate::state::EventNotificationKind::Signal { .. } | crate::state::EventNotificationKind::CallLeaseRefresh) => {
                         if !selected.streams.is_empty() && selected.streams.iter().all(|s|s.realm_id().is_some_and(|id|id.as_str()!=notification.realm_id)){continue;}
                         if !super::subscribe::stream_session_current(&state,&session,grant.as_deref()).await {
                             yield Ok(super::events_query::ndjson_line(&control(Kind::Unauthorized,None))); break;

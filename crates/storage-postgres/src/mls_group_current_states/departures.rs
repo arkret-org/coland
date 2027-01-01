@@ -163,6 +163,20 @@ pub(super) async fn require_current_claim_generation(
     welcome: &coland_storage::VerifiedMlsWelcome,
     phase: FirstAddPhase,
 ) -> PersistenceResult<Option<arkret_canonical::Timestamp>> {
+    if matches!(transaction.event.scope_ref, ScopeRef::Call { .. }) {
+        let source = welcome
+            .claim_source
+            .as_ref()
+            .ok_or_else(|| failed_precondition("missing Call Welcome claim"))?;
+        Box::pin(super::call::require_current_claim(
+            conn,
+            &transaction.event.scope_ref,
+            &transaction.commit,
+            &source.claim_attestation,
+        ))
+        .await?;
+        return Ok(None);
+    }
     let actor = welcome.delivery.recipient_actor_id.to_string();
     let realm = &transaction
         .event

@@ -1,4 +1,5 @@
 //! Read-only Signal governance from covered canonical cuts, never UI mirrors.
+mod call;
 mod managed;
 pub(crate) mod private;
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,6 +44,7 @@ struct Row {
 }
 
 struct History {
+    scope: ScopeRef,
     base: Cut,
     rows: Vec<(StreamCommit, Event)>,
     head: arkret_wire::CommitStreamHead,
@@ -52,9 +54,10 @@ struct History {
 /// verified signed snapshot followed by every covered accepted successor.
 async fn history(
     conn: &mut AsyncPgConnection,
-    stream: &StreamRef,
+    scope: &ScopeRef,
     through: u64,
 ) -> PersistenceResult<History> {
+    let stream = &StreamRef::from_scope(scope, None).map_err(unavailable)?;
     let key = crate::authority_commit::stream_key(stream)?;
     let rows=diesel::sql_query("SELECT c.commit_json,e.envelope FROM stream_commits c LEFT JOIN canonical_events e ON e.pk=c.event_pk AND e.state='committed' WHERE c.stream_key=$1 AND c.stream_position<=$2 ORDER BY c.stream_position")
         .bind::<Text,_>(&key).bind::<diesel::sql_types::BigInt,_>(i64::try_from(through).unwrap_or(i64::MAX)).load::<Row>(&mut *conn).await.map_err(PersistenceError::database)?;
@@ -102,7 +105,7 @@ async fn history(
         }
         let (head, snapshot) = selected
             .ok_or_else(|| unavailable("no verified snapshot covers the selected source cut"))?;
-        base = Cut::from_snapshot(&snapshot, stream, &head)?;
+        base = Cut::from_snapshot(&snapshot, scope, &head)?;
         base_generation = snapshot.governance_generation;
         base_signature = Some(snapshot.signature);
         base_head = Some(head);
@@ -286,6 +289,7 @@ async fn history(
         }
     }
     Ok(History {
+        scope: scope.clone(),
         base,
         rows: result,
         head,
@@ -318,16 +322,18 @@ struct Cut {
 impl Cut {
     fn from_snapshot(
         snapshot: &arkret_wire::RealmStateSnapshot,
-        stream: &StreamRef,
+        scope: &ScopeRef,
         head: &arkret_wire::CommitStreamHead,
     ) -> PersistenceResult<Self> {
         use arkret_wire::{CurrentSelector as S, CurrentState};
+        let stream = &StreamRef::from_scope(scope, None).map_err(unavailable)?;
         let mut cut = Self::default();
         let mut genesis_present = false;
         if &snapshot.realm_id
             != stream
                 .require_realm_id()
                 .map_err(coland_storage::PersistenceError::wire_validation)?
+            || &head.stream_ref != stream
             || !snapshot.visible_stream_heads.contains(head)
         {
             return Err(unavailable("snapshot does not bind this source head"));
@@ -425,6 +431,10 @@ impl Cut {
                     if current.effective_scope != *scope_ref {
                         return Err(unavailable("snapshot MLS scope differs"));
                     }
+                    // A Realm and its Calls share a stream, never an MLS tree.
+                    if scope_ref != scope {
+                        continue;
+                    }
                     cut.mls = Some(current.current_mls_commit_event_ref.clone());
                     cut.genesis = Some(current.genesis_event_ref.clone());
                     cut.mls_epoch = Some(current.epoch);
@@ -457,14 +467,21 @@ impl Cut {
         }
         Ok(cut)
     }
-    fn apply(&mut self, commit: &StreamCommit, event: &Event) -> PersistenceResult<()> {
+    fn apply(
+        &mut self,
+        scope: &ScopeRef,
+        commit: &StreamCommit,
+        event: &Event,
+    ) -> PersistenceResult<()> {
         let event_realm_id = event
             .require_realm_id()
             .map_err(coland_storage::PersistenceError::wire_validation)?;
-        if matches!(
-            event.kind,
-            EventKind::MemberState | EventKind::InviteAccept | EventKind::RealmInviteLinkAccept
-        ) && let Some(current) = self.mls_current.as_mut()
+        if scope == scope.authority_scope()
+            && matches!(
+                event.kind,
+                EventKind::MemberState | EventKind::InviteAccept | EventKind::RealmInviteLinkAccept
+            )
+            && let Some(current) = self.mls_current.as_mut()
         {
             current.current_key_access_revision = current
                 .current_key_access_revision
@@ -673,6 +690,7 @@ impl Cut {
                 self.frozen = state.frozen;
             }
             EventKind::RealmTombstone => self.terminal = true,
+            EventKind::MlsGenesis | EventKind::MlsCommit if &event.scope_ref != scope => {}
             EventKind::MlsGenesis => {
                 let p = event.as_mls_genesis().map_err(unavailable)?;
                 p.validate().map_err(unavailable)?;
@@ -692,7 +710,8 @@ impl Cut {
             }
             EventKind::MlsCommit => {
                 let p = event.as_mls_commit().map_err(unavailable)?;
-                if self.mls.as_ref() != Some(p.base_group_state_ref())
+                if p.governance_binding().effective_scope() != scope
+                    || self.mls.as_ref() != Some(p.base_group_state_ref())
                     || self.mls_epoch != Some(p.base_epoch())
                 {
                     return Err(unavailable("MLS winning interval is discontinuous"));
@@ -742,7 +761,7 @@ impl Cut {
         let Some(generation) = generation else {
             return false;
         };
-        let target = match scope {
+        let target = match scope.authority_scope() {
             ScopeRef::Realm { realm_id } => WireResourceSelector::realm(realm_id.clone()),
             _ => return false,
         };
@@ -774,7 +793,7 @@ fn fold(history: &History, through: u64) -> PersistenceResult<Cut> {
         .iter()
         .take_while(|(c, _)| c.stream_position <= through)
     {
-        cut.apply(c, e)?;
+        cut.apply(&history.scope, c, e)?;
     }
     Ok(cut)
 }
@@ -1111,7 +1130,7 @@ async fn read_in_connection(
         include_product_authority,
         product_agent: _,
     } = query;
-    if !matches!(scope, ScopeRef::Realm { .. }) {
+    if !matches!(scope.authority_scope(), ScopeRef::Realm { .. }) {
         return Ok(denied("Signal requires an ordinary Realm stream"));
     }
     let realm = scope
@@ -1121,14 +1140,14 @@ async fn read_in_connection(
     let Some(declared) = declared_commit(conn, &stream, authority_commit_id).await? else {
         return Ok(denied("declared scope Commit is not held"));
     };
-    let rows = history(conn, &stream, declared.stream_position).await?;
+    let rows = history(conn, scope, declared.stream_position).await?;
     if rows.head.commit_id != declared.commit_id
         || rows.head.stream_position != declared.stream_position
     {
         return Err(unavailable("selected historical cut is not covered"));
     }
     let mut historical = fold(&rows, declared.stream_position)?;
-    let current_rows = history(conn, &stream, u64::MAX).await?;
+    let current_rows = history(conn, scope, u64::MAX).await?;
     let mut current = fold(&current_rows, current_rows.head.stream_position)?;
     if current.direct {
         #[derive(diesel::QueryableByName)]
@@ -1242,7 +1261,7 @@ async fn read_in_connection(
                 }
                 let source_rows = history(
                     conn,
-                    &StreamRef::Realm {
+                    &ScopeRef::Realm {
                         realm_id: source.clone(),
                     },
                     u64::MAX,
@@ -1283,8 +1302,8 @@ async fn read_in_connection(
         }
     }
     let current_mls = match current.mls_current.clone() {
-        Some(current) => current,
-        None => {
+        Some(current) if !matches!(scope, ScopeRef::Call { .. }) => current,
+        _ => {
             let Some(held) = held_mls_current(conn, scope, &current_rows.head).await? else {
                 return if current.genesis.is_none() {
                     Ok(Err(SignalRejectionReason::SignalPlaintextForbidden))
@@ -1318,6 +1337,20 @@ async fn read_in_connection(
         .is_some_and(|cipher| cipher != &cipher_suite)
     {
         return Err(unavailable("MLS suite differs from its accepted genesis"));
+    }
+    if matches!(scope, ScopeRef::Call { .. })
+        && !Box::pin(call::restrict_recipients(
+            conn,
+            &query,
+            &current_mls,
+            declared.stream_position,
+            &mut recipients,
+        ))
+        .await?
+    {
+        return Ok(denied(
+            "Signal lacks a current Call leg and matching MLS leaf",
+        ));
     }
     let product_authority = if sender.as_realm_actor_id().is_some() {
         match managed::authorize(
@@ -1521,7 +1554,65 @@ mod typed_replay_tests {
 
     fn snapshot_cut(snapshot: &arkret_wire::RealmStateSnapshot) -> PersistenceResult<Cut> {
         let head = &snapshot.visible_stream_heads[0];
-        Cut::from_snapshot(snapshot, &head.stream_ref, head)
+        Cut::from_snapshot(snapshot, &ScopeRef::realm(snapshot.realm_id.clone()), head)
+    }
+
+    #[test]
+    fn realm_and_sibling_call_trees_are_independent_in_snapshot_and_replay() {
+        let id = |tag| EventId::from_digest(arkret_canonical::DigestSuite::Sha256, [tag; 32]);
+        let parent = ScopeRef::realm(realm_id());
+        let child = |tag| {
+            ScopeRef::call(parent.clone(), arkret_wire::CallId::from_event_id(&id(tag))).unwrap()
+        };
+        let calls = [child(2), child(3)];
+        let mut snapshot = scope_snapshot(false, true);
+        let head = &snapshot.visible_stream_heads[0];
+        let groups = [(&parent, 1), (&calls[0], 2), (&calls[1], 3)];
+        for (scope, tag) in groups {
+            let group = arkret_wire::MlsGroupValue {
+                effective_scope: scope.clone(),
+                genesis_event_ref: id(tag),
+                current_mls_commit_event_ref: id(tag),
+                cipher_suite: arkret_wire::NonEmptyString::new(
+                    "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519",
+                )
+                .unwrap(),
+                epoch: 0,
+                current_key_access_revision: 0,
+                covered_key_access_revision: 0,
+                public_tree_ref: arkret_wire::BlobRef::from_sha256([tag; 32]),
+            };
+            snapshot
+                .current_state_entries
+                .push(arkret_wire::CurrentState::Value {
+                    selector: arkret_wire::CurrentSelector::MlsGroup {
+                        scope_ref: scope.clone(),
+                    },
+                    revision: arkret_wire::CurrentRevision {
+                        commit_id: head.commit_id.clone(),
+                        stream_position: head.stream_position,
+                    },
+                    value: json!(group),
+                });
+        }
+        for (scope, tag) in groups {
+            let mut cut = Cut::from_snapshot(&snapshot, scope, head).unwrap();
+            assert_eq!(cut.mls, Some(id(tag)));
+            // A sibling's MLS transition cannot advance or invalidate this tree.
+            for kind in [EventKind::MlsGenesis, EventKind::MlsCommit] {
+                let mut other = event(kind, json!({}));
+                other.scope_ref = child(4);
+                cut.apply(scope, &commit(&other, 1), &other).unwrap();
+            }
+            assert_eq!(cut.mls_current.unwrap().effective_scope, *scope);
+            assert_eq!(cut.mls, Some(id(tag)));
+        }
+        assert!(
+            Cut::from_snapshot(&snapshot, &child(4), head)
+                .unwrap()
+                .mls
+                .is_none()
+        );
     }
 
     #[test]
@@ -1692,7 +1783,7 @@ mod typed_replay_tests {
             );
             let commit = commit(&event, position as u64 + 1);
             let mut cut = Cut::default();
-            cut.apply(&commit, &event).unwrap();
+            cut.apply(&event.scope_ref, &commit, &event).unwrap();
             assert_eq!(cut.members[&actor.to_string()].1, membership);
             assert_eq!(
                 cut.member_revisions[&actor.to_string()].commit_id,
@@ -1716,7 +1807,10 @@ mod typed_replay_tests {
         ] {
             let event = event(EventKind::MemberState, payload);
             let mut cut = Cut::default();
-            assert!(cut.apply(&commit(&event, 1), &event).is_err());
+            assert!(
+                cut.apply(&event.scope_ref, &commit(&event, 1), &event)
+                    .is_err()
+            );
             assert!(cut.members.is_empty());
             assert!(cut.member_revisions.is_empty());
         }
